@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <cstring>
 #include <format>
 #include <mutex>
@@ -27,7 +28,8 @@ namespace gmx::client
 		constexpr int FlashlightShadow = 1 << 1;
 		constexpr std::uint16_t NoShadow = 0xffff;
 
-		/// dlight_t: flags, origin, radius, ColorRGBExp32, die, decay, minlight, key, style, direction, inner and outer angle
+		/// GMod's dlight_t, 0x48 bytes: the SDK's with die a double. CL_AllocDlight clears 0x48 bytes of a slot and sets its
+		/// key at +0x28 (engine.dll 0x18009a820 in 2026.09.17)
 		struct DLight
 		{
 			int flags;
@@ -35,7 +37,7 @@ namespace gmx::client
 			float radius;
 			std::uint8_t r, g, b;
 			std::int8_t exponent;
-			float die;
+			double die;
 			float decay;
 			float minLight;
 			int key;
@@ -44,7 +46,8 @@ namespace gmx::client
 			float innerAngle;
 			float outerAngle;
 		};
-		static_assert(sizeof(DLight) == 64);
+		static_assert(sizeof(DLight) == 0x48 && offsetof(DLight, die) == 0x18 && offsetof(DLight, minLight) == 0x24 && offsetof(DLight, key) == 0x28 &&
+			offsetof(DLight, outerAngle) == 0x40);
 		constexpr int MaxDLights = 32;
 		/// DLIGHT_NO_WORLD_ILLUMINATION
 		constexpr int NoWorldIllumination = 0x1;

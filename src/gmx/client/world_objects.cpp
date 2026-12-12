@@ -7,7 +7,6 @@
 
 #include <cstring>
 #include <optional>
-#include <string_view>
 #include <unordered_map>
 
 namespace gmx::client
@@ -91,7 +90,9 @@ namespace gmx::client
 			auto frame = engine::ClientFrame();
 			std::size_t length = 0;
 			const char* key = api.type(L, 2) == lua::String ? api.tolstring(L, 2, &length) : nullptr;
-			auto world = frame && key && std::string_view(key, length) == "pos" ? wrapping::VectorArgument(L, 3) : std::nullopt;
+			// GMod takes its keys in any case: ACF sets Pos
+			bool pos = key && length == 3 && (key[0] | 0x20) == 'p' && (key[1] | 0x20) == 'o' && (key[2] | 0x20) == 's';
+			auto world = frame && pos ? wrapping::VectorArgument(L, 3) : std::nullopt;
 			auto* light = static_cast<std::byte*>(lua::ValueAt(api, L, 1, lua::TypeDLight));
 			if (!world || !light)
 				return wrapping::CallOriginal(L);

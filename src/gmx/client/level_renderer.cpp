@@ -2930,10 +2930,9 @@ namespace gmx::client
 				Virtual<void (*)(void*, bool)>(c, layout.setFlashlightModeSlot)(c, true);
 				setState();
 				Virtual<void (*)(void*, int)>(c, layout.matrixModeSlot)(c, MaterialModel);
-				for (const auto& drawn : state.graphics->drawn)
-				{
+				auto draw = [&](const Drawn& drawn) {
 					if (drawn.translucent || !within(drawn.bounds) || !DrawnReady(*state.graphics, drawn))
-						continue;
+						return;
 					Virtual<void (*)(void*, void*, void*)>(c, layout.bindSlot)(c, drawn.material, nullptr);
 					BindLight(state, c, drawn.material, drawn.page);
 					auto offset = drawn.corner - frame;
@@ -2942,6 +2941,15 @@ namespace gmx::client
 						static_cast<float>(offset.z));
 					Virtual<void (*)(void*, int, int)>(drawn.mesh, DrawSlot)(drawn.mesh, -1, 0);
 					Virtual<void (*)(void*)>(c, layout.popMatrixSlot)(c);
+				};
+				// only the LOD nodes the view drew. The others sit a little off the surface, and lit patches of them show
+				// through it
+				if (!state.graphics->lod.empty())
+					DrawLod(*state.level, *state.graphics, eye, LodScale(), within, draw);
+				else
+				{
+					for (const auto& drawn : state.graphics->drawn)
+						draw(drawn);
 				}
 				DrawGround(state, c, frame, eye, within);
 				Virtual<void (*)(void*, bool)>(c, layout.setFlashlightModeSlot)(c, false);

@@ -23,8 +23,7 @@ endif()
 target_include_directories(minhook PUBLIC ${minhook_SOURCE_DIR}/include)
 target_include_directories(minhook PRIVATE ${minhook_SOURCE_DIR}/src ${minhook_SOURCE_DIR}/src/hde)
 
-# Mesh simplification for the map tools' LOD. Its sources are built into each target that uses it, as the map tools and the
-# tests use different C runtimes
+# Mesh simplification for the map tools' LOD. Its sources are built into each target that uses it
 FetchContent_Declare(
 	meshoptimizer
 	GIT_REPOSITORY https://github.com/zeux/meshoptimizer.git
@@ -34,8 +33,7 @@ FetchContent_Declare(
 FetchContent_MakeAvailable(meshoptimizer)
 set(GMX_MESHOPT_DIR ${meshoptimizer_SOURCE_DIR}/src PARENT_SCOPE)
 
-# Zstandard, which GMX map lumps are packed with. Its sources are built into each target that reads or writes maps, as the
-# map tools use a different C runtime
+# Zstandard, which GMX map lumps are packed with. Its sources are built into each target that reads or writes maps
 FetchContent_Declare(
 	zstd
 	GIT_REPOSITORY https://github.com/facebook/zstd.git

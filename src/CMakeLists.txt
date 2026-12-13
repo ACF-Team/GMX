@@ -270,8 +270,7 @@ endif()
 if(WIN32)
 	gmx_add_host_dll(gmx_client gmx)
 	# what Hammer loads when a game configuration lists gmx.dll as an extension
-	target_sources(gmx_client PRIVATE hammer/hammer_extension.cpp hammer/features_tool.cpp hammer/measure_tool.cpp hammer/terrain_grid.cpp
-		hammer/terrain_tool.cpp hammer/world_preview.cpp hammer/world_tool.cpp)
+	target_sources(gmx_client PRIVATE hammer/hammer_extension.cpp hammer/measure_tool.cpp)
 	target_include_directories(gmx_client PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 	target_link_libraries(gmx_client PRIVATE hammer_extension_interface)
 endif()

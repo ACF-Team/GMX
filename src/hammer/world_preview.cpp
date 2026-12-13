@@ -651,9 +651,10 @@ namespace gmx::hammer
 		/// Files the world reads, by path, until Reload
 		std::map<std::filesystem::path, std::shared_ptr<const std::vector<std::uint8_t>>> files;
 
-		/// The Terrain tool's ground, and where it changed since the world was made: only the tiles there are made again
+		/// The Terrain tool's ground
 		std::shared_ptr<const TerrainGrid> groundGrid;
-		bool groundChanged = false;
+		/// Where the ground or a file changed since the world was made: only the tiles there are made again
+		bool regionChanged = false;
 		double changedMinX = 0.0, changedMinY = 0.0, changedMaxX = 0.0, changedMaxY = 0.0;
 
 		void ReleaseChunks()
@@ -731,9 +732,24 @@ namespace gmx::hammer
 		double maxY)
 	{
 		auto& document = DocumentOf(doc);
-		if (document.groundGrid && grid && minX <= maxX)
+		const bool partly = document.groundGrid && grid;
+		document.groundGrid = std::move(grid);
+		Changed(document, partly ? minX : 0.0, minY, partly ? maxX : -1.0, maxY);
+	}
+
+	void WorldPreview::SetFile(IHammerDocument* doc, const std::filesystem::path& path, std::vector<std::uint8_t> bytes, double minX,
+		double minY, double maxX, double maxY)
+	{
+		auto& document = DocumentOf(doc);
+		document.files[path] = std::make_shared<const std::vector<std::uint8_t>>(std::move(bytes));
+		Changed(document, minX, minY, maxX, maxY);
+	}
+
+	void WorldPreview::Changed(Document& document, double minX, double minY, double maxX, double maxY)
+	{
+		if (document.world && minX <= maxX && minY <= maxY)
 		{
-			if (!document.groundChanged)
+			if (!document.regionChanged)
 			{
 				document.changedMinX = minX;
 				document.changedMinY = minY;
@@ -744,14 +760,13 @@ namespace gmx::hammer
 			document.changedMinY = std::min(document.changedMinY, minY);
 			document.changedMaxX = std::max(document.changedMaxX, maxX);
 			document.changedMaxY = std::max(document.changedMaxY, maxY);
-			document.groundChanged = true;
+			document.regionChanged = true;
 		}
 		else
 		{
 			// all of it
 			document.signature.clear();
 		}
-		document.groundGrid = std::move(grid);
 		document.dirty = true;
 		host_->RedrawAllViews();
 	}
@@ -905,7 +920,7 @@ namespace gmx::hammer
 			}
 		}
 		const bool same = signature == document.signature;
-		if (same && !document.groundChanged)
+		if (same && !document.regionChanged)
 			return;
 		document.signature = std::move(signature);
 
@@ -936,10 +951,10 @@ namespace gmx::hammer
 			host_->Msg(HAMMER_MSG_WARNING, ("GMX world preview: " + error).c_str());
 		document.reported = error;
 
-		// only the ground changed: the tiles near the change are made again, the rest stay
-		if (same && document.groundChanged && world && document.world)
+		// only the ground or a file changed: the tiles near the change are made again, the rest stay
+		if (same && document.regionChanged && world && document.world)
 		{
-			document.groundChanged = false;
+			document.regionChanged = false;
 			document.world = std::move(world);
 			const double margin = document.world->tileSize;
 			for (auto it = document.chunks.begin(); it != document.chunks.end();)
@@ -964,7 +979,7 @@ namespace gmx::hammer
 			return;
 		}
 
-		document.groundChanged = false;
+		document.regionChanged = false;
 		++document.generation;
 		workers_->Forget(doc, document.generation);
 		document.ReleaseChunks();

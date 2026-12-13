@@ -2,11 +2,14 @@
 
 #include "hammer/ihammerextension.h"
 
+#include <cstdint>
+#include <filesystem>
 #include <map>
 #include <memory>
 #include <string>
 #include <unordered_map>
 #include <utility>
+#include <vector>
 
 // GMX's generated world in Hammer's views: gmx_map's ground and sea and the gmx_layer entities' meshes and props, made by
 // the generators gmxbsp runs, a tile at a time around the 3D views' cameras. Hammer's picks land on it
@@ -37,6 +40,9 @@ namespace gmx::hammer
 		/// The heightmap ground's samples as the Terrain tool has them, instead of its files. It changed between min and max,
 		/// nullptr for the files'
 		void SetGround(IHammerDocument* doc, std::shared_ptr<const TerrainGrid> grid, double minX, double minY, double maxX, double maxY);
+		/// A file the layers read as a tool has it, instead of what's on disk, until Reload. It changed between min and max
+		void SetFile(IHammerDocument* doc, const std::filesystem::path& path, std::vector<std::uint8_t> bytes, double minX, double minY,
+			double maxX, double maxY);
 
 		void Render3D(IHammerRender* render);
 		void Render2D(IHammerRender* render);
@@ -57,6 +63,8 @@ namespace gmx::hammer
 
 		Document& DocumentOf(IHammerDocument* doc);
 		void Refresh(Document& document);
+		/// What's made between min and max is made again, all of it when min is past max
+		void Changed(Document& document, double minX, double minY, double maxX, double maxY);
 
 		IHammerHost* host_ = nullptr;
 		std::unique_ptr<Workers> workers_;

@@ -4,6 +4,7 @@
 	"Hammer"
 	{
 		"GameData0"		"bin/garrysmod.fgd"
+		"GameData1"		"bin/win64/gmx.fgd"
 		"TextureFormat"		"5"
 		"MapFormat"		"4"
 		"DefaultTextureScale"		"0.25"

@@ -311,6 +311,7 @@ if(WIN32 AND GMX_CLIENT_DIR)
 		COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_FILE:gmx_updater> ${GMX_CLIENT_DIR}/bin/win64/gmx_updater.exe
 		COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_FILE:gmx_vgui> ${GMX_CLIENT_DIR}/bin/win64/gmx_vgui.dll
 		COMMAND ${CMAKE_COMMAND} -E copy_if_different ${CMAKE_CURRENT_SOURCE_DIR}/hammer/gmx.hammer.txt ${GMX_CLIENT_DIR}/bin/win64/gmx.hammer.txt
+		COMMAND ${CMAKE_COMMAND} -E copy_if_different ${CMAKE_CURRENT_SOURCE_DIR}/hammer/gmx.fgd ${GMX_CLIENT_DIR}/bin/win64/gmx.fgd
 		DEPENDS gmx_launcher gmx_client gmx_updater gmx_vgui
 		VERBATIM
 	)
@@ -355,6 +356,7 @@ if(WIN32)
 		COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:gmx_updater> ${packages}/win64-client/bin/win64/gmx_updater.exe
 		COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:gmx_vgui> ${packages}/win64-client/bin/win64/gmx_vgui.dll
 		COMMAND ${CMAKE_COMMAND} -E copy ${CMAKE_CURRENT_SOURCE_DIR}/hammer/gmx.hammer.txt ${packages}/win64-client/bin/win64/gmx.hammer.txt
+		COMMAND ${CMAKE_COMMAND} -E copy ${CMAKE_CURRENT_SOURCE_DIR}/hammer/gmx.fgd ${packages}/win64-client/bin/win64/gmx.fgd
 		COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:ghostinj> ${packages}/win64-dedicated/ghostinj.dll
 		COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:gmx_updater> ${packages}/win64-dedicated/gmx_updater.exe
 		${clientZip}

@@ -46,15 +46,37 @@ namespace
 	}
 }
 
+namespace
+{
+	void BootOnce()
+	{
+		static bool booted = false;
+		if (booted || NoGmx())
+			return;
+		booted = true;
+		RequireCpu();
+		gmx::Boot();
+	}
+}
+
+#if !defined(SWDS)
+/// The game client's launcher.dll calls this right after loading gmx.dll. Hammer loads gmx.dll as an extension and
+/// doesn't, so nothing patches Hammer's modules
+extern "C" __declspec(dllexport) void GmxBoot()
+{
+	BootOnce();
+}
+#endif
+
 BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, LPVOID)
 {
 	if (reason == DLL_PROCESS_ATTACH)
 	{
 		DisableThreadLibraryCalls(instance);
-		if (NoGmx())
-			return TRUE;
-		RequireCpu();
-		gmx::Boot();
+#if defined(SWDS)
+		// the dedicated server loads ghostinj.dll itself, nothing would call an export
+		BootOnce();
+#endif
 	}
 
 	return TRUE;

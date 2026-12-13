@@ -21,6 +21,10 @@ else()
 	target_sources(minhook PRIVATE ${PROJECT_SOURCE_DIR}/src/gmx/hooking/linux/minhook_buffer.c)
 endif()
 target_include_directories(minhook PUBLIC ${minhook_SOURCE_DIR}/include)
+
+# Hammer's extension interface, a copy of hammer-retooled's public/hammer/ihammerextension.h
+add_library(hammer_extension_interface INTERFACE)
+target_include_directories(hammer_extension_interface INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/hammer-retooled/public)
 target_include_directories(minhook PRIVATE ${minhook_SOURCE_DIR}/src ${minhook_SOURCE_DIR}/src/hde)
 
 # Mesh simplification for the map tools' LOD. Its sources are built into each target that uses it

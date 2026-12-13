@@ -269,6 +269,10 @@ endif()
 
 if(WIN32)
 	gmx_add_host_dll(gmx_client gmx)
+	# what Hammer loads when a game configuration lists gmx.dll as an extension
+	target_sources(gmx_client PRIVATE hammer/hammer_extension.cpp hammer/measure_tool.cpp)
+	target_include_directories(gmx_client PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+	target_link_libraries(gmx_client PRIVATE hammer_extension_interface)
 endif()
 
 # gmx_vgui.dll: the game client's part built against the Source SDK, as its own DLLs are, for VGUI2's own controls
@@ -306,6 +310,7 @@ if(WIN32 AND GMX_CLIENT_DIR)
 		COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_PDB_FILE:gmx_client> ${GMX_CLIENT_DIR}/bin/win64/gmx.pdb
 		COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_FILE:gmx_updater> ${GMX_CLIENT_DIR}/bin/win64/gmx_updater.exe
 		COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_FILE:gmx_vgui> ${GMX_CLIENT_DIR}/bin/win64/gmx_vgui.dll
+		COMMAND ${CMAKE_COMMAND} -E copy_if_different ${CMAKE_CURRENT_SOURCE_DIR}/hammer/gmx.hammer.txt ${GMX_CLIENT_DIR}/bin/win64/gmx.hammer.txt
 		DEPENDS gmx_launcher gmx_client gmx_updater gmx_vgui
 		VERBATIM
 	)
@@ -349,6 +354,7 @@ if(WIN32)
 		COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:gmx_client> ${packages}/win64-client/bin/win64/gmx.dll
 		COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:gmx_updater> ${packages}/win64-client/bin/win64/gmx_updater.exe
 		COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:gmx_vgui> ${packages}/win64-client/bin/win64/gmx_vgui.dll
+		COMMAND ${CMAKE_COMMAND} -E copy ${CMAKE_CURRENT_SOURCE_DIR}/hammer/gmx.hammer.txt ${packages}/win64-client/bin/win64/gmx.hammer.txt
 		COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:ghostinj> ${packages}/win64-dedicated/ghostinj.dll
 		COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:gmx_updater> ${packages}/win64-dedicated/gmx_updater.exe
 		${clientZip}

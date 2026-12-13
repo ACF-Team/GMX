@@ -79,7 +79,11 @@ extern "C" int LauncherMain(HINSTANCE instance, HINSTANCE previous, LPSTR comman
 	if (!HasOption(L"-nogmx"))
 	{
 		auto gmxPath = directory / L"gmx.dll";
-		if (!Load(gmxPath))
+		HMODULE gmx = Load(gmxPath);
+		auto boot = gmx ? reinterpret_cast<void (*)()>(GetProcAddress(gmx, "GmxBoot")) : nullptr;
+		if (boot)
+			boot();
+		else
 			Complain(L"GMX couldn't load:\n" + gmxPath.wstring() + L"\n\nThe game starts without it. Start it with -nogmx to skip GMX.");
 	}
 	return main(instance, previous, commandLine, show);

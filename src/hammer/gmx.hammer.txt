@@ -1,0 +1,21 @@
+"GMX"
+{
+	"GameDir"		"garrysmod"
+	"Hammer"
+	{
+		"GameData0"		"bin/garrysmod.fgd"
+		"TextureFormat"		"5"
+		"MapFormat"		"4"
+		"DefaultTextureScale"		"0.25"
+		"DefaultLightmapScale"		"16"
+		"DefaultSolidEntity"		"func_detail"
+		"DefaultPointEntity"		"info_player_start"
+		"MapDir"		"garrysmod/maps"
+		"BSPDir"		"garrysmod/maps"
+		"CordonTexture"		"tools/toolsskybox"
+		"Extensions"
+		{
+			"0"		"bin/win64/gmx.dll"
+		}
+	}
+}

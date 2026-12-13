@@ -1,5 +1,7 @@
 #include "hammer/measure_tool.h"
 
+#include "hammer/measure_icon.h"
+
 #include <algorithm>
 #include <charconv>
 #include <cmath>
@@ -101,54 +103,18 @@ namespace gmx::hammer
 			mesh.primitive = HAMMER_PRIMITIVE_TRIANGLES;
 			render->DrawHammerMesh(mesh);
 		}
-
-		// 40x32, the size of the tool palette's buttons
-		std::vector<std::uint8_t> RulerIcon(int& width, int& height)
-		{
-			width = 40;
-			height = 32;
-			std::vector<std::uint8_t> rgba(std::size_t(width) * height * 4, 0);
-			auto put = [&](int x, int y, std::uint8_t r, std::uint8_t g, std::uint8_t b) {
-				std::uint8_t* p = &rgba[(std::size_t(y) * width + x) * 4];
-				p[0] = r;
-				p[1] = g;
-				p[2] = b;
-				p[3] = 255;
-			};
-			for (int y = 11; y <= 21; ++y)
-			{
-				for (int x = 3; x <= 36; ++x)
-				{
-					const bool edge = y == 11 || y == 21 || x == 3 || x == 36;
-					if (edge)
-						put(x, y, 70, 55, 20);
-					else
-						put(x, y, 235, 200, 95);
-				}
-			}
-			for (int x = 6; x <= 33; x += 3)
-			{
-				const int tick = (x - 6) % 9 == 0 ? 6 : 3;
-				for (int y = 12; y < 12 + tick; ++y)
-					put(x, y, 70, 55, 20);
-			}
-			return rgba;
-		}
 	}
 
 	void MeasureTool::Register(IHammerHost* host)
 	{
 		host_ = host;
 
-		int width = 0;
-		int height = 0;
-		const auto icon = RulerIcon(width, height);
 		HammerToolInfo info{};
 		info.pszName = "Measure";
 		info.pszTooltip = "Measure distances (GMX)";
-		info.pIconRGBA = icon.data();
-		info.nIconWidth = width;
-		info.nIconHeight = height;
+		info.pIconRGBA = MeasureIconRGBA;
+		info.nIconWidth = MeasureIconWidth;
+		info.nIconHeight = MeasureIconHeight;
 		info.pszKeybind = "GMX_Measure";
 		host->RegisterTool(this, info);
 		host->RegisterVMFHandler(this);

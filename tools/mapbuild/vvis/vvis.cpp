@@ -1228,6 +1228,20 @@ int RunVVis( int argc, char **argv )
 	}
 	strcat (portalfile, ".prt");
 
+	// GMX: gmxbsp's maps (they have a gmx_map) have a stub of one small brush with the entities outside it, so it
+	// always leaks and has no portals. Tile visibility isn't computed: the map is left as it is
+	bool bGmxbspMap = false;
+	for ( int e = 0; e < num_entities && !bGmxbspMap; ++e )
+		bGmxbspMap = !Q_stricmp( ValueForKey( &entities[e], "classname" ), "gmx_map" );
+	if ( bGmxbspMap && !FileExists( portalfile ) )
+	{
+		Msg( "GMX: no portal file %s, the map is left without visibility\n", portalfile );
+		ReleasePakFileLumps();
+		DeleteCmdLine( argc, argv );
+		CmdLib_Cleanup();
+		return 0;
+	}
+
 	Msg ("reading %s\n", portalfile);
 	LoadPortals (portalfile);
 

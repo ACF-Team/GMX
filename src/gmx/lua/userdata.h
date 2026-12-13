@@ -33,6 +33,8 @@ namespace gmx::lua
 	inline constexpr std::uint8_t TypeMoveData = 17;
 	inline constexpr std::uint8_t TypeDLight = 32;
 	inline constexpr std::uint8_t TypeLocomotion = 35;
+	/// CNewParticleEffect
+	inline constexpr std::uint8_t TypeParticleSystem = 40;
 
 	inline constexpr std::size_t ValueOffset = 0;
 	inline constexpr std::size_t TypeOffset = 8;

@@ -5,6 +5,7 @@
 #include "gmx/client/client_frame_patch.h"
 #include "gmx/client/effect_data.h"
 #include "gmx/client/far_entities.h"
+#include "gmx/client/frame_step_shift.h"
 #include "gmx/client/render_space.h"
 #include "gmx/client/world_objects.h"
 #include "gmx/engine/double_queries.h"
@@ -454,7 +455,8 @@ namespace gmx::client
 		}
 
 		/// CNewParticleEffect:SetControlPoint(id, value). Control point 0 is where the effect is. The others hold positions
-		/// or plain data (colours, sizes): one nearer the effect than the world's origin is a position
+		/// or values (colours, sizes), which the system's functions tell apart. Without them, one nearer the effect than
+		/// the world's origin is a position
 		int SetControlPointWrapper(lua::lua_State* L)
 		{
 			const auto& api = wrapping::Lua();
@@ -463,9 +465,12 @@ namespace gmx::client
 			if (!value)
 				return wrapping::CallOriginal(L);
 			const void* effect = api.topointer(L, 1);
+			auto point = static_cast<int>(api.tonumber(L, 2));
 			bool position = true;
-			if (api.tonumber(L, 2) == 0.0)
+			if (point == 0)
 				RememberEffect(effect, *value);
+			else if (auto values = ValueControlPoints(lua::ValueAt(api, L, 1, lua::TypeParticleSystem)))
+				position = point < 0 || point > 63 || !((*values >> point) & 1);
 			else
 			{
 				const auto& origins = EffectOrigins();

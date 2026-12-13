@@ -56,6 +56,20 @@ namespace gmx::client::sites
 	// FBEAM_FOREVER, then Beam_t's next (0x1802f9e20)
 	inline constexpr Value<std::string_view> UpdateTempEntBeamsLayout = Value<std::string_view>("CViewRenderBeams::UpdateTempEntBeams")
 		.With(Windows64, "F7 43 4C 00 40 00 00 48 8B 7B 40");
+	// ParseOperators(name, type, element, key, list) for each function list: renderers, operators, initializers,
+	// emitters, the children, forces, constraints (0x18043df0e)
+	inline constexpr Value<std::string_view> ReadFunctionListsLayout = Value<std::string_view>("CParticleSystemDefinition::Read")
+		.With(Windows64,
+			"4D 8D BD 80 02 00 00 4D 8B CC 45 33 C0 4C 89 7C 24 20 48 8D 15 ?? ?? ?? ?? 49 8B CD E8 ?? ?? ?? ?? "
+			"4D 8D B5 60 02 00 00 4D 8B CC 41 B8 01 00 00 00 4C 89 74 24 20 48 8D 15 ?? ?? ?? ?? 49 8B CD E8 ?? ?? ?? ?? "
+			"49 8D AD A0 02 00 00 4D 8B CC 41 B8 02 00 00 00 48 89 6C 24 20 48 8D 15 ?? ?? ?? ?? 49 8B CD E8 ?? ?? ?? ?? "
+			"49 8D B5 C0 02 00 00 4D 8B CC 41 B8 03 00 00 00 48 89 74 24 20 48 8D 15 ?? ?? ?? ?? 49 8B CD E8 ?? ?? ?? ?? "
+			"49 8B D4 49 8B CD E8 ?? ?? ?? ?? "
+			"49 8D BD E0 02 00 00 4D 8B CC 41 B8 05 00 00 00 48 89 7C 24 20 48 8D 15 ?? ?? ?? ?? 49 8B CD E8 ?? ?? ?? ?? "
+			"49 8D 9D 00 03 00 00 4D 8B CC 41 B8 06 00 00 00");
+	// A function factory's CreateInstance: new T, then pOp->m_pDef = this (Remap Control Point to Scalar's, 0x1804526e0)
+	inline constexpr Value<std::string_view> CreateInstanceLayout = Value<std::string_view>("CParticleOperatorDefinition::CreateInstance")
+		.With(Windows64, "48 8B D8 48 85 C0 74 0C 48 8D 05 ?? ?? ?? ?? 48 89 03 EB 02 33 DB 48 8D 53 50 48 89 73 48");
 
 	// CParticleMgr: m_Effects (CUtlLinkedList<CParticleEffectBinding*, unsigned short>), then m_NewEffects
 	inline constexpr Value<std::ptrdiff_t> ParticleMgrEffectsElements =
@@ -143,6 +157,26 @@ namespace gmx::client::sites
 	/// The definition's flag RecomputeBounds skips bounds for. Taken as particles not in world space
 	inline constexpr Value<std::ptrdiff_t> DefinitionScreenSpace =
 		Value<std::ptrdiff_t>("CParticleSystemDefinition: screen space flag").With(Windows64, 0x229);
+	/// CUtlVector<CParticleOperatorInstance*> m_Operators, m_Renderers, m_Initializers, m_Emitters, m_ForceGenerators,
+	/// m_Constraints
+	inline constexpr Value<std::array<std::ptrdiff_t, 6>> DefinitionFunctionLists =
+		Value<std::array<std::ptrdiff_t, 6>>("CParticleSystemDefinition: function lists")
+			.With(Windows64, {0x260, 0x280, 0x2a0, 0x2c0, 0x2e0, 0x300});
+	inline constexpr Value<std::ptrdiff_t> UtlVectorSize = Value<std::ptrdiff_t>("CUtlVector: m_Size").With(Windows64, 0x10);
+	inline constexpr Value<std::ptrdiff_t> FunctionFactory =
+		Value<std::ptrdiff_t>("CParticleOperatorInstance: m_pDef").With(Windows64, 0x48);
+	/// IParticleOperatorDefinition::GetName and GetUnpackStructure
+	inline constexpr Value<int> FactoryGetNameSlot = Value<int>("IParticleOperatorDefinition::GetName slot").With(Windows64, 0);
+	inline constexpr Value<int> FactoryGetUnpackSlot =
+		Value<int>("IParticleOperatorDefinition::GetUnpackStructure slot").With(Windows64, 2);
+	/// DmxElementUnpackStructure_t: the attribute's name first, then its type and its offset in the function. A null
+	/// name ends the table
+	inline constexpr Value<std::ptrdiff_t> UnpackEntrySize =
+		Value<std::ptrdiff_t>("DmxElementUnpackStructure_t's size").With(Windows64, 0x28);
+	inline constexpr Value<std::ptrdiff_t> UnpackType =
+		Value<std::ptrdiff_t>("DmxElementUnpackStructure_t: m_AttributeType").With(Windows64, 0x10);
+	inline constexpr Value<std::ptrdiff_t> UnpackOffset =
+		Value<std::ptrdiff_t>("DmxElementUnpackStructure_t: m_nOffset").With(Windows64, 0x14);
 
 	// CViewRenderBeams and Beam_t
 	inline constexpr Value<std::ptrdiff_t> BeamsActive = Value<std::ptrdiff_t>("CViewRenderBeams: m_pActiveBeams").With(Windows64, 0x8);

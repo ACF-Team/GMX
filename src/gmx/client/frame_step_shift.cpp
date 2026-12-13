@@ -10,11 +10,15 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
+#include <cctype>
 #include <cstdint>
 #include <format>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -33,6 +37,49 @@ namespace gmx::client
 		constexpr int BeamAttachmentCount = 10;
 		/// MAX_CHANNELS
 		constexpr int MaxChannels = 128;
+		/// DmAttributeType_t's AT_INT
+		constexpr int AttributeInt = 2;
+
+		/// A function's attribute naming a control point
+		struct FunctionAttribute
+		{
+			std::string_view function;
+			std::string_view attribute;
+		};
+
+		/// Control points these read or write as values (counts, sizes, colours, speeds, durations), not positions.
+		/// Every other attribute naming a control point is taken as a position
+		constexpr FunctionAttribute ValueAttributes[] = {
+			{"emit_continuously", "emission count scale control point"},
+			{"emit_instantaneously", "emission count scale control point"},
+			{"emit to maintain count", "maintain count scale control point"},
+			{"Lifespan Maintain Count Decay", "maintain count scale control point"},
+			{"Position Along Ring", "Override CP (X/Y/Z *= Radius/Thickness/Speed)"},
+			{"Position Along Ring", "Override CP 2 (X/Y/Z *= Pitch/Yaw/Roll)"},
+			{"Position Within Sphere Random", "scale cp (distance/speed/local speed)"},
+			{"Remap Control Point to Scalar", "input control point number"},
+			{"Sequence From Control Point", "control point"},
+			{"Movement Lag Compensation", "Desired Velocity CP"},
+			{"Movement Lag Compensation", "Latency CP"},
+			{"Movement Max Velocity", "Override Max Velocity from this CP"},
+			// Valve's spelling
+			{"Movement Place On Ground", "interploation distance tolerance cp"},
+			{"Movement Match Particle Velocities", "Control Point to Broadcast Speed and Direction To"},
+			{"Remap Average Scalar Value to CP", "output control point"},
+			{"Remap CP Speed to CP", "output control point"},
+			{"Remap Distance Between Two Control Points to CP", "output control point"},
+			{"Remap Particle BBox Volume to CP", "output control point"},
+			{"Set CP Offset to CP Percentage Between Two Control Points", "offset control point"},
+			{"Restart Effect after Duration", "Control Point to Scale Duration"},
+			{"Stop Effect after Duration", "Control Point to Scale Duration"},
+			{"render_rope", "scale CP start"},
+			{"render_rope", "scale CP end"},
+		};
+
+		/// A value unless it goes into the particles' position
+		constexpr FunctionAttribute RemapToVector = {"Remap Control Point to Vector", "input control point number"};
+		/// A velocity, unless it's compared with another point: then both are positions
+		constexpr FunctionAttribute VelocityFromPoint = {"Velocity Set from Control Point", "control point number"};
 
 		/// The game's numbers the shifts use (frame_step_shift_sites.h), for this build
 		struct ClientLayout
@@ -78,6 +125,14 @@ namespace gmx::client
 			std::ptrdiff_t strides = 0;
 			std::ptrdiff_t initialStrides = 0;
 			std::ptrdiff_t definitionScreenSpace = 0;
+			std::array<std::ptrdiff_t, 6> functionLists{};
+			std::ptrdiff_t vectorSize = 0;
+			std::ptrdiff_t functionFactory = 0;
+			int factoryGetNameSlot = 0;
+			int factoryGetUnpackSlot = 0;
+			std::ptrdiff_t unpackEntrySize = 0;
+			std::ptrdiff_t unpackType = 0;
+			std::ptrdiff_t unpackOffset = 0;
 			std::ptrdiff_t activeBeams = 0;
 			std::ptrdiff_t beamNext = 0;
 			std::ptrdiff_t beamAttachments = 0;
@@ -166,6 +221,14 @@ namespace gmx::client
 			take(sites::CollectionStrides, layout.strides);
 			take(sites::CollectionInitialStrides, layout.initialStrides);
 			take(sites::DefinitionScreenSpace, layout.definitionScreenSpace);
+			take(sites::DefinitionFunctionLists, layout.functionLists);
+			take(sites::UtlVectorSize, layout.vectorSize);
+			take(sites::FunctionFactory, layout.functionFactory);
+			take(sites::FactoryGetNameSlot, layout.factoryGetNameSlot);
+			take(sites::FactoryGetUnpackSlot, layout.factoryGetUnpackSlot);
+			take(sites::UnpackEntrySize, layout.unpackEntrySize);
+			take(sites::UnpackType, layout.unpackType);
+			take(sites::UnpackOffset, layout.unpackOffset);
 			take(sites::BeamsActive, layout.activeBeams);
 			take(sites::BeamNext, layout.beamNext);
 			take(sites::BeamAttachments, layout.beamAttachments);
@@ -194,6 +257,22 @@ namespace gmx::client
 		}
 
 		using RenderableChangedFn = void (*)(void* leafSystem, unsigned short handle);
+		using FactoryGetNameFn = const char* (*)(const void* factory);
+		using FactoryGetUnpackFn = const std::byte* (*)(const void* factory);
+
+		/// What a system's functions do with its control points: bit n for point n
+		struct ControlPointRoles
+		{
+			std::uint64_t values = 0;
+			std::uint64_t positions = 0;
+		};
+
+		/// A definition's roles, with its function lists as they were when they were worked out
+		struct KnownRoles
+		{
+			std::array<std::pair<const void*, int>, 6> lists{};
+			ControlPointRoles roles;
+		};
 
 		struct ClientState
 		{
@@ -209,6 +288,8 @@ namespace gmx::client
 			std::uintptr_t beamsVTable = 0;
 			/// The static CViewRenderBeams, found once it's constructed
 			std::byte* beams = nullptr;
+			/// By CParticleSystemDefinition. Main thread only
+			std::unordered_map<const std::byte*, KnownRoles> roles;
 		};
 
 		struct EngineState
@@ -236,6 +317,124 @@ namespace gmx::client
 		T& Field(void* object, std::ptrdiff_t offset)
 		{
 			return *reinterpret_cast<T*>(static_cast<std::byte*>(object) + offset);
+		}
+
+		template <class T>
+		const T& Field(const void* object, std::ptrdiff_t offset)
+		{
+			return *reinterpret_cast<const T*>(static_cast<const std::byte*>(object) + offset);
+		}
+
+		std::uint64_t PointBit(int point)
+		{
+			return point >= 0 && point <= MaxControlPoint ? std::uint64_t{1} << point : 0;
+		}
+
+		/// "control point" or "cp" in it, but not a field of one or a count of them
+		bool NamesControlPoint(std::string_view name)
+		{
+			std::string lower(name);
+			std::ranges::transform(lower, lower.begin(), [](char c) { return static_cast<char>(std::tolower(static_cast<unsigned char>(c))); });
+			if (lower.find("field") != std::string::npos || lower.starts_with('#'))
+				return false;
+			if (lower.find("control point") != std::string::npos)
+				return true;
+			auto letter = [](char c) { return std::isalpha(static_cast<unsigned char>(c)) != 0; };
+			for (auto at = lower.find("cp"); at != std::string::npos; at = lower.find("cp", at + 1))
+			{
+				if ((at == 0 || !letter(lower[at - 1])) && (at + 2 == lower.size() || !letter(lower[at + 2])))
+					return true;
+			}
+			return false;
+		}
+
+		/// An int attribute of a function by its name
+		std::optional<int> IntAttribute(const std::byte* function, const std::byte* table, std::string_view name)
+		{
+			const auto& layout = Client().layout;
+			for (const auto* entry = table; entry && Field<const char*>(entry, 0); entry += layout.unpackEntrySize)
+			{
+				if (Field<int>(entry, layout.unpackType) == AttributeInt && name == Field<const char*>(entry, 0))
+					return Field<int>(function, Field<int>(entry, layout.unpackOffset));
+			}
+			return std::nullopt;
+		}
+
+		void AddFunctionRoles(const std::byte* function, ControlPointRoles& roles)
+		{
+			const auto& layout = Client().layout;
+			const auto* factory = Field<const std::byte*>(function, layout.functionFactory);
+			if (!factory)
+				return;
+			const auto* vtable = Field<const std::uintptr_t*>(factory, 0);
+			std::string_view name = reinterpret_cast<FactoryGetNameFn>(vtable[layout.factoryGetNameSlot])(factory);
+			const auto* table = reinterpret_cast<FactoryGetUnpackFn>(vtable[layout.factoryGetUnpackSlot])(factory);
+			for (const auto* entry = table; entry && Field<const char*>(entry, 0); entry += layout.unpackEntrySize)
+			{
+				std::string_view attribute = Field<const char*>(entry, 0);
+				if (Field<int>(entry, layout.unpackType) != AttributeInt || !NamesControlPoint(attribute))
+					continue;
+				auto bit = PointBit(Field<int>(function, Field<int>(entry, layout.unpackOffset)));
+				bool value = std::ranges::any_of(ValueAttributes,
+					[&](const FunctionAttribute& known) { return known.function == name && known.attribute == attribute; });
+				if (name == RemapToVector.function && attribute == RemapToVector.attribute)
+				{
+					auto output = IntAttribute(function, table, "output field");
+					value = !output || !std::ranges::contains(PositionAttributes, *output);
+				}
+				else if (name == VelocityFromPoint.function && attribute == VelocityFromPoint.attribute)
+					value = IntAttribute(function, table, "comparison control point number").value_or(-1) < 0;
+				(value ? roles.values : roles.positions) |= bit;
+			}
+		}
+
+		ControlPointRoles DefinitionRoles(const std::byte* definition)
+		{
+			auto& state = Client();
+			const auto& layout = state.layout;
+			KnownRoles now;
+			for (std::size_t i = 0; i < layout.functionLists.size(); ++i)
+			{
+				now.lists[i] = {Field<const void*>(definition, layout.functionLists[i]),
+					Field<int>(definition, layout.functionLists[i] + layout.vectorSize)};
+			}
+			// a reloaded definition has new lists
+			auto known = state.roles.find(definition);
+			if (known != state.roles.end() && known->second.lists == now.lists)
+				return known->second.roles;
+			for (const auto& [functions, count] : now.lists)
+			{
+				for (int i = 0; functions && i < count; ++i)
+				{
+					if (const auto* function = static_cast<const std::byte* const*>(functions)[i])
+						AddFunctionRoles(function, now.roles);
+				}
+			}
+			state.roles[definition] = now;
+			return now.roles;
+		}
+
+		void AddCollectionRoles(const std::byte* collection, ControlPointRoles& roles)
+		{
+			const auto& layout = Client().layout;
+			if (const auto* definition = Field<const std::byte*>(collection, layout.definition))
+			{
+				auto own = DefinitionRoles(definition);
+				roles.values |= own.values;
+				roles.positions |= own.positions;
+			}
+			for (const auto* child = Field<const std::byte*>(collection, layout.childrenHead); child;
+				 child = Field<const std::byte*>(child, layout.childNext))
+				AddCollectionRoles(child, roles);
+		}
+
+		/// Points the collection or its children read as values and none reads as a position. A child gets its points
+		/// from its parent, so it's the whole tree's
+		std::uint64_t ValuePoints(const std::byte* collection)
+		{
+			ControlPointRoles roles;
+			AddCollectionRoles(collection, roles);
+			return roles.values & ~(roles.positions | PointBit(0));
 		}
 
 		void ShiftFloat(float& value, double by)
@@ -327,8 +526,8 @@ namespace gmx::client
 			}
 		}
 
-		/// false for a collection that isn't in world space
-		bool ShiftCollection(std::byte* collection, const math::Vector3d& delta)
+		/// false for a collection that isn't in world space. values: control points that aren't positions
+		bool ShiftCollection(std::byte* collection, const math::Vector3d& delta, std::uint64_t values)
 		{
 			const auto& layout = Client().layout;
 			auto* definition = Field<std::byte*>(collection, layout.definition);
@@ -344,7 +543,10 @@ namespace gmx::client
 			for (int point = 0; point <= highest; ++point)
 			{
 				for (auto position : layout.controlPointPositions)
-					Shift(collection, layout.controlPoints + point * layout.controlPointSize + position, delta);
+				{
+					if (!(values & PointBit(point)))
+						Shift(collection, layout.controlPoints + point * layout.controlPointSize + position, delta);
+				}
 				// last frame's boxes. Bone-locked particles move by the change from them
 				auto* hitBoxes = collection + layout.hitBoxes + point * layout.hitBoxesSize;
 				auto* boxes = Field<std::byte*>(hitBoxes, layout.previousBoxes);
@@ -362,7 +564,7 @@ namespace gmx::client
 			}
 			for (auto* child = Field<std::byte*>(collection, layout.childrenHead); child;
 				 child = Field<std::byte*>(child, layout.childNext))
-				ShiftCollection(child, delta);
+				ShiftCollection(child, delta, values);
 			return true;
 		}
 
@@ -418,22 +620,27 @@ namespace gmx::client
 			}
 			int systems = 0;
 			int skipped = 0;
+			int kept = 0;
 			for (auto* effect = Field<std::byte*>(manager, layout.newEffectsHead); effect;
 				 effect = Field<std::byte*>(effect, layout.newEffectNext))
 			{
-				if (!ShiftCollection(effect + layout.newEffectCollection, delta))
+				auto* collection = effect + layout.newEffectCollection;
+				auto values = ValuePoints(collection);
+				if (!ShiftCollection(collection, delta, values))
 				{
 					++skipped;
 					continue;
 				}
+				kept += std::popcount(values);
 				Shift(effect, state.newEffectSortOrigin, delta);
 				// a sleeping effect doesn't see every control point moving as a move
 				RenderableChanged(Field<unsigned short>(effect, layout.newEffectRenderHandle));
 				++systems;
 			}
 			int beams = ShiftBeams(delta);
-			Log::Info("client frame: {} particle effects, {} particle systems ({} not in world space) and {} beams shifted", effects,
-				systems, skipped, beams);
+			Log::Info("client frame: {} particle effects, {} particle systems ({} not in world space, {} value control points "
+					  "kept) and {} beams shifted",
+				effects, systems, skipped, kept, beams);
 		}
 
 		void EngineFrameMoved(const math::Vector3d& from, const math::Vector3d& to)
@@ -488,6 +695,17 @@ namespace gmx::client
 		}
 	}
 
+	std::optional<std::uint64_t> ValueControlPoints(const void* effect)
+	{
+		const auto& state = Client();
+		if (!effect || !state.particleMgr)
+			return std::nullopt;
+		const auto* collection = static_cast<const std::byte*>(effect) + state.layout.newEffectCollection;
+		if (!Field<const void*>(collection, state.layout.definition))
+			return std::nullopt;
+		return ValuePoints(collection);
+	}
+
 	std::expected<void, std::string> ClientShiftPatch::Apply(const ModuleImage& image)
 	{
 		auto layout = ResolveClientLayout();
@@ -499,7 +717,8 @@ namespace gmx::client
 
 		for (const auto* pattern : {&sites::UpdateAllEffectsLayout, &sites::UpdateAllEffectsBindingLayout,
 				 &sites::RecalculateBoundingBoxLayout, &sites::RemoveEffectLayout, &sites::RecomputeBoundsLayout,
-				 &sites::RecomputeBoundsAttributesLayout, &sites::SetControlPointLayout, &sites::UpdateTempEntBeamsLayout})
+				 &sites::RecomputeBoundsAttributesLayout, &sites::SetControlPointLayout, &sites::UpdateTempEntBeamsLayout,
+				 &sites::ReadFunctionListsLayout, &sites::CreateInstanceLayout})
 		{
 			auto found = FindEvery(image.code, *pattern);
 			if (!found)

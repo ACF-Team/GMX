@@ -22,7 +22,7 @@
 #include <stdint.h>
 #include <stddef.h>
 
-#define HAMMER_EXTENSION_INTERFACE_VERSION	"HammerExtension001"
+#define HAMMER_EXTENSION_INTERFACE_VERSION	"HammerExtension002"
 
 
 // Map positions are double
@@ -342,6 +342,13 @@ struct HammerToolInfo
 	int nIconWidth;
 	int nIconHeight;
 	const char *pszKeybind;			// the name in the keybind editor, NULL for none
+	int nFlags;						// HAMMER_TOOL_*
+};
+
+enum
+{
+	// On the tool palette in every editor mode (Mesh Edit Mode too), not only Brush Mode
+	HAMMER_TOOL_ANY_MODE = 1,
 };
 
 // The same callbacks as Hammer's own tools (CBaseTool). The bool callbacks return true when they

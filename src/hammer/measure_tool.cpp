@@ -116,6 +116,7 @@ namespace gmx::hammer
 		info.nIconWidth = MeasureIconWidth;
 		info.nIconHeight = MeasureIconHeight;
 		info.pszKeybind = "GMX_Measure";
+		info.nFlags = HAMMER_TOOL_ANY_MODE;
 		host->RegisterTool(this, info);
 		host->RegisterVMFHandler(this);
 

@@ -1198,6 +1198,29 @@ namespace gmx::hammer
 		return hit;
 	}
 
+	std::string WorldPreview::Describe(IHammerDocument* doc)
+	{
+		auto& document = DocumentOf(doc);
+		Refresh(document);
+		if (!document.reported.empty())
+			return document.reported;
+		if (!document.world)
+			return "The map has no gmx_map.";
+		const World& world = *document.world;
+		const Ground& ground = world.ground;
+		std::string text;
+		if (!ground.on)
+			text = "No ground.";
+		else if (ground.grid)
+			text = std::format("Heightmap ground, {} x {}, {:g} apart.", ground.grid->Columns(), ground.grid->Rows(), ground.grid->Spacing());
+		else
+			text = std::format("Flat ground at {:g}, {:g} each way.", ground.height, ground.extent);
+		text += std::format("\nTiles of {:g}", world.tileSize);
+		if (world.sea)
+			text += std::format(", sea at {:g}", world.seaHeight);
+		return text + ".";
+	}
+
 	bool WorldPreview::GroundAt(IHammerDocument* doc, double x, double y, double& height)
 	{
 		auto it = documents_.find(doc);

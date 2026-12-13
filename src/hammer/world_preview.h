@@ -42,6 +42,9 @@ namespace gmx::hammer
 		void Render2D(IHammerRender* render);
 		bool PickRay(IHammerDocument* doc, const HammerVector& start, const HammerVector& end, double& fraction, HammerVector& normal);
 
+		/// What the map's world is, or why it can't be shown, for a panel
+		std::string Describe(IHammerDocument* doc);
+
 		/// The ground's height at x and y as gmxbsp compiles it, false where the map has none
 		bool GroundAt(IHammerDocument* doc, double x, double y, double& height);
 

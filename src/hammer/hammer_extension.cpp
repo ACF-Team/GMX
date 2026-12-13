@@ -3,6 +3,7 @@
 
 #include "hammer/measure_tool.h"
 #include "hammer/terrain_tool.h"
+#include "hammer/world_tool.h"
 #include "hammer/world_preview.h"
 #include "gmx/version.h"
 
@@ -20,6 +21,7 @@ namespace gmx::hammer
 			{
 				host_ = host;
 				preview_.Init(host);
+				world_.Register(host);
 				terrain_.Register(host);
 				measure_.Register(host);
 				const std::string message = "GMX " + std::string(Version) + " is running in Hammer";
@@ -48,6 +50,7 @@ namespace gmx::hammer
 			{
 				measure_.OnActiveDocumentChanged(doc);
 				terrain_.OnActiveDocumentChanged(doc);
+				world_.OnActiveDocumentChanged(doc);
 			}
 
 			void OnDocumentSaved(IHammerDocument* doc, const char* fileName) override
@@ -66,17 +69,20 @@ namespace gmx::hammer
 			void OnEntityAdded(IHammerEntity* entity) override
 			{
 				preview_.OnEntityAdded(entity);
+				world_.OnEntitiesChanged();
 			}
 
 			void OnEntityRemoved(IHammerEntity* entity) override
 			{
 				preview_.OnEntityRemoved(entity);
+				world_.OnEntitiesChanged();
 			}
 
 			void OnEntityChanged(IHammerEntity* entity) override
 			{
 				terrain_.OnEntityChanged(entity);
 				preview_.OnEntityChanged(entity);
+				world_.OnEntitiesChanged();
 			}
 
 			void RenderDocument3D(IHammerRender* render) override
@@ -98,6 +104,7 @@ namespace gmx::hammer
 		private:
 			IHammerHost* host_ = nullptr;
 			WorldPreview preview_;
+			WorldTool world_{preview_};
 			TerrainTool terrain_{preview_};
 			MeasureTool measure_;
 		};

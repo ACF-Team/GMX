@@ -9,7 +9,7 @@
 
 namespace world = gmx::world;
 
-// The files gmxc's ground generators read from a map's pakfile. The first byte picks which
+// The files gmxbsp's ground generators read from a map's pakfile. The first byte picks which
 extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size)
 {
 	if (size < 1)

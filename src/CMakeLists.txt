@@ -302,8 +302,22 @@ add_library(gmx_harness SHARED harness/gmx_harness.cpp)
 target_link_libraries(gmx_harness PRIVATE gmx)
 gmx_configure_target(gmx_harness)
 
+# GMX's compilers (tools/mapbuild), which Hammer's GMX configuration runs, go beside gmx.dll
+set(mapToolTargets)
+if(GMX_BUILD_MAP_TOOLS)
+	set(mapToolTargets gmxbsp vvis_launcher vvis_dll vrad_launcher vrad_dll)
+endif()
+function(gmx_map_tool_commands out dir copy)
+	set(commands)
+	foreach(target IN LISTS mapToolTargets)
+		list(APPEND commands COMMAND ${CMAKE_COMMAND} -E ${copy} $<TARGET_FILE:${target}> ${dir})
+	endforeach()
+	set(${out} ${commands} PARENT_SCOPE)
+endfunction()
+
 # The client keeps GMX beside the stock launcher, renamed launcher_stock.dll by hand once
 if(WIN32 AND GMX_CLIENT_DIR)
+	gmx_map_tool_commands(deployMapTools ${GMX_CLIENT_DIR}/bin/win64 copy_if_different)
 	add_custom_target(deploy-client
 		COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_FILE:gmx_launcher> ${GMX_CLIENT_DIR}/bin/win64/launcher.dll
 		COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_FILE:gmx_client> ${GMX_CLIENT_DIR}/bin/win64/gmx.dll
@@ -312,7 +326,8 @@ if(WIN32 AND GMX_CLIENT_DIR)
 		COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_FILE:gmx_vgui> ${GMX_CLIENT_DIR}/bin/win64/gmx_vgui.dll
 		COMMAND ${CMAKE_COMMAND} -E copy_if_different ${CMAKE_CURRENT_SOURCE_DIR}/hammer/gmx.hammer.txt ${GMX_CLIENT_DIR}/bin/win64/gmx.hammer.txt
 		COMMAND ${CMAKE_COMMAND} -E copy_if_different ${CMAKE_CURRENT_SOURCE_DIR}/hammer/gmx.fgd ${GMX_CLIENT_DIR}/bin/win64/gmx.fgd
-		DEPENDS gmx_launcher gmx_client gmx_updater gmx_vgui
+		${deployMapTools}
+		DEPENDS gmx_launcher gmx_client gmx_updater gmx_vgui ${mapToolTargets}
 		VERBATIM
 	)
 endif()
@@ -347,6 +362,7 @@ function(gmx_package_commands out kind updaterDir)
 endfunction()
 if(WIN32)
 	gmx_package_commands(clientZip win64-client bin/win64)
+	gmx_map_tool_commands(packageMapTools ${packages}/win64-client/bin/win64 copy)
 	gmx_package_commands(dedicatedZip win64-dedicated "")
 	add_custom_target(packages
 		COMMAND ${CMAKE_COMMAND} -E rm -rf ${packages}
@@ -357,12 +373,13 @@ if(WIN32)
 		COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:gmx_vgui> ${packages}/win64-client/bin/win64/gmx_vgui.dll
 		COMMAND ${CMAKE_COMMAND} -E copy ${CMAKE_CURRENT_SOURCE_DIR}/hammer/gmx.hammer.txt ${packages}/win64-client/bin/win64/gmx.hammer.txt
 		COMMAND ${CMAKE_COMMAND} -E copy ${CMAKE_CURRENT_SOURCE_DIR}/hammer/gmx.fgd ${packages}/win64-client/bin/win64/gmx.fgd
+		${packageMapTools}
 		COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:ghostinj> ${packages}/win64-dedicated/ghostinj.dll
 		COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:gmx_updater> ${packages}/win64-dedicated/gmx_updater.exe
 		${clientZip}
 		${dedicatedZip}
 		COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:gmx_updater> ${packages}/gmx-installer-win64.exe
-		DEPENDS gmx_launcher gmx_client ghostinj gmx_updater gmx_vgui
+		DEPENDS gmx_launcher gmx_client ghostinj gmx_updater gmx_vgui ${mapToolTargets}
 		VERBATIM
 	)
 else()

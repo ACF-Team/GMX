@@ -309,7 +309,7 @@ TEST(LevelTrace, ContentOutsideItsTileIsFound)
 	EXPECT_EQ(gmx::level::PointContents(level, {32, 32, 32}), 0u);
 }
 
-// A map gmxc wrote, from GMX_LEVEL_TEST_MAP. Skipped without it
+// A map gmxbsp wrote, from GMX_LEVEL_TEST_MAP. Skipped without it
 TEST(LevelTrace, CompiledMapLoadsAndTraces)
 {
 	std::string path;

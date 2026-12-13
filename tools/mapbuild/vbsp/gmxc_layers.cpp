@@ -15,14 +15,14 @@
 #include <string_view>
 #include <thread>
 
-namespace gmxc
+namespace gmxbsp
 {
 	namespace
 	{
 		using namespace gmx;
 		using world::Occupancy;
 
-		/// gmx_map's ground, which gmxc stores as a heightfield, as a layer the generators read
+		/// gmx_map's ground, which gmxbsp stores as a heightfield, as a layer the generators read
 		class CompiledGround final : public world::Generator
 		{
 		public:

@@ -59,6 +59,12 @@ jobs:
         with:
           arch: x64
 
+      # dxc and Vulkan's headers, for gmxrad's lighting on the GPU
+      - uses: humbletim/install-vulkan-sdk@v1.2
+        with:
+          version: latest
+          cache: true
+
       - name: Configure
         run: cmake --preset windows -DGMX_RELEASE=${{ needs.number.outputs.release }}
 

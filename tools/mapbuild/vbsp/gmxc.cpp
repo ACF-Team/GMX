@@ -1,4 +1,4 @@
-// gmxc: vbsp's .vmf handling, then the world as GMX lumps instead of a BSP tree (gmxmap.h).
+// gmxbsp: vbsp's .vmf handling, then the world as GMX lumps instead of a BSP tree (gmxmap.h).
 // The world's brushes become convex pieces and their faces meshes, displacements and overlays meshes of their own,
 // prop_static entities become instances and gmx_map's ground a heightfield. gmx_map's import brings a compiled map's
 // world in the same way, and gmx_layer entities run GMX's generators over the ground (gmxc_layers.h): their triangles
@@ -219,7 +219,7 @@ namespace
 		FaceTexture texture;
 	};
 
-	/// A gmx_layer's own keys for how gmxc stores what it makes
+	/// A gmx_layer's own keys for how gmxbsp stores what it makes
 	struct LayerStorage
 	{
 		std::string name;
@@ -255,7 +255,7 @@ namespace
 		int displacements = 0;
 		int overlays = 0;
 		/// The gmx_layers, in the map's order, and how what each makes is stored
-		std::vector<gmxc::LayerSettings> layers;
+		std::vector<gmxbsp::LayerSettings> layers;
 		std::vector<LayerStorage> layerStorage;
 		int layerTriangles = 0;
 		int layerProps = 0;
@@ -349,7 +349,7 @@ namespace
 		}
 		else
 		{
-			Warning( "gmxc: material %s isn't there\n", lower.c_str() );
+			Warning( "gmxbsp: material %s isn't there\n", lower.c_str() );
 		}
 		info.width = std::max( info.width, 1 );
 		info.height = std::max( info.height, 1 );
@@ -915,7 +915,7 @@ namespace
 		}
 		else
 		{
-			Warning( "gmxc: model %s isn't there\n", path.c_str() );
+			Warning( "gmxbsp: model %s isn't there\n", path.c_str() );
 			for ( int i = 0; i < 3; ++i )
 			{
 				model.boundsMin[i] = -64.0f;
@@ -988,7 +988,7 @@ namespace
 	{
 		dheader_t header;
 		if ( stub.size() < sizeof( header ) )
-			Error( "gmxc: the stub is too short to be a map\n" );
+			Error( "gmxbsp: the stub is too short to be a map\n" );
 		memcpy( &header, stub.data(), sizeof( header ) );
 		for ( int lump : { LUMP_FACES, LUMP_ORIGINALFACES, LUMP_FACES_HDR } )
 		{
@@ -996,7 +996,7 @@ namespace
 			if ( l.filelen <= 0 )
 				continue;
 			if ( l.uncompressedSize != 0 || l.fileofs < 0 || (size_t)l.fileofs + l.filelen > stub.size() )
-				Error( "gmxc: the stub's lump %d isn't plain face records\n", lump );
+				Error( "gmxbsp: the stub's lump %d isn't plain face records\n", lump );
 			for ( int at = 0; at + (int)sizeof( dface_t ) <= l.filelen; at += sizeof( dface_t ) )
 			{
 				std::uint8_t *face = stub.data() + l.fileofs + at;
@@ -1015,11 +1015,11 @@ namespace
 		for ( int i = 0; i < world->numbrushes; ++i )
 			map->mapbrushes[world->firstbrush + i].numsides = 0;
 		if ( map->nummapbrushsides + 6 > MAX_MAP_BRUSHSIDES )
-			Error( "gmxc: no brush sides left for the stub\n" );
+			Error( "gmxbsp: no brush sides left for the stub\n" );
 		if ( world->numbrushes == 0 )
 		{
 			if ( map->nummapbrushes >= MAX_MAP_BRUSHES )
-				Error( "gmxc: no brushes left for the stub\n" );
+				Error( "gmxbsp: no brushes left for the stub\n" );
 			world->firstbrush = map->nummapbrushes++;
 		}
 		world->numbrushes = 1;
@@ -1075,7 +1075,7 @@ namespace
 	entity_t *AddEntity( const char *className )
 	{
 		if ( num_entities >= MAX_MAP_ENTITIES )
-			Error( "gmxc: no room for a %s entity\n", className );
+			Error( "gmxbsp: no room for a %s entity\n", className );
 		entity_t *entity = &entities[num_entities++];
 		memset( entity, 0, sizeof( *entity ) );
 		SetKeyValue( entity, "classname", className );
@@ -1120,9 +1120,9 @@ namespace
 	{
 		std::vector<std::uint8_t> bytes;
 		if ( !ReadWholeFile( path, bytes ) )
-			Error( "gmxc: can't read the heightmap %s\n", path.c_str() );
+			Error( "gmxbsp: can't read the heightmap %s\n", path.c_str() );
 		if ( bytes.size() < 48 || ReadAt<std::uint32_t>( bytes, 0 ) != 0x48584d47 || ReadAt<std::uint32_t>( bytes, 4 ) != 1 )
-			Error( "gmxc: %s isn't a version 1 GMXH heightmap\n", path.c_str() );
+			Error( "gmxbsp: %s isn't a version 1 GMXH heightmap\n", path.c_str() );
 		ground.columns = ReadAt<std::uint32_t>( bytes, 8 );
 		ground.rows = ReadAt<std::uint32_t>( bytes, 12 );
 		ground.sourceSpacing = ReadAt<double>( bytes, 16 );
@@ -1131,7 +1131,7 @@ namespace
 		ground.scale = ReadAt<double>( bytes, 40 );
 		size_t samples = (size_t)ground.columns * ground.rows;
 		if ( ground.columns < 2 || ground.rows < 2 || !( ground.sourceSpacing > 0.0 ) || bytes.size() != 48 + samples * 2 )
-			Error( "gmxc: %s: its size doesn't match its header\n", path.c_str() );
+			Error( "gmxbsp: %s: its size doesn't match its header\n", path.c_str() );
 		ground.heights.resize( samples );
 		memcpy( ground.heights.data(), bytes.data() + 48, samples * 2 );
 	}
@@ -1142,9 +1142,9 @@ namespace
 	{
 		std::vector<std::uint8_t> bytes;
 		if ( !ReadWholeFile( path, bytes ) )
-			Error( "gmxc: can't read the blend map %s\n", path.c_str() );
+			Error( "gmxbsp: can't read the blend map %s\n", path.c_str() );
 		if ( bytes.size() < 40 || ReadAt<std::uint32_t>( bytes, 0 ) != 0x57584d47 || ReadAt<std::uint32_t>( bytes, 4 ) != 1 )
-			Error( "gmxc: %s isn't a version 1 GMXW blend map\n", path.c_str() );
+			Error( "gmxbsp: %s isn't a version 1 GMXW blend map\n", path.c_str() );
 		ground.blendColumns = ReadAt<std::uint32_t>( bytes, 8 );
 		ground.blendRows = ReadAt<std::uint32_t>( bytes, 12 );
 		ground.blendSpacing = ReadAt<double>( bytes, 16 );
@@ -1152,7 +1152,7 @@ namespace
 		ground.blendOriginY = ReadAt<double>( bytes, 32 );
 		size_t samples = (size_t)ground.blendColumns * ground.blendRows;
 		if ( ground.blendColumns < 2 || ground.blendRows < 2 || !( ground.blendSpacing > 0.0 ) || bytes.size() != 40 + samples * 4 )
-			Error( "gmxc: %s: its size doesn't match its header\n", path.c_str() );
+			Error( "gmxbsp: %s: its size doesn't match its header\n", path.c_str() );
 		ground.weights.assign( bytes.begin() + 40, bytes.end() );
 	}
 
@@ -1195,7 +1195,7 @@ namespace
 		{
 			builder.tileSize = atof( tileSize );
 			if ( !IsPowerOfTwo( builder.tileSize ) || builder.tileSize < 1024.0 )
-				Error( "gmxc: gmx_map's tilesize %s isn't a power of two of 1024 or more\n", tileSize );
+				Error( "gmxbsp: gmx_map's tilesize %s isn't a power of two of 1024 or more\n", tileSize );
 		}
 
 		auto &ground = builder.ground;
@@ -1205,12 +1205,12 @@ namespace
 			ground.on = true;
 			ground.material = ValueForKey( settings, "ground_material" );
 			if ( ground.material.empty() )
-				Error( "gmxc: gmx_map's ground needs a ground_material\n" );
+				Error( "gmxbsp: gmx_map's ground needs a ground_material\n" );
 			const char *spacing = ValueForKey( settings, "ground_spacing" );
 			if ( *spacing )
 				ground.spacing = atof( spacing );
 			if ( !IsPowerOfTwo( ground.spacing ) || ground.spacing > builder.tileSize )
-				Error( "gmxc: gmx_map's ground_spacing %g isn't a power of two up to the tile size\n", ground.spacing );
+				Error( "gmxbsp: gmx_map's ground_spacing %g isn't a power of two up to the tile size\n", ground.spacing );
 			const char *texelSize = ValueForKey( settings, "ground_texelsize" );
 			if ( *texelSize )
 				ground.texelSize = std::max( atof( texelSize ), 1.0 / 64.0 );
@@ -1230,26 +1230,26 @@ namespace
 			}
 			else
 			{
-				Error( "gmxc: gmx_map's ground is %s, not flat or heightmap\n", kind );
+				Error( "gmxbsp: gmx_map's ground is %s, not flat or heightmap\n", kind );
 			}
 		}
 
 		const char *lighting = ValueForKey( settings, "lighting" );
 		if ( *lighting && stricmp( lighting, "lightmapped" ) )
-			Error( "gmxc: gmx_map's lighting is %s, not lightmapped\n", lighting );
+			Error( "gmxbsp: gmx_map's lighting is %s, not lightmapped\n", lighting );
 		const char *worldGeneration = ValueForKey( settings, "worldgen" );
 		if ( *worldGeneration && stricmp( worldGeneration, "vbsp" ) )
-			Error( "gmxc: gmx_map's worldgen is %s, not vbsp\n", worldGeneration );
+			Error( "gmxbsp: gmx_map's worldgen is %s, not vbsp\n", worldGeneration );
 		const char *luxelSize = ValueForKey( settings, "ground_luxel_size" );
 		if ( *luxelSize )
 		{
 			builder.groundLuxelSize = atof( luxelSize );
 			if ( !IsPowerOfTwo( builder.groundLuxelSize ) || builder.groundLuxelSize > builder.tileSize )
-				Error( "gmxc: gmx_map's ground_luxel_size %s isn't a power of two up to the tile size\n", luxelSize );
+				Error( "gmxbsp: gmx_map's ground_luxel_size %s isn't a power of two up to the tile size\n", luxelSize );
 		}
 		const char *compression = ValueForKey( settings, "light_compression" );
 		if ( *compression && stricmp( compression, "lzma" ) )
-			Error( "gmxc: gmx_map's light_compression is %s, not lzma\n", compression );
+			Error( "gmxbsp: gmx_map's light_compression is %s, not lzma\n", compression );
 
 		builder.importMap = ValueForKey( settings, "import" );
 		GetDVectorForKey( settings, "import_origin", builder.importOrigin );
@@ -1368,7 +1368,7 @@ namespace
 				columns.push_back( column );
 			}
 		}
-		Msg( "gmxc: ground of %d columns, %u samples a side each, %g units apart\n", (int)columns.size(), n, ground.spacing );
+		Msg( "gmxbsp: ground of %d columns, %u samples a side each, %g units apart\n", (int)columns.size(), n, ground.spacing );
 	}
 	/// Entity lump text as each entity's keys and values, in order
 	std::vector<std::vector<std::pair<std::string, std::string>>> ParseEntityText( const char *text, size_t length )
@@ -1432,7 +1432,7 @@ namespace
 		char full[MAX_PATH];
 		std::string relative = "maps/" + name + ".bsp";
 		if ( !g_pFullFileSystem->RelativePathToFullPath( relative.c_str(), "GAME", full, sizeof( full ) ) )
-			Error( "gmxc: gmx_map's import %s isn't a map the game has\n", name.c_str() );
+			Error( "gmxbsp: gmx_map's import %s isn't a map the game has\n", name.c_str() );
 		return full;
 	}
 
@@ -1450,7 +1450,7 @@ namespace
 		gmxbsp::LoadOptions options;
 		options.skipUnwidened = true;
 		if ( !gmxbsp::Load( path.c_str(), bsp, &error, options ) )
-			Error( "gmxc: can't read %s: %s\n", path.c_str(), error.c_str() );
+			Error( "gmxbsp: can't read %s: %s\n", path.c_str(), error.c_str() );
 		g_pFullFileSystem->AddSearchPath( path.c_str(), "GAME", PATH_ADD_TO_HEAD );
 
 		auto raw = [&]( int lump ) -> const gmxbsp::Bytes & { return bsp.stock[lump].data; };
@@ -1837,12 +1837,12 @@ namespace
 			++entityCount;
 		}
 
-		Msg( "gmxc: imported %s: %d brushes, %d displacements, %d overlays, %d props, %d entities, %d files\n", path.c_str(), brushes,
+		Msg( "gmxbsp: imported %s: %d brushes, %d displacements, %d overlays, %d props, %d entities, %d files\n", path.c_str(), brushes,
 			displacements, overlays, propCount, entityCount, packed );
 		if ( skyContent )
-			Warning( "gmxc: %s's 3D skybox left out: %d brushes, displacements, overlays, props and entities\n", path.c_str(), skyContent );
+			Warning( "gmxbsp: %s's 3D skybox left out: %d brushes, displacements, overlays, props and entities\n", path.c_str(), skyContent );
 		if ( brushEntities )
-			Warning( "gmxc: %d of %s's brush entities left out\n", brushEntities, path.c_str() );
+			Warning( "gmxbsp: %d of %s's brush entities left out\n", brushEntities, path.c_str() );
 	}
 
 	/// Luxel axes as vbsp's texture axes go: the world axes nearest a face's plane, the floor's first
@@ -1934,7 +1934,7 @@ namespace
 
 	/// A gmx_layer's triangles as faces in their tiles' colliding meshes: the triangles that touch, share a material and lie
 	/// in one plane are a face, with a lightmap of its own in the mesh's chart
-	void AddLayerMesh( const gmxc::LayerOutput &out, const LayerStorage &storage )
+	void AddLayerMesh( const gmxbsp::LayerOutput &out, const LayerStorage &storage )
 	{
 		size_t count = out.triangles.size();
 		auto at = [&]( std::uint32_t vertex ) {
@@ -2049,7 +2049,7 @@ namespace
 		}
 	}
 
-	void AddLayerProps( const gmxc::LayerOutput &out, const LayerStorage &storage )
+	void AddLayerProps( const gmxbsp::LayerOutput &out, const LayerStorage &storage )
 	{
 		for ( const auto &prop : out.props )
 		{
@@ -2065,7 +2065,7 @@ namespace
 	void CollectLayer( entity_t *entity )
 	{
 		auto &builder = *g_Builder;
-		gmxc::LayerSettings settings;
+		gmxbsp::LayerSettings settings;
 		for ( epair_t *pair = entity->epairs; pair; pair = pair->next )
 		{
 			if ( stricmp( pair->key, "classname" ) && stricmp( pair->key, "origin" ) )
@@ -2091,7 +2091,7 @@ namespace
 		if ( builder.layers.empty() )
 			return;
 		const auto &ground = builder.ground;
-		gmxc::GroundSource source;
+		gmxbsp::GroundSource source;
 		source.on = ground.on;
 		if ( ground.on )
 		{
@@ -2124,16 +2124,16 @@ namespace
 			}
 		}
 		double start = Plat_FloatTime();
-		auto error = gmxc::RunLayers( builder.layers, source, builder.tileSize, 0,
+		auto error = gmxbsp::RunLayers( builder.layers, source, builder.tileSize, 0,
 			[]( const std::string &name, std::vector<std::uint8_t> &out ) { return ReadWholeFile( NearSource( name.c_str() ), out ); },
-			[&]( const gmxc::LayerOutput &out ) {
+			[&]( const gmxbsp::LayerOutput &out ) {
 				const auto &storage = builder.layerStorage[out.layer];
 				AddLayerMesh( out, storage );
 				AddLayerProps( out, storage );
 			} );
 		if ( !error.empty() )
-			Error( "gmxc: %s\n", error.c_str() );
-		Msg( "gmxc: %d layers made %d triangles and %d props in %.1f s\n", (int)builder.layers.size(), builder.layerTriangles,
+			Error( "gmxbsp: %s\n", error.c_str() );
+		Msg( "gmxbsp: %d layers made %d triangles and %d props in %.1f s\n", (int)builder.layers.size(), builder.layerTriangles,
 			builder.layerProps, Plat_FloatTime() - start );
 	}
 }
@@ -2241,10 +2241,10 @@ void GmxcCollect()
 		SetKeyValue( guard, "Code", GuardCode );
 	}
 
-	Msg( "gmxc: %d pieces, %d displacements, %d overlays, %d props in %d tiles of %g units\n", (int)builder.hulls.size(),
+	Msg( "gmxbsp: %d pieces, %d displacements, %d overlays, %d props in %d tiles of %g units\n", (int)builder.hulls.size(),
 		builder.displacements, builder.overlays, props, (int)builder.tiles.size(), builder.tileSize );
 	if ( builder.removedOverlays )
-		Warning( "gmxc: %d overlays left out\n", builder.removedOverlays );
+		Warning( "gmxbsp: %d overlays left out\n", builder.removedOverlays );
 }
 
 namespace
@@ -2440,7 +2440,7 @@ namespace
 
 	/// A face's texels are from its own origin, a whole number of textures from its neighbours'. Faces of a material that
 	/// meet where their textures run on are moved to one origin, so the simplifier sees one surface
-	void ContinueTextures( std::vector<gmxc::LayerVertex> &vertices, const std::vector<gmxc::LayerTriangle> &triangles )
+	void ContinueTextures( std::vector<gmxbsp::LayerVertex> &vertices, const std::vector<gmxbsp::LayerTriangle> &triangles )
 	{
 		// faces: triangles sharing vertices
 		std::vector<std::uint32_t> parent( vertices.size() );
@@ -2518,8 +2518,8 @@ namespace
 	/// Vertices on the lines of grid stay. Flat, textures don't count and materials of one flat colour are one
 	LodContent SimplifiedContent( const std::vector<const LodContent *> &parts, double error, double grid, bool flat )
 	{
-		std::vector<gmxc::LayerVertex> vertices;
-		std::vector<gmxc::LayerTriangle> triangles;
+		std::vector<gmxbsp::LayerVertex> vertices;
+		std::vector<gmxbsp::LayerTriangle> triangles;
 		std::vector<std::pair<const LodContent *, std::uint32_t>> from;
 		double below = 0.0;
 		for ( const auto *part : parts )
@@ -2528,7 +2528,7 @@ namespace
 			auto base = (std::uint32_t)vertices.size();
 			for ( std::uint32_t v = 0; v < part->vertices.size(); ++v )
 			{
-				gmxc::LayerVertex vertex{};
+				gmxbsp::LayerVertex vertex{};
 				for ( int axis = 0; axis < 3; ++axis )
 					vertex.position[axis] = part->positions[v][axis];
 				if ( !flat )
@@ -2541,7 +2541,7 @@ namespace
 			}
 			for ( std::size_t t = 0; t < part->materials.size(); ++t )
 			{
-				gmxc::LayerTriangle triangle{};
+				gmxbsp::LayerTriangle triangle{};
 				for ( int k = 0; k < 3; ++k )
 					triangle.vertices[k] = base + part->indices[t * 3 + k];
 				triangle.material = flat ? g_lodColourOf[part->materials[t]] : part->materials[t];
@@ -2551,8 +2551,8 @@ namespace
 		if ( !flat )
 			ContinueTextures( vertices, triangles );
 		LodContent out;
-		std::vector<gmxc::LayerTriangle> kept;
-		out.error = below + gmxc::SimplifyMesh( vertices, triangles, std::max( error - below, 0.0 ), grid, kept );
+		std::vector<gmxbsp::LayerTriangle> kept;
+		out.error = below + gmxbsp::SimplifyMesh( vertices, triangles, std::max( error - below, 0.0 ), grid, kept );
 		std::vector<std::uint32_t> placed( vertices.size(), gmxmap::NoIndex );
 		for ( const auto &triangle : kept )
 		{
@@ -2821,7 +2821,7 @@ namespace
 		}
 		for ( std::uint32_t t = 0; t < tiles.size(); ++t )
 			tiles[t].lodNode = at[{ 0, t }];
-		Msg( "gmxc: LOD of %d levels, %d nodes, %d meshes, %d triangles\n", (int)levels.size(), (int)nodes.size(), (int)lodMeshes.size(), triangles );
+		Msg( "gmxbsp: LOD of %d levels, %d nodes, %d meshes, %d triangles\n", (int)levels.size(), (int)nodes.size(), (int)lodMeshes.size(), triangles );
 	}
 }
 
@@ -2940,17 +2940,17 @@ void GmxcWrite()
 	V_DefaultExtension( fileName, ".bsp", sizeof( fileName ) );
 	std::vector<std::uint8_t> stub;
 	if ( !ReadWholeFile( fileName, stub ) )
-		Error( "gmxc: can't read back %s\n", fileName );
+		Error( "gmxbsp: can't read back %s\n", fileName );
 	UnlightStubFaces( stub );
 	gmxmap::Bytes out;
 	std::string error;
 	if ( !gmxmap::Attach( stub, lumps, out, &error ) )
-		Error( "gmxc: %s: %s\n", fileName, error.c_str() );
+		Error( "gmxbsp: %s: %s\n", fileName, error.c_str() );
 	FILE *file = fopen( fileName, "wb" );
 	if ( !file || fwrite( out.data(), 1, out.size(), file ) != out.size() )
-		Error( "gmxc: can't write %s\n", fileName );
+		Error( "gmxbsp: can't write %s\n", fileName );
 	fclose( file );
-	Msg( "gmxc: wrote %s, %d tiles, %d meshes, %d vertices, %d instances, %d columns, %.1f MB\n", fileName, (int)tiles.size(),
+	Msg( "gmxbsp: wrote %s, %d tiles, %d meshes, %d vertices, %d instances, %d columns, %.1f MB\n", fileName, (int)tiles.size(),
 		(int)meshes.size(), (int)vertices.size(), (int)instances.size(), (int)columns.size(), out.size() / 1048576.0 );
 	delete g_Builder;
 	g_Builder = nullptr;

@@ -23,6 +23,7 @@ add_library(vrad_dll SHARED
 	${MB}/common/public/ScratchPadUtils.cpp
 )
 mb_tool(vrad_dll)
+set_target_properties(vrad_dll PROPERTIES OUTPUT_NAME gmxrad_dll)
 target_compile_definitions(vrad_dll PRIVATE VRAD DLLNAME=vrad_dll _USRDLL)
 target_link_libraries(vrad_dll PRIVATE mb_raytrace mb_vtf mb_bitmap mb_zstd)
 

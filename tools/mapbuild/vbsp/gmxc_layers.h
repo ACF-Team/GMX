@@ -1,8 +1,8 @@
 #pragma once
 
-// gmx_layer entities, run by gmxc: GMX's generators (src/gmx/world) over the map's tiles, with gmx_map's ground as the
+// gmx_layer entities, run by gmxbsp: GMX's generators (src/gmx/world) over the map's tiles, with gmx_map's ground as the
 // layer called "ground". What they make is stored in the map, as tiles' meshes and instances.
-// This header is C++17, as gmxc is built. The generators are C++23, built on their own (gmxc_layers.cpp)
+// This header is C++17, as gmxbsp is built. The generators are C++23, built on their own (gmxc_layers.cpp)
 
 #include <cstddef>
 #include <cstdint>
@@ -11,7 +11,7 @@
 #include <utility>
 #include <vector>
 
-namespace gmxc
+namespace gmxbsp
 {
 	/// A gmx_layer's keys: generator, name, reads and the generator's own settings
 	struct LayerSettings

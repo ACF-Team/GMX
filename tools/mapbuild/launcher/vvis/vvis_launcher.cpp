@@ -45,7 +45,7 @@ char* GetLastErrorString()
 int main(int argc, char* argv[])
 {
 	CommandLine()->CreateCmdLine( argc, argv );
-	const char *pDLLName = "vvis_dll.dll";
+	const char *pDLLName = LAUNCHED_DLL;
 	
 	CSysModule *pModule = Sys_LoadModule( pDLLName );
 	if ( !pModule )

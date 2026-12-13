@@ -179,7 +179,7 @@ namespace gmxmap
 
 	enum WorldGeneration : std::uint32_t
 	{
-		/// vbsp's brushwork and gmx_map's keys, through gmxc
+		/// vbsp's brushwork and gmx_map's keys, through gmxbsp
 		VbspGeneration = 0,
 	};
 

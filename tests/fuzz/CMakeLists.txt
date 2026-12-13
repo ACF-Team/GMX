@@ -1,5 +1,5 @@
 # libFuzzer targets for what GMX reads from what it's handed: maps, the textures, materials, models and detail.vbsp in
-# them, the handshake's packets, positions a server sends, the updater's files and releases, and the files gmxc's
+# them, the handshake's packets, positions a server sends, the updater's files and releases, and the files gmxbsp's
 # ground generators read. Each takes a corpus folder: fuzz_gmxmap.exe corpus -max_len=1000000
 # fuzz_positions fuzzes against the GMX map GMX_FUZZ_MAP names
 

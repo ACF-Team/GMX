@@ -2,7 +2,7 @@
 
 #include "gmx/lua/lua_api.h"
 
-// The global gmx table. Lua tells GMX is running by it, a GMX map's guard among them (gmxc's GuardCode)
+// The global gmx table. Lua tells GMX is running by it, a GMX map's guard among them (gmxbsp's GuardCode)
 
 namespace gmx::lua
 {

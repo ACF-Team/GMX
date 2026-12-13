@@ -73,9 +73,9 @@ int main(int argc, char* argv[])
 	char fullPath[512], redirectFilename[512];
 	MakeFullPath( argv[0], fullPath, sizeof( fullPath ) );
 	Q_StripFilename( fullPath );
-	Q_snprintf( redirectFilename, sizeof( redirectFilename ), "%s\\%s", fullPath, "vrad.redirect" );
+	Q_snprintf( redirectFilename, sizeof( redirectFilename ), "%s\\%s", fullPath, "gmxrad.redirect" );
 
-	// First, look for vrad.redirect and load the dll specified in there if possible.
+	// First, look for gmxrad.redirect and load the dll specified in there if possible.
 	CSysModule *pModule = NULL;
 	FILE *fp = fopen( redirectFilename, "rt" );
 	if ( fp )
@@ -88,9 +88,9 @@ int main(int argc, char* argv[])
 
 			pModule = Sys_LoadModule( dllName );
 			if ( pModule )
-				printf( "Loaded alternate VRAD DLL (%s) specified in vrad.redirect.\n", dllName );
+				printf( "Loaded alternate VRAD DLL (%s) specified in gmxrad.redirect.\n", dllName );
 			else
-				printf( "Can't find '%s' specified in vrad.redirect.\n", dllName );
+				printf( "Can't find '%s' specified in gmxrad.redirect.\n", dllName );
 		}
 		
 		fclose( fp );
@@ -107,7 +107,7 @@ int main(int argc, char* argv[])
 		// If it didn't load the module above, then use the 
 		if ( !pModule )
 		{
-			strcpy( dllName, "vrad_dll.dll" );
+			strcpy( dllName, LAUNCHED_DLL );
 			pModule = Sys_LoadModule( dllName );
 		}
 		
@@ -120,7 +120,7 @@ int main(int argc, char* argv[])
 		CreateInterfaceFn fn = Sys_GetFactory( pModule );
 		if( !fn )
 		{
-			printf( "vrad_launcher error: can't get factory from vrad_dll.dll\n" );
+			printf( "vrad_launcher error: can't get factory from %s\n", dllName );
 			Sys_UnloadModule( pModule );
 			return 2;
 		}
@@ -129,7 +129,7 @@ int main(int argc, char* argv[])
 		IVRadDLL *pDLL = (IVRadDLL*)fn( VRAD_INTERFACE_VERSION, &retCode );
 		if( !pDLL )
 		{
-			printf( "vrad_launcher error: can't get IVRadDLL interface from vrad_dll.dll\n" );
+			printf( "vrad_launcher error: can't get IVRadDLL interface from %s\n", dllName );
 			Sys_UnloadModule( pModule );
 			return 3;
 		}

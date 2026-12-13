@@ -38,10 +38,10 @@ namespace gmx::hammer
 
 		double Length(const HammerVector& v)
 		{
-			return std::sqrt(double(v.x) * v.x + double(v.y) * v.y + double(v.z) * v.z);
+			return std::sqrt(v.x * v.x + v.y * v.y + v.z * v.z);
 		}
 
-		float& Axis(HammerVector& v, int axis)
+		double& Axis(HammerVector& v, int axis)
 		{
 			return axis == 0 ? v.x : axis == 1 ? v.y : v.z;
 		}
@@ -53,11 +53,11 @@ namespace gmx::hammer
 
 		bool ParseVector(const char* text, HammerVector& v)
 		{
-			float* components[3] = {&v.x, &v.y, &v.z};
-			for (float* component : components)
+			double* components[3] = {&v.x, &v.y, &v.z};
+			for (double* component : components)
 			{
 				char* end = nullptr;
-				*component = std::strtof(text, &end);
+				*component = std::strtod(text, &end);
 				if (end == text)
 					return false;
 				text = end;
@@ -189,7 +189,7 @@ namespace gmx::hammer
 		int depth = 0;
 		view->GetAxes(horizontal, vertical, depth);
 		HammerVector start = current_.start;
-		Axis(world, depth) = dragging_ ? Axis(start, depth) : 0.0f;
+		Axis(world, depth) = dragging_ ? Axis(start, depth) : 0.0;
 		return true;
 	}
 
@@ -313,7 +313,7 @@ namespace gmx::hammer
 
 			char text[64];
 			FormatLength(text, sizeof(text), Length(Subtract(m.end, m.start)));
-			const HammerVector middle{(m.start.x + m.end.x) * 0.5f, (m.start.y + m.end.y) * 0.5f, (m.start.z + m.end.z) * 0.5f};
+			const HammerVector middle{(m.start.x + m.end.x) * 0.5, (m.start.y + m.end.y) * 0.5, (m.start.z + m.end.z) * 0.5};
 			render->DrawHammerText(middle, 8, -16, text);
 		};
 
@@ -450,9 +450,9 @@ namespace gmx::hammer
 		for (const Measurement& m : kept_[doc])
 		{
 			writer->BeginChunk("measurement");
-			std::snprintf(text, sizeof(text), "%.9g %.9g %.9g", m.start.x, m.start.y, m.start.z);
+			std::snprintf(text, sizeof(text), "%.17g %.17g %.17g", m.start.x, m.start.y, m.start.z);
 			writer->KeyValue("start", text);
-			std::snprintf(text, sizeof(text), "%.9g %.9g %.9g", m.end.x, m.end.y, m.end.z);
+			std::snprintf(text, sizeof(text), "%.17g %.17g %.17g", m.end.x, m.end.y, m.end.z);
 			writer->KeyValue("end", text);
 			writer->EndChunk();
 		}

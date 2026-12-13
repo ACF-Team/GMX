@@ -25,9 +25,10 @@
 #define HAMMER_EXTENSION_INTERFACE_VERSION	"HammerExtension001"
 
 
+// Map positions are double
 struct HammerVector
 {
-	float x, y, z;
+	double x, y, z;
 };
 
 struct HammerVector2D

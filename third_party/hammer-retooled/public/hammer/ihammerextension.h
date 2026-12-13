@@ -125,6 +125,21 @@ public:
 	virtual void FreeUndoState( void *pState ) = 0;
 };
 
+// A face of a brush
+struct HammerFace
+{
+	// its corners in order around it
+	const HammerVector *pPoints;
+	int nPoints;
+	// out of the brush
+	HammerVector normal;
+	// as brush faces name theirs
+	const char *pszMaterial;
+	// world units per texel along the texture's U and V, and between luxels, as the Face Edit Sheet has them
+	double textureScale[2];
+	int nLightmapScale;
+};
+
 // A point or brush entity in a map. Valid from IHammerExtension::OnEntityAdded (or the map's
 // OnDocumentOpened) until OnEntityRemoved or the map's OnDocumentClosed. Deleting it and undoing its
 // creation remove it, undoing its deletion adds it again.
@@ -154,6 +169,12 @@ public:
 	// undo step (IHammerDocument::MarkUndoPosition), so call that first.
 	virtual void SetKeyValue( const char *pszKey, const char *pszValue ) = 0;
 	virtual void SetOrigin( const HammerVector &vOrigin ) = 0;
+
+	// A brush entity's brushes and their faces, none for a point entity. A change to them is a change to
+	// the entity (IHammerExtension::OnEntityChanged). The face's points last until the next GetFace.
+	virtual int GetSolidCount() = 0;
+	virtual int GetFaceCount( int nSolid ) = 0;
+	virtual bool GetFace( int nSolid, int nFace, HammerFace &face ) = 0;
 };
 
 

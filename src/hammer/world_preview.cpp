@@ -16,6 +16,7 @@
 #include <mutex>
 #include <optional>
 #include <ranges>
+#include <span>
 #include <string>
 #include <thread>
 #include <vector>
@@ -45,14 +46,26 @@ namespace gmx::hammer
 
 		bool IsWorldClass(std::string_view name)
 		{
-			return name == "gmx_map" || name == "gmx_layer" || name.starts_with("gmx_layer_");
+			return name == "gmx_map" || name == "gmx_ground" || name == "gmx_layer" || name.starts_with("gmx_layer_");
 		}
+
+		/// A brush face as gmxbsp reads it
+		struct Face
+		{
+			std::vector<Vector3d> points;
+			Vector3d normal;
+			std::string material;
+			double textureScale = 0.25;
+		};
 
 		struct EntityKeys
 		{
 			int id = 0;
 			std::string className;
 			std::vector<std::pair<std::string, std::string>> keys;
+			Vector3d origin;
+			/// A brush entity's, by brush
+			std::vector<std::vector<Face>> solids;
 
 			const std::string* Get(std::string_view key) const
 			{
@@ -73,6 +86,26 @@ namespace gmx::hammer
 			int count = entity->GetKeyCount();
 			for (int i = 0; i < count; ++i)
 				out.keys.emplace_back(entity->GetKey(i), entity->GetValue(i));
+			HammerVector origin{};
+			entity->GetOrigin(origin);
+			out.origin = {origin.x, origin.y, origin.z};
+			for (int s = 0; s < entity->GetSolidCount(); ++s)
+			{
+				auto& solid = out.solids.emplace_back();
+				for (int f = 0; f < entity->GetFaceCount(s); ++f)
+				{
+					HammerFace face{};
+					if (!entity->GetFace(s, f, face))
+						continue;
+					Face made;
+					for (int p = 0; p < face.nPoints; ++p)
+						made.points.push_back({face.pPoints[p].x, face.pPoints[p].y, face.pPoints[p].z});
+					made.normal = {face.normal.x, face.normal.y, face.normal.z};
+					made.material = face.pszMaterial ? face.pszMaterial : "";
+					made.textureScale = face.textureScale[0] > 0.0 ? face.textureScale[0] : 0.25;
+					solid.push_back(std::move(made));
+				}
+			}
 			return out;
 		}
 
@@ -101,13 +134,16 @@ namespace gmx::hammer
 			return static_cast<std::int64_t>(std::floor(at / tileSize));
 		}
 
-		/// gmx_map's ground, as gmxbsp compiles it into the heightfield
+		/// gmx_map's ground or a gmx_ground's, as gmxbsp compiles it into the heightfield
 		struct Ground
 		{
 			bool on = false;
+			/// Its entity's ID
+			int entity = 0;
 			std::string material;
 			double spacing = 512.0;
 			double texelSize = 1.0;
+			/// A flat ground's height, a heightmap's 0
 			double height = 0.0;
 			double extent = 32768.0;
 			/// Heightmap ground's
@@ -116,18 +152,123 @@ namespace gmx::hammer
 			double minX = 0.0, minY = 0.0, maxX = 0.0, maxY = 0.0;
 			double low = 0.0, high = 0.0;
 
+			/// A gmx_ground's: its brushes seen from above, counterclockwise each, their top and bottom, and the textures
+			/// of its sides and underside
+			bool bounded = false;
+			std::vector<std::vector<std::array<double, 2>>> outline;
+			double outlineMinX = 0.0, outlineMinY = 0.0, outlineMaxX = 0.0, outlineMaxY = 0.0;
+			double top = 0.0, bottom = 0.0;
+			std::string sideMaterial, bottomMaterial;
+			double sideScale = 0.25, bottomScale = 0.25;
+
 			double HeightAt(double x, double y) const
 			{
-				return grid ? grid->HeightAt(x, y) : height;
+				return grid ? grid->HeightAt(x, y) + height : height;
 			}
 
 			std::array<std::uint8_t, 4> BlendAt(double x, double y) const
 			{
 				return grid->BlendAt(x, y);
 			}
+
+			/// Inside its outline. Everywhere for gmx_map's
+			bool Inside(double x, double y) const
+			{
+				if (!bounded)
+					return true;
+				if (x < outlineMinX || x > outlineMaxX || y < outlineMinY || y > outlineMaxY)
+					return false;
+				for (const auto& polygon : outline)
+				{
+					bool inside = true;
+					for (std::size_t k = 0; k < polygon.size() && inside; ++k)
+					{
+						const auto& a = polygon[k];
+						const auto& b = polygon[(k + 1) % polygon.size()];
+						inside = (b[0] - a[0]) * (y - a[1]) - (b[1] - a[1]) * (x - a[0]) >= 0.0;
+					}
+					if (inside)
+						return true;
+				}
+				return false;
+			}
+
+			/// Whether a cell size apart from the origin is the ground's: its middle is inside
+			bool Cell(std::int64_t gx, std::int64_t gy, double size) const
+			{
+				return Inside((static_cast<double>(gx) + 0.5) * size, (static_cast<double>(gy) + 0.5) * size);
+			}
 		};
 
-		/// gmx_map's ground as the layer called "ground", as gmxbsp hands it to the generators
+		/// A gmx_ground's sides and underside in a chunk at a cell size, as gmxbsp makes them at full detail: a wall down
+		/// from each edge of its cells with no cell of it across, and the cells' bottoms. In the chunk with its top
+		void AddGroundSides(const Ground& ground, const world::ChunkRequest& request, double size, world::ChunkContent& content)
+		{
+			if (ground.top < request.bounds.min.z || ground.top >= request.bounds.max.z)
+				return;
+			auto& mesh = content.mesh;
+			auto side = mesh.Material(ground.sideMaterial), under = mesh.Material(ground.bottomMaterial);
+			auto quad = [&](const std::array<Vector3d, 4>& p, const Vector3d& front, bool bottom) {
+				double scale = bottom ? ground.bottomScale : ground.sideScale;
+				auto base = static_cast<std::uint32_t>(mesh.vertices.size());
+				for (const auto& point : p)
+				{
+					world::MeshVertex vertex;
+					vertex.position = point;
+					vertex.texture[0] = (bottom ? point.x : std::abs(front.x) > 0.5 ? point.y : point.x) / scale;
+					vertex.texture[1] = (bottom ? point.y : -point.z) / scale;
+					mesh.vertices.push_back(vertex);
+				}
+				auto normal = math::Cross(p[2] - p[0], p[1] - p[0]);
+				std::uint32_t a = base, b = base + 1, c = base + 2, d = base + 3;
+				if (math::Dot(normal, front) < 0.0)
+					std::swap(b, d);
+				auto material = bottom ? under : side;
+				mesh.triangles.push_back({{a, b, c}, material});
+				mesh.triangles.push_back({{a, c, d}, material});
+			};
+			auto height = [&](std::int64_t gx, std::int64_t gy) {
+				return world::GridSurfaceAt(static_cast<double>(gx) * size, static_cast<double>(gy) * size, ground.spacing, 0,
+					[&](double x, double y) { return ground.HeightAt(x, y); });
+			};
+			auto first = [&](double at) { return static_cast<std::int64_t>(std::floor(at / size)); };
+			std::int64_t x0 = first(request.bounds.min.x), x1 = first(request.bounds.max.x - 1e-6);
+			std::int64_t y0 = first(request.bounds.min.y), y1 = first(request.bounds.max.y - 1e-6);
+			for (auto gy = y0; gy <= y1; ++gy)
+			{
+				std::int64_t runStart = INT64_MIN;
+				for (auto gx = x0; gx <= x1 + 1; ++gx)
+				{
+					bool inside = gx <= x1 && ground.Cell(gx, gy, size);
+					if (inside && runStart == INT64_MIN)
+						runStart = gx;
+					if (!inside && runStart != INT64_MIN)
+					{
+						double ax = static_cast<double>(runStart) * size, bx = static_cast<double>(gx) * size;
+						double ay = static_cast<double>(gy) * size, by = ay + size;
+						quad({Vector3d{ax, ay, ground.bottom}, {bx, ay, ground.bottom}, {bx, by, ground.bottom}, {ax, by, ground.bottom}},
+							{0.0, 0.0, -1.0}, true);
+						runStart = INT64_MIN;
+					}
+					if (!inside)
+						continue;
+					constexpr std::int64_t Across[4][2] = {{-1, 0}, {1, 0}, {0, -1}, {0, 1}};
+					for (const auto& way : Across)
+					{
+						if (ground.Cell(gx + way[0], gy + way[1], size))
+							continue;
+						std::int64_t ax = gx + (way[0] > 0 ? 1 : 0), ay = gy + (way[1] > 0 ? 1 : 0);
+						std::int64_t bx = ax + (way[0] ? 0 : 1), by = ay + (way[1] ? 0 : 1);
+						Vector3d top0{static_cast<double>(ax) * size, static_cast<double>(ay) * size, height(ax, ay)};
+						Vector3d top1{static_cast<double>(bx) * size, static_cast<double>(by) * size, height(bx, by)};
+						quad({top0, top1, Vector3d{top1.x, top1.y, ground.bottom}, Vector3d{top0.x, top0.y, ground.bottom}},
+							{static_cast<double>(way[0]), static_cast<double>(way[1]), 0.0}, false);
+					}
+				}
+			}
+		}
+
+		/// A ground as the layer its layers call "ground", as gmxbsp hands it to the generators
 		class GroundLayer final : public world::Generator
 		{
 		public:
@@ -150,7 +291,9 @@ namespace gmx::hammer
 
 			std::optional<double> GroundAt(double x, double y) const override
 			{
-				if (!ground_.on || x < ground_.minX || x > ground_.maxX || y < ground_.minY || y > ground_.maxY)
+				if (!ground_.on || x < ground_.minX || x > ground_.maxX || y < ground_.minY || y > ground_.maxY ||
+					!ground_.Cell(static_cast<std::int64_t>(std::floor(x / ground_.spacing)),
+						static_cast<std::int64_t>(std::floor(y / ground_.spacing)), ground_.spacing))
 					return std::nullopt;
 				return world::GridSurfaceAt(x, y, ground_.spacing, 0, heightAt_);
 			}
@@ -159,6 +302,18 @@ namespace gmx::hammer
 				world::ChunkContent& content) const override
 			{
 				world::GridGround(request, stamps, ground_.spacing, ground_.material, u_, v_, heightAt_, content, {}, 0.0, blendAt_);
+				if (!ground_.bounded)
+					return;
+				// a coarser detail's cells are bigger
+				double size = ground_.spacing * static_cast<double>(1 << request.detail);
+				auto& triangles = content.mesh.triangles;
+				std::erase_if(triangles, [&](const world::MeshTriangle& triangle) {
+					auto middle = (content.mesh.vertices[triangle.vertices[0]].position + content.mesh.vertices[triangle.vertices[1]].position +
+						content.mesh.vertices[triangle.vertices[2]].position) * (1.0 / 3.0);
+					return !ground_.Cell(static_cast<std::int64_t>(std::floor(middle.x / size)), static_cast<std::int64_t>(std::floor(middle.y / size)),
+						size);
+				});
+				AddGroundSides(ground_, request, size, content);
 			}
 
 		private:
@@ -176,16 +331,19 @@ namespace gmx::hammer
 			std::unique_ptr<world::Generator> generator;
 		};
 
-		/// What the map's gmx_map and gmx_layers make, built once for every change to them
+		/// What the map's gmx_map, gmx_grounds and gmx_layers make, built once for every change to them
 		struct World
 		{
 			double tileSize = 8192.0;
-			Ground ground;
-			/// The ground first, then the gmx_layers
+			/// gmx_map's first when it has one, then the gmx_grounds
+			std::deque<Ground> grounds;
+			/// The grounds first, then the gmx_layers
 			std::vector<Layer> layers;
 			bool sea = false;
 			std::string seaMaterial;
 			double seaHeight = 0.0;
+			/// How many of the layers are grounds
+			std::size_t groundCount = 0;
 			/// The tiles there's anything in
 			std::int64_t lowX = 0, highX = -1, lowY = 0, highY = -1, lowZ = 0, highZ = -1;
 		};
@@ -200,128 +358,296 @@ namespace gmx::hammer
 			return std::vector<std::uint8_t>(std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>());
 		}
 
-		/// Errors read as Hammer's own messages: a full sentence. groundGrid is the heightmap ground's samples instead of its
-		/// files', when the Terrain tool has them
-		std::shared_ptr<World> BuildWorld(const std::vector<EntityKeys>& entities, const FileReader& readFile,
-			std::shared_ptr<const TerrainGrid> groundGrid, std::string& error)
+		/// The Terrain tool's grids, by their ground's entity
+		using GroundGrids = std::map<int, std::shared_ptr<const TerrainGrid>>;
+
+		/// The 2D convex hull of points, counterclockwise
+		std::vector<std::array<double, 2>> ConvexHull(std::vector<std::array<double, 2>> points)
+		{
+			std::ranges::sort(points);
+			points.erase(std::unique(points.begin(), points.end()), points.end());
+			if (points.size() < 3)
+				return points;
+			auto turn = [](const auto& o, const auto& a, const auto& b) { return (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]); };
+			std::vector<std::array<double, 2>> hull(points.size() * 2);
+			std::size_t k = 0;
+			for (const auto& point : points)
+			{
+				while (k >= 2 && turn(hull[k - 2], hull[k - 1], point) <= 0.0)
+					--k;
+				hull[k++] = point;
+			}
+			for (std::size_t i = points.size() - 1, lower = k + 1; i-- > 0;)
+			{
+				while (k >= lower && turn(hull[k - 2], hull[k - 1], points[i]) <= 0.0)
+					--k;
+				hull[k++] = points[i];
+			}
+			hull.resize(k - 1);
+			return hull;
+		}
+
+		/// A ground's kind, material and files from gmx_map's or a gmx_ground's keys, its height range and its tiles.
+		/// false and error when it can't be made
+		bool ReadGround(const EntityKeys& entity, const std::string& kind, const std::string& who, const FileReader& readFile,
+			const GroundGrids& grids, double tileSize, Ground& ground, std::string& error)
+		{
+			ground.on = true;
+			ground.entity = entity.id;
+			if (const std::string* material = entity.Get("ground_material"); material && !material->empty())
+				ground.material = *material;
+			double minX = -ground.extent, minY = -ground.extent, maxX = ground.extent, maxY = ground.extent;
+			ground.low = ground.high = ground.height;
+			if (kind == "heightmap")
+			{
+				auto found = grids.find(entity.id);
+				std::shared_ptr<const TerrainGrid> grid = found != grids.end() ? found->second : nullptr;
+				if (!grid)
+				{
+					const std::string* file = entity.Get("ground_file");
+					auto bytes = file && !file->empty() ? readFile(*file) : std::nullopt;
+					if (!bytes)
+					{
+						error = std::format("{} Heightmap File \"{}\" can't be read.", who, file ? *file : "");
+						return false;
+					}
+					auto read = TerrainGrid::FromHeightFile(*bytes);
+					if (!read)
+					{
+						error = std::format("{} Heightmap File \"{}\": {}.", who, *file, read.error());
+						return false;
+					}
+					if (const std::string* blendFile = entity.Get("ground_blendfile"); blendFile && !blendFile->empty())
+					{
+						auto blendBytes = readFile(*blendFile);
+						auto blend = blendBytes ? read->LoadBlendFile(*blendBytes) : std::unexpected(std::string("it can't be read"));
+						if (!blend)
+						{
+							error = std::format("{} Blend Map File \"{}\": {}.", who, *blendFile, blend.error());
+							return false;
+						}
+					}
+					grid = std::make_shared<const TerrainGrid>(std::move(*read));
+				}
+				ground.grid = grid;
+				const auto& h = *ground.grid;
+				minX = h.OriginX();
+				minY = h.OriginY();
+				maxX = h.OriginX() + (h.Columns() - 1) * h.Spacing();
+				maxY = h.OriginY() + (h.Rows() - 1) * h.Spacing();
+				double a = h.LowestStep() * h.Scale() + ground.height, b = h.HighestStep() * h.Scale() + ground.height;
+				ground.low = std::min(a, b);
+				ground.high = std::max(a, b);
+			}
+			else if (kind != "flat")
+			{
+				error = std::format("{} Ground is \"{}\", not flat or heightmap.", who, kind);
+				return false;
+			}
+			if (ground.bounded)
+			{
+				minX = ground.outlineMinX;
+				minY = ground.outlineMinY;
+				maxX = ground.outlineMaxX;
+				maxY = ground.outlineMaxY;
+				ground.low = std::min(ground.low, ground.bottom);
+			}
+			// whole tiles, as gmxbsp makes its columns
+			ground.minX = TileIndex(minX, tileSize) * tileSize;
+			ground.minY = TileIndex(minY, tileSize) * tileSize;
+			ground.maxX = (TileIndex(maxX - 1e-6, tileSize) + 1) * tileSize;
+			ground.maxY = (TileIndex(maxY - 1e-6, tileSize) + 1) * tileSize;
+			return true;
+		}
+
+		/// A gmx_ground's outline, top, bottom and textures from its brushes, as gmxbsp reads them
+		bool ReadGroundBrushes(const EntityKeys& entity, Ground& ground, std::string& error)
+		{
+			ground.bounded = true;
+			ground.top = -1e300;
+			ground.bottom = 1e300;
+			ground.outlineMinX = ground.outlineMinY = 1e300;
+			ground.outlineMaxX = ground.outlineMaxY = -1e300;
+			double topArea = 0.0, bottomArea = 0.0, sideArea = 0.0;
+			std::string topMaterial;
+			for (const auto& solid : entity.solids)
+			{
+				std::vector<std::array<double, 2>> points;
+				for (const auto& face : solid)
+				{
+					double area = 0.0;
+					for (std::size_t k = 2; k < face.points.size(); ++k)
+						area += math::Length(math::Cross(face.points[k - 1] - face.points[0], face.points[k] - face.points[0])) * 0.5;
+					for (const auto& p : face.points)
+					{
+						points.push_back({p.x, p.y});
+						ground.top = std::max(ground.top, p.z);
+						ground.bottom = std::min(ground.bottom, p.z);
+						ground.outlineMinX = std::min(ground.outlineMinX, p.x);
+						ground.outlineMinY = std::min(ground.outlineMinY, p.y);
+						ground.outlineMaxX = std::max(ground.outlineMaxX, p.x);
+						ground.outlineMaxY = std::max(ground.outlineMaxY, p.y);
+					}
+					if (face.material.empty())
+						continue;
+					if (face.normal.z > 0.7 && area > topArea)
+					{
+						topArea = area;
+						topMaterial = face.material;
+					}
+					else if (face.normal.z < -0.7 && area > bottomArea)
+					{
+						bottomArea = area;
+						ground.bottomMaterial = face.material;
+						ground.bottomScale = face.textureScale;
+					}
+					else if (std::abs(face.normal.z) <= 0.7 && area > sideArea)
+					{
+						sideArea = area;
+						ground.sideMaterial = face.material;
+						ground.sideScale = face.textureScale;
+					}
+				}
+				auto hull = ConvexHull(std::move(points));
+				if (hull.size() >= 3)
+					ground.outline.push_back(std::move(hull));
+			}
+			if (ground.outline.empty())
+			{
+				error = "A gmx_ground has no brushes.";
+				return false;
+			}
+			if (ground.material.empty())
+				ground.material = topMaterial;
+			if (ground.sideMaterial.empty())
+				ground.sideMaterial = ground.material;
+			if (ground.bottomMaterial.empty())
+				ground.bottomMaterial = ground.sideMaterial;
+			ground.height = ground.top;
+			return true;
+		}
+
+		/// The ground a layer is on: the gmx_ground its entity is over and not under, the highest one, else gmx_map's.
+		/// Nullopt for none
+		std::optional<std::size_t> LayerGround(const World& world, const Vector3d& origin)
+		{
+			std::optional<std::size_t> best;
+			for (std::size_t g = 0; g < world.grounds.size(); ++g)
+			{
+				const auto& ground = world.grounds[g];
+				if (!ground.bounded || !ground.Inside(origin.x, origin.y) || origin.z < ground.bottom)
+					continue;
+				if (!best || ground.bottom > world.grounds[*best].bottom)
+					best = g;
+			}
+			if (!best && !world.grounds.empty() && !world.grounds.front().bounded)
+				best = 0;
+			return best;
+		}
+
+		/// Errors read as Hammer's own messages: a full sentence. grids are heightmap grounds' samples instead of their
+		/// files', where the Terrain tool has them
+		std::shared_ptr<World> BuildWorld(const std::vector<EntityKeys>& entities, const FileReader& readFile, const GroundGrids& grids,
+			std::string& error)
 		{
 			auto made = std::make_shared<World>();
 			const EntityKeys* settings = nullptr;
 			std::vector<const EntityKeys*> layers;
+			std::vector<const EntityKeys*> grounds;
 			for (const auto& entity : entities)
 			{
-				if (entity.className == "gmx_map" && !settings)
-					settings = &entity;
-				else if (entity.className != "gmx_map")
+				if (entity.className == "gmx_map")
+				{
+					if (!settings)
+						settings = &entity;
+				}
+				else if (entity.className == "gmx_ground")
+					grounds.push_back(&entity);
+				else
 					layers.push_back(&entity);
 			}
-			if (!settings)
+			if (!settings && grounds.empty())
 				return nullptr;
 
-			if (auto tileSize = NumberOf(*settings, "tilesize"))
+			double spacing = 512.0, texelSize = 1.0;
+			if (settings)
 			{
-				if (!IsPowerOfTwo(*tileSize) || *tileSize < 1024.0)
+				if (auto tileSize = NumberOf(*settings, "tilesize"))
 				{
-					error = std::format("gmx_map's Tile Size {} isn't a power of two of 1024 or more.", *tileSize);
-					return nullptr;
-				}
-				made->tileSize = *tileSize;
-			}
-
-			auto& ground = made->ground;
-			const std::string* kind = settings->Get("ground");
-			if (kind && !kind->empty())
-			{
-				ground.on = true;
-				const std::string* material = settings->Get("ground_material");
-				if (!material || material->empty())
-				{
-					error = "gmx_map's ground needs a Ground Material.";
-					return nullptr;
-				}
-				ground.material = *material;
-				ground.spacing = NumberOf(*settings, "ground_spacing").value_or(ground.spacing);
-				if (!IsPowerOfTwo(ground.spacing) || ground.spacing > made->tileSize)
-				{
-					error = std::format("gmx_map's Ground Spacing {} isn't a power of two up to the tile size.", ground.spacing);
-					return nullptr;
-				}
-				ground.texelSize = std::max(NumberOf(*settings, "ground_texelsize").value_or(1.0), 1.0 / 64.0);
-				double minX = -ground.extent, minY = -ground.extent, maxX = ground.extent, maxY = ground.extent;
-				if (*kind == "flat")
-				{
-					ground.height = NumberOf(*settings, "ground_height").value_or(0.0);
-					ground.extent = NumberOf(*settings, "ground_extent").value_or(ground.extent);
-					minX = minY = -ground.extent;
-					maxX = maxY = ground.extent;
-					ground.low = ground.high = ground.height;
-				}
-				else if (*kind == "heightmap")
-				{
-					if (!groundGrid)
+					if (!IsPowerOfTwo(*tileSize) || *tileSize < 1024.0)
 					{
-						const std::string* file = settings->Get("ground_file");
-						auto bytes = file && !file->empty() ? readFile(*file) : std::nullopt;
-						if (!bytes)
-						{
-							error = std::format("gmx_map's Heightmap File \"{}\" can't be read.", file ? *file : "");
-							return nullptr;
-						}
-						auto grid = TerrainGrid::FromHeightFile(*bytes);
-						if (!grid)
-						{
-							error = std::format("gmx_map's Heightmap File \"{}\": {}.", *file, grid.error());
-							return nullptr;
-						}
-						if (const std::string* blendFile = settings->Get("ground_blendfile"); blendFile && !blendFile->empty())
-						{
-							auto blendBytes = readFile(*blendFile);
-							auto blend = blendBytes ? grid->LoadBlendFile(*blendBytes) : std::unexpected(std::string("it can't be read"));
-							if (!blend)
-							{
-								error = std::format("gmx_map's Blend Map File \"{}\": {}.", *blendFile, blend.error());
-								return nullptr;
-							}
-						}
-						groundGrid = std::make_shared<const TerrainGrid>(std::move(*grid));
+						error = std::format("gmx_map's Tile Size {} isn't a power of two of 1024 or more.", *tileSize);
+						return nullptr;
 					}
-					ground.grid = groundGrid;
-					const auto& h = *ground.grid;
-					minX = h.OriginX();
-					minY = h.OriginY();
-					maxX = h.OriginX() + (h.Columns() - 1) * h.Spacing();
-					maxY = h.OriginY() + (h.Rows() - 1) * h.Spacing();
-					ground.low = h.LowestStep() * h.Scale();
-					ground.high = h.HighestStep() * h.Scale();
+					made->tileSize = *tileSize;
 				}
-				else
+				spacing = NumberOf(*settings, "ground_spacing").value_or(spacing);
+				if (!IsPowerOfTwo(spacing) || spacing > made->tileSize)
 				{
-					error = std::format("gmx_map's Ground is \"{}\", not flat or heightmap.", *kind);
+					error = std::format("gmx_map's Ground Spacing {} isn't a power of two up to the tile size.", spacing);
 					return nullptr;
 				}
-				// whole tiles, as gmxbsp makes its columns
-				double tile = made->tileSize;
-				ground.minX = TileIndex(minX, tile) * tile;
-				ground.minY = TileIndex(minY, tile) * tile;
-				ground.maxX = (TileIndex(maxX - 1e-6, tile) + 1) * tile;
-				ground.maxY = (TileIndex(maxY - 1e-6, tile) + 1) * tile;
+				texelSize = std::max(NumberOf(*settings, "ground_texelsize").value_or(1.0), 1.0 / 64.0);
+
+				const std::string* kind = settings->Get("ground");
+				if (kind && !kind->empty())
+				{
+					Ground ground;
+					ground.spacing = spacing;
+					ground.texelSize = texelSize;
+					if (*kind == "flat")
+					{
+						ground.height = NumberOf(*settings, "ground_height").value_or(0.0);
+						ground.extent = NumberOf(*settings, "ground_extent").value_or(ground.extent);
+					}
+					if (!ReadGround(*settings, *kind, "gmx_map's", readFile, grids, made->tileSize, ground, error))
+						return nullptr;
+					if (ground.material.empty())
+					{
+						error = "gmx_map's ground needs a Ground Material.";
+						return nullptr;
+					}
+					made->grounds.push_back(std::move(ground));
+				}
+
+				if (const std::string* sea = settings->Get("sea_material"); sea && !sea->empty())
+				{
+					made->sea = true;
+					made->seaMaterial = *sea;
+					made->seaHeight = NumberOf(*settings, "sea_height").value_or(0.0);
+				}
 			}
 
-			if (const std::string* sea = settings->Get("sea_material"); sea && !sea->empty())
+			for (const EntityKeys* entity : grounds)
 			{
-				made->sea = true;
-				made->seaMaterial = *sea;
-				made->seaHeight = NumberOf(*settings, "sea_height").value_or(0.0);
+				Ground ground;
+				ground.spacing = spacing;
+				ground.texelSize = texelSize;
+				if (const std::string* material = entity->Get("ground_material"); material && !material->empty())
+					ground.material = *material;
+				if (!ReadGroundBrushes(*entity, ground, error))
+					return nullptr;
+				const std::string* kind = entity->Get("ground");
+				if (!ReadGround(*entity, kind && !kind->empty() ? *kind : "flat", "A gmx_ground's", readFile, grids, made->tileSize, ground, error))
+					return nullptr;
+				if (ground.material.empty())
+				{
+					error = "A gmx_ground needs a Ground Material or a texture on its top.";
+					return nullptr;
+				}
+				made->grounds.push_back(std::move(ground));
 			}
 
-			if (!ground.on)
+			if (made->grounds.empty())
 			{
 				if (!layers.empty())
-					error = "gmx_layer needs gmx_map's ground.";
+					error = "gmx_layer needs a ground: gmx_map's or a gmx_ground.";
 				return made;
 			}
 
-			made->layers.push_back({"ground", {}, std::make_unique<GroundLayer>(made->ground)});
+			for (const auto& ground : made->grounds)
+				made->layers.push_back({"ground", {}, std::make_unique<GroundLayer>(ground)});
+			const std::size_t groundCount = made->layers.size();
 			world::GeneratorContext context;
 			context.mapFile = readFile;
 			for (const EntityKeys* entity : layers)
@@ -335,11 +661,18 @@ namespace gmx::hammer
 						block.pairs.push_back(pair);
 				}
 				Layer layer;
-				layer.name = block.Get("name") ? std::string(*block.Get("name")) : std::format("layer{}", made->layers.size());
+				layer.name = block.Get("name") ? std::string(*block.Get("name")) : std::format("layer{}", made->layers.size() - groundCount + 1);
 				auto where = std::format("{} \"{}\"", entity->className, layer.name);
-				if (std::ranges::any_of(made->layers, [&](const Layer& other) { return other.name == layer.name; }))
+				auto others = std::span(made->layers).subspan(groundCount);
+				if (layer.name == "ground" || std::ranges::any_of(others, [&](const Layer& other) { return other.name == layer.name; }))
 				{
 					error = std::format("{}: its name is taken.", where);
+					return nullptr;
+				}
+				auto ground = LayerGround(*made, entity->origin);
+				if (!ground)
+				{
+					error = std::format("{} isn't over a ground. Place it over a gmx_ground, or give gmx_map a ground.", where);
 					return nullptr;
 				}
 				for (auto part : std::string_view(block.Get("reads").value_or("")) | std::views::split(' '))
@@ -347,13 +680,18 @@ namespace gmx::hammer
 					std::string_view read(part.begin(), part.end());
 					if (read.empty())
 						continue;
-					auto earlier = std::ranges::find(made->layers, read, &Layer::name);
-					if (earlier == made->layers.end())
+					if (read == "ground")
+					{
+						layer.reads.push_back(*ground);
+						continue;
+					}
+					auto earlier = std::ranges::find(others, read, &Layer::name);
+					if (earlier == others.end())
 					{
 						error = std::format("{} reads \"{}\", which isn't the ground or an earlier layer.", where, read);
 						return nullptr;
 					}
-					layer.reads.push_back(static_cast<std::size_t>(earlier - made->layers.begin()));
+					layer.reads.push_back(groundCount + static_cast<std::size_t>(earlier - others.begin()));
 				}
 				auto withReads = context;
 				for (auto read : layer.reads)
@@ -367,15 +705,31 @@ namespace gmx::hammer
 				layer.generator = std::move(*generator);
 				made->layers.push_back(std::move(layer));
 			}
+			made->groundCount = groundCount;
 
-			// the ground's tiles, a tile further each way, from under its lowest point to a tile over its highest
+			// the grounds' tiles, a tile further each way, from under their lowest point to a tile over their highest
 			double tile = made->tileSize;
-			made->lowX = TileIndex(ground.minX, tile) - 1;
-			made->highX = TileIndex(ground.maxX - 1e-6, tile) + 1;
-			made->lowY = TileIndex(ground.minY, tile) - 1;
-			made->highY = TileIndex(ground.maxY - 1e-6, tile) + 1;
-			made->lowZ = TileIndex(std::min(ground.low, made->sea ? made->seaHeight : ground.low), tile) - 1;
-			made->highZ = TileIndex(std::max(ground.high, made->sea ? made->seaHeight : ground.high), tile) + 1;
+			double minX = 1e300, minY = 1e300, maxX = -1e300, maxY = -1e300, low = 1e300, high = -1e300;
+			for (const auto& ground : made->grounds)
+			{
+				minX = std::min(minX, ground.minX);
+				minY = std::min(minY, ground.minY);
+				maxX = std::max(maxX, ground.maxX);
+				maxY = std::max(maxY, ground.maxY);
+				low = std::min(low, ground.low);
+				high = std::max(high, ground.high);
+			}
+			if (made->sea)
+			{
+				low = std::min(low, made->seaHeight);
+				high = std::max(high, made->seaHeight);
+			}
+			made->lowX = TileIndex(minX, tile) - 1;
+			made->highX = TileIndex(maxX - 1e-6, tile) + 1;
+			made->lowY = TileIndex(minY, tile) - 1;
+			made->highY = TileIndex(maxY - 1e-6, tile) + 1;
+			made->lowZ = TileIndex(low, tile) - 1;
+			made->highZ = TileIndex(high, tile) + 1;
 			return made;
 		}
 
@@ -489,9 +843,9 @@ namespace gmx::hammer
 				layer.generator->Generate(request, others, reads, contents[i]);
 				// gmxbsp keeps a layer's meshes and props: what a layer makes as brushes isn't compiled
 				const auto& mesh = contents[i].mesh;
-				AddMesh(id.detail > 0 ? world::WithSkirts(mesh, world.ground.spacing * (1 << id.detail), tile) : mesh, out.parts);
+				AddMesh(id.detail > 0 ? world::WithSkirts(mesh, world.grounds.front().spacing * (1 << id.detail), tile) : mesh, out.parts);
 				world::Append(*combined, mesh);
-				if (i > 0)
+				if (i >= world.groundCount)
 					out.props.insert(out.props.end(), contents[i].props.begin(), contents[i].props.end());
 			}
 
@@ -651,8 +1005,8 @@ namespace gmx::hammer
 		/// Files the world reads, by path, until Reload
 		std::map<std::filesystem::path, std::shared_ptr<const std::vector<std::uint8_t>>> files;
 
-		/// The Terrain tool's ground
-		std::shared_ptr<const TerrainGrid> groundGrid;
+		/// The Terrain tool's grounds, by their entities
+		GroundGrids groundGrids;
 		/// Where the ground or a file changed since the world was made: only the tiles there are made again
 		bool regionChanged = false;
 		double changedMinX = 0.0, changedMinY = 0.0, changedMaxX = 0.0, changedMaxY = 0.0;
@@ -728,12 +1082,15 @@ namespace gmx::hammer
 		host_->RedrawAllViews();
 	}
 
-	void WorldPreview::SetGround(IHammerDocument* doc, std::shared_ptr<const TerrainGrid> grid, double minX, double minY, double maxX,
-		double maxY)
+	void WorldPreview::SetGround(IHammerDocument* doc, int entity, std::shared_ptr<const TerrainGrid> grid, double minX, double minY,
+		double maxX, double maxY)
 	{
 		auto& document = DocumentOf(doc);
-		const bool partly = document.groundGrid && grid;
-		document.groundGrid = std::move(grid);
+		auto& kept = document.groundGrids[entity];
+		const bool partly = kept && grid;
+		kept = std::move(grid);
+		if (!kept)
+			document.groundGrids.erase(entity);
 		Changed(document, partly ? minX : 0.0, minY, partly ? maxX : -1.0, maxY);
 	}
 
@@ -918,6 +1275,19 @@ namespace gmx::hammer
 				signature += '=';
 				signature += value;
 			}
+			// a layer's origin picks its ground, a gmx_ground's brushes are its shape
+			if (entity.className != "gmx_map")
+				signature += std::format("\x1f@{} {} {}", entity.origin.x, entity.origin.y, entity.origin.z);
+			for (const auto& solid : entity.solids)
+			{
+				for (const auto& face : solid)
+				{
+					signature += '\x1f';
+					signature += face.material;
+					for (const auto& p : face.points)
+						signature += std::format(" {} {} {}", p.x, p.y, p.z);
+				}
+			}
 		}
 		const bool same = signature == document.signature;
 		if (same && !document.regionChanged)
@@ -946,7 +1316,7 @@ namespace gmx::hammer
 			return *cached;
 		};
 		std::string error;
-		auto world = BuildWorld(entities, reader, document.groundGrid, error);
+		auto world = BuildWorld(entities, reader, document.groundGrids, error);
 		if (!error.empty() && error != document.reported)
 			host_->Msg(HAMMER_MSG_WARNING, ("GMX world preview: " + error).c_str());
 		document.reported = error;
@@ -1123,14 +1493,30 @@ namespace gmx::hammer
 		IHammerView* view = render->GetHammerView();
 		auto& document = DocumentOf(view->GetDocument());
 		Refresh(document);
-		if (!document.world || !document.world->ground.on)
+		if (!document.world || document.world->grounds.empty())
 			return;
 		const World& world = *document.world;
-		const Ground& ground = world.ground;
 
 		render->SetHammerRenderMode(HAMMER_RENDER_WIREFRAME);
 		render->SetHammerDrawColor(BoundsColour);
-		render->DrawHammerBox({ground.minX, ground.minY, ground.low}, {ground.maxX, ground.maxY, ground.high}, false);
+		for (const auto& ground : world.grounds)
+		{
+			if (!ground.bounded)
+				render->DrawHammerBox({ground.minX, ground.minY, ground.low}, {ground.maxX, ground.maxY, ground.high}, false);
+		}
+		// the grid over gmx_map's ground, else over all of them
+		Ground spread = world.grounds.front();
+		if (spread.bounded)
+		{
+			for (const auto& ground : world.grounds)
+			{
+				spread.minX = std::min(spread.minX, ground.minX);
+				spread.minY = std::min(spread.minY, ground.minY);
+				spread.maxX = std::max(spread.maxX, ground.maxX);
+				spread.maxY = std::max(spread.maxY, ground.maxY);
+			}
+		}
+		const Ground& ground = spread;
 
 		// the tile grid where its lines are far enough apart to read
 		int horizontal = 0, vertical = 1, depth = 2;
@@ -1222,29 +1608,53 @@ namespace gmx::hammer
 		if (!document.world)
 			return "The map has no gmx_map.";
 		const World& world = *document.world;
-		const Ground& ground = world.ground;
 		std::string text;
-		if (!ground.on)
-			text = "No ground.";
-		else if (ground.grid)
+		int bounded = 0;
+		for (const auto& ground : world.grounds)
+			bounded += ground.bounded ? 1 : 0;
+		if (world.grounds.empty() || world.grounds.front().bounded)
+			text = "No ground under the whole map.";
+		else if (const Ground& ground = world.grounds.front(); ground.grid)
 			text = std::format("Heightmap ground, {} x {}, {:g} apart.", ground.grid->Columns(), ground.grid->Rows(), ground.grid->Spacing());
 		else
 			text = std::format("Flat ground at {:g}, {:g} each way.", ground.height, ground.extent);
 		text += std::format("\nTiles of {:g}", world.tileSize);
+		if (bounded == 1)
+			text += ", 1 gmx_ground";
+		else if (bounded > 1)
+			text += std::format(", {} gmx_grounds", bounded);
 		if (world.sea)
 			text += std::format(", sea at {:g}", world.seaHeight);
 		return text + ".";
 	}
 
-	bool WorldPreview::GroundAt(IHammerDocument* doc, double x, double y, double& height)
+	bool WorldPreview::GroundAt(IHammerDocument* doc, double x, double y, double& height, double below, int* entity)
 	{
 		auto it = documents_.find(doc);
-		if (it == documents_.end() || !it->second->world || it->second->world->layers.empty())
+		if (it == documents_.end() || !it->second->world)
 			return false;
-		auto ground = it->second->world->layers.front().generator->GroundAt(x, y);
-		if (!ground)
-			return false;
-		height = *ground;
-		return true;
+		const World& world = *it->second->world;
+		bool found = false;
+		for (std::size_t g = 0; g < world.groundCount; ++g)
+		{
+			auto at = world.layers[g].generator->GroundAt(x, y);
+			if (!at || *at > below || (found && *at <= height))
+				continue;
+			height = *at;
+			if (entity)
+				*entity = world.grounds[g].entity;
+			found = true;
+		}
+		return found;
+	}
+
+	int WorldPreview::GroundOfLayer(IHammerDocument* doc, double x, double y, double z)
+	{
+		auto& document = DocumentOf(doc);
+		Refresh(document);
+		if (!document.world)
+			return 0;
+		auto ground = LayerGround(*document.world, {x, y, z});
+		return ground ? document.world->grounds[*ground].entity : 0;
 	}
 }

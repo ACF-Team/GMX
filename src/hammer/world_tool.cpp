@@ -18,7 +18,7 @@ namespace gmx::hammer
 {
 	"Show"			{ "ControlName" "CheckButton"	"xpos" "8"		"ypos" "4"		"wide" "268"	"tall" "20"	"labelText" "Show the generated world" }
 	"Status"		{ "ControlName" "Label"			"xpos" "8"		"ypos" "28"		"wide" "268"	"tall" "36"	"labelText" "" }
-	"LayersLabel"	{ "ControlName" "Label"			"xpos" "8"		"ypos" "68"		"wide" "268"	"tall" "18"	"labelText" "Layers, in the order they're made:" }
+	"LayersLabel"	{ "ControlName" "Label"			"xpos" "8"		"ypos" "68"		"wide" "268"	"tall" "18"	"labelText" "Grounds and the layers on them:" }
 	"Layers"		{ "ControlName" "ListPanel"		"xpos" "8"		"ypos" "88"		"wide" "268"	"tall" "120" }
 	"Select"		{ "ControlName" "Button"		"xpos" "8"		"ypos" "214"	"wide" "86"		"tall" "22"	"labelText" "Select"	"command" "select" }
 	"AddMap"		{ "ControlName" "Button"		"xpos" "98"		"ypos" "214"	"wide" "178"	"tall" "22"	"labelText" "Add GMX Map Settings"	"command" "addmap" }
@@ -46,7 +46,7 @@ namespace gmx::hammer
 
 		HammerToolInfo info{};
 		info.pszName = "World";
-		info.pszTooltip = "The GMX world: its settings, layers and preview";
+		info.pszTooltip = "The GMX world: its settings, grounds, layers and preview";
 		info.pIconRGBA = WorldIconRGBA;
 		info.nIconWidth = WorldIconWidth;
 		info.nIconHeight = WorldIconHeight;
@@ -137,8 +137,10 @@ namespace gmx::hammer
 		{
 			int id;
 			std::string text;
+			/// The ground's entity, for a layer
+			int ground = 0;
 		};
-		std::vector<Listed> layers;
+		std::vector<Listed> grounds, layers;
 		bool hasSettings = false;
 		int count = doc->GetEntityCount();
 		for (int i = 0; i < count; ++i)
@@ -148,24 +150,47 @@ namespace gmx::hammer
 			if (className == "gmx_map")
 			{
 				hasSettings = true;
-				layers.push_back({entity->GetID(), "ground (gmx_map)"});
+				if (*entity->GetKeyValue("ground", ""))
+					grounds.insert(grounds.begin(), {entity->GetID(), "ground (gmx_map)"});
+			}
+			else if (className == "gmx_ground")
+			{
+				HammerVector mins{}, maxs{};
+				entity->GetBounds(mins, maxs);
+				grounds.push_back({entity->GetID(), std::format("ground at {} {} {} (gmx_ground)", Coordinate((mins.x + maxs.x) * 0.5),
+														Coordinate((mins.y + maxs.y) * 0.5), Coordinate(maxs.z))});
 			}
 			else if (IsLayerClass(className))
 			{
 				std::string generator = className.size() > 10 ? std::string(className.substr(10)) : entity->GetKeyValue("generator", "");
 				std::string name = entity->GetKeyValue("name", "");
-				layers.push_back({entity->GetID(), std::format("{} ({})", name.empty() ? "unnamed" : name, generator)});
+				HammerVector origin{};
+				entity->GetOrigin(origin);
+				layers.push_back({entity->GetID(), std::format("{} ({})", name.empty() ? "unnamed" : name, generator),
+					preview_.GroundOfLayer(doc, origin.x, origin.y, origin.z)});
 			}
 		}
-		// gmx_map first, then the layers as gmxbsp runs them
-		std::ranges::stable_sort(layers, [](const Listed& a, const Listed& b) {
-			bool aMap = a.text.ends_with("(gmx_map)"), bMap = b.text.ends_with("(gmx_map)");
-			return aMap != bMap ? aMap : a.id < b.id;
-		});
+		// gmx_map's ground first, then the gmx_grounds, each with its layers as gmxbsp runs them
+		const bool mapGround = !grounds.empty() && grounds.front().text.ends_with("(gmx_map)");
+		std::stable_sort(grounds.begin() + (mapGround ? 1 : 0), grounds.end(), [](const Listed& a, const Listed& b) { return a.id < b.id; });
+		std::ranges::sort(layers, {}, &Listed::id);
+		auto add = [&](const Listed& item, const std::string& text) {
+			list->AddItem(text.c_str());
+			listed_.push_back(item.id);
+		};
+		for (const auto& ground : grounds)
+		{
+			add(ground, ground.text);
+			for (const auto& layer : layers)
+			{
+				if (layer.ground == ground.id)
+					add(layer, "    " + layer.text);
+			}
+		}
 		for (const auto& layer : layers)
 		{
-			list->AddItem(layer.text.c_str());
-			listed_.push_back(layer.id);
+			if (!std::ranges::any_of(grounds, [&](const Listed& ground) { return ground.id == layer.ground; }))
+				add(layer, layer.text + ", not over a ground");
 		}
 		list->SetValue(float(std::min(selected, list->GetItemCount() - 1)));
 

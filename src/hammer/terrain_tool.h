@@ -9,8 +9,9 @@
 #include <optional>
 #include <string>
 
-// A Hammer tool that sculpts and paints gmx_map's heightmap ground: raise, lower, smooth and flatten its heights, and paint
-// its blend map's four textures. The heightmap and blend map files are written when the map is saved
+// A Hammer tool that sculpts and paints a heightmap ground, gmx_map's or a gmx_ground's: raise, lower, smooth and flatten
+// its heights, and paint its blend map's four textures. It works on the ground under the brush. The heightmap and blend
+// map files are written when the map is saved
 
 namespace gmx::hammer
 {
@@ -62,25 +63,32 @@ namespace gmx::hammer
 
 		struct Terrain
 		{
-			/// gmx_map's ground_file and ground_blendfile as they were read
+			/// Its entity's ground_file and ground_blendfile as they were read
 			std::string heightKey;
 			std::string blendKey;
 			TerrainGrid grid;
+			/// The height its heights are from: a gmx_ground's top, 0 for gmx_map's
+			double offset = 0.0;
 			bool heightsUnsaved = false;
 			bool blendUnsaved = false;
 			/// Not yet shown in the preview, in samples
 			TerrainGrid::Region pending{UINT32_MAX, UINT32_MAX, 0, 0};
 		};
 
-		/// The map's terrain, read from its files the first time. Nullptr and why when it has none
-		Terrain* TerrainOf(IHammerDocument* doc, std::string* why = nullptr);
+		/// A doc's terrains, by their ground's entity
+		using Terrains = std::map<int, Terrain>;
+
+		/// A ground's terrain, read from its files the first time. Nullptr and why when it has none
+		Terrain* TerrainOf(IHammerDocument* doc, IHammerEntity* ground, std::string* why = nullptr);
 		IHammerEntity* MapSettings(IHammerDocument* doc) const;
+		/// The ground the tool works on: the one under the brush, else a selected gmx_ground, else gmx_map
+		IHammerEntity* CurrentGround(IHammerDocument* doc) const;
 		std::filesystem::path Beside(IHammerDocument* doc, const std::string& name, const char* fileName = nullptr) const;
 
 		bool Aim(IHammerView* view, const HammerVector2D& point);
 		void BeginStroke(IHammerView* view, const HammerVector2D& point);
 		void Dab(IHammerDocument* doc);
-		void Show(IHammerDocument* doc, Terrain& terrain, const TerrainGrid::Region& region);
+		void Show(IHammerDocument* doc, int entity, Terrain& terrain, const TerrainGrid::Region& region);
 		void CreateHeightmap();
 		void CreateBlendMap();
 		void UpdatePanel();
@@ -89,16 +97,21 @@ namespace gmx::hammer
 		WorldPreview& preview_;
 		IHammerHost* host_ = nullptr;
 		IHammerPanel* panel_ = nullptr;
-		std::map<IHammerDocument*, Terrain> terrains_;
+		std::map<IHammerDocument*, Terrains> terrains_;
 
 		Mode mode_ = Mode::Raise;
 		double radius_ = 1024.0;
 		double strength_ = 25.0;
 		int texture_ = 1;
 
-		/// Where the brush is, in aimDoc_
+		/// Where the brush is, in aimDoc_, and the entity of the ground it's on. 0 for none
 		IHammerDocument* aimDoc_ = nullptr;
 		std::optional<HammerVector> aim_;
+		int aimGround_ = 0;
+		/// The ground the panel shows
+		int shownGround_ = 0;
+		/// The ground a stroke works on
+		int strokeGround_ = 0;
 		bool stroking_ = false;
 		double flattenHeight_ = 0.0;
 		std::chrono::steady_clock::time_point lastDab_{};

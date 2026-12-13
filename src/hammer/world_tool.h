@@ -5,7 +5,8 @@
 #include <vector>
 
 // A Hammer tool for the GMX world as a whole: whether the generated world is shown, gmx_map's settings at a glance, the
-// layers in the order gmxbsp runs them, going to a point anywhere in the world, and where the cursor is
+// grounds and the layers on each in the order gmxbsp runs them, going to a point anywhere in the world, and where the
+// cursor is
 
 namespace gmx::hammer
 {

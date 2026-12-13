@@ -109,6 +109,25 @@ namespace gmx::hammer
 		return found;
 	}
 
+	IHammerEntity* TerrainTool::CurrentGround(IHammerDocument* doc) const
+	{
+		if (!doc)
+			return nullptr;
+		if (aimDoc_ == doc && aimGround_)
+		{
+			if (IHammerEntity* entity = doc->FindEntityByID(aimGround_))
+				return entity;
+		}
+		int count = doc->GetEntityCount();
+		for (int i = 0; i < count; ++i)
+		{
+			IHammerEntity* entity = doc->GetEntity(i);
+			if (entity->IsSelected() && std::strcmp(entity->GetClassName(), "gmx_ground") == 0)
+				return entity;
+		}
+		return MapSettings(doc);
+	}
+
 	std::filesystem::path TerrainTool::Beside(IHammerDocument* doc, const std::string& name, const char* fileName) const
 	{
 		std::filesystem::path path(name);
@@ -120,7 +139,7 @@ namespace gmx::hammer
 		return std::filesystem::path(vmf).parent_path() / path;
 	}
 
-	TerrainTool::Terrain* TerrainTool::TerrainOf(IHammerDocument* doc, std::string* why)
+	TerrainTool::Terrain* TerrainTool::TerrainOf(IHammerDocument* doc, IHammerEntity* ground, std::string* why)
 	{
 		auto fail = [&](std::string text) -> Terrain* {
 			if (why)
@@ -129,17 +148,28 @@ namespace gmx::hammer
 		};
 		if (!doc)
 			return fail("No map is open.");
-		IHammerEntity* settings = MapSettings(doc);
-		if (!settings)
-			return fail("The map has no gmx_map.");
-		if (std::strcmp(settings->GetKeyValue("ground", ""), "heightmap") != 0)
-			return fail("gmx_map's ground isn't a heightmap.");
-		std::string heightKey = settings->GetKeyValue("ground_file", "");
-		std::string blendKey = settings->GetKeyValue("ground_blendfile", "");
+		if (!ground)
+			return fail("The map has no gmx_map or gmx_ground.");
+		const bool bounded = std::strcmp(ground->GetClassName(), "gmx_ground") == 0;
+		if (std::strcmp(ground->GetKeyValue("ground", bounded ? "flat" : ""), "heightmap") != 0)
+			return fail(bounded ? "This gmx_ground isn't a heightmap." : "gmx_map's ground isn't a heightmap.");
+		std::string heightKey = ground->GetKeyValue("ground_file", "");
+		std::string blendKey = ground->GetKeyValue("ground_blendfile", "");
+		double offset = 0.0;
+		if (bounded)
+		{
+			HammerVector mins{}, maxs{};
+			ground->GetBounds(mins, maxs);
+			offset = maxs.z;
+		}
 
-		auto it = terrains_.find(doc);
-		if (it != terrains_.end() && it->second.heightKey == heightKey && it->second.blendKey == blendKey)
+		auto& terrains = terrains_[doc];
+		auto it = terrains.find(ground->GetID());
+		if (it != terrains.end() && it->second.heightKey == heightKey && it->second.blendKey == blendKey)
+		{
+			it->second.offset = offset;
 			return &it->second;
+		}
 
 		auto heightPath = Beside(doc, heightKey);
 		auto bytes = heightPath.empty() ? std::nullopt : ReadFile(heightPath);
@@ -157,9 +187,9 @@ namespace gmx::hammer
 				return fail(std::format("The blend map \"{}\" couldn't be read: {}.", blendKey, loaded.error()));
 		}
 
-		Terrain& terrain = terrains_[doc];
-		terrain = Terrain{heightKey, blendKey, std::move(*grid)};
-		preview_.SetGround(doc, std::make_shared<const TerrainGrid>(terrain.grid), 0.0, 0.0, -1.0, -1.0);
+		Terrain& terrain = terrains[ground->GetID()];
+		terrain = Terrain{heightKey, blendKey, std::move(*grid), offset};
+		preview_.SetGround(doc, ground->GetID(), std::make_shared<const TerrainGrid>(terrain.grid), 0.0, 0.0, -1.0, -1.0);
 		return &terrain;
 	}
 
@@ -179,22 +209,24 @@ namespace gmx::hammer
 		auto it = terrains_.find(doc);
 		if (it == terrains_.end())
 			return;
-		Terrain& terrain = it->second;
-		if (terrain.heightsUnsaved)
+		for (auto& [entity, terrain] : it->second)
 		{
-			auto path = Beside(doc, terrain.heightKey, fileName);
-			if (!path.empty() && WriteFile(path, terrain.grid.HeightFile()))
-				terrain.heightsUnsaved = false;
-			else
-				host_->Msg(HAMMER_MSG_ERROR, std::format("The heightmap \"{}\" couldn't be saved.", path.string()).c_str());
-		}
-		if (terrain.blendUnsaved && terrain.grid.HasBlend())
-		{
-			auto path = Beside(doc, terrain.blendKey, fileName);
-			if (!path.empty() && WriteFile(path, terrain.grid.BlendFile()))
-				terrain.blendUnsaved = false;
-			else
-				host_->Msg(HAMMER_MSG_ERROR, std::format("The blend map \"{}\" couldn't be saved.", path.string()).c_str());
+			if (terrain.heightsUnsaved)
+			{
+				auto path = Beside(doc, terrain.heightKey, fileName);
+				if (!path.empty() && WriteFile(path, terrain.grid.HeightFile()))
+					terrain.heightsUnsaved = false;
+				else
+					host_->Msg(HAMMER_MSG_ERROR, std::format("The heightmap \"{}\" couldn't be saved.", path.string()).c_str());
+			}
+			if (terrain.blendUnsaved && terrain.grid.HasBlend())
+			{
+				auto path = Beside(doc, terrain.blendKey, fileName);
+				if (!path.empty() && WriteFile(path, terrain.grid.BlendFile()))
+					terrain.blendUnsaved = false;
+				else
+					host_->Msg(HAMMER_MSG_ERROR, std::format("The blend map \"{}\" couldn't be saved.", path.string()).c_str());
+			}
 		}
 		UpdatePanel();
 	}
@@ -206,17 +238,21 @@ namespace gmx::hammer
 
 	void TerrainTool::OnEntityChanged(IHammerEntity* entity)
 	{
-		if (std::strcmp(entity->GetClassName(), "gmx_map") != 0)
+		const bool bounded = std::strcmp(entity->GetClassName(), "gmx_ground") == 0;
+		if (!bounded && std::strcmp(entity->GetClassName(), "gmx_map") != 0)
 			return;
 		// another heightmap, or none: the preview reads the files again
 		IHammerDocument* doc = entity->GetDocument();
-		auto it = terrains_.find(doc);
-		if (it != terrains_.end() && (it->second.heightKey != entity->GetKeyValue("ground_file", "") ||
-										 it->second.blendKey != entity->GetKeyValue("ground_blendfile", "") ||
-										 std::strcmp(entity->GetKeyValue("ground", ""), "heightmap") != 0))
+		auto found = terrains_.find(doc);
+		if (found == terrains_.end())
+			return;
+		auto it = found->second.find(entity->GetID());
+		if (it != found->second.end() && (it->second.heightKey != entity->GetKeyValue("ground_file", "") ||
+											 it->second.blendKey != entity->GetKeyValue("ground_blendfile", "") ||
+											 std::strcmp(entity->GetKeyValue("ground", bounded ? "flat" : ""), "heightmap") != 0))
 		{
-			terrains_.erase(it);
-			preview_.SetGround(doc, nullptr, 0.0, 0.0, -1.0, -1.0);
+			found->second.erase(it);
+			preview_.SetGround(doc, entity->GetID(), nullptr, 0.0, 0.0, -1.0, -1.0);
 		}
 		UpdatePanel();
 	}
@@ -251,6 +287,9 @@ namespace gmx::hammer
 			}
 			aim_ = HammerVector{start.x + (end.x - start.x) * fraction, start.y + (end.y - start.y) * fraction,
 				start.z + (end.z - start.z) * fraction};
+			double height = 0.0;
+			aimGround_ = 0;
+			preview_.GroundAt(doc, aim_->x, aim_->y, height, aim_->z + 1.0, &aimGround_);
 			return true;
 		}
 
@@ -265,7 +304,8 @@ namespace gmx::hammer
 		HammerVector world{};
 		view->ClientToWorld(world, point);
 		double height = 0.0;
-		world.z = preview_.GroundAt(doc, world.x, world.y, height) ? height : 0.0;
+		aimGround_ = 0;
+		world.z = preview_.GroundAt(doc, world.x, world.y, height, 1e300, &aimGround_) ? height : 0.0;
 		aim_ = world;
 		return true;
 	}
@@ -273,8 +313,11 @@ namespace gmx::hammer
 	void TerrainTool::BeginStroke(IHammerView* view, const HammerVector2D& point)
 	{
 		IHammerDocument* doc = view->GetDocument();
+		if (!Aim(view, point))
+			return;
 		std::string why;
-		Terrain* terrain = TerrainOf(doc, &why);
+		IHammerEntity* ground = CurrentGround(doc);
+		Terrain* terrain = TerrainOf(doc, ground, &why);
 		if (!terrain)
 		{
 			panel_->FindChild("Status")->SetText(why.c_str());
@@ -285,8 +328,7 @@ namespace gmx::hammer
 			panel_->FindChild("Status")->SetText("The ground has no blend map.");
 			return;
 		}
-		if (!Aim(view, point))
-			return;
+		strokeGround_ = ground->GetID();
 		doc->MarkUndoPosition(mode_ == Mode::Paint ? "Paint Terrain" : "Sculpt Terrain");
 		doc->KeepUndoState(this);
 		flattenHeight_ = aim_->z;
@@ -302,7 +344,8 @@ namespace gmx::hammer
 			return;
 		lastDab_ = now;
 
-		Terrain* terrain = TerrainOf(doc);
+		IHammerEntity* ground = doc->FindEntityByID(strokeGround_);
+		Terrain* terrain = ground ? TerrainOf(doc, ground) : nullptr;
 		if (!terrain || !aim_)
 			return;
 		TerrainGrid& grid = terrain->grid;
@@ -394,7 +437,7 @@ namespace gmx::hammer
 					break;
 				}
 				case Mode::Flatten:
-					steps += (flattenHeight_ / scale - steps) * weight * amount;
+					steps += ((flattenHeight_ - terrain->offset) / scale - steps) * weight * amount;
 					break;
 				case Mode::Paint:
 					break;
@@ -412,12 +455,12 @@ namespace gmx::hammer
 		doc->SetModified();
 	}
 
-	void TerrainTool::Show(IHammerDocument* doc, Terrain& terrain, const TerrainGrid::Region& region)
+	void TerrainTool::Show(IHammerDocument* doc, int entity, Terrain& terrain, const TerrainGrid::Region& region)
 	{
 		if (region.Empty())
 			return;
 		const auto& grid = terrain.grid;
-		preview_.SetGround(doc, std::make_shared<const TerrainGrid>(grid), grid.OriginX() + region.minI * grid.Spacing(),
+		preview_.SetGround(doc, entity, std::make_shared<const TerrainGrid>(grid), grid.OriginX() + region.minI * grid.Spacing(),
 			grid.OriginY() + region.minJ * grid.Spacing(), grid.OriginX() + region.maxI * grid.Spacing(),
 			grid.OriginY() + region.maxJ * grid.Spacing());
 		lastShown_ = std::chrono::steady_clock::now();
@@ -430,12 +473,15 @@ namespace gmx::hammer
 			Dab(aimDoc_);
 		if (std::chrono::steady_clock::now() - lastShown_ < ShowEvery)
 			return;
-		for (auto& [doc, terrain] : terrains_)
+		for (auto& [doc, terrains] : terrains_)
 		{
-			if (terrain.pending.Empty())
-				continue;
-			Show(doc, terrain, terrain.pending);
-			terrain.pending = {UINT32_MAX, UINT32_MAX, 0, 0};
+			for (auto& [entity, terrain] : terrains)
+			{
+				if (terrain.pending.Empty())
+					continue;
+				Show(doc, entity, terrain, terrain.pending);
+				terrain.pending = {UINT32_MAX, UINT32_MAX, 0, 0};
+			}
 		}
 	}
 
@@ -455,6 +501,8 @@ namespace gmx::hammer
 	bool TerrainTool::OnMouseMove3D(IHammerView* view, unsigned, const HammerVector2D& point)
 	{
 		Aim(view, point);
+		if (aimGround_ != shownGround_)
+			UpdatePanel();
 		if (stroking_)
 			Dab(view->GetDocument());
 		view->Redraw();
@@ -477,6 +525,8 @@ namespace gmx::hammer
 	bool TerrainTool::OnMouseMove2D(IHammerView* view, unsigned, const HammerVector2D& point)
 	{
 		Aim(view, point);
+		if (aimGround_ != shownGround_)
+			UpdatePanel();
 		if (stroking_)
 			Dab(view->GetDocument());
 		host_->RedrawAllViews();
@@ -504,10 +554,18 @@ namespace gmx::hammer
 		DrawBrush(render, false);
 	}
 
+	// a snapshot is every terrain of the map's, by entity: Hammer restores one to undo any of them
+	using UndoGrids = std::map<int, TerrainGrid>;
+
 	void* TerrainTool::SaveUndoState(IHammerDocument* doc)
 	{
 		auto it = terrains_.find(doc);
-		return it == terrains_.end() ? nullptr : new TerrainGrid(it->second.grid);
+		if (it == terrains_.end())
+			return nullptr;
+		auto* grids = new UndoGrids;
+		for (const auto& [entity, terrain] : it->second)
+			grids->emplace(entity, terrain.grid);
+		return grids;
 	}
 
 	void TerrainTool::RestoreUndoState(IHammerDocument* doc, void* state)
@@ -515,19 +573,26 @@ namespace gmx::hammer
 		auto it = terrains_.find(doc);
 		if (!state || it == terrains_.end())
 			return;
-		Terrain& terrain = it->second;
-		const auto& restored = *static_cast<TerrainGrid*>(state);
-		auto region = restored.ChangedFrom(terrain.grid);
-		terrain.grid = restored;
-		terrain.heightsUnsaved = true;
-		terrain.blendUnsaved = terrain.grid.HasBlend();
-		Show(doc, terrain, region);
+		for (const auto& [entity, restored] : *static_cast<UndoGrids*>(state))
+		{
+			auto found = it->second.find(entity);
+			if (found == it->second.end())
+				continue;
+			Terrain& terrain = found->second;
+			auto region = restored.ChangedFrom(terrain.grid);
+			if (region.Empty())
+				continue;
+			terrain.grid = restored;
+			terrain.heightsUnsaved = true;
+			terrain.blendUnsaved = terrain.grid.HasBlend();
+			Show(doc, entity, terrain, region);
+		}
 		doc->Redraw();
 	}
 
 	void TerrainTool::FreeUndoState(void* state)
 	{
-		delete static_cast<TerrainGrid*>(state);
+		delete static_cast<UndoGrids*>(state);
 	}
 
 	void TerrainTool::CreateHeightmap()
@@ -535,11 +600,12 @@ namespace gmx::hammer
 		IHammerDocument* doc = host_->GetActiveDocument();
 		if (!doc)
 			return;
+		IHammerEntity* ground = CurrentGround(doc);
 		IHammerEntity* settings = MapSettings(doc);
 		IHammerPanel* status = panel_->FindChild("Status");
-		if (!settings)
+		if (!ground)
 		{
-			status->SetText("The map has no gmx_map.");
+			status->SetText("The map has no gmx_map or gmx_ground.");
 			return;
 		}
 		const char* vmf = doc->GetFileName();
@@ -549,15 +615,30 @@ namespace gmx::hammer
 			return;
 		}
 
-		// over flat ground's extent, at its spacing and height, one unit a step
-		double spacing = NumberOr(settings, "ground_spacing", 512.0);
-		double extent = NumberOr(settings, "ground_extent", 32768.0);
-		double height = NumberOr(settings, "ground_height", 0.0);
-		auto samples = std::uint32_t(std::clamp(std::ceil(2.0 * extent / spacing), 1.0, 16384.0)) + 1;
-		auto grid = TerrainGrid::Flat(samples, samples, spacing, -extent, -extent, 1.0,
-			std::int16_t(std::clamp(std::lround(height), -32768l, 32767l)));
-
-		std::string name = std::filesystem::path(vmf).stem().string() + "_ground.gmxh";
+		// over flat ground's extent, or a gmx_ground's brushes, at the ground's spacing and height, one unit a step
+		double spacing = settings ? NumberOr(settings, "ground_spacing", 512.0) : 512.0;
+		const bool bounded = std::strcmp(ground->GetClassName(), "gmx_ground") == 0;
+		TerrainGrid grid;
+		std::string name = std::filesystem::path(vmf).stem().string();
+		if (bounded)
+		{
+			HammerVector mins{}, maxs{};
+			ground->GetBounds(mins, maxs);
+			double x0 = std::floor(mins.x / spacing) * spacing, y0 = std::floor(mins.y / spacing) * spacing;
+			auto columns = std::uint32_t(std::clamp(std::ceil((maxs.x - x0) / spacing), 1.0, 16384.0)) + 1;
+			auto rows = std::uint32_t(std::clamp(std::ceil((maxs.y - y0) / spacing), 1.0, 16384.0)) + 1;
+			grid = TerrainGrid::Flat(columns, rows, spacing, x0, y0, 1.0, 0);
+			name += std::format("_ground{}.gmxh", ground->GetID());
+		}
+		else
+		{
+			double extent = NumberOr(ground, "ground_extent", 32768.0);
+			double height = NumberOr(ground, "ground_height", 0.0);
+			auto samples = std::uint32_t(std::clamp(std::ceil(2.0 * extent / spacing), 1.0, 16384.0)) + 1;
+			grid = TerrainGrid::Flat(samples, samples, spacing, -extent, -extent, 1.0,
+				std::int16_t(std::clamp(std::lround(height), -32768l, 32767l)));
+			name += "_ground.gmxh";
+		}
 		auto path = Beside(doc, name);
 		if (!WriteFile(path, grid.HeightFile()))
 		{
@@ -565,9 +646,9 @@ namespace gmx::hammer
 			return;
 		}
 		doc->MarkUndoPosition("Create Heightmap");
-		settings->SetKeyValue("ground", "heightmap");
-		settings->SetKeyValue("ground_file", name.c_str());
-		settings->SetKeyValue("ground_blendfile", "");
+		ground->SetKeyValue("ground", "heightmap");
+		ground->SetKeyValue("ground_file", name.c_str());
+		ground->SetKeyValue("ground_blendfile", "");
 		UpdatePanel();
 	}
 
@@ -576,7 +657,8 @@ namespace gmx::hammer
 		IHammerDocument* doc = host_->GetActiveDocument();
 		IHammerPanel* status = panel_->FindChild("Status");
 		std::string why;
-		Terrain* terrain = TerrainOf(doc, &why);
+		IHammerEntity* ground = CurrentGround(doc);
+		Terrain* terrain = TerrainOf(doc, ground, &why);
 		if (!terrain)
 		{
 			status->SetText(why.c_str());
@@ -590,14 +672,18 @@ namespace gmx::hammer
 		}
 		TerrainGrid grid = terrain->grid;
 		grid.AddBlend();
-		std::string name = std::filesystem::path(vmf).stem().string() + "_ground.gmxw";
+		std::string name = std::filesystem::path(vmf).stem().string();
+		if (std::strcmp(ground->GetClassName(), "gmx_ground") == 0)
+			name += std::format("_ground{}.gmxw", ground->GetID());
+		else
+			name += "_ground.gmxw";
 		if (!WriteFile(Beside(doc, name), grid.BlendFile()))
 		{
 			status->SetText(std::format("The blend map \"{}\" couldn't be written.", name).c_str());
 			return;
 		}
 		doc->MarkUndoPosition("Create Blend Map");
-		MapSettings(doc)->SetKeyValue("ground_blendfile", name.c_str());
+		ground->SetKeyValue("ground_blendfile", name.c_str());
 		UpdatePanel();
 	}
 
@@ -607,7 +693,9 @@ namespace gmx::hammer
 			return;
 		IHammerDocument* doc = host_->GetActiveDocument();
 		std::string why;
-		Terrain* terrain = TerrainOf(doc, &why);
+		IHammerEntity* ground = CurrentGround(doc);
+		shownGround_ = aimGround_;
+		Terrain* terrain = TerrainOf(doc, ground, &why);
 		std::string status = why;
 		if (terrain)
 		{
@@ -618,9 +706,9 @@ namespace gmx::hammer
 		}
 		panel_->FindChild("Status")->SetText(status.c_str());
 
-		IHammerEntity* settings = doc ? MapSettings(doc) : nullptr;
-		bool heightmap = settings && std::strcmp(settings->GetKeyValue("ground", ""), "heightmap") == 0;
-		panel_->FindChild("CreateHeightmap")->SetEnabled(settings && !heightmap);
+		const bool bounded = ground && std::strcmp(ground->GetClassName(), "gmx_ground") == 0;
+		bool heightmap = ground && std::strcmp(ground->GetKeyValue("ground", bounded ? "flat" : ""), "heightmap") == 0;
+		panel_->FindChild("CreateHeightmap")->SetEnabled(ground && !heightmap);
 		panel_->FindChild("CreateBlend")->SetEnabled(terrain && !terrain->grid.HasBlend());
 		panel_->FindChild("Texture")->SetEnabled(mode_ == Mode::Paint);
 		panel_->FindChild("RadiusValue")->SetText(std::format("{:g}", radius_).c_str());

@@ -329,8 +329,7 @@ namespace gmx::server
 			auto level = level::CurrentLevel();
 			if (!point || !level)
 				return CallOriginal(L);
-			auto ground = level->GroundHeight(point->x, point->y);
-			if ((ground && point->z < *ground) || (level::PointContents(*level, *point) & gmxmap::ContentsSolid))
+			if (level->UnderGround(*point) || (level::PointContents(*level, *point) & gmxmap::ContentsSolid))
 			{
 				api.pushboolean(L, false);
 				return 1;

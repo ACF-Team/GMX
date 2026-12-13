@@ -337,6 +337,10 @@ namespace gmx::level
 		}
 		level->IndexTiles();
 
+		if (!Read(map, gmxmap::GroundsLump, level->grounds, error))
+			return std::unexpected(error);
+		if (level->grounds.empty())
+			level->grounds.push_back({world.heightScale, world.heightOffset, 0.0, {}});
 		const auto& columnLump = map.lumps[gmxmap::ColumnsLump].data;
 		if (columnLump.size() < static_cast<std::size_t>(world.columnCount) * sizeof(gmxmap::Column))
 			return std::unexpected("COLUMNS is shorter than its records");
@@ -353,9 +357,27 @@ namespace gmx::level
 			column.heights = std::move(samples.heights);
 			column.blend = std::move(samples.blend);
 			column.holes = std::move(samples.holes);
-			level->columnIndex_.emplace(Key{column.record.index[0], column.record.index[1], 0}, i);
+			if (column.record.ground >= level->grounds.size())
+				return std::unexpected("a column's ground is past GROUNDS");
 		}
 		Drop(map, gmxmap::ColumnsLump);
+		{
+			std::vector<std::pair<Key, std::uint32_t>> keyed;
+			keyed.reserve(level->columns.size());
+			for (std::uint32_t i = 0; i < level->columns.size(); ++i)
+				keyed.emplace_back(Key{level->columns[i].record.index[0], level->columns[i].record.index[1], 0}, i);
+			std::sort(keyed.begin(), keyed.end(),
+				[](const auto& a, const auto& b) { return std::tie(a.first.x, a.first.y, a.second) < std::tie(b.first.x, b.first.y, b.second); });
+			level->columnsAt_.reserve(keyed.size());
+			for (std::size_t i = 0; i < keyed.size();)
+			{
+				auto key = keyed[i].first;
+				auto first = static_cast<std::uint32_t>(level->columnsAt_.size());
+				for (; i < keyed.size() && keyed[i].first == key; ++i)
+					level->columnsAt_.push_back(&level->columns[keyed[i].second]);
+				level->columnIndex_.emplace(key, std::pair(first, static_cast<std::uint32_t>(level->columnsAt_.size()) - first));
+			}
+		}
 
 		auto grow = [&](const math::Vector3d& low, const math::Vector3d& high) {
 			for (std::size_t axis = 0; axis < 3; ++axis)
@@ -372,8 +394,8 @@ namespace gmx::level
 		for (const auto& column : level->columns)
 		{
 			math::Vector3d corner{column.record.index[0] * world.tileSize, column.record.index[1] * world.tileSize, 0.0};
-			double a = column.record.heightMin * world.heightScale + world.heightOffset;
-			double b = column.record.heightMax * world.heightScale + world.heightOffset;
+			double a = level->HeightOf(column, column.record.heightMin);
+			double b = level->HeightOf(column, column.record.heightMax);
 			grow({corner.x, corner.y, std::min(a, b)}, {corner.x + world.tileSize, corner.y + world.tileSize, std::max(a, b)});
 		}
 
@@ -445,7 +467,8 @@ namespace gmx::level
 				{
 					double x = (nx + i + 0.5) * step;
 					double y = (ny + j + 0.5) * step;
-					auto ground = GroundHeight(x, y);
+					// the ground under the point, or just over it where the point's on a slope
+					auto ground = GroundHeight(x, y, point.z + 64.0);
 					if (!ground)
 						continue;
 					for (double above : gmxmap::GroundAmbientHeights)
@@ -546,15 +569,17 @@ namespace gmx::level
 		return static_cast<std::int32_t>(std::clamp(index, -2147483647.0, 2147483647.0));
 	}
 
-	const Column* Level::ColumnAt(std::int32_t x, std::int32_t y) const
+	std::span<const Column* const> Level::ColumnsAt(std::int32_t x, std::int32_t y) const
 	{
 		auto found = columnIndex_.find(Key{x, y, 0});
-		return found == columnIndex_.end() ? nullptr : &columns[found->second];
+		if (found == columnIndex_.end())
+			return {};
+		return std::span<const Column* const>(columnsAt_).subspan(found->second.first, found->second.second);
 	}
 
 	double Level::SampleHeight(const Column& column, std::uint32_t i, std::uint32_t j) const
 	{
-		return column.heights[static_cast<std::size_t>(j) * world.samplesPerColumn + i] * world.heightScale + world.heightOffset;
+		return HeightOf(column, column.heights[static_cast<std::size_t>(j) * world.samplesPerColumn + i]);
 	}
 
 	math::Vector3d Level::SamplePoint(const Column& column, std::uint32_t i, std::uint32_t j) const
@@ -569,30 +594,61 @@ namespace gmx::level
 		return (column.holes[at / 8] >> (at % 8)) & 1;
 	}
 
-	std::optional<double> Level::GroundHeight(double x, double y) const
+	std::optional<double> Level::ColumnHeight(const Column& column, double x, double y) const
 	{
-		if (columns.empty())
-			return std::nullopt;
-		const auto* column = ColumnAt(TileIndexOf(x), TileIndexOf(y));
-		if (!column)
-			return std::nullopt;
-		double u = (x - column->record.index[0] * world.tileSize) / world.heightSpacing;
-		double v = (y - column->record.index[1] * world.tileSize) / world.heightSpacing;
+		double u = (x - column.record.index[0] * world.tileSize) / world.heightSpacing;
+		double v = (y - column.record.index[1] * world.tileSize) / world.heightSpacing;
 		auto last = world.samplesPerColumn - 2;
 		auto i = static_cast<std::uint32_t>(std::clamp(std::floor(u), 0.0, static_cast<double>(last)));
 		auto j = static_cast<std::uint32_t>(std::clamp(std::floor(v), 0.0, static_cast<double>(last)));
-		if (IsHole(*column, i, j))
+		if (IsHole(column, i, j))
 			return std::nullopt;
 		double fu = std::clamp(u - i, 0.0, 1.0);
 		double fv = std::clamp(v - j, 0.0, 1.0);
-		double h00 = SampleHeight(*column, i, j);
-		double h10 = SampleHeight(*column, i + 1, j);
-		double h11 = SampleHeight(*column, i + 1, j + 1);
-		double h01 = SampleHeight(*column, i, j + 1);
+		double h00 = SampleHeight(column, i, j);
+		double h10 = SampleHeight(column, i + 1, j);
+		double h11 = SampleHeight(column, i + 1, j + 1);
+		double h01 = SampleHeight(column, i, j + 1);
 		// east of the diagonal: (0,0) (1,0) (1,1). North of it: (0,0) (1,1) (0,1)
 		if (fu >= fv)
 			return h00 + (h10 - h00) * fu + (h11 - h10) * fv;
 		return h00 + (h11 - h01) * fu + (h01 - h00) * fv;
+	}
+
+	std::optional<double> Level::GroundHeight(double x, double y, double below) const
+	{
+		std::optional<double> best;
+		for (const auto* column : ColumnsAt(TileIndexOf(x), TileIndexOf(y)))
+		{
+			auto height = ColumnHeight(*column, x, y);
+			if (height && *height <= below && (!best || *height > *best))
+				best = height;
+		}
+		return best;
+	}
+
+	std::optional<double> Level::GroundHeightNear(double x, double y, double z) const
+	{
+		std::optional<double> best;
+		for (const auto* column : ColumnsAt(TileIndexOf(x), TileIndexOf(y)))
+		{
+			auto height = ColumnHeight(*column, x, y);
+			if (height && (!best || std::abs(*height - z) < std::abs(*best - z)))
+				best = height;
+		}
+		return best;
+	}
+
+	bool Level::UnderGround(const math::Vector3d& point) const
+	{
+		for (const auto* column : ColumnsAt(TileIndexOf(point.x), TileIndexOf(point.y)))
+		{
+			auto height = ColumnHeight(*column, point.x, point.y);
+			double depth = grounds[column->record.ground].depth;
+			if (height && point.z < *height && (depth <= 0.0 || point.z > *height - depth))
+				return true;
+		}
+		return false;
 	}
 
 	const std::string& Level::MaterialName(std::uint32_t material) const
@@ -648,8 +704,9 @@ namespace gmx::level
 			instanceLight += capacity(colours);
 		std::size_t lookups = capacity(ambientPositions_) + capacity(ambientByCell_) + capacity(surfaceIndices) + capacity(tileBounds_) +
 			capacity(tileCells_) + capacity(tileCellTiles_) + capacity(meshRuns) + capacity(triangleRuns);
-		for (const auto* index : {&tileIndex_, &columnIndex_})
-			lookups += index->size() * (sizeof(Key) + sizeof(std::uint32_t) + 2 * sizeof(void*)) + index->bucket_count() * sizeof(void*);
+		lookups += tileIndex_.size() * (sizeof(Key) + sizeof(std::uint32_t) + 2 * sizeof(void*)) + tileIndex_.bucket_count() * sizeof(void*);
+		lookups += columnIndex_.size() * (sizeof(Key) + 8 + 2 * sizeof(void*)) + columnIndex_.bucket_count() * sizeof(void*) +
+			capacity(columnsAt_);
 		lookups += ambientIndex_.size() * (sizeof(Key) + 8 + 2 * sizeof(void*)) + ambientIndex_.bucket_count() * sizeof(void*);
 		return {
 			{"vertices", capacity(vertices) + capacity(shapeVertices)},
@@ -703,7 +760,7 @@ namespace gmx::level
 	bool Submerged(const Level& level, const Column& column, double depth)
 	{
 		const auto& world = level.world;
-		double top = column.record.heightMax * world.heightScale + world.heightOffset;
+		double top = level.HeightOf(column, column.record.heightMax);
 		double x0 = column.record.index[0] * world.tileSize, y0 = column.record.index[1] * world.tileSize;
 		for (const auto& sea : level.seas)
 		{

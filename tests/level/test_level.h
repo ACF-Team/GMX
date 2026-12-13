@@ -15,8 +15,9 @@ namespace gmx::level::test
 {
 	/// A cube from (0, 0, 0) to (64, 64, 64) in tile (0, 0, 0), flat ground at height -100 over the columns from -1 to 0 on
 	/// x and y, and a sea up to -50. With ramp, a colliding mesh too: a square from x and y 1000 to 1200, rising from 0 at
-	/// y 1000 to 100 at y 1200
-	inline gmxmap::Map MakeMap(bool ramp = false)
+	/// y 1000 to 100 at y 1200. With stacked, a second ground over column (0, 0): flat at 2000, solid 300 down, its cells
+	/// from x 4096 on holes
+	inline gmxmap::Map MakeMap(bool ramp = false, bool stacked = false)
 	{
 		gmxmap::Map map;
 		gmxmap::StringTable strings;
@@ -66,7 +67,8 @@ namespace gmx::level::test
 		world.heightOffset = -100.0;
 		world.samplesPerColumn = 17;
 		world.tileCount = 1;
-		world.columnCount = 4;
+		const std::uint32_t columnCount = stacked ? 5 : 4;
+		world.columnCount = columnCount;
 		world.seaCount = 1;
 		map.lumps[gmxmap::WorldLump].data = gmxmap::BytesOf(std::vector<gmxmap::World>{world});
 
@@ -83,10 +85,29 @@ namespace gmx::level::test
 				gmxmap::Column column{};
 				column.index[0] = x;
 				column.index[1] = y;
-				column.dataOffset = 4 * sizeof(gmxmap::Column) + samples.size();
+				column.dataOffset = columnCount * sizeof(gmxmap::Column) + samples.size();
 				columns.push_back(column);
 				gmxmap::WriteColumnSamples(flat, samples);
 			}
+		}
+		if (stacked)
+		{
+			gmxmap::Column column{};
+			column.dataOffset = columnCount * sizeof(gmxmap::Column) + samples.size();
+			column.ground = 1;
+			columns.push_back(column);
+			auto holed = flat;
+			for (std::size_t j = 0; j < 17; ++j)
+			{
+				for (std::size_t i = 8; i < 17; ++i)
+				{
+					auto at = j * 17 + i;
+					holed.holes[at / 8] |= static_cast<std::uint8_t>(1u << (at % 8));
+				}
+			}
+			gmxmap::WriteColumnSamples(holed, samples);
+			std::vector<gmxmap::Ground> grounds{{1.0, -100.0, 0.0, {}}, {1.0, 2000.0, 300.0, {}}};
+			map.lumps[gmxmap::GroundsLump].data = gmxmap::BytesOf(grounds);
 		}
 		auto columnLump = gmxmap::BytesOf(columns);
 		columnLump.insert(columnLump.end(), samples.begin(), samples.end());
@@ -106,9 +127,10 @@ namespace gmx::level::test
 	}
 
 	/// MakeMap's map, loaded
-	inline std::shared_ptr<gmx::level::Level> MakeLevel(bool ramp = false, gmx::level::VertexUse use = gmx::level::VertexUse::Drawn)
+	inline std::shared_ptr<gmx::level::Level> MakeLevel(bool ramp = false, gmx::level::VertexUse use = gmx::level::VertexUse::Drawn,
+		bool stacked = false)
 	{
-		auto level = gmx::level::Level::Load("test", MakeMap(ramp), gmx::level::LightRange::None, use);
+		auto level = gmx::level::Level::Load("test", MakeMap(ramp, stacked), gmx::level::LightRange::None, use);
 		EXPECT_TRUE(level.has_value()) << (level ? "" : level.error());
 		return level ? *level : nullptr;
 	}

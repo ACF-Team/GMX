@@ -65,6 +65,7 @@ namespace gmxmap
 		AmbientHdrLump = 25,
 		WorldLightsLump = 26,
 		WorldLightsHdrLump = 27,
+		GroundsLump = 28,
 	};
 
 	/// The stock lump_t of version 20
@@ -145,9 +146,9 @@ namespace gmxmap
 		double tileSize;
 		/// Units between heightfield samples: a power of two that divides tileSize
 		double heightSpacing;
-		/// Units a stored height step is
+		/// The first ground's: units a stored height step is
 		double heightScale;
-		/// The height a stored 0 is
+		/// The first ground's: the height a stored 0 is
 		double heightOffset;
 		/// The lowest and highest tile index on x, y and z that holds anything
 		std::int32_t tileMin[3];
@@ -224,9 +225,25 @@ namespace gmxmap
 		/// From the start of the lump: i16 heights[n * n], u8 blend[n * n][3], u8 holes[(n * n + 7) / 8], n being
 		/// samplesPerColumn. Rows south to north, each west to east. A hole bit is the cell from its sample up and east
 		std::uint64_t dataOffset;
-		std::uint32_t reserved[2];
+		/// GROUNDS
+		std::uint32_t ground;
+		std::uint32_t reserved;
 	};
 	static_assert(sizeof(Column) == 32);
+
+	/// GROUNDS: the heightfields columns belong to. Columns of different grounds can be at the same x and y, one over the
+	/// other. A map without the lump has one ground, with World's heightScale and heightOffset
+	struct Ground
+	{
+		/// Units a stored height step is
+		double heightScale;
+		/// The height a stored 0 is
+		double heightOffset;
+		/// How far under its surface it's solid to traces, 0 for as far as the game's default
+		double depth;
+		std::uint32_t reserved[2];
+	};
+	static_assert(sizeof(Ground) == 32);
 
 	struct Vertex
 	{

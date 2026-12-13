@@ -13,8 +13,15 @@
 
 namespace gmx::level
 {
-	/// How deep under the ground its cells' prisms reach
+	/// How deep under the ground its cells' prisms reach, unless its ground has a depth of its own
 	inline constexpr double GroundDepth = 512.0;
+
+	/// How far under its surface a column's ground is solid
+	inline double DepthOf(const Level& level, const Column& column)
+	{
+		double depth = level.grounds[column.record.ground].depth;
+		return depth > 0.0 ? depth : GroundDepth;
+	}
 
 	struct TraceResult
 	{

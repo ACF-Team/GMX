@@ -1,7 +1,7 @@
 #pragma once
 
-// gmx_layer entities, run by gmxbsp: GMX's generators (src/gmx/world) over the map's tiles, with gmx_map's ground as the
-// layer called "ground". What they make is stored in the map, as tiles' meshes and instances.
+// gmx_layer entities, run by gmxbsp: GMX's generators (src/gmx/world) over the map's tiles, with the ground a layer is
+// on as the layer it calls "ground". What they make is stored in the map, as tiles' meshes and instances.
 // This header is C++17, as gmxbsp is built. The generators are C++23, built on their own (gmxc_layers.cpp)
 
 #include <cstddef>
@@ -17,9 +17,11 @@ namespace gmxc
 	struct LayerSettings
 	{
 		std::vector<std::pair<std::string, std::string>> keys;
+		/// The ground it's on, which it reads as "ground"
+		std::size_t ground = 0;
 	};
 
-	/// gmx_map's ground as the heightfield stores it
+	/// gmx_map's ground or a gmx_ground's, as the heightfield stores it
 	struct GroundSource
 	{
 		bool on = false;
@@ -33,6 +35,8 @@ namespace gmxc
 		std::function<double( double x, double y )> heightAt;
 		/// The shares of its four-way blend there, 0 to 255. Unset without a blend map
 		std::function<void( double x, double y, std::uint8_t shares[4] )> blendAt;
+		/// Whether a point is on it. Unset for everywhere
+		std::function<bool( double x, double y )> inside;
 	};
 
 	struct LayerVertex
@@ -74,9 +78,9 @@ namespace gmxc
 		std::vector<LayerProp> props;
 	};
 
-	/// Runs the layers over every tile the ground or a layer may fill, on every core. made gets each layer's content in
+	/// Runs the layers over every tile a ground or a layer may fill, on every core. made gets each layer's content in
 	/// each tile, one call at a time. readFile finds a file a layer names. Returns an error, empty when there's none
-	std::string RunLayers( const std::vector<LayerSettings> &layers, const GroundSource &ground, double tileSize, std::uint64_t seed,
+	std::string RunLayers( const std::vector<LayerSettings> &layers, const std::vector<GroundSource> &grounds, double tileSize, std::uint64_t seed,
 		const std::function<bool( const std::string &name, std::vector<std::uint8_t> &out )> &readFile,
 		const std::function<void( const LayerOutput & )> &made );
 

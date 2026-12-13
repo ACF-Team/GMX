@@ -153,6 +153,35 @@ TEST(LevelTrace, GroundHeightFollowsTheTriangles)
 	EXPECT_FALSE(level->GroundHeight(9000.0, 0.0));
 }
 
+TEST(LevelTrace, StackedGroundsEachHaveTheirHeight)
+{
+	auto level = MakeLevel(false, gmx::level::VertexUse::Drawn, true);
+	ASSERT_TRUE(level);
+	EXPECT_EQ(level->ColumnsAt(0, 0).size(), 2u);
+	EXPECT_EQ(level->ColumnsAt(-1, 0).size(), 1u);
+	EXPECT_DOUBLE_EQ(level->GroundHeight(100.0, 100.0).value_or(0.0), 2000.0);
+	EXPECT_DOUBLE_EQ(level->GroundHeight(100.0, 100.0, 1000.0).value_or(0.0), -100.0);
+	EXPECT_DOUBLE_EQ(level->GroundHeightNear(100.0, 100.0, 50.0).value_or(0.0), -100.0);
+	// the upper ground's holes
+	EXPECT_DOUBLE_EQ(level->GroundHeight(6000.0, 100.0).value_or(0.0), -100.0);
+}
+
+TEST(LevelTrace, StackedGroundsAreSolidToTheirDepth)
+{
+	auto level = MakeLevel(false, gmx::level::VertexUse::Drawn, true);
+	ASSERT_TRUE(level);
+	auto down = gmx::level::Trace(*level, {100, 100, 3000}, {0, 0, -4000}, {}, MaskSolid);
+	EXPECT_NEAR(3000.0 - 4000.0 * down.fraction, 2000.0, 0.1);
+	auto between = gmx::level::Trace(*level, {100, 100, 1500}, {0, 0, -4000}, {}, MaskSolid);
+	EXPECT_NEAR(1500.0 - 4000.0 * between.fraction, -100.0, 0.1);
+	auto up = gmx::level::Trace(*level, {100, 100, 1500}, {0, 0, 1000}, {}, MaskSolid);
+	EXPECT_NEAR(1500.0 + 1000.0 * up.fraction, 1700.0, 0.1);
+	EXPECT_TRUE(level->UnderGround({100, 100, 1800}));
+	EXPECT_FALSE(level->UnderGround({100, 100, 1500}));
+	EXPECT_TRUE(level->UnderGround({100, 100, -5000}));
+	EXPECT_FALSE(level->UnderGround({6000, 100, 1800}));
+}
+
 TEST(LevelTrace, ShapesAloneTraceAsWholeVertices)
 {
 	auto whole = MakeLevel(true);

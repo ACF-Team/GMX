@@ -399,6 +399,8 @@ namespace gmx::client
 			int level = 0;
 			std::int32_t x = 0;
 			std::int32_t y = 0;
+			/// GROUNDS: the ground whose columns it's made of
+			std::uint32_t ground = 0;
 			/// In the world
 			partition::Bounds bounds;
 			/// MATERIALS: its first column's
@@ -1316,12 +1318,23 @@ namespace gmx::client
 			std::uint32_t j = 0;
 		};
 
+		/// A ground's column at a tile's x and y, or null
+		const level::Column* GroundColumn(const level::Level& level, std::uint32_t ground, std::int32_t x, std::int32_t y)
+		{
+			for (const auto* column : level.ColumnsAt(x, y))
+			{
+				if (column->record.ground == ground)
+					return column;
+			}
+			return nullptr;
+		}
+
 		std::int64_t FloorDivide(std::int64_t a, std::int64_t b)
 		{
 			return a >= 0 ? a / b : -((-a + b - 1) / b);
 		}
 
-		GroundSample SampleAt(const level::Level& level, std::int64_t gx, std::int64_t gy)
+		GroundSample SampleAt(const level::Level& level, std::uint32_t ground, std::int64_t gx, std::int64_t gy)
 		{
 			std::int64_t cells = level.world.samplesPerColumn - 1;
 			auto cx = FloorDivide(gx, cells), cy = FloorDivide(gy, cells);
@@ -1331,7 +1344,7 @@ namespace gmx::client
 				bool left = k & 1, down = k & 2;
 				if ((left && i != 0) || (down && j != 0))
 					continue;
-				if (const auto* column = level.ColumnAt(static_cast<std::int32_t>(cx - left), static_cast<std::int32_t>(cy - down)))
+				if (const auto* column = GroundColumn(level, ground, static_cast<std::int32_t>(cx - left), static_cast<std::int32_t>(cy - down)))
 					return {column, static_cast<std::uint32_t>(left ? cells : i), static_cast<std::uint32_t>(down ? cells : j)};
 			}
 			return {};
@@ -1344,11 +1357,11 @@ namespace gmx::client
 		}
 
 		/// A column's baked light at a point in the world, between its luxels, in one of its maps
-		math::Vector3f ColumnLightAt(const level::Level& level, const std::vector<Page>& columnLight, double x, double y, int map)
+		math::Vector3f ColumnLightAt(const level::Level& level, std::uint32_t ground, const std::vector<Page>& columnLight, double x, double y, int map)
 		{
-			const auto* column = level.ColumnAt(level.TileIndexOf(x), level.TileIndexOf(y));
+			const auto* column = GroundColumn(level, ground, level.TileIndexOf(x), level.TileIndexOf(y));
 			if (!column)
-				column = level.ColumnAt(level.TileIndexOf(x - 1.0), level.TileIndexOf(y - 1.0));
+				column = GroundColumn(level, ground, level.TileIndexOf(x - 1.0), level.TileIndexOf(y - 1.0));
 			if (!column)
 				return {};
 			const auto& lightmap = level.light.lightmaps.columns[static_cast<std::size_t>(column - level.columns.data())];
@@ -1371,8 +1384,11 @@ namespace gmx::client
 			return (bottom * (1.0 - fv) + top * fv).ToFloat();
 		}
 
-		/// The columns as the quadtree's leaves, and the nodes above them up to one root. With baked light, each node gets a
-		/// light block on a page: a column its own lightmap, a coarser node a luxel per vertex taken from the columns' light
+		void BuildGroundLevels(const level::Level& level, Pages& packed, Ground& ground, std::uint32_t g, const std::vector<Page>& columnLight);
+
+		/// The columns as the quadtree's leaves, in COLUMNS' order, and the nodes above them up to one root a ground. With baked
+		/// light, each node gets a light block on a page: a column its own lightmap, a coarser node a luxel per vertex taken
+		/// from the columns' light
 		void BuildGround(const level::Level& level, Pages& packed, Ground& ground)
 		{
 			const auto& world = level.world;
@@ -1389,7 +1405,6 @@ namespace gmx::client
 						columnLight[c] = BlockOf(level.light.lightmaps.columns[c]);
 				});
 			}
-			std::unordered_map<std::uint64_t, std::int32_t> index;
 			for (std::size_t c = 0; c < level.columns.size(); ++c)
 			{
 				const auto& column = level.columns[c];
@@ -1405,37 +1420,57 @@ namespace gmx::client
 				}
 				node.x = column.record.index[0];
 				node.y = column.record.index[1];
+				node.ground = column.record.ground;
 				node.material = column.record.material;
-				node.bounds = {{node.x * world.tileSize, node.y * world.tileSize, column.record.heightMin * world.heightScale + world.heightOffset},
-					{(node.x + 1) * world.tileSize, (node.y + 1) * world.tileSize, column.record.heightMax * world.heightScale + world.heightOffset}};
+				node.bounds = {{node.x * world.tileSize, node.y * world.tileSize, level.HeightOf(column, column.record.heightMin)},
+					{(node.x + 1) * world.tileSize, (node.y + 1) * world.tileSize, level.HeightOf(column, column.record.heightMax)}};
 				// up to the surfaces of the seas over it, which show where the seabed is out of view
 				for (const auto& sea : level.seas)
 				{
 					if (SeaOver(sea, node.bounds.min.x, node.bounds.min.y, node.bounds.max.x, node.bounds.max.y, node.bounds.min.z))
 						node.bounds.max.z = std::max(node.bounds.max.z, sea.surface);
 				}
-				index.emplace(NodeKey(0, node.x, node.y), static_cast<std::int32_t>(ground.nodes.size()));
 				ground.nodes.push_back(node);
 			}
-			std::size_t levelStart = 0;
-			// the level below's light blocks, from levelStart: the columns' lightmaps under the first
+			for (std::uint32_t g = 0; g < level.grounds.size(); ++g)
+				BuildGroundLevels(level, packed, ground, g, columnLight);
+		}
+
+		/// The nodes over one ground's columns
+		void BuildGroundLevels(const level::Level& level, Pages& packed, Ground& ground, std::uint32_t g, const std::vector<Page>& columnLight)
+		{
+			const auto& world = level.world;
+			bool baked = level.light.Baked();
+			std::unordered_map<std::uint64_t, std::int32_t> index;
+			// the level's nodes
+			std::vector<std::int32_t> current;
+			for (std::size_t c = 0; c < level.columns.size(); ++c)
+			{
+				if (ground.nodes[c].ground != g)
+					continue;
+				index.emplace(NodeKey(0, ground.nodes[c].x, ground.nodes[c].y), static_cast<std::int32_t>(c));
+				current.push_back(static_cast<std::int32_t>(c));
+			}
+			if (current.empty())
+				return;
+			// the level below's light blocks, by node: the columns' lightmaps under the first
 			std::vector<Page> below;
+			std::unordered_map<std::int32_t, std::size_t> belowAt;
 			for (int levelIndex = 1;; ++levelIndex)
 			{
 				auto levelEnd = ground.nodes.size();
 				// up to where nothing merges any more: one root, or one each side of 0, where halving keeps -1 at -1
 				std::unordered_map<std::uint64_t, int> parents;
-				for (auto n = levelStart; n < levelEnd; ++n)
-					++parents[NodeKey(levelIndex, ground.nodes[n].x >> 1, ground.nodes[n].y >> 1)];
-				if (levelEnd - levelStart <= 1 || parents.size() == levelEnd - levelStart)
+				for (auto n : current)
+					++parents[NodeKey(levelIndex, ground.nodes[static_cast<std::size_t>(n)].x >> 1, ground.nodes[static_cast<std::size_t>(n)].y >> 1)];
+				if (current.size() <= 1 || parents.size() == current.size())
 				{
-					for (auto n = levelStart; n < levelEnd; ++n)
-						ground.roots.push_back(static_cast<std::int32_t>(n));
+					ground.roots.insert(ground.roots.end(), current.begin(), current.end());
 					break;
 				}
-				for (auto n = levelStart; n < levelEnd; ++n)
+				for (auto n : current)
 				{
-					auto child = ground.nodes[n];
+					auto child = ground.nodes[static_cast<std::size_t>(n)];
 					std::int32_t px = child.x >> 1, py = child.y >> 1;
 					auto key = NodeKey(levelIndex, px, py);
 					auto [found, added] = index.try_emplace(key, static_cast<std::int32_t>(ground.nodes.size()));
@@ -1445,6 +1480,7 @@ namespace gmx::client
 						parent.level = levelIndex;
 						parent.x = px;
 						parent.y = py;
+						parent.ground = g;
 						parent.material = child.material;
 						parent.bounds = child.bounds;
 						ground.nodes.push_back(parent);
@@ -1470,10 +1506,10 @@ namespace gmx::client
 					auto lightBelow = [&](double x, double y, math::Vector3d& out) {
 						if (lower == 0)
 						{
-							if (!level.ColumnAt(level.TileIndexOf(x), level.TileIndexOf(y)) &&
-								!level.ColumnAt(level.TileIndexOf(x - 1.0), level.TileIndexOf(y - 1.0)))
+							if (!GroundColumn(level, g, level.TileIndexOf(x), level.TileIndexOf(y)) &&
+								!GroundColumn(level, g, level.TileIndexOf(x - 1.0), level.TileIndexOf(y - 1.0)))
 								return false;
-							out = math::Vector3d(ColumnLightAt(level, columnLight, x, y, 0));
+							out = math::Vector3d(ColumnLightAt(level, g, columnLight, x, y, 0));
 							return true;
 						}
 						auto baseX = static_cast<std::int64_t>(std::floor(x / lowerSize)), baseY = static_cast<std::int64_t>(std::floor(y / lowerSize));
@@ -1485,9 +1521,12 @@ namespace gmx::client
 							if (u < 0.0 || v < 0.0 || u > cells || v > cells)
 								continue;
 							auto found = index.find(NodeKey(lower, static_cast<std::int32_t>(nx), static_cast<std::int32_t>(ny)));
-							if (found == index.end() || static_cast<std::size_t>(found->second) < levelStart)
+							if (found == index.end())
 								continue;
-							const auto& block = below[static_cast<std::size_t>(found->second) - levelStart];
+							auto stored = belowAt.find(found->second);
+							if (stored == belowAt.end())
+								continue;
+							const auto& block = below[stored->second];
 							if (block.texels.empty())
 								continue;
 							int i = std::min(static_cast<int>(u), cells - 1), j = std::min(static_cast<int>(v), cells - 1);
@@ -1542,8 +1581,13 @@ namespace gmx::client
 						node.mapWidth = 0;
 					}
 					below = std::move(blocks);
+					belowAt.clear();
+					for (std::size_t k = 0; k < below.size(); ++k)
+						belowAt.emplace(static_cast<std::int32_t>(levelEnd + k), k);
 				}
-				levelStart = levelEnd;
+				current.clear();
+				for (auto n = levelEnd; n < ground.nodes.size(); ++n)
+					current.push_back(static_cast<std::int32_t>(n));
 			}
 		}
 
@@ -1567,7 +1611,7 @@ namespace gmx::client
 			double originV = std::floor(-corner.y / texelSize / textureHeight) * textureHeight;
 
 			std::int64_t baseX = node.x * cells * step, baseY = node.y * cells * step;
-			auto sample = [&](std::int64_t i, std::int64_t j) { return SampleAt(level, baseX + i * step, baseY + j * step); };
+			auto sample = [&](std::int64_t i, std::int64_t j) { return SampleAt(level, node.ground, baseX + i * step, baseY + j * step); };
 			auto height = [&](std::int64_t i, std::int64_t j, double fallback) {
 				auto at = sample(i, j);
 				return at.column ? level.SampleHeight(*at.column, at.i, at.j) : fallback;
@@ -3297,8 +3341,7 @@ namespace gmx::client
 		{
 			const auto& sea = level.seas[i];
 			bool over = at.x >= sea.areaMin[0] && at.x <= sea.areaMax[0] && at.y >= sea.areaMin[1] && at.y <= sea.areaMax[1];
-			auto ground = level.GroundHeight(at.x, at.y);
-			bool inside = over && at.z >= sea.bottom && at.z <= sea.surface && (!ground || *ground < at.z);
+			bool inside = over && at.z >= sea.bottom && at.z <= sea.surface && !level.UnderGround(at);
 			double dx = std::max({sea.areaMin[0] - at.x, 0.0, at.x - sea.areaMax[0]});
 			double dy = std::max({sea.areaMin[1] - at.y, 0.0, at.y - sea.areaMax[1]});
 			double dz = at.z - sea.surface;

@@ -12,8 +12,10 @@
 #include <mutex>
 #include <optional>
 #include <ranges>
+#include <span>
 #include <string_view>
 #include <thread>
+#include <tuple>
 
 namespace gmxc
 {
@@ -22,7 +24,7 @@ namespace gmxc
 		using namespace gmx;
 		using world::Occupancy;
 
-		/// gmx_map's ground, which gmxbsp stores as a heightfield, as a layer the generators read
+		/// A ground gmxbsp stores as a heightfield, as a layer the generators read
 		class CompiledGround final : public world::Generator
 		{
 		public:
@@ -48,7 +50,8 @@ namespace gmxc
 
 			std::optional<double> GroundAt(double x, double y) const override
 			{
-				if (!source_.on || x < source_.minX || x > source_.maxX || y < source_.minY || y > source_.maxY)
+				if (!source_.on || x < source_.minX || x > source_.maxX || y < source_.minY || y > source_.maxY ||
+					(source_.inside && !source_.inside(x, y)))
 					return std::nullopt;
 				return world::GridSurfaceAt(x, y, source_.spacing, 0, source_.heightAt);
 			}
@@ -57,6 +60,16 @@ namespace gmxc
 				world::ChunkContent& content) const override
 			{
 				world::GridGround(request, stamps, source_.spacing, source_.material, {}, {}, source_.heightAt, content, {}, 0.0, blendAt_);
+				if (!source_.inside)
+					return;
+				// a gmx_ground's cells outside it, a coarser detail's being bigger
+				double size = source_.spacing * static_cast<double>(1 << request.detail);
+				const auto& vertices = content.mesh.vertices;
+				std::erase_if(content.mesh.triangles, [&](const world::MeshTriangle& triangle) {
+					auto middle = (vertices[triangle.vertices[0]].position + vertices[triangle.vertices[1]].position +
+						vertices[triangle.vertices[2]].position) * (1.0 / 3.0);
+					return !source_.inside((std::floor(middle.x / size) + 0.5) * size, (std::floor(middle.y / size) + 0.5) * size);
+				});
 			}
 
 		private:
@@ -101,7 +114,7 @@ namespace gmxc
 		}
 	}
 
-	std::string RunLayers(const std::vector<LayerSettings>& settings, const GroundSource& ground, double tileSize, std::uint64_t seed,
+	std::string RunLayers(const std::vector<LayerSettings>& settings, const std::vector<GroundSource>& grounds, double tileSize, std::uint64_t seed,
 		const std::function<bool(const std::string& name, std::vector<std::uint8_t>& out)>& readFile,
 		const std::function<void(const LayerOutput&)>& made)
 	{
@@ -115,23 +128,36 @@ namespace gmxc
 			return bytes;
 		};
 
-		// the ground first, then the gmx_layers in order
+		// the grounds first, each called "ground" by the layers on it, then the gmx_layers in order
+		if (grounds.empty())
+			return "gmx_layer needs a ground: gmx_map's or a gmx_ground";
 		std::vector<Layer> layers;
-		layers.push_back({"ground", {}, std::make_unique<CompiledGround>(ground)});
+		for (const auto& ground : grounds)
+			layers.push_back({"ground", {}, std::make_unique<CompiledGround>(ground)});
+		const auto groundCount = layers.size();
+		auto layersAfterGrounds = [&]() { return std::span(layers).subspan(groundCount); };
 		for (const auto& each : settings)
 		{
 			world::KeyValues block{each.keys};
 			Layer layer;
-			layer.name = block.Get("name") ? std::string(*block.Get("name")) : std::format("layer{}", layers.size());
+			layer.name = block.Get("name") ? std::string(*block.Get("name")) : std::format("layer{}", layers.size() - groundCount + 1);
 			auto where = std::format("gmx_layer \"{}\"", layer.name);
-			if (std::ranges::any_of(layers, [&](const Layer& other) { return other.name == layer.name; }))
+			if (layer.name == "ground" || std::ranges::any_of(layersAfterGrounds(), [&](const Layer& other) { return other.name == layer.name; }))
 				return std::format("{}: the name is taken", where);
+			if (each.ground >= groundCount)
+				return std::format("{}: its ground isn't there", where);
 			for (const auto& read : NamesIn(block.Get("reads").value_or("")))
 			{
-				auto earlier = std::ranges::find(layers, read, &Layer::name);
-				if (earlier == layers.end())
+				if (read == "ground")
+				{
+					layer.reads.push_back(each.ground);
+					continue;
+				}
+				auto others = layersAfterGrounds();
+				auto earlier = std::ranges::find(others, read, &Layer::name);
+				if (earlier == others.end())
 					return std::format("{}: reads \"{}\", which isn't the ground or an earlier layer", where, read);
-				layer.reads.push_back(static_cast<std::size_t>(earlier - layers.begin()));
+				layer.reads.push_back(groundCount + static_cast<std::size_t>(earlier - others.begin()));
 			}
 			auto withReads = context;
 			for (auto read : layer.reads)
@@ -143,18 +169,23 @@ namespace gmxc
 			layers.push_back(std::move(layer));
 		}
 
-		// the ground's tiles, a tile further each way, and from under its lowest point to a tile over its highest
-		if (!ground.on)
-			return "gmx_layer needs gmx_map's ground";
+		// each ground's tiles, a tile further each way, and from under its lowest point to a tile over its highest
 		auto index = [&](double at) { return static_cast<std::int64_t>(std::floor(at / tileSize)); };
-		std::int64_t lowX = index(ground.minX) - 1, highX = index(ground.maxX) + 1;
-		std::int64_t lowY = index(ground.minY) - 1, highY = index(ground.maxY) + 1;
-		std::int64_t lowZ = index(ground.low) - 1, highZ = index(ground.high) + 1;
 		std::vector<world::ChunkKey> keys;
-		for (auto z = lowZ; z <= highZ; ++z)
-			for (auto y = lowY; y <= highY; ++y)
-				for (auto x = lowX; x <= highX; ++x)
-					keys.push_back({x, y, z});
+		for (const auto& ground : grounds)
+		{
+			std::int64_t lowX = index(ground.minX) - 1, highX = index(ground.maxX) + 1;
+			std::int64_t lowY = index(ground.minY) - 1, highY = index(ground.maxY) + 1;
+			std::int64_t lowZ = index(ground.low) - 1, highZ = index(ground.high) + 1;
+			for (auto z = lowZ; z <= highZ; ++z)
+				for (auto y = lowY; y <= highY; ++y)
+					for (auto x = lowX; x <= highX; ++x)
+						keys.push_back({x, y, z});
+		}
+		std::ranges::sort(keys, [](const world::ChunkKey& a, const world::ChunkKey& b) { return std::tie(a.z, a.y, a.x) < std::tie(b.z, b.y, b.x); });
+		keys.erase(std::unique(keys.begin(), keys.end(),
+					   [](const world::ChunkKey& a, const world::ChunkKey& b) { return a.x == b.x && a.y == b.y && a.z == b.z; }),
+			keys.end());
 
 		std::mutex mutex;
 		std::atomic<std::size_t> next = 0;
@@ -172,7 +203,7 @@ namespace gmxc
 				request.bounds = {corner, corner + math::Vector3d{tileSize, tileSize, tileSize}};
 				// nothing to do where only the ground is
 				bool any = false;
-				for (std::size_t i = 1; i < layers.size() && !any; ++i)
+				for (std::size_t i = groundCount; i < layers.size() && !any; ++i)
 					any = layers[i].generator->OccupancyIn(request.bounds) != Occupancy::Empty;
 				if (!any)
 					continue;
@@ -204,10 +235,10 @@ namespace gmxc
 					layer.generator->Generate(request, others, reads, contents[i]);
 				}
 				std::scoped_lock lock(mutex);
-				for (std::size_t i = 1; i < layers.size(); ++i)
+				for (std::size_t i = groundCount; i < layers.size(); ++i)
 				{
 					if (!contents[i].mesh.Empty() || !contents[i].props.empty())
-						made(OutputOf(i - 1, contents[i]));
+						made(OutputOf(i - groundCount, contents[i]));
 				}
 			}
 		};

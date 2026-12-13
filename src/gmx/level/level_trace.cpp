@@ -396,9 +396,10 @@ namespace gmx::level
 			auto lastCell = world.samplesPerColumn - 2;
 			std::array<Plane, 20> planes;
 			auto traceColumn = [&](const Column& column) {
-				double low = column.record.heightMin * world.heightScale + world.heightOffset;
-				double high = column.record.heightMax * world.heightScale + world.heightOffset;
-				if (region.max.z < low - GroundDepth || region.min.z > high)
+				double low = level.HeightOf(column, column.record.heightMin);
+				double high = level.HeightOf(column, column.record.heightMax);
+				double depth = DepthOf(level, column);
+				if (region.max.z < low - depth || region.min.z > high)
 					return;
 				double columnX = column.record.index[0] * world.tileSize;
 				double columnY = column.record.index[1] * world.tileSize;
@@ -417,11 +418,11 @@ namespace gmx::level
 						auto p01 = level.SamplePoint(column, i, j + 1);
 						double cellLow = std::min({p00.z, p10.z, p11.z, p01.z});
 						double cellHigh = std::max({p00.z, p10.z, p11.z, p01.z});
-						if (region.max.z < cellLow - GroundDepth || region.min.z > cellHigh)
+						if (region.max.z < cellLow - depth || region.min.z > cellHigh)
 							continue;
 						for (const auto& triangle : {std::array{p00, p10, p11}, std::array{p00, p11, p01}})
 						{
-							auto count = PrismPlanes(triangle, cellLow - GroundDepth, column.record.material, !sweep.ray, planes);
+							auto count = PrismPlanes(triangle, cellLow - depth, column.record.material, !sweep.ray, planes);
 							if (count)
 								ClipToBrush(sweep, planes.data(), count, gmxmap::ContentsSolid, trace);
 						}
@@ -451,7 +452,7 @@ namespace gmx::level
 			{
 				for (auto cx = x0; cx <= x1 && !trace.allSolid; ++cx)
 				{
-					if (const auto* column = level.ColumnAt(cx, cy))
+					for (const auto* column : level.ColumnsAt(cx, cy))
 						traceColumn(*column);
 				}
 			}
@@ -589,8 +590,11 @@ namespace gmx::level
 					contents |= hull.contents;
 			}
 		});
-		if (auto ground = level.GroundHeight(point.x, point.y); ground && point.z < *ground && point.z > *ground - GroundDepth)
-			contents |= gmxmap::ContentsSolid;
+		for (const auto* column : level.ColumnsAt(level.TileIndexOf(point.x), level.TileIndexOf(point.y)))
+		{
+			if (auto ground = level.ColumnHeight(*column, point.x, point.y); ground && point.z < *ground && point.z > *ground - DepthOf(level, *column))
+				contents |= gmxmap::ContentsSolid;
+		}
 		if (!(contents & gmxmap::ContentsSolid))
 		{
 			for (const auto& sea : level.seas)

@@ -12,6 +12,7 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -98,6 +99,8 @@ namespace gmx::level
 		std::vector<std::string> strings;
 		std::vector<gmxmap::Material> materials;
 		std::vector<gmxmap::Tile> tiles;
+		/// GROUNDS, or the one World gives a map without the lump
+		std::vector<gmxmap::Ground> grounds;
 		std::vector<Column> columns;
 		/// VERTICES whole, or empty when only their shapes were kept
 		std::vector<gmxmap::Vertex> vertices;
@@ -191,13 +194,26 @@ namespace gmx::level
 
 		std::int32_t TileIndexOf(double coordinate) const;
 
-		const Column* ColumnAt(std::int32_t x, std::int32_t y) const;
+		/// The columns at a tile's x and y, a ground's each, in COLUMNS' order
+		std::span<const Column* const> ColumnsAt(std::int32_t x, std::int32_t y) const;
+		/// A height in a column's stored steps, in the world
+		double HeightOf(const Column& column, double steps) const
+		{
+			const auto& ground = grounds[column.record.ground];
+			return steps * ground.heightScale + ground.heightOffset;
+		}
 		/// The heightfield's height at a sample, in the world
 		double SampleHeight(const Column& column, std::uint32_t i, std::uint32_t j) const;
 		math::Vector3d SamplePoint(const Column& column, std::uint32_t i, std::uint32_t j) const;
 		bool IsHole(const Column& column, std::uint32_t i, std::uint32_t j) const;
-		/// Nullopt off the heightfield and in its holes
-		std::optional<double> GroundHeight(double x, double y) const;
+		/// A column's ground height at a point over it. Nullopt in its holes
+		std::optional<double> ColumnHeight(const Column& column, double x, double y) const;
+		/// The highest ground at x and y that's no higher than below. Nullopt off the heightfield and in its holes
+		std::optional<double> GroundHeight(double x, double y, double below = 1e300) const;
+		/// The ground at x and y nearest in height to z. Nullopt off the heightfield and in its holes
+		std::optional<double> GroundHeightNear(double x, double y, double z) const;
+		/// Whether a point is under a ground that has no bottom, or inside one that has
+		bool UnderGround(const math::Vector3d& point) const;
 
 		/// Its name, or "" for none
 		const std::string& MaterialName(std::uint32_t material) const;
@@ -246,7 +262,9 @@ namespace gmx::level
 		};
 
 		std::unordered_map<Key, std::uint32_t, KeyHash> tileIndex_;
-		std::unordered_map<Key, std::uint32_t, KeyHash> columnIndex_;
+		/// Where each x and y's columns are in columnsAt_, and how many
+		std::unordered_map<Key, std::pair<std::uint32_t, std::uint32_t>, KeyHash> columnIndex_;
+		std::vector<const Column*> columnsAt_;
 		/// World units an ambient lookup's grid cells are across: a lookup sees the samples in the 27 around its point
 		static constexpr double AmbientGrid = 512.0;
 		static Key AmbientKey(const math::Vector3d& point);

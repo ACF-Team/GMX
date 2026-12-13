@@ -695,9 +695,14 @@ namespace gmx::vphysics
 				{
 					for (auto cx = level.TileIndexOf(x0); cx <= level.TileIndexOf(std::nextafter(x1, x0)); ++cx)
 					{
-						const auto* column = level.ColumnAt(cx, cy);
-						if (!column || column->record.heightMin * level.world.heightScale + level.world.heightOffset < sea.surface)
+						auto columns = level.ColumnsAt(cx, cy);
+						if (columns.empty())
 							return true;
+						for (const auto* column : columns)
+						{
+							if (level.HeightOf(*column, column->record.heightMin) < sea.surface)
+								return true;
+						}
 					}
 				}
 				return false;

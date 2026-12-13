@@ -389,76 +389,77 @@ namespace gmx::client
 			{
 				double x = x0 + random.Unit() * CellSize, y = y0 + random.Unit() * CellSize;
 				double pick = random.Unit(), keep = random.Unit(), rank = random.Unit(), yaw = random.Unit() * 2.0 * std::numbers::pi;
-				const auto* column = level->ColumnAt(level->TileIndexOf(x), level->TileIndexOf(y));
-				if (!column)
-					continue;
-				auto found = grounds.find(column->record.material);
-				if (found == grounds.end())
-					continue;
-				auto height = level->GroundHeight(x, y);
-				if (!height)
-					continue;
-				auto shown = Coverage(*level, *column, x, y, found->second);
-				int layer = 0;
-				for (float sum = shown[0]; layer < 3 && pick > sum; sum += shown[static_cast<std::size_t>(layer + 1)])
-					++layer;
-				int typeIndex = found->second.types[static_cast<std::size_t>(layer)];
-				if (typeIndex < 0)
-					continue;
-				const auto& type = types[static_cast<std::size_t>(typeIndex)];
-				if (keep * mostDensity > type.density)
-					continue;
-				const auto* group = SelectGroup(type, layer == 0 ? 1.0f : shown[static_cast<std::size_t>(layer)], random);
-				if (!group || group->sprites.empty())
-					continue;
-				double choice = random.Unit();
-				const Sprite* sprite = nullptr;
-				for (const auto& candidate : group->sprites)
+				// a sprite on each ground there
+				for (const auto* column : level->ColumnsAt(level->TileIndexOf(x), level->TileIndexOf(y)))
 				{
-					if (choice < candidate.amount)
+					auto found = grounds.find(column->record.material);
+					if (found == grounds.end())
+						continue;
+					auto height = level->ColumnHeight(*column, x, y);
+					if (!height)
+						continue;
+					auto shown = Coverage(*level, *column, x, y, found->second);
+					int layer = 0;
+					for (float sum = shown[0]; layer < 3 && pick > sum; sum += shown[static_cast<std::size_t>(layer + 1)])
+						++layer;
+					int typeIndex = found->second.types[static_cast<std::size_t>(layer)];
+					if (typeIndex < 0)
+						continue;
+					const auto& type = types[static_cast<std::size_t>(typeIndex)];
+					if (keep * mostDensity > type.density)
+						continue;
+					const auto* group = SelectGroup(type, layer == 0 ? 1.0f : shown[static_cast<std::size_t>(layer)], random);
+					if (!group || group->sprites.empty())
+						continue;
+					double choice = random.Unit();
+					const Sprite* sprite = nullptr;
+					for (const auto& candidate : group->sprites)
 					{
-						sprite = &candidate;
-						break;
+						if (choice < candidate.amount)
+						{
+							sprite = &candidate;
+							break;
+						}
 					}
+					if (!sprite)
+						continue;
+					// vbsp's angle test: always below minAngle, never past maxAngle, a falling chance between
+					auto east = level->GroundHeightNear(x + step, y, *height), north = level->GroundHeightNear(x, y + step, *height);
+					double cosAngle = 1.0;
+					if (east && north)
+						cosAngle = 1.0 / std::sqrt(1.0 + std::pow((*east - *height) / step, 2.0) + std::pow((*north - *height) / step, 2.0));
+					if (cosAngle < sprite->maxCos)
+						continue;
+					if (cosAngle < sprite->minCos && random.Unit() > (cosAngle - sprite->maxCos) / (sprite->minCos - sprite->maxCos))
+						continue;
+					double z = *height;
+					if (UnderSea(*level, x, y, z))
+						continue;
+					auto cover = level::Trace(*level, {x, y, z + CoverHeight}, {0.0, 0.0, -CoverHeight + 0.5}, {}, SolidMask);
+					if (cover.fraction < 1.0 || cover.startSolid)
+						continue;
+					float scale = sprite->scaleDeviation != 0.0f ? static_cast<float>(std::abs(random.Gaussian(1.0, sprite->scaleDeviation))) : 1.0f;
+					auto light = GroundLight(*level, *column, x, y);
+					Instance instance{};
+					instance.place[0] = static_cast<float>(x - x0);
+					instance.place[1] = static_cast<float>(y - y0);
+					instance.place[2] = static_cast<float>(z);
+					instance.place[3] = static_cast<float>(rank);
+					for (int k = 0; k < 4; ++k)
+					{
+						instance.extent[k] = sprite->extent[k] * scale;
+						instance.uv[k] = sprite->uv[k];
+					}
+					instance.colour[0] = light[0];
+					instance.colour[1] = light[1];
+					instance.colour[2] = light[2];
+					instance.turn[0] = static_cast<float>(std::cos(yaw));
+					instance.turn[1] = static_cast<float>(std::sin(yaw));
+					instance.turn[2] = static_cast<float>(sprite->orientation);
+					cell->instances.push_back(instance);
+					cell->bounds.min.z = std::min(cell->bounds.min.z, z + instance.extent[2] * MostGrowth);
+					cell->bounds.max.z = std::max(cell->bounds.max.z, z + instance.extent[3] * MostGrowth);
 				}
-				if (!sprite)
-					continue;
-				// vbsp's angle test: always below minAngle, never past maxAngle, a falling chance between
-				auto east = level->GroundHeight(x + step, y), north = level->GroundHeight(x, y + step);
-				double cosAngle = 1.0;
-				if (east && north)
-					cosAngle = 1.0 / std::sqrt(1.0 + std::pow((*east - *height) / step, 2.0) + std::pow((*north - *height) / step, 2.0));
-				if (cosAngle < sprite->maxCos)
-					continue;
-				if (cosAngle < sprite->minCos && random.Unit() > (cosAngle - sprite->maxCos) / (sprite->minCos - sprite->maxCos))
-					continue;
-				double z = *height;
-				if (UnderSea(*level, x, y, z))
-					continue;
-				auto cover = level::Trace(*level, {x, y, z + CoverHeight}, {0.0, 0.0, -CoverHeight + 0.5}, {}, SolidMask);
-				if (cover.fraction < 1.0 || cover.startSolid)
-					continue;
-				float scale = sprite->scaleDeviation != 0.0f ? static_cast<float>(std::abs(random.Gaussian(1.0, sprite->scaleDeviation))) : 1.0f;
-				auto light = GroundLight(*level, *column, x, y);
-				Instance instance{};
-				instance.place[0] = static_cast<float>(x - x0);
-				instance.place[1] = static_cast<float>(y - y0);
-				instance.place[2] = static_cast<float>(z);
-				instance.place[3] = static_cast<float>(rank);
-				for (int k = 0; k < 4; ++k)
-				{
-					instance.extent[k] = sprite->extent[k] * scale;
-					instance.uv[k] = sprite->uv[k];
-				}
-				instance.colour[0] = light[0];
-				instance.colour[1] = light[1];
-				instance.colour[2] = light[2];
-				instance.turn[0] = static_cast<float>(std::cos(yaw));
-				instance.turn[1] = static_cast<float>(std::sin(yaw));
-				instance.turn[2] = static_cast<float>(sprite->orientation);
-				cell->instances.push_back(instance);
-				cell->bounds.min.z = std::min(cell->bounds.min.z, z + instance.extent[2] * MostGrowth);
-				cell->bounds.max.z = std::max(cell->bounds.max.z, z + instance.extent[3] * MostGrowth);
 			}
 			// as wide as a grown sprite reaches past the cell
 			double reach = 0.0;

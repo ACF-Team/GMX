@@ -129,6 +129,7 @@ namespace
 		gmxmap::World world{};
 		std::vector<std::string> strings;
 		std::vector<gmxmap::Tile> tiles;
+		std::vector<gmxmap::Ground> grounds;
 		std::vector<gmxmap::Column> columns;
 		std::vector<gmxmap::ColumnSamples> samples;
 		std::vector<gmxmap::Vertex> vertices;
@@ -143,7 +144,8 @@ namespace
 		std::vector<DVector> meshCorner;
 		// by mesh, how far its samples sit out from its surface: a LOD mesh's error, as it can be that far inside what it stands for
 		std::vector<float> meshLift;
-		std::map<std::pair<int, int>, std::uint32_t> columnAt;
+		// the columns at each x and y, a ground's each
+		std::map<std::pair<int, int>, std::vector<std::uint32_t>> columnAt;
 		double groundLuxelSize = gmxmap::DefaultGroundLuxelSize;
 
 		std::vector<Surface> surfaces;
@@ -219,7 +221,8 @@ namespace
 	double SampleHeight( std::uint32_t column, std::uint32_t i, std::uint32_t j )
 	{
 		const auto &world = g_pWorld->world;
-		return g_pWorld->samples[column].heights[(std::size_t)j * world.samplesPerColumn + i] * world.heightScale + world.heightOffset;
+		const auto &ground = g_pWorld->grounds[g_pWorld->columns[column].ground];
+		return g_pWorld->samples[column].heights[(std::size_t)j * world.samplesPerColumn + i] * ground.heightScale + ground.heightOffset;
 	}
 
 	bool IsHole( std::uint32_t column, std::uint32_t i, std::uint32_t j )
@@ -246,15 +249,40 @@ namespace
 		return h00 + fy * ( h01 - h00 ) + fx * ( h11 - h01 );
 	}
 
-	// The ground's height at a point, from the column it's in
-	bool GroundHeight( double x, double y, double &height )
+	const std::vector<std::uint32_t> &ColumnsAt( int x, int y )
+	{
+		static const std::vector<std::uint32_t> none;
+		auto found = g_pWorld->columnAt.find( { x, y } );
+		return found == g_pWorld->columnAt.end() ? none : found->second;
+	}
+
+	// The height of the ground at a point that's nearest to nearHeight, from the columns it's in
+	bool GroundHeightNear( double x, double y, double nearHeight, double &height )
 	{
 		double size = g_pWorld->world.tileSize;
-		auto found = g_pWorld->columnAt.find( { (int)floor( x / size ), (int)floor( y / size ) } );
-		if ( found == g_pWorld->columnAt.end() )
-			return false;
-		height = HeightIn( found->second, x, y );
-		return true;
+		bool found = false;
+		for ( auto c : ColumnsAt( (int)floor( x / size ), (int)floor( y / size ) ) )
+		{
+			double h = HeightIn( c, x, y );
+			if ( !found || fabs( h - nearHeight ) < fabs( height - nearHeight ) )
+				height = h;
+			found = true;
+		}
+		return found;
+	}
+
+	// Under a ground without a bottom, or inside one with
+	bool UnderGround( const DVector &point )
+	{
+		double size = g_pWorld->world.tileSize;
+		for ( auto c : ColumnsAt( (int)floor( point.x / size ), (int)floor( point.y / size ) ) )
+		{
+			double ground = HeightIn( c, point.x, point.y );
+			double depth = g_pWorld->grounds[g_pWorld->columns[c].ground].depth;
+			if ( point.z < ground && ( depth <= 0.0 || point.z > ground - depth ) )
+				return true;
+		}
+		return false;
 	}
 
 	Vector GroundNormal( std::uint32_t column, double x, double y )
@@ -262,13 +290,13 @@ namespace
 		double d = g_pWorld->world.heightSpacing;
 		double h = HeightIn( column, x, y );
 		double east = h, west = h, north = h, south = h;
-		if ( !GroundHeight( x + d, y, east ) )
+		if ( !GroundHeightNear( x + d, y, h, east ) )
 			east = h;
-		if ( !GroundHeight( x - d, y, west ) )
+		if ( !GroundHeightNear( x - d, y, h, west ) )
 			west = h;
-		if ( !GroundHeight( x, y + d, north ) )
+		if ( !GroundHeightNear( x, y + d, h, north ) )
 			north = h;
-		if ( !GroundHeight( x, y - d, south ) )
+		if ( !GroundHeightNear( x, y - d, h, south ) )
 			south = h;
 		Vector n( (float)( ( west - east ) / ( 2.0 * d ) ), (float)( ( south - north ) / ( 2.0 * d ) ), 1.0f );
 		VectorNormalize( n );
@@ -1477,6 +1505,11 @@ namespace
 				{
 					double x = record.index[0] * world.tileSize + ( i + 0.5 ) * step;
 					double y = record.index[1] * world.tileSize + ( j + 0.5 ) * step;
+					int cells = (int)world.samplesPerColumn - 1;
+					int ci = std::clamp( (int)floor( ( x - record.index[0] * world.tileSize ) / world.heightSpacing ), 0, cells - 1 );
+					int cj = std::clamp( (int)floor( ( y - record.index[1] * world.tileSize ) / world.heightSpacing ), 0, cells - 1 );
+					if ( IsHole( c, ci, cj ) )
+						continue;
 					double ground = HeightIn( c, x, y );
 					for ( double above : gmxmap::GroundAmbientHeights )
 						points.push_back( DVector( x, y, ground + above ) );
@@ -1538,10 +1571,7 @@ namespace
 					}
 		}
 		points.erase( std::remove_if( points.begin(), points.end(),
-						  []( const DVector &point ) {
-							  double ground;
-							  return GroundHeight( point.x, point.y, ground ) && point.z < ground;
-						  } ),
+						  []( const DVector &point ) { return UnderGround( point ); } ),
 			points.end() );
 		points.shrink_to_fit();
 		return points;
@@ -1721,29 +1751,31 @@ namespace
 				{
 					for ( int cx = (int)floor( minX / size ); cx <= (int)floor( maxX / size ); cx++ )
 					{
-						auto found = world.columnAt.find( { cx, cy } );
-						if ( found == world.columnAt.end() || world.columnSurface[found->second] == None )
-							continue;
-						auto &surface = world.surfaces[world.columnSurface[found->second]];
-						int i0 = (std::max)( (int)ceil( ( minX - surface.corner.x ) / step ), 0 );
-						int i1 = (std::min)( (int)floor( ( maxX - surface.corner.x ) / step ), surface.width - 1 );
-						int j0 = (std::max)( (int)ceil( ( minY - surface.corner.y ) / step ), 0 );
-						int j1 = (std::min)( (int)floor( ( maxY - surface.corner.y ) / step ), surface.height - 1 );
-						for ( int j = j0; j <= j1; j++ )
+						for ( auto c : ColumnsAt( cx, cy ) )
 						{
-							for ( int i = i0; i <= i1; i++ )
+							if ( world.columnSurface[c] == None )
+								continue;
+							auto &surface = world.surfaces[world.columnSurface[c]];
+							int i0 = (std::max)( (int)ceil( ( minX - surface.corner.x ) / step ), 0 );
+							int i1 = (std::min)( (int)floor( ( maxX - surface.corner.x ) / step ), surface.width - 1 );
+							int j0 = (std::max)( (int)ceil( ( minY - surface.corner.y ) / step ), 0 );
+							int j1 = (std::min)( (int)floor( ( maxY - surface.corner.y ) / step ), surface.height - 1 );
+							for ( int j = j0; j <= j1; j++ )
 							{
-								double x = surface.corner.x + i * step, y = surface.corner.y + j * step;
-								double w0 = ( ( p[1].y - p[2].y ) * ( x - p[2].x ) + ( p[2].x - p[1].x ) * ( y - p[2].y ) ) / denominator;
-								double w1 = ( ( p[2].y - p[0].y ) * ( x - p[2].x ) + ( p[0].x - p[2].x ) * ( y - p[2].y ) ) / denominator;
-								double w2 = 1.0 - w0 - w1;
-								if ( w0 < -1e-9 || w1 < -1e-9 || w2 < -1e-9 )
-									continue;
-								int luxel = j * surface.width + i;
-								double over = w0 * p[0].z + w1 * p[1].z + w2 * p[2].z - HeightIn( surface.index, x, y );
-								if ( over >= -1.0 && over <= BuriedHeight )
-									surface.buried[luxel] = 1;
-							}
+								for ( int i = i0; i <= i1; i++ )
+								{
+									double x = surface.corner.x + i * step, y = surface.corner.y + j * step;
+									double w0 = ( ( p[1].y - p[2].y ) * ( x - p[2].x ) + ( p[2].x - p[1].x ) * ( y - p[2].y ) ) / denominator;
+									double w1 = ( ( p[2].y - p[0].y ) * ( x - p[2].x ) + ( p[0].x - p[2].x ) * ( y - p[2].y ) ) / denominator;
+									double w2 = 1.0 - w0 - w1;
+									if ( w0 < -1e-9 || w1 < -1e-9 || w2 < -1e-9 )
+										continue;
+									int luxel = j * surface.width + i;
+									double over = w0 * p[0].z + w1 * p[1].z + w2 * p[2].z - HeightIn( surface.index, x, y );
+									if ( over >= -1.0 && over <= BuriedHeight )
+										surface.buried[luxel] = 1;
+								}
+						}
 						}
 					}
 				}
@@ -2060,6 +2092,9 @@ bool GmxLoadMap( const char *pFilename )
 	world.instances = Records<gmxmap::Instance>( gmxmap::InstancesLump );
 	world.materials = Records<gmxmap::Material>( gmxmap::MaterialsLump );
 
+	world.grounds = Records<gmxmap::Ground>( gmxmap::GroundsLump );
+	if ( world.grounds.empty() )
+		world.grounds.push_back( { world.world.heightScale, world.world.heightOffset, 0.0, {} } );
 	const auto &columnLump = world.map.lumps[gmxmap::ColumnsLump].data;
 	world.columns.resize( world.world.columnCount );
 	if ( world.world.columnCount && columnLump.size() < world.world.columnCount * sizeof( gmxmap::Column ) )
@@ -2071,7 +2106,9 @@ bool GmxLoadMap( const char *pFilename )
 	{
 		if ( !gmxmap::ReadColumnSamples( columnLump, world.columns[c].dataOffset, world.world.samplesPerColumn, world.samples[c], &error ) )
 			Error( "GMX: %s: %s\n", pFilename, error.c_str() );
-		world.columnAt[{ world.columns[c].index[0], world.columns[c].index[1] }] = c;
+		if ( world.columns[c].ground >= world.grounds.size() )
+			Error( "GMX: %s: a column's ground is past GROUNDS\n", pFilename );
+		world.columnAt[{ world.columns[c].index[0], world.columns[c].index[1] }].push_back( c );
 	}
 
 	world.tileMeshes = (std::uint32_t)world.meshes.size();

@@ -2,6 +2,7 @@
 // interface through CreateInterface. Nothing here boots GMX, Hammer isn't the game
 
 #include "hammer/measure_tool.h"
+#include "hammer/world_preview.h"
 #include "gmx/version.h"
 
 #include <cstring>
@@ -17,6 +18,7 @@ namespace gmx::hammer
 			bool Init(IHammerHost* host) override
 			{
 				host_ = host;
+				preview_.Init(host);
 				measure_.Register(host);
 				const std::string message = "GMX " + std::string(Version) + " is running in Hammer";
 				host->Msg(HAMMER_MSG_INFO, message.c_str());
@@ -25,11 +27,18 @@ namespace gmx::hammer
 
 			void Shutdown() override
 			{
+				preview_.Shutdown();
+			}
+
+			void OnDocumentOpened(IHammerDocument* doc) override
+			{
+				preview_.OnDocumentOpened(doc);
 			}
 
 			void OnDocumentClosed(IHammerDocument* doc) override
 			{
 				measure_.OnDocumentClosed(doc);
+				preview_.OnDocumentClosed(doc);
 			}
 
 			void OnActiveDocumentChanged(IHammerDocument* doc) override
@@ -37,8 +46,50 @@ namespace gmx::hammer
 				measure_.OnActiveDocumentChanged(doc);
 			}
 
+			void OnDocumentSaved(IHammerDocument* doc, const char*) override
+			{
+				preview_.OnDocumentSaved(doc);
+			}
+
+			void OnFrame() override
+			{
+				preview_.OnFrame();
+			}
+
+			void OnEntityAdded(IHammerEntity* entity) override
+			{
+				preview_.OnEntityAdded(entity);
+			}
+
+			void OnEntityRemoved(IHammerEntity* entity) override
+			{
+				preview_.OnEntityRemoved(entity);
+			}
+
+			void OnEntityChanged(IHammerEntity* entity) override
+			{
+				preview_.OnEntityChanged(entity);
+			}
+
+			void RenderDocument3D(IHammerRender* render) override
+			{
+				preview_.Render3D(render);
+			}
+
+			void RenderDocument2D(IHammerRender* render) override
+			{
+				preview_.Render2D(render);
+			}
+
+			bool PickRay(IHammerDocument* doc, const HammerVector& start, const HammerVector& end, double& fraction,
+				HammerVector& normal) override
+			{
+				return preview_.PickRay(doc, start, end, fraction, normal);
+			}
+
 		private:
 			IHammerHost* host_ = nullptr;
+			WorldPreview preview_;
 			MeasureTool measure_;
 		};
 

@@ -1,0 +1,60 @@
+#pragma once
+
+#include "hammer/ihammerextension.h"
+
+#include <map>
+#include <memory>
+#include <string>
+#include <unordered_map>
+#include <utility>
+
+// GMX's generated world in Hammer's views: gmx_map's ground and sea and the gmx_layer entities' meshes and props, made by
+// the generators gmxbsp runs, a tile at a time around the 3D views' cameras. Hammer's picks land on it
+
+namespace gmx::hammer
+{
+	class WorldPreview
+	{
+	public:
+		WorldPreview();
+		~WorldPreview();
+
+		void Init(IHammerHost* host);
+		void Shutdown();
+
+		void OnDocumentOpened(IHammerDocument* doc);
+		void OnDocumentClosed(IHammerDocument* doc);
+		void OnDocumentSaved(IHammerDocument* doc);
+		void OnEntityAdded(IHammerEntity* entity);
+		void OnEntityRemoved(IHammerEntity* entity);
+		void OnEntityChanged(IHammerEntity* entity);
+		void OnFrame();
+
+		/// The map's files changed on disk (a heightmap or blend map): what's made from them is made again
+		void Reload(IHammerDocument* doc);
+
+		void Render3D(IHammerRender* render);
+		void Render2D(IHammerRender* render);
+		bool PickRay(IHammerDocument* doc, const HammerVector& start, const HammerVector& end, double& fraction, HammerVector& normal);
+
+		/// The ground's height at x and y as gmxbsp compiles it, false where the map has none
+		bool GroundAt(IHammerDocument* doc, double x, double y, double& height);
+
+		bool IsVisible() const { return visible_; }
+		void SetVisible(bool visible);
+
+	private:
+		struct Document;
+		class Workers;
+
+		Document& DocumentOf(IHammerDocument* doc);
+		void Refresh(Document& document);
+
+		IHammerHost* host_ = nullptr;
+		std::unique_ptr<Workers> workers_;
+		std::map<IHammerDocument*, std::unique_ptr<Document>> documents_;
+		/// In texels, -1 for a material the game doesn't have
+		std::unordered_map<std::string, std::pair<int, int>> materialSizes_;
+		bool visible_ = true;
+	};
+}

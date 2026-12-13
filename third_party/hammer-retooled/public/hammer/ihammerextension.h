@@ -66,8 +66,10 @@ enum HammerMessageLevel_t
 };
 
 class IHammerDocument;
+class IHammerEntity;
 class IHammerView;
 class IHammerRender;
+class IHammerMeshBuffer;
 class IHammerTool;
 class IHammerPanel;
 
@@ -123,6 +125,37 @@ public:
 	virtual void FreeUndoState( void *pState ) = 0;
 };
 
+// A point or brush entity in a map. Valid from IHammerExtension::OnEntityAdded (or the map's
+// OnDocumentOpened) until OnEntityRemoved or the map's OnDocumentClosed. Deleting it and undoing its
+// creation remove it, undoing its deletion adds it again.
+class IHammerEntity
+{
+public:
+	virtual IHammerDocument *GetDocument() = 0;
+	// the entity's "id" in the VMF
+	virtual int GetID() = 0;
+	virtual const char *GetClassName() = 0;
+	virtual bool IsBrushEntity() = 0;
+
+	// its keys as the Object Properties dialog lists them
+	virtual int GetKeyCount() = 0;
+	virtual const char *GetKey( int nIndex ) = 0;
+	virtual const char *GetValue( int nIndex ) = 0;
+	// pszDefault if it has no such key. "classname" is its class and "origin" its origin.
+	virtual const char *GetKeyValue( const char *pszKey, const char *pszDefault = "" ) = 0;
+
+	virtual void GetOrigin( HammerVector &vOrigin ) = 0;
+	virtual void GetBounds( HammerVector &vMins, HammerVector &vMaxs ) = 0;
+	virtual bool IsSelected() = 0;
+	// false when a visgroup or Hide Selected Objects hides it
+	virtual bool IsVisible() = 0;
+
+	// Changes it as the Object Properties dialog would. The entity is kept for undo in the current
+	// undo step (IHammerDocument::MarkUndoPosition), so call that first.
+	virtual void SetKeyValue( const char *pszKey, const char *pszValue ) = 0;
+	virtual void SetOrigin( const HammerVector &vOrigin ) = 0;
+};
+
 
 //-----------------------------------------------------------------------------
 // Documents and views
@@ -147,6 +180,22 @@ public:
 	// it changes. Map objects changed in the same step undo with it.
 	virtual void MarkUndoPosition( const char *pszName ) = 0;
 	virtual void KeepUndoState( IHammerUndoable *pUndoable ) = 0;
+
+	// Entities, worldspawn left out
+	virtual int GetEntityCount() = 0;
+	virtual IHammerEntity *GetEntity( int nIndex ) = 0;
+	// NULL if there's none
+	virtual IHammerEntity *FindEntityByID( int nID ) = 0;
+	// A point entity, as the Entity tool places one, in the current undo step. NULL for a class
+	// the game data doesn't have.
+	virtual IHammerEntity *CreateEntity( const char *pszClassName, const HammerVector &vOrigin ) = 0;
+	// in the current undo step
+	virtual void DeleteEntity( IHammerEntity *pEntity ) = 0;
+	// bAdd keeps what's selected, else the entity is all that's selected
+	virtual void SelectEntity( IHammerEntity *pEntity, bool bAdd ) = 0;
+
+	// the 2D views centre on the point and the 3D views look at it, as Center Views on Selection does
+	virtual void CenterViews( const HammerVector &vPoint ) = 0;
 };
 
 class IHammerView
@@ -160,7 +209,8 @@ public:
 	// 2D views: the point on the view's plane through the origin
 	virtual void ClientToWorld( HammerVector &vWorld, const HammerVector2D &vClient ) = 0;
 	virtual void BuildRay( const HammerVector2D &vClient, HammerVector &vStart, HammerVector &vEnd ) = 0;
-	// The brush or displacement face under a point of a 3D view. False if there's none.
+	// The brush face under a point of a 3D view, or what an extension draws (IHammerExtension::PickRay)
+	// when it's nearer. False if there's none.
 	virtual bool PickSurface( const HammerVector2D &vClient, HammerVector &vHit, HammerVector &vNormal ) = 0;
 
 	virtual void GetCameraPosition( HammerVector &vPosition ) = 0;
@@ -176,7 +226,7 @@ public:
 
 
 //-----------------------------------------------------------------------------
-// Drawing, from a tool's RenderTool2D / RenderTool3D
+// Drawing, from a tool's RenderTool2D / RenderTool3D and an extension's RenderDocument2D / RenderDocument3D
 //-----------------------------------------------------------------------------
 
 enum HammerHandleStyle_t
@@ -217,7 +267,16 @@ struct HammerMesh
 	const uint32_t *pIndices;		// NULL draws the vertices in order
 	int nIndices;
 	HammerPrimitive_t primitive;
-	const char *pszMaterial;		// a material path, NULL for the current render mode's flat colour
+	const char *pszMaterial;		// a material, as brush faces name theirs. NULL for the current render mode's flat colour
+};
+
+// A mesh kept on the GPU (IHammerHost::CreateMeshBuffer), for what's drawn every frame. Positions keep
+// full precision anywhere in the map.
+class IHammerMeshBuffer
+{
+public:
+	virtual void GetBounds( HammerVector &vMins, HammerVector &vMaxs ) = 0;
+	virtual void Release() = 0;
 };
 
 class IHammerRender
@@ -242,6 +301,11 @@ public:
 	virtual void DrawHammerMesh( const HammerMesh &mesh ) = 0;
 	// a studio model, as entities draw theirs. vAngles: pitch, yaw, roll
 	virtual void DrawHammerModel( const char *pszModel, const HammerVector &vOrigin, const HammerVector &vAngles ) = 0;
+	// Nothing when it's out of a 3D view's sight. A buffer with a material draws textured, else in
+	// the current render mode.
+	virtual void DrawHammerMeshBuffer( IHammerMeshBuffer *pBuffer ) = 0;
+	// a 3D view's culling: false when no part of the box can be seen. Always true in 2D views.
+	virtual bool IsHammerBoxVisible( const HammerVector &vMins, const HammerVector &vMaxs ) = 0;
 };
 
 
@@ -423,6 +487,11 @@ public:
 
 	// pParent NULL for a Frame. Frames start hidden.
 	virtual IHammerPanel *CreatePanel( const char *pszClassName, IHammerPanel *pParent, const char *pszName ) = 0;
+
+	// The mesh's data is copied. NULL for an empty mesh. Release it when done, before Shutdown.
+	virtual IHammerMeshBuffer *CreateMeshBuffer( const HammerMesh &mesh ) = 0;
+	// A material's size in texels, as brush faces lay it out. False when the game doesn't have it.
+	virtual bool GetMaterialSize( const char *pszMaterial, int &nWidth, int &nHeight ) = 0;
 };
 
 
@@ -441,6 +510,28 @@ public:
 	virtual void OnDocumentClosed( IHammerDocument * /*pDoc*/ ) {}
 	// pDoc NULL when no map is open
 	virtual void OnActiveDocumentChanged( IHammerDocument * /*pDoc*/ ) {}
+	// the VMF was written to pszFileName by Save or Save As (not by autosave)
+	virtual void OnDocumentSaved( IHammerDocument * /*pDoc*/, const char * /*pszFileName*/ ) {}
+	// every frame Hammer runs, before it draws: for work finished elsewhere (IHammerHost::RedrawAllViews)
+	virtual void OnFrame() {}
+
+	// An entity came into an open map: placed, pasted, created by undo
+	virtual void OnEntityAdded( IHammerEntity * /*pEntity*/ ) {}
+	// The entity is leaving its map and its pointer is about to stop being valid
+	virtual void OnEntityRemoved( IHammerEntity * /*pEntity*/ ) {}
+	// A key, the class or the origin changed. Can come many times in a row for one edit.
+	virtual void OnEntityChanged( IHammerEntity * /*pEntity*/ ) {}
+
+	// Drawing in every view of every map, whatever the tool: 3D views after the map's opaque objects,
+	// 2D views after the map's objects. Not called while Hammer picks objects.
+	virtual void RenderDocument3D( IHammerRender * /*pRender*/ ) {}
+	virtual void RenderDocument2D( IHammerRender * /*pRender*/ ) {}
+
+	// What it draws itself, as a surface Hammer's picks land on (the Entity tool,
+	// IHammerView::PickSurface): the first hit along the segment, as a share of the way from vStart
+	// to vEnd (0 to 1), and the surface's normal there. False when there's none.
+	virtual bool PickRay( IHammerDocument * /*pDoc*/, const HammerVector & /*vStart*/, const HammerVector & /*vEnd*/,
+		double & /*flFraction*/, HammerVector & /*vNormal*/ ) { return false; }
 };
 
 #endif // IHAMMEREXTENSION_H

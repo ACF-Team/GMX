@@ -2062,10 +2062,19 @@ namespace
 	}
 
 	/// A gmx_layer's keys, taken out of the stub
+	/// gmx_layer, with its generator as a key, or gmx_layer_<generator> as the FGD has them
+	bool IsLayerClass( const char *className )
+	{
+		return !strcmp( className, "gmx_layer" ) || !strncmp( className, "gmx_layer_", 10 );
+	}
+
 	void CollectLayer( entity_t *entity )
 	{
 		auto &builder = *g_Builder;
 		gmxc::LayerSettings settings;
+		const char *className = ValueForKey( entity, "classname" );
+		if ( !strncmp( className, "gmx_layer_", 10 ) )
+			settings.keys.emplace_back( "generator", className + 10 );
 		for ( epair_t *pair = entity->epairs; pair; pair = pair->next )
 		{
 			if ( stricmp( pair->key, "classname" ) && stricmp( pair->key, "origin" ) )
@@ -2221,7 +2230,7 @@ void GmxcCollect()
 		// named overlays' handles, to overlays the stub doesn't have
 		else if ( !strcmp( className, "info_overlay_accessor" ) )
 			entity->epairs = NULL;
-		else if ( !strcmp( className, "gmx_layer" ) )
+		else if ( IsLayerClass( className ) )
 			CollectLayer( entity );
 	}
 	RunLayers();

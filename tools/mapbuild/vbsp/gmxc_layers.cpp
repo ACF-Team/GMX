@@ -15,7 +15,7 @@
 #include <string_view>
 #include <thread>
 
-namespace gmxbsp
+namespace gmxc
 {
 	namespace
 	{

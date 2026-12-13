@@ -255,7 +255,7 @@ namespace
 		int displacements = 0;
 		int overlays = 0;
 		/// The gmx_layers, in the map's order, and how what each makes is stored
-		std::vector<gmxbsp::LayerSettings> layers;
+		std::vector<gmxc::LayerSettings> layers;
 		std::vector<LayerStorage> layerStorage;
 		int layerTriangles = 0;
 		int layerProps = 0;
@@ -1934,7 +1934,7 @@ namespace
 
 	/// A gmx_layer's triangles as faces in their tiles' colliding meshes: the triangles that touch, share a material and lie
 	/// in one plane are a face, with a lightmap of its own in the mesh's chart
-	void AddLayerMesh( const gmxbsp::LayerOutput &out, const LayerStorage &storage )
+	void AddLayerMesh( const gmxc::LayerOutput &out, const LayerStorage &storage )
 	{
 		size_t count = out.triangles.size();
 		auto at = [&]( std::uint32_t vertex ) {
@@ -2049,7 +2049,7 @@ namespace
 		}
 	}
 
-	void AddLayerProps( const gmxbsp::LayerOutput &out, const LayerStorage &storage )
+	void AddLayerProps( const gmxc::LayerOutput &out, const LayerStorage &storage )
 	{
 		for ( const auto &prop : out.props )
 		{
@@ -2065,7 +2065,7 @@ namespace
 	void CollectLayer( entity_t *entity )
 	{
 		auto &builder = *g_Builder;
-		gmxbsp::LayerSettings settings;
+		gmxc::LayerSettings settings;
 		for ( epair_t *pair = entity->epairs; pair; pair = pair->next )
 		{
 			if ( stricmp( pair->key, "classname" ) && stricmp( pair->key, "origin" ) )
@@ -2091,7 +2091,7 @@ namespace
 		if ( builder.layers.empty() )
 			return;
 		const auto &ground = builder.ground;
-		gmxbsp::GroundSource source;
+		gmxc::GroundSource source;
 		source.on = ground.on;
 		if ( ground.on )
 		{
@@ -2124,9 +2124,9 @@ namespace
 			}
 		}
 		double start = Plat_FloatTime();
-		auto error = gmxbsp::RunLayers( builder.layers, source, builder.tileSize, 0,
+		auto error = gmxc::RunLayers( builder.layers, source, builder.tileSize, 0,
 			[]( const std::string &name, std::vector<std::uint8_t> &out ) { return ReadWholeFile( NearSource( name.c_str() ), out ); },
-			[&]( const gmxbsp::LayerOutput &out ) {
+			[&]( const gmxc::LayerOutput &out ) {
 				const auto &storage = builder.layerStorage[out.layer];
 				AddLayerMesh( out, storage );
 				AddLayerProps( out, storage );
@@ -2440,7 +2440,7 @@ namespace
 
 	/// A face's texels are from its own origin, a whole number of textures from its neighbours'. Faces of a material that
 	/// meet where their textures run on are moved to one origin, so the simplifier sees one surface
-	void ContinueTextures( std::vector<gmxbsp::LayerVertex> &vertices, const std::vector<gmxbsp::LayerTriangle> &triangles )
+	void ContinueTextures( std::vector<gmxc::LayerVertex> &vertices, const std::vector<gmxc::LayerTriangle> &triangles )
 	{
 		// faces: triangles sharing vertices
 		std::vector<std::uint32_t> parent( vertices.size() );
@@ -2518,8 +2518,8 @@ namespace
 	/// Vertices on the lines of grid stay. Flat, textures don't count and materials of one flat colour are one
 	LodContent SimplifiedContent( const std::vector<const LodContent *> &parts, double error, double grid, bool flat )
 	{
-		std::vector<gmxbsp::LayerVertex> vertices;
-		std::vector<gmxbsp::LayerTriangle> triangles;
+		std::vector<gmxc::LayerVertex> vertices;
+		std::vector<gmxc::LayerTriangle> triangles;
 		std::vector<std::pair<const LodContent *, std::uint32_t>> from;
 		double below = 0.0;
 		for ( const auto *part : parts )
@@ -2528,7 +2528,7 @@ namespace
 			auto base = (std::uint32_t)vertices.size();
 			for ( std::uint32_t v = 0; v < part->vertices.size(); ++v )
 			{
-				gmxbsp::LayerVertex vertex{};
+				gmxc::LayerVertex vertex{};
 				for ( int axis = 0; axis < 3; ++axis )
 					vertex.position[axis] = part->positions[v][axis];
 				if ( !flat )
@@ -2541,7 +2541,7 @@ namespace
 			}
 			for ( std::size_t t = 0; t < part->materials.size(); ++t )
 			{
-				gmxbsp::LayerTriangle triangle{};
+				gmxc::LayerTriangle triangle{};
 				for ( int k = 0; k < 3; ++k )
 					triangle.vertices[k] = base + part->indices[t * 3 + k];
 				triangle.material = flat ? g_lodColourOf[part->materials[t]] : part->materials[t];
@@ -2551,8 +2551,8 @@ namespace
 		if ( !flat )
 			ContinueTextures( vertices, triangles );
 		LodContent out;
-		std::vector<gmxbsp::LayerTriangle> kept;
-		out.error = below + gmxbsp::SimplifyMesh( vertices, triangles, std::max( error - below, 0.0 ), grid, kept );
+		std::vector<gmxc::LayerTriangle> kept;
+		out.error = below + gmxc::SimplifyMesh( vertices, triangles, std::max( error - below, 0.0 ), grid, kept );
 		std::vector<std::uint32_t> placed( vertices.size(), gmxmap::NoIndex );
 		for ( const auto &triangle : kept )
 		{

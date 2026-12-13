@@ -11,7 +11,7 @@
 #include <utility>
 #include <vector>
 
-namespace gmxbsp
+namespace gmxc
 {
 	/// A gmx_layer's keys: generator, name, reads and the generator's own settings
 	struct LayerSettings

@@ -1,6 +1,7 @@
 #include "hammer/measure_tool.h"
 
 #include <algorithm>
+#include <charconv>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -49,6 +50,20 @@ namespace gmx::hammer
 		void FormatLength(char* buffer, size_t size, double units)
 		{
 			std::snprintf(buffer, size, "%.1f units (%.2f m)", units, units * MetresPerUnit);
+		}
+
+		// "x y z", each the shortest text that reads back as the same double
+		void FormatVector(char* buffer, size_t size, const HammerVector& v)
+		{
+			char* out = buffer;
+			char* const end = buffer + size - 1;
+			for (double component : {v.x, v.y, v.z})
+			{
+				if (out != buffer && out < end)
+					*out++ = ' ';
+				out = std::to_chars(out, end, component).ptr;
+			}
+			*out = '\0';
 		}
 
 		bool ParseVector(const char* text, HammerVector& v)
@@ -450,9 +465,9 @@ namespace gmx::hammer
 		for (const Measurement& m : kept_[doc])
 		{
 			writer->BeginChunk("measurement");
-			std::snprintf(text, sizeof(text), "%.17g %.17g %.17g", m.start.x, m.start.y, m.start.z);
+			FormatVector(text, sizeof(text), m.start);
 			writer->KeyValue("start", text);
-			std::snprintf(text, sizeof(text), "%.17g %.17g %.17g", m.end.x, m.end.y, m.end.z);
+			FormatVector(text, sizeof(text), m.end);
 			writer->KeyValue("end", text);
 			writer->EndChunk();
 		}

@@ -2,24 +2,9 @@
 
 @mapsize(-8589934592, 8589934592)
 
-@PointClass size(-16 -16 -16, 16 16 16) color(80 160 255) = gmx_map : "GMX map settings. A map with one of these is compiled as a GMX map: its brushes, displacements, overlays and static props are cut into tiles, and its ground, sea and layers are generated. One per map."
+@PointClass size(-16 -16 -16, 16 16 16) color(80 160 255) = gmx_map : "GMX map settings. A map with one of these is compiled as a GMX map: its brushes, displacements, overlays, static props and mesh objects are cut into tiles, and its sea is generated. One per map."
 [
 	tilesize(integer) : "Tile Size" : 8192 : "The size of the world's tiles in units. A power of two, 1024 or more."
-
-	ground(choices) : "Ground" : "" : "Ground under the whole map. Layers that aren't over a gmx_ground stand on it." =
-	[
-		"" : "None"
-		"flat" : "Flat"
-		"heightmap" : "Heightmap"
-	]
-	ground_material(material) : "Ground Material" : "" : "The ground's material. A four-way blend material takes its weights from the blend map."
-	ground_height(float) : "Ground Height" : "0" : "Flat ground's height."
-	ground_extent(float) : "Ground Extent" : "32768" : "How far flat ground goes from the origin each way."
-	ground_file(string) : "Heightmap File" : "" : "Heightmap ground's GMXH heightmap, relative to the map's VMF."
-	ground_blendfile(string) : "Blend Map File" : "" : "Heightmap ground's GMXW blend map, relative to the map's VMF. Optional."
-	ground_spacing(integer) : "Ground Spacing" : 512 : "Units between the grid points of every ground, this one's and the gmx_grounds'. A power of two, up to the tile size."
-	ground_texelsize(float) : "Ground Texel Size" : "1" : "Units per texel of every ground's material."
-	ground_luxel_size(integer) : "Ground Luxel Size" : 32 : "Units between the luxels of every ground. A power of two, up to the tile size."
 
 	sea_material(material) : "Sea Material" : "" : "A sea over the whole map, drawn with this water material. No sea without one."
 	sea_undersidematerial(material) : "Sea Underside Material" : "" : "What the sea's surface is drawn with from below."
@@ -28,120 +13,4 @@
 
 	import(string) : "Import Map" : "" : "A compiled map to bring in: a map the game has, by name, or a .bsp file relative to the map's VMF. Its world, displacements, overlays, static props and point entities become this map's. Its 3D skybox and brush entities are left out."
 	import_origin(vector) : "Import Origin" : "0 0 0" : "Where the imported map's origin goes."
-]
-
-@SolidClass color(80 160 255) = gmx_ground : "GMX ground: a ground of its own, such as a planet's. Its brushes seen from above are the ground's shape, their top its height and their bottom how far down it goes. The ground takes the place of their top faces, and their side and bottom faces' textures go on its sides and underside. Layers placed over it stand on it. Its grid is gmx_map's Ground Spacing."
-[
-	ground(choices) : "Ground" : "flat" : "The ground's surface." =
-	[
-		"flat" : "Flat"
-		"heightmap" : "Heightmap"
-	]
-	ground_material(material) : "Ground Material" : "" : "The ground's material. The top face's texture without one. A four-way blend material takes its weights from the blend map."
-	ground_file(string) : "Heightmap File" : "" : "Heightmap ground's GMXH heightmap, relative to the map's VMF. Its heights are from the top of the brushes."
-	ground_blendfile(string) : "Blend Map File" : "" : "Heightmap ground's GMXW blend map, relative to the map's VMF. Optional."
-]
-
-@BaseClass = GMXLayer
-[
-	name(string) : "Layer Name" : "" : "The name other layers read this one by. Each layer's must be different. 'ground' is the ground the layer is on: the gmx_ground it's over, else gmx_map's."
-	reads(string) : "Reads" : "" : "The layers this one stands its content on or keeps clear of, by name, separated by spaces. Only the ground and layers before this one in the map can be read."
-]
-
-@BaseClass = GMXLayerLuxels
-[
-	luxelsize(float) : "Luxel Size" : "16" : "Units between the luxels of the meshes this layer makes."
-]
-
-@BaseClass = GMXLayerTexture
-[
-	uaxis(string) : "Texture U Axis" : "[1 0 0 0] 0.25" : "How its material is laid on what it makes, as a brush face's: [x y z shift] scale."
-	vaxis(string) : "Texture V Axis" : "[0 -1 0 0] 0.25" : "How its material is laid on what it makes, as a brush face's: [x y z shift] scale."
-]
-
-@BaseClass = GMXLayerProps
-[
-	solid(choices) : "Collisions" : 6 : "Whether the props this layer makes are solid." =
-	[
-		0 : "Not Solid"
-		6 : "Use VPhysics"
-	]
-	disableshadows(choices) : "Disable Shadows" : 0 : "Used to disable the shadows of the props this layer makes." =
-	[
-		0 : "No"
-		1 : "Yes"
-	]
-	disablevertexlighting(choices) : "Disable Vertex lighting" : 0 : "Used to disable per-vertex lighting on the props this layer makes." =
-	[
-		0 : "No"
-		1 : "Yes"
-	]
-]
-
-@PointClass base(GMXLayer, GMXLayerLuxels, GMXLayerTexture) size(-8 -8 -8, 8 8 8) color(120 200 90) = gmx_layer_noise : "GMX layer: rolling ground from fractal noise. The noise is 0 at the origin, so the ground there is at the layer's height."
-[
-	material(material) : "Material" : "" : "The ground's material."
-	height(float) : "Height" : "0" : "The height of the ground without the noise."
-	amplitude(float) : "Amplitude" : "2048" : "How far the largest hills go up and down."
-	wavelength(float) : "Wavelength" : "32768" : "How wide the largest hills are."
-	octaves(integer) : "Octaves" : 6 : "How many sizes of hills, each half as high and half as wide as the one before. 1 to 16."
-	spacing(float) : "Spacing" : "128" : "Units between the ground's grid points at full detail."
-	seed(string) : "Seed" : "0" : "Which noise. Any whole number from 0 to 2^64 - 1."
-]
-
-@PointClass base(GMXLayer, GMXLayerLuxels, GMXLayerTexture) size(-8 -8 -8, 8 8 8) color(120 200 90) = gmx_layer_heightmap : "GMX layer: ground from a GMXH heightmap, with fractal noise for the detail between its samples."
-[
-	file(string) : "Heightmap File" : "" : "The GMXH heightmap, relative to the map's VMF."
-	blendfile(string) : "Blend Map File" : "" : "A GMXW blend map, relative to the map's VMF: the weights of a four-way blend material. Optional."
-	material(material) : "Material" : "" : "The ground's material."
-	lowmaterial(material) : "Low Material" : "" : "The material for ground all below the low height, as a beach or a sea floor. Optional."
-	lowheight(float) : "Low Height" : "0" : "Ground below this gets the low material."
-	spacing(float) : "Spacing" : "256" : "Units between the ground's grid points at full detail."
-	detailamplitude(float) : "Detail Amplitude" : "0" : "How far the detail noise goes up and down. No detail at 0."
-	detailwavelength(float) : "Detail Wavelength" : "4096" : "How wide the largest detail bumps are."
-	detailoctaves(integer) : "Detail Octaves" : 4 : "How many sizes of detail bumps. 1 to 16."
-	detailseed(string) : "Detail Seed" : "0" : "Which detail noise. Any whole number from 0 to 2^64 - 1."
-]
-
-@PointClass base(GMXLayer, GMXLayerLuxels, GMXLayerTexture) size(-8 -8 -8, 8 8 8) color(200 170 90) = gmx_layer_paths : "GMX layer: roads and runways. A ribbon along each line of a GMXF features file, on the ground of the layers it reads. Lines marked as bridges run straight between their ends' ground, on piers."
-[
-	file(string) : "Features File" : "" : "The GMXF features file with the lines, relative to the map's VMF."
-	materials(string) : "Materials" : "" : "A material for each style of line in the features file, separated by semicolons."
-	lift(float) : "Lift" : "6" : "How far above the ground the ribbons are."
-	step(float) : "Step" : "128" : "Units between the points laid on the ground along a line."
-	farwidth(float) : "Far Width" : "1024" : "Past full detail, only lines at least this wide are made."
-	bridgematerial(material) : "Bridge Material" : "" : "A bridge's sides, underside and piers. The line's own material without one."
-	deck(float) : "Deck Thickness" : "48" : "How thick a bridge's deck is."
-	piers(float) : "Pier Spacing" : "1200" : "Units between a bridge's piers. No piers at 0."
-	pierwidth(float) : "Pier Width" : "96" : "How wide a bridge's piers are."
-	rise(float) : "Bridge Rise" : "0" : "How far a bridge's middle rises over the straight line between its ends."
-]
-
-@PointClass base(GMXLayer, GMXLayerLuxels) size(-8 -8 -8, 8 8 8) color(200 120 90) = gmx_layer_footprints : "GMX layer: buildings. Walls up from the ground on each outline of a GMXF features file, to the outline's height, and a flat roof."
-[
-	file(string) : "Features File" : "" : "The GMXF features file with the outlines, relative to the map's VMF."
-	walls(string) : "Wall Materials" : "" : "Materials for each style of outline, separated by semicolons. A style can have several, separated by commas: each building picks one."
-	roof(material) : "Roof Material" : "" : "The roofs' material."
-	farwalls(string) : "Far Wall Materials" : "" : "The walls' materials past full detail, by style as Wall Materials. The same as up close without them."
-	farroof(material) : "Far Roof Material" : "" : "The roofs' material past full detail. The same as up close without one."
-	sink(float) : "Sink" : "16" : "How far the walls go into the ground."
-	fararea(float) : "Far Area" : "1000000" : "Past full detail, only buildings at least this big in square units are made."
-]
-
-@PointClass base(GMXLayer, GMXLayerProps) size(-8 -8 -8, 8 8 8) color(90 170 60) = gmx_layer_scatter : "GMX layer: models stood as static props on the ground of the layers it reads, at random turns and sizes."
-[
-	models(string) : "Models" : "" : "The models to place, separated by semicolons. Each can have a weight after a colon (models/props_foliage/tree_pine04.mdl:2) for how often it's picked."
-	density(float) : "Density" : "4" : "Props per million square units."
-	maxslope(float) : "Max Slope" : "30" : "The steepest ground they stand on, in degrees from flat."
-	scale(string) : "Scale" : "1 1" : "The smallest and largest size, as a scale: min max."
-	sink(float) : "Sink" : "0" : "How far each is pushed into the ground, times its size. Negative lifts it, for models whose origin isn't at their base."
-	skin(integer) : "Skin" : 0 : "Some models have multiple versions of their textures, called skins. Set this to a number other than 0 to use that skin instead of the default."
-	seed(string) : "Seed" : "0" : "Which random places. Any whole number from 0 to 2^64 - 1."
-	materials(string) : "Only On Materials" : "" : "Only on ground drawn with these materials, separated by semicolons. Any ground without them."
-	onblend(string) : "Only On Blend" : "" : "Only where a four-way blend's texture has at least a share: texture share, the texture 1 to 4 and the share 0 to 1."
-	avoid(string) : "Avoid" : "" : "Layers it reads that it keeps clear of rather than standing on, separated by spaces."
-	clearance(float) : "Clearance" : "0" : "How far from the avoided layers' content they stay."
-	fademindist(float) : "Start Fade Dist" : "-1" : "Distance at which the props start to fade (<0 = use Fade Dist)."
-	fademaxdist(float) : "End Fade Dist" : "0" : "Max fade distance at which the props are visible (0 = don't fade out)."
-	fardetail(integer) : "Far Detail" : 0 : "The coarsest detail level they're placed at, 0 to 16. Each level further keeps a quarter of the props."
 ]

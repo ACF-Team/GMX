@@ -1,9 +1,8 @@
 // gmxbsp: vbsp's .vmf handling, then the world as GMX lumps instead of a BSP tree (gmxmap.h).
 // The world's brushes become convex pieces and their faces meshes, displacements and overlays meshes of their own,
-// prop_static entities become instances and gmx_map's ground a heightfield. gmx_map's import brings a compiled map's
-// world in the same way, and gmx_layer entities run GMX's generators over the ground (gmxc_layers.h): their triangles
-// become colliding meshes and their props instances. vbsp then writes a stub map with the entities, the brush entities
-// and one small brush, and the GMX lumps are added to it
+// prop_static entities become instances and Hammer's mesh objects colliding meshes. gmx_map's import brings a compiled
+// map's world in the same way. vbsp then writes a stub map with the entities, the brush entities and one small brush,
+// and the GMX lumps are added to it
 
 #include "vbsp.h"
 #include "disp_vbsp.h"
@@ -11,7 +10,7 @@
 #include "utilmatlib.h"
 #include "gmxmaplib.h"
 #include "gmxbsplib.h"
-#include "gmxc_layers.h"
+#include "gmxc_triangles.h"
 #include "hammer/hammermesh.h"
 #include "gamebspfile.h"
 #include "zip_utils.h"
@@ -70,11 +69,11 @@ namespace
 	const std::uint32_t DisplacementMesh = 0x80000000u;
 	/// And this one for overlays' meshes, drawn over faces and casting no shadow
 	const std::uint32_t OverlayMesh = 0x40000000u;
-	/// And this one for gmx_layers' meshes, which collide
-	const std::uint32_t LayerMesh = 0x20000000u;
-	/// With LayerMesh, for mesh objects' meshes that don't collide
+	/// And this one for mesh objects' meshes, which collide
+	const std::uint32_t ObjectMesh = 0x20000000u;
+	/// With ObjectMesh, for mesh objects' meshes that don't collide
 	const std::uint32_t NoCollideMesh = 0x10000000u;
-	const std::uint32_t MeshKinds = DisplacementMesh | OverlayMesh | LayerMesh | NoCollideMesh;
+	const std::uint32_t MeshKinds = DisplacementMesh | OverlayMesh | ObjectMesh | NoCollideMesh;
 	/// Faces' lightmaps are laid out in rows at most this wide in a mesh's chart
 	const int ChartWidth = 512;
 	/// The white material far LOD meshes are drawn with (LodFlatLevel), in the map's pakfile
@@ -176,39 +175,6 @@ namespace
 		std::uint32_t flags = 0;
 	};
 
-	/// gmx_map's ground, or a gmx_ground's
-	struct Ground
-	{
-		bool on = false;
-		/// For messages
-		std::string name;
-		std::string material;
-		/// A height is its steps times scale, plus offset: a flat ground's steps are 0
-		double offset = 0.0;
-		double scale = 1.0;
-		/// gmx_map's flat ground, extent each way from the origin
-		double extent = 32768.0;
-		// from a heightmap file
-		std::vector<std::int16_t> heights;
-		std::uint32_t columns = 0, rows = 0;
-		double sourceSpacing = 1.0, originX = 0.0, originY = 0.0;
-		// from a blend map file, four weights a sample
-		std::vector<std::uint8_t> weights;
-		std::uint32_t blendColumns = 0, blendRows = 0;
-		double blendSpacing = 1.0, blendOriginX = 0.0, blendOriginY = 0.0;
-
-		// a gmx_ground: its brushes seen from above, convex each, and its top and bottom. Its cells are the ones whose middles
-		// are inside, and gmxbsp gives it sides and an underside
-		bool bounded = false;
-		std::vector<std::vector<Vector2D>> outline;
-		double minX = 0.0, minY = 0.0, maxX = 0.0, maxY = 0.0;
-		double top = 0.0, bottom = 0.0;
-		std::string sideMaterial, bottomMaterial;
-		/// Units per texel of the side and bottom materials, and between their luxels, as their faces had them
-		double sideScale = 0.25, bottomScale = 0.25;
-		double sideLuxelSize = 16.0, bottomLuxelSize = 16.0;
-	};
-
 	struct Sea
 	{
 		bool on = false;
@@ -238,20 +204,11 @@ namespace
 		FaceTexture texture;
 	};
 
-	/// A gmx_layer's own keys for how gmxbsp stores what it makes
-	struct LayerStorage
+	/// How gmxbsp stores a mesh's triangles
+	struct MeshStorage
 	{
-		std::string name;
-		/// Its meshes' luxels
 		double luxelSize = 16.0;
-		/// Where its entity is, for the ground it's on
-		DVector origin = DVector( 0, 0, 0 );
-		/// Its meshes collide
 		bool collides = true;
-		/// Its props: prop_static's solid, disableshadows and disablevertexlighting
-		bool solid = true;
-		bool castsShadows = true;
-		bool vertexLit = true;
 	};
 
 	struct Builder
@@ -265,27 +222,16 @@ namespace
 		std::vector<gmxmap::Model> models;
 		std::map<std::string, std::uint32_t> modelIndex;
 		std::map<TileKey, TileBuild> tiles;
-		/// gmx_map's ground first, when it has one, then the gmx_grounds
-		std::vector<Ground> grounds;
-		/// Every ground's: gmx_map's ground_spacing and ground_texelsize
-		double groundSpacing = 512.0;
-		double groundTexelSize = 1.0;
 		Sea sea;
-		/// gmx_map's lighting, worldgen, ground_luxel_size and light_compression
+		/// gmx_map's lighting, worldgen and light_compression
 		gmxmap::LightingMode lighting = gmxmap::Lightmapped;
 		gmxmap::WorldGeneration worldGeneration = gmxmap::VbspGeneration;
-		double groundLuxelSize = gmxmap::DefaultGroundLuxelSize;
 		gmxmap::LightCompression lightCompression = gmxmap::LzmaLight;
 		/// gmx_map's import: a compiled map brought in, moved by importOrigin
 		std::string importMap;
 		DVector importOrigin = DVector( 0, 0, 0 );
 		int displacements = 0;
 		int overlays = 0;
-		/// The gmx_layers, in the map's order, and how what each makes is stored
-		std::vector<gmxc::LayerSettings> layers;
-		std::vector<LayerStorage> layerStorage;
-		int layerTriangles = 0;
-		int layerProps = 0;
 		int removedOverlays = 0;
 		/// The world's drawn faces by side id, for overlays
 		std::map<int, FaceTarget> drawnSides;
@@ -1133,109 +1079,6 @@ namespace
 		return read;
 	}
 
-	template <class T>
-	T ReadAt( const std::vector<std::uint8_t> &bytes, size_t at )
-	{
-		T value;
-		memcpy( &value, bytes.data() + at, sizeof( T ) );
-		return value;
-	}
-
-	/// A GMXH heightmap: "GMXH", version 1, columns and rows, spacing, the first sample's x and y and the step's height,
-	/// then int16 heights from the south row up, each row from the west
-	void LoadHeightmap( const std::string &path, Ground &ground )
-	{
-		std::vector<std::uint8_t> bytes;
-		if ( !ReadWholeFile( path, bytes ) )
-			Error( "gmxbsp: can't read the heightmap %s\n", path.c_str() );
-		if ( bytes.size() < 48 || ReadAt<std::uint32_t>( bytes, 0 ) != 0x48584d47 || ReadAt<std::uint32_t>( bytes, 4 ) != 1 )
-			Error( "gmxbsp: %s isn't a version 1 GMXH heightmap\n", path.c_str() );
-		ground.columns = ReadAt<std::uint32_t>( bytes, 8 );
-		ground.rows = ReadAt<std::uint32_t>( bytes, 12 );
-		ground.sourceSpacing = ReadAt<double>( bytes, 16 );
-		ground.originX = ReadAt<double>( bytes, 24 );
-		ground.originY = ReadAt<double>( bytes, 32 );
-		ground.scale = ReadAt<double>( bytes, 40 );
-		size_t samples = (size_t)ground.columns * ground.rows;
-		if ( ground.columns < 2 || ground.rows < 2 || !( ground.sourceSpacing > 0.0 ) || bytes.size() != 48 + samples * 2 )
-			Error( "gmxbsp: %s: its size doesn't match its header\n", path.c_str() );
-		ground.heights.resize( samples );
-		memcpy( ground.heights.data(), bytes.data() + 48, samples * 2 );
-	}
-
-	/// A GMXW blend map: "GMXW", version 1, columns and rows, spacing and the first sample's x and y, then four uint8
-	/// weights a sample, the four textures of a four-way blend material
-	void LoadBlendMap( const std::string &path, Ground &ground )
-	{
-		std::vector<std::uint8_t> bytes;
-		if ( !ReadWholeFile( path, bytes ) )
-			Error( "gmxbsp: can't read the blend map %s\n", path.c_str() );
-		if ( bytes.size() < 40 || ReadAt<std::uint32_t>( bytes, 0 ) != 0x57584d47 || ReadAt<std::uint32_t>( bytes, 4 ) != 1 )
-			Error( "gmxbsp: %s isn't a version 1 GMXW blend map\n", path.c_str() );
-		ground.blendColumns = ReadAt<std::uint32_t>( bytes, 8 );
-		ground.blendRows = ReadAt<std::uint32_t>( bytes, 12 );
-		ground.blendSpacing = ReadAt<double>( bytes, 16 );
-		ground.blendOriginX = ReadAt<double>( bytes, 24 );
-		ground.blendOriginY = ReadAt<double>( bytes, 32 );
-		size_t samples = (size_t)ground.blendColumns * ground.blendRows;
-		if ( ground.blendColumns < 2 || ground.blendRows < 2 || !( ground.blendSpacing > 0.0 ) || bytes.size() != 40 + samples * 4 )
-			Error( "gmxbsp: %s: its size doesn't match its header\n", path.c_str() );
-		ground.weights.assign( bytes.begin() + 40, bytes.end() );
-	}
-
-	/// Bilinear between the samples around a point, the edge's past them
-	double Bilinear( double x, double y, double originX, double originY, double spacing, std::uint32_t columns, std::uint32_t rows,
-		const std::function<double( std::uint32_t, std::uint32_t )> &at )
-	{
-		double fx = std::min( std::max( ( x - originX ) / spacing, 0.0 ), (double)( columns - 1 ) );
-		double fy = std::min( std::max( ( y - originY ) / spacing, 0.0 ), (double)( rows - 1 ) );
-		std::uint32_t i = std::min( (std::uint32_t)fx, columns - 1 ), j = std::min( (std::uint32_t)fy, rows - 1 );
-		std::uint32_t i1 = std::min( i + 1, columns - 1 ), j1 = std::min( j + 1, rows - 1 );
-		double tx = fx - i, ty = fy - j;
-		double bottom = at( i, j ) + ( at( i1, j ) - at( i, j ) ) * tx;
-		double top = at( i, j1 ) + ( at( i1, j1 ) - at( i, j1 ) ) * tx;
-		return bottom + ( top - bottom ) * ty;
-	}
-
-	/// Lightmapped_4WayBlend's layers from four shares: each of the top three covers its share of what's above it left
-	void BlendLayers( const double shares[4], std::uint8_t out[3] )
-	{
-		double total = shares[0] + shares[1] + shares[2] + shares[3];
-		out[0] = out[1] = out[2] = 0;
-		if ( total <= 0.0 )
-			return;
-		double left = 1.0;
-		for ( int k = 3; k >= 1; --k )
-		{
-			double share = shares[k] / total;
-			double amount = left > 1e-9 ? std::min( std::max( share / left, 0.0 ), 1.0 ) : 0.0;
-			out[k - 1] = (std::uint8_t)lround( amount * 255.0 );
-			left -= share;
-		}
-	}
-
-	/// A ground's kind, material and files, from gmx_map's or a gmx_ground's keys. False for no ground
-	bool ReadGroundKeys( entity_t *entity, Ground &ground )
-	{
-		const char *kind = ValueForKey( entity, "ground" );
-		if ( !*kind )
-			return false;
-		ground.on = true;
-		ground.material = ValueForKey( entity, "ground_material" );
-		if ( !stricmp( kind, "heightmap" ) )
-		{
-			LoadHeightmap( NearSource( ValueForKey( entity, "ground_file" ) ), ground );
-			const char *blend = ValueForKey( entity, "ground_blendfile" );
-			if ( *blend )
-				LoadBlendMap( NearSource( blend ), ground );
-		}
-		else if ( stricmp( kind, "flat" ) )
-		{
-			Error( "gmxbsp: %s is %s, not flat or heightmap\n", ground.name.c_str(), kind );
-		}
-		return true;
-	}
-
 	void ReadSettings( entity_t *settings )
 	{
 		auto &builder = *g_Builder;
@@ -1247,44 +1090,12 @@ namespace
 				Error( "gmxbsp: gmx_map's tilesize %s isn't a power of two of 1024 or more\n", tileSize );
 		}
 
-		const char *spacing = ValueForKey( settings, "ground_spacing" );
-		if ( *spacing )
-			builder.groundSpacing = atof( spacing );
-		if ( !IsPowerOfTwo( builder.groundSpacing ) || builder.groundSpacing > builder.tileSize )
-			Error( "gmxbsp: gmx_map's ground_spacing %g isn't a power of two up to the tile size\n", builder.groundSpacing );
-		const char *texelSize = ValueForKey( settings, "ground_texelsize" );
-		if ( *texelSize )
-			builder.groundTexelSize = std::max( atof( texelSize ), 1.0 / 64.0 );
-
-		Ground ground;
-		ground.name = "gmx_map's ground";
-		if ( ReadGroundKeys( settings, ground ) )
-		{
-			if ( ground.material.empty() )
-				Error( "gmxbsp: gmx_map's ground needs a ground_material\n" );
-			if ( ground.heights.empty() )
-			{
-				ground.offset = FloatForKey( settings, "ground_height" );
-				const char *extent = ValueForKey( settings, "ground_extent" );
-				if ( *extent )
-					ground.extent = atof( extent );
-			}
-			builder.grounds.push_back( std::move( ground ) );
-		}
-
 		const char *lighting = ValueForKey( settings, "lighting" );
 		if ( *lighting && stricmp( lighting, "lightmapped" ) )
 			Error( "gmxbsp: gmx_map's lighting is %s, not lightmapped\n", lighting );
 		const char *worldGeneration = ValueForKey( settings, "worldgen" );
 		if ( *worldGeneration && stricmp( worldGeneration, "vbsp" ) )
 			Error( "gmxbsp: gmx_map's worldgen is %s, not vbsp\n", worldGeneration );
-		const char *luxelSize = ValueForKey( settings, "ground_luxel_size" );
-		if ( *luxelSize )
-		{
-			builder.groundLuxelSize = atof( luxelSize );
-			if ( !IsPowerOfTwo( builder.groundLuxelSize ) || builder.groundLuxelSize > builder.tileSize )
-				Error( "gmxbsp: gmx_map's ground_luxel_size %s isn't a power of two up to the tile size\n", luxelSize );
-		}
 		const char *compression = ValueForKey( settings, "light_compression" );
 		if ( *compression && stricmp( compression, "lzma" ) )
 			Error( "gmxbsp: gmx_map's light_compression is %s, not lzma\n", compression );
@@ -1303,422 +1114,6 @@ namespace
 			const char *depth = ValueForKey( settings, "sea_depth" );
 			if ( *depth )
 				sea.depth = atof( depth );
-		}
-	}
-
-	/// A ground sample's height in its heightmap's steps, as the heightfield stores it: at multiples of the spacing
-	double GroundSteps( const Ground &ground, double x, double y )
-	{
-		if ( ground.heights.empty() )
-			return 0.0;
-		double steps = Bilinear( x, y, ground.originX, ground.originY, ground.sourceSpacing, ground.columns, ground.rows,
-			[&]( std::uint32_t i, std::uint32_t j ) { return (double)ground.heights[(size_t)j * ground.columns + i]; } );
-		return (double)lround( std::min( std::max( steps, -32768.0 ), 32767.0 ) );
-	}
-
-	double GroundHeightAt( const Ground &ground, double x, double y )
-	{
-		return GroundSteps( ground, x, y ) * ground.scale + ground.offset;
-	}
-
-	/// The blend map's four weights at a point, 0 to 255
-	void GroundShares( const Ground &ground, double x, double y, double shares[4] )
-	{
-		for ( int k = 0; k < 4; ++k )
-		{
-			shares[k] = Bilinear( x, y, ground.blendOriginX, ground.blendOriginY, ground.blendSpacing, ground.blendColumns, ground.blendRows,
-				[&]( std::uint32_t a, std::uint32_t b ) { return (double)ground.weights[( (size_t)b * ground.blendColumns + a ) * 4 + k]; } );
-		}
-	}
-
-	/// Whether a point is inside a gmx_ground's outline. Everywhere for gmx_map's ground
-	bool InsideGround( const Ground &ground, double x, double y )
-	{
-		if ( !ground.bounded )
-			return true;
-		if ( x < ground.minX || x > ground.maxX || y < ground.minY || y > ground.maxY )
-			return false;
-		for ( const auto &polygon : ground.outline )
-		{
-			bool inside = true;
-			// counterclockwise seen from above: inside is left of every edge
-			for ( size_t k = 0; k < polygon.size() && inside; ++k )
-			{
-				const auto &a = polygon[k];
-				const auto &b = polygon[( k + 1 ) % polygon.size()];
-				inside = ( b.x - a.x ) * ( y - a.y ) - ( b.y - a.y ) * ( x - a.x ) >= 0.0;
-			}
-			if ( inside )
-				return true;
-		}
-		return false;
-	}
-
-	/// Whether the heightfield cell with its south west sample at grid point gx, gy (counted from the origin) is the
-	/// ground's: its middle is inside
-	bool GroundCell( const Ground &ground, std::int64_t gx, std::int64_t gy )
-	{
-		double spacing = g_Builder->groundSpacing;
-		return InsideGround( ground, ( gx + 0.5 ) * spacing, ( gy + 0.5 ) * spacing );
-	}
-
-	/// The columns the ground has
-	void GroundTiles( const Ground &ground, int &firstX, int &lastX, int &firstY, int &lastY )
-	{
-		const auto &builder = *g_Builder;
-		double minX = -ground.extent, minY = -ground.extent, maxX = ground.extent, maxY = ground.extent;
-		if ( ground.bounded )
-		{
-			minX = ground.minX;
-			minY = ground.minY;
-			maxX = ground.maxX;
-			maxY = ground.maxY;
-		}
-		else if ( !ground.heights.empty() )
-		{
-			minX = ground.originX;
-			minY = ground.originY;
-			maxX = ground.originX + ( ground.columns - 1 ) * ground.sourceSpacing;
-			maxY = ground.originY + ( ground.rows - 1 ) * ground.sourceSpacing;
-		}
-		firstX = TileIndex( minX, builder.tileSize );
-		lastX = TileIndex( maxX - 1e-6, builder.tileSize );
-		firstY = TileIndex( minY, builder.tileSize );
-		lastY = TileIndex( maxY - 1e-6, builder.tileSize );
-	}
-
-	/// The lowest and highest a ground's surface goes
-	void GroundRange( const Ground &ground, double &low, double &high )
-	{
-		low = high = ground.offset;
-		if ( !ground.heights.empty() )
-		{
-			auto range = std::minmax_element( ground.heights.begin(), ground.heights.end() );
-			double a = *range.first * ground.scale + ground.offset, b = *range.second * ground.scale + ground.offset;
-			low = std::min( a, b );
-			high = std::max( a, b );
-		}
-	}
-
-	void WriteGround( gmxmap::World &world, std::vector<gmxmap::Ground> &grounds, std::vector<gmxmap::Column> &columns, gmxmap::Bytes &data )
-	{
-		auto &builder = *g_Builder;
-		world.heightSpacing = builder.groundSpacing;
-		world.heightScale = 1.0;
-		world.heightOffset = 0.0;
-		world.samplesPerColumn = (std::uint32_t)( builder.tileSize / builder.groundSpacing ) + 1;
-		world.groundTexelSize = (float)builder.groundTexelSize;
-		if ( !builder.grounds.empty() )
-		{
-			world.heightScale = builder.grounds[0].scale;
-			world.heightOffset = builder.grounds[0].offset;
-		}
-
-		std::uint32_t n = world.samplesPerColumn;
-		auto cells = (std::int64_t)n - 1;
-		for ( const auto &ground : builder.grounds )
-		{
-			gmxmap::Ground record{};
-			record.heightScale = ground.scale;
-			record.heightOffset = ground.offset;
-			auto index = (std::uint32_t)grounds.size();
-			auto material = MaterialOf( ground.material ).index;
-			// solid down to its bottom, from its lowest cell
-			double lowest = 1e300;
-			int firstX, lastX, firstY, lastY;
-			GroundTiles( ground, firstX, lastX, firstY, lastY );
-			int made = 0;
-			for ( int cy = firstY; cy <= lastY; ++cy )
-			{
-				for ( int cx = firstX; cx <= lastX; ++cx )
-				{
-					gmxmap::ColumnSamples samples;
-					samples.heights.resize( (size_t)n * n );
-					samples.blend.assign( (size_t)n * n * 3, 0 );
-					samples.holes.assign( ( (size_t)n * n + 7 ) / 8, 0 );
-					bool any = !ground.bounded;
-					for ( std::uint32_t j = 0; j + 1 < n && ground.bounded; ++j )
-					{
-						for ( std::uint32_t i = 0; i + 1 < n; ++i )
-						{
-							if ( GroundCell( ground, cx * cells + i, cy * cells + j ) )
-							{
-								any = true;
-								continue;
-							}
-							size_t at = (size_t)j * n + i;
-							samples.holes[at / 8] |= (std::uint8_t)( 1u << ( at % 8 ) );
-						}
-					}
-					if ( !any )
-						continue;
-					std::int16_t low = 32767, high = -32768;
-					for ( std::uint32_t j = 0; j < n; ++j )
-					{
-						for ( std::uint32_t i = 0; i < n; ++i )
-						{
-							double x = cx * builder.tileSize + i * builder.groundSpacing;
-							double y = cy * builder.tileSize + j * builder.groundSpacing;
-							auto height = (std::int16_t)GroundSteps( ground, x, y );
-							size_t at = (size_t)j * n + i;
-							samples.heights[at] = height;
-							low = std::min( low, height );
-							high = std::max( high, height );
-							if ( !ground.weights.empty() )
-							{
-								double shares[4];
-								GroundShares( ground, x, y, shares );
-								BlendLayers( shares, &samples.blend[at * 3] );
-							}
-							lowest = std::min( lowest, height * ground.scale + ground.offset );
-						}
-					}
-					gmxmap::Column column{};
-					column.index[0] = cx;
-					column.index[1] = cy;
-					column.material = material;
-					column.heightMin = low;
-					column.heightMax = high;
-					column.dataOffset = data.size();
-					column.ground = index;
-					gmxmap::WriteColumnSamples( samples, data );
-					columns.push_back( column );
-					++made;
-				}
-			}
-			if ( ground.bounded )
-				record.depth = std::max( lowest - ground.bottom, 1.0 );
-			grounds.push_back( record );
-			Msg( "gmxbsp: %s of %d columns, %u samples a side each, %g units apart\n", ground.name.c_str(), made, n, builder.groundSpacing );
-		}
-	}
-
-	void AddLayerMesh( const gmxc::LayerOutput &out, const LayerStorage &storage );
-
-	/// The points' convex hull, counterclockwise seen from above
-	std::vector<Vector2D> ConvexHull( std::vector<Vector2D> points )
-	{
-		std::sort( points.begin(), points.end(), []( const Vector2D &a, const Vector2D &b ) { return a.x < b.x || ( a.x == b.x && a.y < b.y ); } );
-		if ( points.size() < 3 )
-			return points;
-		auto turn = []( const Vector2D &o, const Vector2D &a, const Vector2D &b ) {
-			return ( (double)a.x - o.x ) * ( (double)b.y - o.y ) - ( (double)a.y - o.y ) * ( (double)b.x - o.x );
-		};
-		std::vector<Vector2D> hull( points.size() * 2 );
-		size_t k = 0;
-		for ( size_t i = 0; i < points.size(); ++i )
-		{
-			while ( k >= 2 && turn( hull[k - 2], hull[k - 1], points[i] ) <= 0.0 )
-				--k;
-			hull[k++] = points[i];
-		}
-		for ( size_t i = points.size() - 1, lower = k + 1; i-- > 0; )
-		{
-			while ( k >= lower && turn( hull[k - 2], hull[k - 1], points[i] ) <= 0.0 )
-				--k;
-			hull[k++] = points[i];
-		}
-		hull.resize( k - 1 );
-		return hull;
-	}
-
-	bool IsGroundClass( const char *className )
-	{
-		return !strcmp( className, "gmx_ground" );
-	}
-
-	/// A gmx_ground: its keys, and its brushes' outline, top, bottom and faces' textures. Its brushes are taken out of the
-	/// stub
-	void CollectGround( entity_t *entity )
-	{
-		auto &builder = *g_Builder;
-		CMapFile *map = g_MainMap;
-		DVector origin( 0, 0, 0 );
-		GetDVectorForKey( entity, "origin", origin );
-		Ground ground;
-		ground.bounded = true;
-		ground.top = -1e300;
-		ground.bottom = 1e300;
-		// the highest face up, the lowest face down and the side faces with the most area give the textures
-		double topArea = 0.0, bottomArea = 0.0, sideArea = 0.0;
-		std::string topMaterial;
-		ground.minX = ground.minY = 1e300;
-		ground.maxX = ground.maxY = -1e300;
-		for ( int b = 0; b < entity->numbrushes; ++b )
-		{
-			mapbrush_t &brush = map->mapbrushes[entity->firstbrush + b];
-			std::vector<Vector2D> points;
-			for ( int i = 0; i < brush.numsides; ++i )
-			{
-				const side_t &side = brush.original_sides[i];
-				if ( side.bevel || !side.winding )
-					continue;
-				const plane_t &plane = map->mapplanes[side.planenum];
-				const auto &texture = map->side_brushtextures[&side - map->brushsides];
-				double area = 0.0;
-				const winding_t *w = side.winding;
-				for ( int k = 2; k < w->numpoints; ++k )
-					area += VectorLength( CrossProduct( DVector( w->p[k - 1] ) - DVector( w->p[0] ), DVector( w->p[k] ) - DVector( w->p[0] ) ) ) * 0.5;
-				for ( int k = 0; k < w->numpoints; ++k )
-				{
-					DVector p = DVector( w->p[k] ) + origin;
-					points.push_back( Vector2D( (float)p.x, (float)p.y ) );
-					ground.top = std::max( ground.top, p.z );
-					ground.bottom = std::min( ground.bottom, p.z );
-					ground.minX = std::min( ground.minX, p.x );
-					ground.minY = std::min( ground.minY, p.y );
-					ground.maxX = std::max( ground.maxX, p.x );
-					ground.maxY = std::max( ground.maxY, p.y );
-				}
-				if ( !texture.name[0] )
-					continue;
-				double scale = texture.textureWorldUnitsPerTexel[0] > 0.0f ? texture.textureWorldUnitsPerTexel[0] : 0.25;
-				double luxel = texture.lightmapWorldUnitsPerLuxel > 0.0f ? texture.lightmapWorldUnitsPerLuxel : 16.0;
-				if ( plane.normal.z > 0.7 && area > topArea )
-				{
-					topArea = area;
-					topMaterial = texture.name;
-				}
-				else if ( plane.normal.z < -0.7 && area > bottomArea )
-				{
-					bottomArea = area;
-					ground.bottomMaterial = texture.name;
-					ground.bottomScale = scale;
-					ground.bottomLuxelSize = luxel;
-				}
-				else if ( fabs( plane.normal.z ) <= 0.7 && area > sideArea )
-				{
-					sideArea = area;
-					ground.sideMaterial = texture.name;
-					ground.sideScale = scale;
-					ground.sideLuxelSize = luxel;
-				}
-			}
-			auto hull = ConvexHull( points );
-			if ( hull.size() >= 3 )
-				ground.outline.push_back( std::move( hull ) );
-		}
-		// no "-0"
-		auto rounded = []( double value ) { return fabs( value ) < 0.5 ? 0.0 : value; };
-		char name[128];
-		V_snprintf( name, sizeof( name ), "gmx_ground at %.0f %.0f %.0f", rounded( ( ground.minX + ground.maxX ) * 0.5 ),
-			rounded( ( ground.minY + ground.maxY ) * 0.5 ), rounded( ground.top ) );
-		ground.name = name;
-		if ( ground.outline.empty() )
-			Error( "gmxbsp: a gmx_ground has no brushes\n" );
-		if ( !ReadGroundKeys( entity, ground ) )
-		{
-			ground.on = true;
-			ground.material = ValueForKey( entity, "ground_material" );
-		}
-		if ( ground.material.empty() )
-			ground.material = topMaterial;
-		if ( ground.material.empty() )
-			Error( "gmxbsp: %s needs a ground_material or a texture on its top\n", ground.name.c_str() );
-		if ( ground.sideMaterial.empty() )
-			ground.sideMaterial = ground.material;
-		if ( ground.bottomMaterial.empty() )
-			ground.bottomMaterial = ground.sideMaterial;
-		// a heightmap's heights are from the top
-		ground.offset = ground.top;
-		builder.grounds.push_back( std::move( ground ) );
-		entity->numbrushes = 0;
-		entity->epairs = NULL;
-	}
-
-	/// A gmx_ground's sides and underside, as meshes: a wall down from each edge of its cells that has no cell of it
-	/// across, and its cells' bottoms, a run of them along each row a face
-	void AddGroundSides( const Ground &ground )
-	{
-		auto &builder = *g_Builder;
-		double spacing = builder.groundSpacing;
-		int firstX, lastX, firstY, lastY;
-		GroundTiles( ground, firstX, lastX, firstY, lastY );
-		auto cells = (std::int64_t)( builder.tileSize / spacing );
-		LayerStorage sideStorage, bottomStorage;
-		sideStorage.luxelSize = ground.sideLuxelSize;
-		bottomStorage.luxelSize = ground.bottomLuxelSize;
-		auto height = [&]( std::int64_t gx, std::int64_t gy ) { return GroundHeightAt( ground, gx * spacing, gy * spacing ); };
-		// a column at a time: no face wider than a tile
-		for ( int cy = firstY; cy <= lastY; ++cy )
-		{
-			for ( int cx = firstX; cx <= lastX; ++cx )
-			{
-				gmxc::LayerOutput sides, under;
-				sides.materials = { ground.sideMaterial };
-				under.materials = { ground.bottomMaterial };
-				// a quad seen from front, as p0 p1 p2 p3 going around it either way
-				auto quad = [&]( const DVector ( &p )[4], const DVector &front, bool bottom ) {
-					auto &out = bottom ? under : sides;
-					double scale = bottom ? ground.bottomScale : ground.sideScale;
-					auto base = (std::uint32_t)out.vertices.size();
-					for ( const auto &point : p )
-					{
-						gmxc::LayerVertex vertex{};
-						vertex.position[0] = point.x;
-						vertex.position[1] = point.y;
-						vertex.position[2] = point.z;
-						if ( bottom )
-						{
-							vertex.texel[0] = point.x / scale;
-							vertex.texel[1] = point.y / scale;
-						}
-						else
-						{
-							// along the wall, and down
-							vertex.texel[0] = ( fabs( front.x ) > 0.5 ? point.y : point.x ) / scale;
-							vertex.texel[1] = -point.z / scale;
-						}
-						out.vertices.push_back( vertex );
-					}
-					DVector normal = CrossProduct( p[2] - p[0], p[1] - p[0] );
-					bool flip = DotProduct( normal, front ) < 0.0;
-					std::uint32_t a = base, b = base + 1, c = base + 2, d = base + 3;
-					if ( flip )
-						std::swap( b, d );
-					out.triangles.push_back( { { a, b, c }, 0 } );
-					out.triangles.push_back( { { a, c, d }, 0 } );
-				};
-				for ( std::int64_t j = 0; j < cells; ++j )
-				{
-					std::int64_t gy = cy * cells + j;
-					std::int64_t runStart = -1;
-					for ( std::int64_t i = 0; i <= cells; ++i )
-					{
-						std::int64_t gx = cx * cells + i;
-						bool inside = i < cells && GroundCell( ground, gx, gy );
-						if ( inside && runStart < 0 )
-							runStart = gx;
-						if ( !inside && runStart >= 0 )
-						{
-							double x0 = runStart * spacing, x1 = gx * spacing, y0 = gy * spacing, y1 = ( gy + 1 ) * spacing;
-							DVector bottom[4] = { DVector( x0, y0, ground.bottom ), DVector( x1, y0, ground.bottom ), DVector( x1, y1, ground.bottom ),
-								DVector( x0, y1, ground.bottom ) };
-							quad( bottom, DVector( 0, 0, -1 ), true );
-							runStart = -1;
-						}
-						if ( i == cells || !inside )
-							continue;
-						// the four edges: west, east, south, north
-						const std::int64_t across[4][2] = { { -1, 0 }, { 1, 0 }, { 0, -1 }, { 0, 1 } };
-						for ( const auto &way : across )
-						{
-							if ( GroundCell( ground, gx + way[0], gy + way[1] ) )
-								continue;
-							// the edge's two samples
-							std::int64_t ax = gx + ( way[0] > 0 ? 1 : 0 ), ay = gy + ( way[1] > 0 ? 1 : 0 );
-							std::int64_t bx = ax + ( way[0] ? 0 : 1 ), by = ay + ( way[1] ? 0 : 1 );
-							DVector wall[4] = { DVector( ax * spacing, ay * spacing, height( ax, ay ) ), DVector( bx * spacing, by * spacing, height( bx, by ) ),
-								DVector( bx * spacing, by * spacing, ground.bottom ), DVector( ax * spacing, ay * spacing, ground.bottom ) };
-							quad( wall, DVector( (double)way[0], (double)way[1], 0 ), false );
-						}
-					}
-				}
-				if ( !sides.triangles.empty() )
-					AddLayerMesh( sides, sideStorage );
-				if ( !under.triangles.empty() )
-					AddLayerMesh( under, bottomStorage );
-			}
 		}
 	}
 
@@ -2284,9 +1679,9 @@ namespace
 		v = DVector( sin( bestAngle ), -cos( bestAngle ), 0.0 );
 	}
 
-	/// A gmx_layer's triangles as faces in their tiles' colliding meshes: the triangles that touch, share a material and lie
-	/// in one plane are a face, with a lightmap of its own in the mesh's chart
-	void AddLayerMesh( const gmxc::LayerOutput &out, const LayerStorage &storage )
+	/// Triangles as faces in their tiles' meshes: the triangles that touch, share a material and lie in one plane are a
+	/// face, with a lightmap of its own in the mesh's chart
+	void AddTriangleMesh( const gmxc::TriangleMesh &out, const MeshStorage &storage )
 	{
 		size_t count = out.triangles.size();
 		auto at = [&]( std::uint32_t vertex ) {
@@ -2366,7 +1761,7 @@ namespace
 			auto &tile = TileAt( ( mins + maxs ) * 0.5 );
 			const auto &name = out.materials[out.triangles[triangles[0]].material];
 			const auto &material = MaterialOf( name );
-			auto &mesh = tile.meshes[material.index | LayerMesh | ( storage.collides ? 0u : NoCollideMesh )];
+			auto &mesh = tile.meshes[material.index | ObjectMesh | ( storage.collides ? 0u : NoCollideMesh )];
 			const DVector &front = normals[triangles[0]];
 			FaceTexture texture;
 			texture.name = name;
@@ -2398,59 +1793,13 @@ namespace
 					mesh.indices.push_back( base + local[vertex] );
 			}
 			tile.solid = true;
-			g_Builder->layerTriangles += (int)triangles.size();
 		}
 	}
 
-	void AddLayerProps( const gmxc::LayerOutput &out, const LayerStorage &storage )
-	{
-		for ( const auto &prop : out.props )
-		{
-			float fadeMin = prop.fadeMin < 0.0f ? prop.fadeMax : prop.fadeMin;
-			AddInstance( NormalizedPath( prop.model.c_str() ), DVector( prop.origin[0], prop.origin[1], prop.origin[2] ),
-				QAngle( prop.angles[0], prop.angles[1], prop.angles[2] ), prop.scale, prop.skin, storage.solid, storage.castsShadows,
-				storage.vertexLit, fadeMin, prop.fadeMax );
-			++g_Builder->layerProps;
-		}
-	}
-
-	/// A gmx_layer's keys, taken out of the stub
-	/// gmx_layer, with its generator as a key, or gmx_layer_<generator> as the FGD has them
-	bool IsLayerClass( const char *className )
-	{
-		return !strcmp( className, "gmx_layer" ) || !strncmp( className, "gmx_layer_", 10 );
-	}
-
-	void CollectLayer( entity_t *entity )
-	{
-		auto &builder = *g_Builder;
-		gmxc::LayerSettings settings;
-		const char *className = ValueForKey( entity, "classname" );
-		if ( !strncmp( className, "gmx_layer_", 10 ) )
-			settings.keys.emplace_back( "generator", className + 10 );
-		for ( epair_t *pair = entity->epairs; pair; pair = pair->next )
-		{
-			if ( stricmp( pair->key, "classname" ) && stricmp( pair->key, "origin" ) )
-				settings.keys.emplace_back( pair->key, pair->value );
-		}
-		LayerStorage storage;
-		storage.name = ValueForKey( entity, "name" );
-		GetDVectorForKey( entity, "origin", storage.origin );
-		const char *luxelSize = ValueForKey( entity, "luxelsize" );
-		if ( *luxelSize )
-			storage.luxelSize = std::max( atof( luxelSize ), 1.0 );
-		storage.solid = IntForKeyWithDefault( entity, "solid", 6 ) != 0;
-		storage.castsShadows = !IntForKey( entity, "disableshadows" );
-		storage.vertexLit = !IntForKey( entity, "disablevertexlighting" );
-		builder.layers.push_back( settings );
-		builder.layerStorage.push_back( storage );
-		entity->epairs = NULL;
-	}
-
-	/// One mesh's faces as layer output, a list per lightmap scale. Colours and blends from its vertices
+	/// One mesh's faces as triangle meshes, one per lightmap scale. Colours and blends from its vertices
 	void AddMeshData( const hammermesh::MeshData &data, bool bCollides, const char *pszMaterialOverride = nullptr )
 	{
-		std::map<int, gmxc::LayerOutput> outputs;
+		std::map<int, gmxc::TriangleMesh> outputs;
 		std::vector<std::uint32_t> triangle;
 		for ( std::uint32_t f = 0; f < data.faces.size(); f++ )
 		{
@@ -2468,7 +1817,7 @@ namespace
 			{
 				const auto &corner = data.corners[face.cornerFirst + k];
 				const auto &source = data.vertices[corner.vertex];
-				gmxc::LayerVertex vertex{};
+				gmxc::MeshVertex vertex{};
 				for ( int axis = 0; axis < 3; ++axis )
 					vertex.position[axis] = source.position[axis];
 				double u = corner.uv[0], v = corner.uv[1];
@@ -2485,7 +1834,7 @@ namespace
 			hammermesh::Triangulate( data, f, triangle );
 			for ( size_t k = 0; k + 2 < triangle.size(); k += 3 )
 			{
-				gmxc::LayerTriangle out3{};
+				gmxc::MeshTriangle out3{};
 				for ( int c = 0; c < 3; ++c )
 					out3.vertices[c] = base + ( triangle[k + c] - face.cornerFirst );
 				out3.material = nMaterial;
@@ -2494,10 +1843,10 @@ namespace
 		}
 		for ( auto &[nLuxel, out] : outputs )
 		{
-			LayerStorage storage;
+			MeshStorage storage;
 			storage.luxelSize = nLuxel;
 			storage.collides = bCollides;
-			AddLayerMesh( out, storage );
+			AddTriangleMesh( out, storage );
 		}
 	}
 
@@ -2525,88 +1874,6 @@ namespace
 		Msg( "gmxbsp: %d meshes, %d faces\n", (int)meshes.size(), faces );
 	}
 
-	/// The ground a layer is on: the gmx_ground its entity is over and not under, the highest one, else gmx_map's. Nullopt
-	/// for none
-	std::optional<size_t> LayerGround( const DVector &origin )
-	{
-		const auto &grounds = g_Builder->grounds;
-		std::optional<size_t> best;
-		for ( size_t g = 0; g < grounds.size(); ++g )
-		{
-			const auto &ground = grounds[g];
-			if ( !ground.bounded || !InsideGround( ground, origin.x, origin.y ) || origin.z < ground.bottom )
-				continue;
-			if ( !best || ground.bottom > grounds[*best].bottom )
-				best = g;
-		}
-		if ( !best && !grounds.empty() && !grounds[0].bounded )
-			best = 0;
-		return best;
-	}
-
-	/// The gmx_layers over the grounds, their meshes and props into the tiles
-	void RunLayers()
-	{
-		auto &builder = *g_Builder;
-		if ( builder.layers.empty() )
-			return;
-		std::vector<gmxc::GroundSource> sources;
-		for ( const auto &ground : builder.grounds )
-		{
-			gmxc::GroundSource source;
-			source.on = true;
-			int firstX, lastX, firstY, lastY;
-			GroundTiles( ground, firstX, lastX, firstY, lastY );
-			source.material = ground.material;
-			source.spacing = builder.groundSpacing;
-			source.minX = firstX * builder.tileSize;
-			source.minY = firstY * builder.tileSize;
-			source.maxX = ( lastX + 1 ) * builder.tileSize;
-			source.maxY = ( lastY + 1 ) * builder.tileSize;
-			GroundRange( ground, source.low, source.high );
-			const Ground *from = &ground;
-			source.heightAt = [from]( double x, double y ) { return GroundHeightAt( *from, x, y ); };
-			if ( ground.bounded )
-			{
-				double spacing = builder.groundSpacing;
-				source.inside = [from, spacing]( double x, double y ) {
-					return GroundCell( *from, (std::int64_t)floor( x / spacing ), (std::int64_t)floor( y / spacing ) );
-				};
-			}
-			if ( !ground.weights.empty() )
-			{
-				source.blendAt = [from]( double x, double y, std::uint8_t shares[4] ) {
-					double weights[4];
-					GroundShares( *from, x, y, weights );
-					for ( int k = 0; k < 4; ++k )
-						shares[k] = (std::uint8_t)std::clamp( (int)lround( weights[k] ), 0, 255 );
-				};
-			}
-			sources.push_back( std::move( source ) );
-		}
-		for ( size_t i = 0; i < builder.layers.size(); ++i )
-		{
-			auto ground = LayerGround( builder.layerStorage[i].origin );
-			if ( !ground )
-			{
-				Error( "gmxbsp: gmx_layer \"%s\" isn't over a ground: place it over a gmx_ground, or give gmx_map a ground\n",
-					builder.layerStorage[i].name.c_str() );
-			}
-			builder.layers[i].ground = *ground;
-		}
-		double start = Plat_FloatTime();
-		auto error = gmxc::RunLayers( builder.layers, sources, builder.tileSize, 0,
-			[]( const std::string &name, std::vector<std::uint8_t> &out ) { return ReadWholeFile( NearSource( name.c_str() ), out ); },
-			[&]( const gmxc::LayerOutput &out ) {
-				const auto &storage = builder.layerStorage[out.layer];
-				AddLayerMesh( out, storage );
-				AddLayerProps( out, storage );
-			} );
-		if ( !error.empty() )
-			Error( "gmxbsp: %s\n", error.c_str() );
-		Msg( "gmxbsp: %d layers made %d triangles and %d props in %.1f s\n", (int)builder.layers.size(), builder.layerTriangles,
-			builder.layerProps, Plat_FloatTime() - start );
-	}
 }
 
 void GmxcWorldBounds( DVector &mins, DVector &maxs )
@@ -2620,29 +1887,6 @@ void GmxcWorldBounds( DVector &mins, DVector &maxs )
 			continue;
 		AddPointToBounds( DVector( tile.mins[0], tile.mins[1], tile.mins[2] ), mins, maxs );
 		AddPointToBounds( DVector( tile.maxs[0], tile.maxs[1], tile.maxs[2] ), mins, maxs );
-	}
-	for ( const auto &ground : builder.grounds )
-	{
-		double low, high;
-		GroundRange( ground, low, high );
-		int firstX, lastX, firstY, lastY;
-		GroundTiles( ground, firstX, lastX, firstY, lastY );
-		if ( ground.bounded )
-		{
-			AddPointToBounds( DVector( ground.minX, ground.minY, std::min( low, ground.bottom ) ), mins, maxs );
-			AddPointToBounds( DVector( ground.maxX, ground.maxY, high ), mins, maxs );
-		}
-		else if ( ground.heights.empty() )
-		{
-			AddPointToBounds( DVector( -ground.extent, -ground.extent, low ), mins, maxs );
-			AddPointToBounds( DVector( ground.extent, ground.extent, high ), mins, maxs );
-		}
-		else
-		{
-			AddPointToBounds( DVector( ground.originX, ground.originY, low ), mins, maxs );
-			AddPointToBounds( DVector( ground.originX + ( ground.columns - 1 ) * ground.sourceSpacing,
-				ground.originY + ( ground.rows - 1 ) * ground.sourceSpacing, high ), mins, maxs );
-		}
 	}
 	if ( mins.x > maxs.x )
 		mins = maxs = DVector( 0, 0, 0 );
@@ -2702,16 +1946,6 @@ void GmxcCollect()
 		// named overlays' handles, to overlays the stub doesn't have
 		else if ( !strcmp( className, "info_overlay_accessor" ) )
 			entity->epairs = NULL;
-		else if ( IsLayerClass( className ) )
-			CollectLayer( entity );
-		else if ( IsGroundClass( className ) )
-			CollectGround( entity );
-	}
-	RunLayers();
-	for ( const auto &ground : builder.grounds )
-	{
-		if ( ground.bounded )
-			AddGroundSides( ground );
 	}
 	CollectMeshes();
 	MakeStubBrush( world );
@@ -2753,7 +1987,7 @@ namespace
 			record.indexFirst = (std::uint32_t)indices.size();
 			const auto &info = builder.materials[record.material];
 			record.flags = gmxmap::MeshLightmapped | flags;
-			if ( ( key & ( DisplacementMesh | LayerMesh ) ) && !( key & NoCollideMesh ) )
+			if ( ( key & ( DisplacementMesh | ObjectMesh ) ) && !( key & NoCollideMesh ) )
 				record.flags |= gmxmap::MeshCollides;
 			if ( key & OverlayMesh )
 				record.flags |= gmxmap::MeshNoShadow;
@@ -2929,7 +2163,7 @@ namespace
 
 	/// A face's texels are from its own origin, a whole number of textures from its neighbours'. Faces of a material that
 	/// meet where their textures run on are moved to one origin, so the simplifier sees one surface
-	void ContinueTextures( std::vector<gmxc::LayerVertex> &vertices, const std::vector<gmxc::LayerTriangle> &triangles )
+	void ContinueTextures( std::vector<gmxc::MeshVertex> &vertices, const std::vector<gmxc::MeshTriangle> &triangles )
 	{
 		// faces: triangles sharing vertices
 		std::vector<std::uint32_t> parent( vertices.size() );
@@ -3007,8 +2241,8 @@ namespace
 	/// Vertices on the lines of grid stay. Flat, textures don't count and materials of one flat colour are one
 	LodContent SimplifiedContent( const std::vector<const LodContent *> &parts, double error, double grid, bool flat )
 	{
-		std::vector<gmxc::LayerVertex> vertices;
-		std::vector<gmxc::LayerTriangle> triangles;
+		std::vector<gmxc::MeshVertex> vertices;
+		std::vector<gmxc::MeshTriangle> triangles;
 		std::vector<std::pair<const LodContent *, std::uint32_t>> from;
 		double below = 0.0;
 		for ( const auto *part : parts )
@@ -3017,7 +2251,7 @@ namespace
 			auto base = (std::uint32_t)vertices.size();
 			for ( std::uint32_t v = 0; v < part->vertices.size(); ++v )
 			{
-				gmxc::LayerVertex vertex{};
+				gmxc::MeshVertex vertex{};
 				for ( int axis = 0; axis < 3; ++axis )
 					vertex.position[axis] = part->positions[v][axis];
 				if ( !flat )
@@ -3030,7 +2264,7 @@ namespace
 			}
 			for ( std::size_t t = 0; t < part->materials.size(); ++t )
 			{
-				gmxc::LayerTriangle triangle{};
+				gmxc::MeshTriangle triangle{};
 				for ( int k = 0; k < 3; ++k )
 					triangle.vertices[k] = base + part->indices[t * 3 + k];
 				triangle.material = flat ? g_lodColourOf[part->materials[t]] : part->materials[t];
@@ -3040,7 +2274,7 @@ namespace
 		if ( !flat )
 			ContinueTextures( vertices, triangles );
 		LodContent out;
-		std::vector<gmxc::LayerTriangle> kept;
+		std::vector<gmxc::MeshTriangle> kept;
 		out.error = below + gmxc::SimplifyMesh( vertices, triangles, std::max( error - below, 0.0 ), grid, kept );
 		std::vector<std::uint32_t> placed( vertices.size(), gmxmap::NoIndex );
 		for ( const auto &triangle : kept )
@@ -3323,12 +2557,16 @@ void GmxcWrite()
 	world.tileSize = builder.tileSize;
 	world.lighting = builder.lighting;
 	world.worldGeneration = builder.worldGeneration;
-	world.groundLuxelSize = (float)builder.groundLuxelSize;
+	world.groundLuxelSize = (float)gmxmap::DefaultGroundLuxelSize;
 	world.lightCompression = builder.lightCompression;
 	std::vector<gmxmap::Ground> grounds;
 	std::vector<gmxmap::Column> columns;
 	gmxmap::Bytes columnData;
-	WriteGround( world, grounds, columns, columnData );
+	// no heightfield: the columns and grounds lumps stay empty
+	world.heightSpacing = 512.0;
+	world.heightScale = 1.0;
+	world.samplesPerColumn = (std::uint32_t)( builder.tileSize / world.heightSpacing ) + 1;
+	world.groundTexelSize = 1.0f;
 
 	std::vector<gmxmap::Tile> tiles;
 	std::vector<gmxmap::Mesh> meshes;

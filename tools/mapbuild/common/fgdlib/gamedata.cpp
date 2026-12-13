@@ -240,8 +240,8 @@ bool GDGetTokenDynamic(TokenReader &tr, char **ppszStore, trtoken_t ttexpecting,
 //-----------------------------------------------------------------------------
 GameData::GameData(void)
 {
-	m_nMaxMapCoord = 8192;
-	m_nMinMapCoord = -8192;
+	m_flMaxMapCoord = 8192;
+	m_flMinMapCoord = -8192;
 	m_InstanceClass = NULL;
 }
 
@@ -465,7 +465,7 @@ bool GameData::ParseMapSize(TokenReader &tr)
 	{
 		return false;
 	}
-	int nMin = atoi(szToken);	
+	double flMin = strtod(szToken, NULL);
 
 	if (!GDSkipToken(tr, OPERATOR, ","))
 	{
@@ -476,12 +476,12 @@ bool GameData::ParseMapSize(TokenReader &tr)
 	{
 		return false;
 	}
-	int nMax = atoi(szToken);	
+	double flMax = strtod(szToken, NULL);
 
-	if (nMin != nMax)
+	if (flMin != flMax)
 	{
-		m_nMinMapCoord = min(nMin, nMax);
-		m_nMaxMapCoord = max(nMin, nMax);
+		m_flMinMapCoord = min(flMin, flMax);
+		m_flMaxMapCoord = max(flMin, flMax);
 	}
 
 	if (!GDSkipToken(tr, OPERATOR, ")"))

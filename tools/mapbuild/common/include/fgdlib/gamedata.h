@@ -77,8 +77,8 @@ class GameData
 
 		void ClearData();
 
-		inline int GetMaxMapCoord(void);
-		inline int GetMinMapCoord(void);
+		inline double GetMaxMapCoord(void);
+		inline double GetMinMapCoord(void);
 
 		inline int GetClassCount();
 		inline GDclass *GetClass(int nIndex);
@@ -100,8 +100,8 @@ class GameData
 
 		CUtlVector<GDclass *> m_Classes;
 
-		int m_nMinMapCoord;		// Min & max map bounds as defined by the FGD.
-		int m_nMaxMapCoord;
+		double m_flMinMapCoord;		// Min & max map bounds as defined by the FGD.
+		double m_flMaxMapCoord;
 
 		// Instance Remapping
 		Vector		m_InstanceOrigin;			// the origin offset of the instance
@@ -134,18 +134,18 @@ inline GDclass *GameData::GetClass(int nIndex)
 //-----------------------------------------------------------------------------
 // Purpose: 
 //-----------------------------------------------------------------------------
-int GameData::GetMinMapCoord(void)
+double GameData::GetMinMapCoord(void)
 {
-	return m_nMinMapCoord;
+	return m_flMinMapCoord;
 }
 
 
 //-----------------------------------------------------------------------------
 // Purpose: 
 //-----------------------------------------------------------------------------
-int GameData::GetMaxMapCoord(void)
+double GameData::GetMaxMapCoord(void)
 {
-	return m_nMaxMapCoord;
+	return m_flMaxMapCoord;
 }
 
 

@@ -33,7 +33,7 @@ struct HammerVector
 
 struct HammerVector2D
 {
-	float x, y;
+	double x, y;
 };
 
 struct HammerColor

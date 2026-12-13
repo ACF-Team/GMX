@@ -1,7 +1,10 @@
 #pragma once
 
 #include "gmx/math/vector.h"
+#include "gmx/partition/spatial_grid.h"
 
+#include <algorithm>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -9,6 +12,11 @@
 #include <span>
 #include <string_view>
 #include <vector>
+
+namespace gmx::level
+{
+	struct Level;
+}
 
 // A GMX map's world (level/level.h) in this process's physics environment, each object's collision made the first time
 // it's placed: its pieces as convex hulls, one static object per tile, contents and surface, its colliding meshes as a
@@ -54,8 +62,69 @@ namespace gmx::vphysics
 		/// Its surface data index
 		int Surface(std::uint32_t model) const { return model < models_.size() ? models_[model].surface : 0; }
 
+		/// A solid instance with collision, and the sphere it reaches in however it's turned
+		struct Solid
+		{
+			double origin[3];
+			float radius;
+			/// Level::instances
+			std::uint32_t instance;
+		};
+
+		/// Each solid instance whose sphere's box overlaps box, once
+		template <class Fn>
+		void ForEachSolidNear(const partition::Bounds& box, Fn&& fn) const
+		{
+			if (cells_.empty())
+				return;
+			auto x0 = CellOf(box.min.x), x1 = CellOf(box.max.x);
+			auto y0 = CellOf(box.min.y), y1 = CellOf(box.max.y);
+			auto visit = [&](std::int64_t x, std::int64_t y, const Cell& cell) {
+				for (auto i = cell.first; i < cell.first + cell.count; ++i)
+				{
+					const auto& solid = solids_[cellSolids_[i]];
+					double r = solid.radius;
+					if (solid.origin[0] - r > box.max.x || solid.origin[0] + r < box.min.x || solid.origin[1] - r > box.max.y ||
+						solid.origin[1] + r < box.min.y || solid.origin[2] - r > box.max.z || solid.origin[2] + r < box.min.z)
+						continue;
+					// a sphere in several cells comes from the cell where its overlap with box starts
+					if (CellOf(std::max(solid.origin[0] - r, box.min.x)) != x || CellOf(std::max(solid.origin[1] - r, box.min.y)) != y)
+						continue;
+					fn(solid);
+				}
+			};
+			// past this many cells, walking the ones there are is quicker
+			if (static_cast<double>(x1 - x0 + 1) * static_cast<double>(y1 - y0 + 1) > static_cast<double>(cells_.size()))
+			{
+				for (const auto& cell : cells_)
+				{
+					auto x = static_cast<std::int64_t>(static_cast<std::int32_t>(cell.key >> 32));
+					auto y = static_cast<std::int64_t>(static_cast<std::int32_t>(cell.key & 0xffffffffu));
+					if (x >= x0 && x <= x1 && y >= y0 && y <= y1)
+						visit(x, y, cell);
+				}
+				return;
+			}
+			for (auto y = y0; y <= y1; ++y)
+				for (auto x = x0; x <= x1; ++x)
+				{
+					auto key = CellKey(x, y);
+					auto cell = std::lower_bound(cells_.begin(), cells_.end(), key, [](const Cell& c, std::uint64_t k) { return c.key < k; });
+					if (cell != cells_.end() && cell->key == key)
+						visit(x, y, *cell);
+				}
+		}
+
 	private:
 		friend std::shared_ptr<const InstanceShapes> LevelInstanceShapes();
+
+		static constexpr double CellSize = 1024.0;
+		static std::int64_t CellOf(double coordinate) { return static_cast<std::int64_t>(std::floor(coordinate / CellSize)); }
+		static std::uint64_t CellKey(std::int64_t x, std::int64_t y)
+		{
+			return (static_cast<std::uint64_t>(static_cast<std::uint32_t>(x)) << 32) | static_cast<std::uint32_t>(y);
+		}
+		void IndexSolids(const level::Level& level);
 
 		struct Model
 		{
@@ -65,6 +134,19 @@ namespace gmx::vphysics
 			int surface = 0;
 		};
 		std::vector<Model> models_;
+		std::vector<Solid> solids_;
+		/// The cells solids reach into, by key: where their solids' indices are in cellSolids_ and how many
+		struct Cell
+		{
+			std::uint64_t key;
+			std::uint32_t first;
+			std::uint32_t count;
+		};
+		std::vector<Cell> cells_;
+		std::vector<std::uint32_t> cellSolids_;
+		/// What it was loaded for, to tell without locking
+		const level::Level* level_ = nullptr;
+		std::weak_ptr<const level::Level> loadedFor_;
 	};
 
 	/// The current map's, loaded the first time it's asked for. Null without a GMX map or vphysics. Any thread

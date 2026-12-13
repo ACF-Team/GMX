@@ -1477,21 +1477,62 @@ namespace gmx::vphysics
 		}
 	}
 
+	void InstanceShapes::IndexSolids(const level::Level& level)
+	{
+		for (std::uint32_t i = 0; i < level.instances.size(); ++i)
+		{
+			const auto& instance = level.instances[i];
+			if (!(instance.flags & gmxmap::InstanceSolid) || !Collide(instance.model))
+				continue;
+			auto radius = std::nextafter(static_cast<float>(level::InstanceRadius(level, instance)), std::numeric_limits<float>::infinity());
+			solids_.push_back({{instance.origin[0], instance.origin[1], instance.origin[2]}, radius, i});
+		}
+		solids_.shrink_to_fit();
+		std::vector<std::pair<std::uint64_t, std::uint32_t>> entries;
+		entries.reserve(solids_.size() * 2);
+		for (std::uint32_t s = 0; s < solids_.size(); ++s)
+		{
+			const auto& solid = solids_[s];
+			for (auto y = CellOf(solid.origin[1] - solid.radius); y <= CellOf(solid.origin[1] + solid.radius); ++y)
+				for (auto x = CellOf(solid.origin[0] - solid.radius); x <= CellOf(solid.origin[0] + solid.radius); ++x)
+					entries.emplace_back(CellKey(x, y), s);
+		}
+		std::sort(entries.begin(), entries.end());
+		cellSolids_.resize(entries.size());
+		for (std::size_t i = 0; i < entries.size(); ++i)
+		{
+			const auto& [key, s] = entries[i];
+			if (cells_.empty() || cells_.back().key != key)
+				cells_.push_back({key, static_cast<std::uint32_t>(i), 0});
+			++cells_.back().count;
+			cellSolids_[i] = s;
+		}
+		cells_.shrink_to_fit();
+	}
+
 	std::shared_ptr<const InstanceShapes> LevelInstanceShapes()
 	{
 		static std::mutex mutex;
-		static std::weak_ptr<const level::Level> loadedFor;
-		static std::shared_ptr<const InstanceShapes> loaded;
+		static std::atomic<std::shared_ptr<const InstanceShapes>> loaded;
 		auto level = level::CurrentLevel();
+		auto current = [&] {
+			auto shapes = loaded.load();
+			// the same address and still alive: the same level
+			return shapes && shapes->level_ == level.get() && !shapes->loadedFor_.expired() ? shapes : nullptr;
+		};
+		if (level)
+		{
+			if (auto shapes = current())
+				return shapes;
+		}
 		std::scoped_lock lock(mutex);
 		if (!level)
 		{
-			loaded.reset();
-			loadedFor.reset();
+			loaded.store(nullptr);
 			return nullptr;
 		}
-		if (loaded && loadedFor.lock() == level)
-			return loaded;
+		if (auto shapes = current())
+			return shapes;
 		const auto& interfaces = PhysicsInterfaces();
 		const auto* known = KnownSlots();
 		if (!interfaces.collision || !interfaces.surfaceProps || !known)
@@ -1554,11 +1595,16 @@ namespace gmx::vphysics
 				surface.c_str()));
 			++loadedCount;
 		}
-		Log::Info("map {}: {} instance models' collision loaded in {:.0f} ms", level->name, loadedCount,
+		shapes->IndexSolids(*level);
+		shapes->level_ = level.get();
+		shapes->loadedFor_ = level;
+		auto indexBytes = shapes->solids_.capacity() * sizeof(InstanceShapes::Solid) + shapes->cells_.capacity() * sizeof(InstanceShapes::Cell) +
+			shapes->cellSolids_.capacity() * sizeof(std::uint32_t);
+		Log::Info("map {}: {} instance models' collision loaded, {} solid instances in {} cells ({:.1f} MB), in {:.0f} ms", level->name,
+			loadedCount, shapes->solids_.size(), shapes->cells_.size(), indexBytes / 1048576.0,
 			std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count());
-		loaded = shapes;
-		loadedFor = level;
-		return loaded;
+		loaded.store(shapes);
+		return shapes;
 	}
 
 	void TraceCollide(const std::byte* ray, const void* collide, const math::Vector3f& angles, std::byte* trace)

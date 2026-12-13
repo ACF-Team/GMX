@@ -17,7 +17,6 @@
 #include <format>
 #include <optional>
 #include <tuple>
-#include <unordered_set>
 #include <vector>
 
 namespace gmx::engine
@@ -329,48 +328,41 @@ namespace gmx::engine
 			int pieces = level::PiecesOf(level, delta, enter, leave, extents);
 			double reach = math::Length(extents);
 			double lengthSquared = math::Dot(delta, delta);
-			std::unordered_set<const gmxmap::Tile*> seen;
-			auto traceTile = [&](const gmxmap::Tile& tile) {
-				if (!seen.insert(&tile).second)
+			auto traceSolid = [&](const vphysics::InstanceShapes::Solid& solid) {
+				if (Get<bool>(trace, Offsets().traceAllSolid))
 					return;
-				for (std::uint32_t i = 0; i < tile.instanceCount && !Get<bool>(trace, Offsets().traceAllSolid); ++i)
-				{
-					const auto& instance = level.instances[tile.instanceFirst + i];
-					const auto* collide = (instance.flags & gmxmap::InstanceSolid) ? shapes->Collide(instance.model) : nullptr;
-					if (!collide)
-						continue;
-					math::Vector3d origin{instance.origin[0], instance.origin[1], instance.origin[2]};
-					auto radius = level::InstanceRadius(level, instance);
-					// its sphere against the whole sweep: a tile is only looked at once
-					double along = lengthSquared > 0.0 ? std::clamp(math::Dot(origin - start, delta) / lengthSquared, 0.0, 1.0) : 0.0;
-					auto nearest = start + delta * along - origin;
-					if (math::Dot(nearest, nearest) > (radius + reach) * (radius + reach))
-						continue;
-					alignas(16) std::byte local[RaySize];
-					RayFrom(ray, start - origin, delta, local);
-					alignas(16) std::byte hit[TraceSize]{};
-					Put(hit, Offsets().traceFraction, 1.0f);
-					vphysics::TraceCollide(local, collide, level::InstanceAngles(instance), hit);
-					bool startSolid = Get<bool>(hit, Offsets().traceStartSolid);
-					bool allSolid = Get<bool>(hit, Offsets().traceAllSolid);
-					if (startSolid)
-						Put(trace, Offsets().traceStartSolid, true);
-					if (allSolid)
-						Put(trace, Offsets().traceAllSolid, true);
-					if (Get<float>(hit, Offsets().traceFraction) >= Get<float>(trace, Offsets().traceFraction) && !allSolid)
-						continue;
-					auto normal = DoubleAt(hit, Offsets().traceNormal);
-					Put(trace, Offsets().traceNormal, mirror::Narrow(normal));
-					Put(trace, Offsets().traceDistance, Get<float>(hit, Offsets().traceDistance));
-					PutPlaneKind(trace, normal);
-					Put(trace, Offsets().traceFraction, Get<float>(hit, Offsets().traceFraction));
-					Put(trace, Offsets().traceContents, ContentsSolid);
-					Put(trace, Offsets().traceFractionLeftSolid, Get<float>(hit, Offsets().traceFractionLeftSolid));
-					Put(trace, Offsets().traceSurfaceName, static_cast<const char*>("**studio**"));
-					Put(trace, Offsets().traceSurfaceProps, static_cast<std::int16_t>(shapes->Surface(instance.model)));
-					Put(trace, Offsets().traceSurfaceFlags, std::uint16_t{0});
-					PutTrace(trace, startPos, delta, math::Dot(normal, origin));
-				}
+				const auto& instance = level.instances[solid.instance];
+				math::Vector3d origin{solid.origin[0], solid.origin[1], solid.origin[2]};
+				double radius = solid.radius;
+				// its sphere against the whole sweep
+				double along = lengthSquared > 0.0 ? std::clamp(math::Dot(origin - start, delta) / lengthSquared, 0.0, 1.0) : 0.0;
+				auto nearest = start + delta * along - origin;
+				if (math::Dot(nearest, nearest) > (radius + reach) * (radius + reach))
+					return;
+				alignas(16) std::byte local[RaySize];
+				RayFrom(ray, start - origin, delta, local);
+				alignas(16) std::byte hit[TraceSize]{};
+				Put(hit, Offsets().traceFraction, 1.0f);
+				vphysics::TraceCollide(local, shapes->Collide(instance.model), level::InstanceAngles(instance), hit);
+				bool startSolid = Get<bool>(hit, Offsets().traceStartSolid);
+				bool allSolid = Get<bool>(hit, Offsets().traceAllSolid);
+				if (startSolid)
+					Put(trace, Offsets().traceStartSolid, true);
+				if (allSolid)
+					Put(trace, Offsets().traceAllSolid, true);
+				if (Get<float>(hit, Offsets().traceFraction) >= Get<float>(trace, Offsets().traceFraction) && !allSolid)
+					return;
+				auto normal = DoubleAt(hit, Offsets().traceNormal);
+				Put(trace, Offsets().traceNormal, mirror::Narrow(normal));
+				Put(trace, Offsets().traceDistance, Get<float>(hit, Offsets().traceDistance));
+				PutPlaneKind(trace, normal);
+				Put(trace, Offsets().traceFraction, Get<float>(hit, Offsets().traceFraction));
+				Put(trace, Offsets().traceContents, ContentsSolid);
+				Put(trace, Offsets().traceFractionLeftSolid, Get<float>(hit, Offsets().traceFractionLeftSolid));
+				Put(trace, Offsets().traceSurfaceName, static_cast<const char*>("**studio**"));
+				Put(trace, Offsets().traceSurfaceProps, static_cast<std::int16_t>(shapes->Surface(instance.model)));
+				Put(trace, Offsets().traceSurfaceFlags, std::uint16_t{0});
+				PutTrace(trace, startPos, delta, math::Dot(normal, origin));
 			};
 			for (int k = 0; k < pieces && !Get<bool>(trace, Offsets().traceAllSolid); ++k)
 			{
@@ -385,7 +377,7 @@ namespace gmx::engine
 					region.min[axis] = std::max(std::min(a[axis], b[axis]) - extents[axis] - 1.0, swept.min[axis]);
 					region.max[axis] = std::min(std::max(a[axis], b[axis]) + extents[axis] + 1.0, swept.max[axis]);
 				}
-				level.ForEachTileTouching(region, [&](const gmxmap::Tile& tile) { traceTile(tile); });
+				shapes->ForEachSolidNear(region, traceSolid);
 			}
 		}
 

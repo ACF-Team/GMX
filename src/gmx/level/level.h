@@ -119,6 +119,16 @@ namespace gmx::level
 		std::vector<partition::Bounds> hullBounds;
 		/// By MESHES record, its vertices' bounds in its tile
 		std::vector<partition::Bounds> meshBounds;
+		/// A colliding mesh's triangles in runs of TrianglesPerRun, each run's box in its tile
+		struct TriangleRun
+		{
+			float min[3];
+			float max[3];
+		};
+		static constexpr std::uint32_t TrianglesPerRun = 32;
+		/// By MESHES record, its first run in triangleRuns. Only colliding meshes have any
+		std::vector<std::uint32_t> meshRuns;
+		std::vector<TriangleRun> triangleRuns;
 		/// What its tiles and its ground's columns from their lowest height up reach, in the world. Min past max for none.
 		/// Seas aren't in it: a map's sea can reach far past its land
 		partition::Bounds extent{{1e300, 1e300, 1e300}, {-1e300, -1e300, -1e300}};
@@ -139,39 +149,44 @@ namespace gmx::level
 		partition::Bounds BoundsOf(const gmxmap::Tile& tile) const;
 		const gmxmap::Tile* TileAt(std::int32_t x, std::int32_t y, std::int32_t z) const;
 
-		/// The tiles whose content may reach into the box
+		/// The tiles whose content may reach into the box, each once
 		template <class Fn>
 		void ForEachTileTouching(const partition::Bounds& box, Fn&& fn) const
 		{
-			if (tiles.empty())
+			if (tileCells_.empty())
 				return;
-			std::int32_t low[3], high[3];
-			for (std::size_t axis = 0; axis < 3; ++axis)
-			{
-				low[axis] = std::max(TileIndexOf(box.min[axis]) - overhang_, world.tileMin[axis]);
-				high[axis] = std::min(TileIndexOf(box.max[axis]) + overhang_, world.tileMax[axis]);
-				if (low[axis] > high[axis])
-					return;
-			}
+			auto x0 = TileIndexOf(box.min.x), x1 = TileIndexOf(box.max.x);
+			auto y0 = TileIndexOf(box.min.y), y1 = TileIndexOf(box.max.y);
 			// past this many cells, walking the tiles is quicker than looking up cells
-			auto cells = static_cast<double>(high[0] - low[0] + 1) * (high[1] - low[1] + 1) * (high[2] - low[2] + 1);
-			if (cells > static_cast<double>(tiles.size()))
+			if (static_cast<double>(x1 - x0 + 1) * static_cast<double>(y1 - y0 + 1) > static_cast<double>(tileCells_.size()))
 			{
-				for (const auto& tile : tiles)
+				for (std::size_t i = 0; i < tiles.size(); ++i)
 				{
-					if (partition::Overlaps(BoundsOf(tile), box))
-						fn(tile);
+					if (partition::Overlaps(tileBounds_[i], box))
+						fn(tiles[i]);
 				}
 				return;
 			}
-			for (auto z = low[2]; z <= high[2]; ++z)
-				for (auto y = low[1]; y <= high[1]; ++y)
-					for (auto x = low[0]; x <= high[0]; ++x)
+			for (auto y = y0; y <= y1; ++y)
+				for (auto x = x0; x <= x1; ++x)
+				{
+					auto key = TileCellKey(x, y);
+					auto cell = std::lower_bound(tileCells_.begin(), tileCells_.end(), key,
+						[](const TileCell& c, std::uint64_t k) { return c.key < k; });
+					if (cell == tileCells_.end() || cell->key != key)
+						continue;
+					for (auto i = cell->first; i < cell->first + cell->count; ++i)
 					{
-						const auto* tile = TileAt(x, y, z);
-						if (tile && partition::Overlaps(BoundsOf(*tile), box))
-							fn(*tile);
+						auto index = tileCellTiles_[i];
+						const auto& bounds = tileBounds_[index];
+						if (!partition::Overlaps(bounds, box))
+							continue;
+						// a tile in several cells comes from the cell where its overlap with box starts
+						if (TileIndexOf(std::max(bounds.min.x, box.min.x)) != x || TileIndexOf(std::max(bounds.min.y, box.min.y)) != y)
+							continue;
+						fn(tiles[index]);
 					}
+				}
 		}
 
 		std::int32_t TileIndexOf(double coordinate) const;
@@ -241,8 +256,24 @@ namespace gmx::level
 		std::vector<math::Vector3d> ambientPositions_;
 		std::vector<std::uint32_t> ambientByCell_;
 		std::unordered_map<Key, std::pair<std::uint32_t, std::uint32_t>, KeyHash> ambientIndex_;
-		/// How many tiles past its own a tile's content can reach
-		std::int32_t overhang_ = 0;
+
+		/// By tile, BoundsOf
+		std::vector<partition::Bounds> tileBounds_;
+		/// The tile-sized columns of cells tiles' bounds reach into, by key: where their tiles are in tileCellTiles_ and how
+		/// many
+		struct TileCell
+		{
+			std::uint64_t key;
+			std::uint32_t first;
+			std::uint32_t count;
+		};
+		std::vector<TileCell> tileCells_;
+		std::vector<std::uint32_t> tileCellTiles_;
+		static std::uint64_t TileCellKey(std::int32_t x, std::int32_t y)
+		{
+			return (static_cast<std::uint64_t>(static_cast<std::uint32_t>(x)) << 32) | static_cast<std::uint32_t>(y);
+		}
+		void IndexTiles();
 	};
 
 	/// Pitch, yaw and roll in degrees of an instance's rotation, as QuaternionAngles gives them

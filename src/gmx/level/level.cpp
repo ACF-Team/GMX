@@ -302,18 +302,40 @@ namespace gmx::level
 			}
 			level->meshBounds.push_back(bounds);
 		}
+		level->meshRuns.resize(level->meshes.size());
+		for (std::size_t m = 0; m < level->meshes.size(); ++m)
+		{
+			const auto& mesh = level->meshes[m];
+			level->meshRuns[m] = static_cast<std::uint32_t>(level->triangleRuns.size());
+			if (!(mesh.flags & gmxmap::MeshCollides))
+				continue;
+			std::uint32_t triangles = mesh.indexCount / 3;
+			for (std::uint32_t first = 0; first < triangles; first += Level::TrianglesPerRun)
+			{
+				Level::TriangleRun run{{1e30f, 1e30f, 1e30f}, {-1e30f, -1e30f, -1e30f}};
+				for (std::uint32_t t = first; t < std::min(triangles, first + Level::TrianglesPerRun); ++t)
+				{
+					for (std::uint32_t k = 0; k < 3; ++k)
+					{
+						const auto shape = level->Shape(mesh.vertexFirst + level->indices[mesh.indexFirst + t * 3 + k]);
+						for (std::size_t axis = 0; axis < 3; ++axis)
+						{
+							run.min[axis] = std::min(run.min[axis], shape.position[axis]);
+							run.max[axis] = std::max(run.max[axis], shape.position[axis]);
+						}
+					}
+				}
+				level->triangleRuns.push_back(run);
+			}
+		}
+		level->triangleRuns.shrink_to_fit();
 
 		for (std::uint32_t i = 0; i < level->tiles.size(); ++i)
 		{
 			const auto& tile = level->tiles[i];
 			level->tileIndex_.emplace(Key{tile.index[0], tile.index[1], tile.index[2]}, i);
-			for (std::size_t axis = 0; axis < 3; ++axis)
-			{
-				auto below = static_cast<std::int32_t>(std::ceil(-tile.boundsMin[axis] / world.tileSize));
-				auto above = static_cast<std::int32_t>(std::ceil(tile.boundsMax[axis] / world.tileSize)) - 1;
-				level->overhang_ = std::max({level->overhang_, below, above});
-			}
 		}
+		level->IndexTiles();
 
 		const auto& columnLump = map.lumps[gmxmap::ColumnsLump].data;
 		if (columnLump.size() < static_cast<std::size_t>(world.columnCount) * sizeof(gmxmap::Column))
@@ -488,6 +510,30 @@ namespace gmx::level
 			corner + math::Vector3d{tile.boundsMax[0], tile.boundsMax[1], tile.boundsMax[2]}};
 	}
 
+	void Level::IndexTiles()
+	{
+		tileBounds_.reserve(tiles.size());
+		std::vector<std::pair<std::uint64_t, std::uint32_t>> entries;
+		for (std::uint32_t i = 0; i < tiles.size(); ++i)
+		{
+			auto bounds = BoundsOf(tiles[i]);
+			tileBounds_.push_back(bounds);
+			for (auto y = TileIndexOf(bounds.min.y); y <= TileIndexOf(bounds.max.y); ++y)
+				for (auto x = TileIndexOf(bounds.min.x); x <= TileIndexOf(bounds.max.x); ++x)
+					entries.emplace_back(TileCellKey(x, y), i);
+		}
+		std::sort(entries.begin(), entries.end());
+		tileCellTiles_.resize(entries.size());
+		for (std::size_t i = 0; i < entries.size(); ++i)
+		{
+			const auto& [key, tile] = entries[i];
+			if (tileCells_.empty() || tileCells_.back().key != key)
+				tileCells_.push_back({key, static_cast<std::uint32_t>(i), 0});
+			++tileCells_.back().count;
+			tileCellTiles_[i] = tile;
+		}
+	}
+
 	const gmxmap::Tile* Level::TileAt(std::int32_t x, std::int32_t y, std::int32_t z) const
 	{
 		auto found = tileIndex_.find(Key{x, y, z});
@@ -600,7 +646,8 @@ namespace gmx::level
 		std::size_t instanceLight = capacity(light.instances);
 		for (const auto& colours : light.instances)
 			instanceLight += capacity(colours);
-		std::size_t lookups = capacity(ambientPositions_) + capacity(ambientByCell_) + capacity(surfaceIndices);
+		std::size_t lookups = capacity(ambientPositions_) + capacity(ambientByCell_) + capacity(surfaceIndices) + capacity(tileBounds_) +
+			capacity(tileCells_) + capacity(tileCellTiles_) + capacity(meshRuns) + capacity(triangleRuns);
 		for (const auto* index : {&tileIndex_, &columnIndex_})
 			lookups += index->size() * (sizeof(Key) + sizeof(std::uint32_t) + 2 * sizeof(void*)) + index->bucket_count() * sizeof(void*);
 		lookups += ambientIndex_.size() * (sizeof(Key) + 8 + 2 * sizeof(void*)) + ambientIndex_.bucket_count() * sizeof(void*);

@@ -206,8 +206,10 @@ namespace gmx::level
 			return count;
 		}
 
-		/// A heightfield cell's triangle as a prism down to bottom, with the bevels a box needs
-		std::size_t PrismPlanes(const std::array<math::Vector3d, 3>& top, double bottom, std::uint32_t material, std::array<Plane, 20>& out)
+		/// A heightfield cell's triangle as a prism down to bottom, with the bevels a box needs. A ray goes without them, as
+		/// CM_ClipBoxToBrush skips a brush's bevels for one
+		std::size_t PrismPlanes(const std::array<math::Vector3d, 3>& top, double bottom, std::uint32_t material, bool bevels,
+			std::array<Plane, 20>& out)
 		{
 			std::size_t count = 0;
 			std::array<math::Vector3d, 6> corners{top[0], top[1], top[2], {top[0].x, top[0].y, bottom}, {top[1].x, top[1].y, bottom},
@@ -237,12 +239,13 @@ namespace gmx::level
 				if (!Has(out, count, side))
 					out[count++] = {side, math::Dot(side, a), material};
 			}
-			return AddBevels(corners, top, material, out, count);
+			return bevels ? AddBevels(corners, top, material, out, count) : count;
 		}
 
-		/// A colliding mesh's triangle as a slab depth thick behind its front (the way facing faces), with the bevels a box needs
+		/// A colliding mesh's triangle as a slab depth thick behind its front (the way facing faces), with the bevels a box needs.
+		/// None for a ray
 		std::size_t SlabPlanes(const std::array<math::Vector3d, 3>& front, const math::Vector3d& facing, double depth, std::uint32_t material,
-			std::array<Plane, 20>& out)
+			bool bevels, std::array<Plane, 20>& out)
 		{
 			auto normal = math::Cross(front[1] - front[0], front[2] - front[0]);
 			double length = math::Length(normal);
@@ -271,7 +274,7 @@ namespace gmx::level
 				if (!Has(out, count, side))
 					out[count++] = {side, math::Dot(side, a), material};
 			}
-			return AddBevels(corners, front, material, out, count);
+			return bevels ? AddBevels(corners, front, material, out, count) : count;
 		}
 
 		void TraceMeshes(const Level& level, const Sweep& sweep, const partition::Bounds& region, std::uint32_t mask, TraceResult& trace)
@@ -292,14 +295,45 @@ namespace gmx::level
 					if (!Overlap({local.min + corner - slab, local.max + corner + slab}, region))
 						continue;
 					auto vertex = [&](std::uint32_t i) { return level.Shape(mesh.vertexFirst + level.indices[mesh.indexFirst + i]); };
+					// the region in the tile's floats, a little bigger: a triangle's box is tested there before anything is made of it
+					float lo[3], hi[3];
+					for (std::size_t axis = 0; axis < 3; ++axis)
+					{
+						lo[axis] = static_cast<float>(region.min[axis] - corner[axis] - MeshSlab) - 1.0f;
+						hi[axis] = static_cast<float>(region.max[axis] - corner[axis] + MeshSlab) + 1.0f;
+					}
+					auto outside = [&](const float* min, const float* max) {
+						return max[0] < lo[0] || min[0] > hi[0] || max[1] < lo[1] || min[1] > hi[1] || max[2] < lo[2] || min[2] > hi[2];
+					};
 					for (std::uint32_t t = 0; t + 2 < mesh.indexCount && !trace.allSolid; t += 3)
 					{
+						// a whole run of triangles at a time where it's away from the region
+						auto triangle = t / 3;
+						if (triangle % Level::TrianglesPerRun == 0 && meshIndex < level.meshRuns.size())
+						{
+							const auto& run = level.triangleRuns[level.meshRuns[meshIndex] + triangle / Level::TrianglesPerRun];
+							if (outside(run.min, run.max))
+							{
+								t += (Level::TrianglesPerRun - 1) * 3;
+								continue;
+							}
+						}
+						std::array<ShapeVertex, 3> shapes{vertex(t), vertex(t + 1), vertex(t + 2)};
+						float min[3], max[3];
+						for (std::size_t axis = 0; axis < 3; ++axis)
+						{
+							auto a = shapes[0].position[axis], b = shapes[1].position[axis], c = shapes[2].position[axis];
+							min[axis] = a < b ? (a < c ? a : c) : (b < c ? b : c);
+							max[axis] = a > b ? (a > c ? a : c) : (b > c ? b : c);
+						}
+						if (outside(min, max))
+							continue;
 						std::array<math::Vector3d, 3> front;
 						math::Vector3d facing{};
 						partition::Bounds bounds{{1e300, 1e300, 1e300}, {-1e300, -1e300, -1e300}};
 						for (std::uint32_t k = 0; k < 3; ++k)
 						{
-							const auto v = vertex(t + k);
+							const auto& v = shapes[k];
 							front[k] = corner + math::Vector3d{v.position[0], v.position[1], v.position[2]};
 							float nx = 0, ny = 0, nz = 0;
 							gmxmap::UnpackNormal(v.normal, nx, ny, nz);
@@ -312,7 +346,7 @@ namespace gmx::level
 						}
 						if (!Overlap(bounds, region))
 							continue;
-						auto count = SlabPlanes(front, facing, MeshSlab, mesh.material, planes);
+						auto count = SlabPlanes(front, facing, MeshSlab, mesh.material, !sweep.ray, planes);
 						if (count)
 							ClipToBrush(sweep, planes.data(), count, gmxmap::ContentsSolid, trace);
 					}
@@ -387,7 +421,7 @@ namespace gmx::level
 							continue;
 						for (const auto& triangle : {std::array{p00, p10, p11}, std::array{p00, p11, p01}})
 						{
-							auto count = PrismPlanes(triangle, cellLow - GroundDepth, column.record.material, planes);
+							auto count = PrismPlanes(triangle, cellLow - GroundDepth, column.record.material, !sweep.ray, planes);
 							if (count)
 								ClipToBrush(sweep, planes.data(), count, gmxmap::ContentsSolid, trace);
 						}

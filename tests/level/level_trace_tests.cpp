@@ -223,6 +223,92 @@ TEST(LevelTrace, CollidingMeshIsSolidBehindItsFront)
 	EXPECT_NEAR(hit.normal.x, -1.0, 1e-6);
 }
 
+TEST(LevelTrace, LongCollidingMeshesAreHitInEveryRun)
+{
+	// a strip of 50 quads along x, each a unit higher than the one before: 100 triangles, several runs of them
+	auto map = gmx::level::test::MakeMap();
+	auto up = gmxmap::PackNormal(0.0f, 0.0f, 1.0f);
+	std::vector<gmxmap::Vertex> vertices;
+	std::vector<std::uint32_t> indices;
+	constexpr int Quads = 50;
+	for (int q = 0; q < Quads; ++q)
+	{
+		float x0 = 1000.0f + q * 20.0f, x1 = x0 + 20.0f, z = 10.0f + q;
+		auto first = static_cast<std::uint32_t>(vertices.size());
+		vertices.push_back({{x0, 1000, z}, up});
+		vertices.push_back({{x1, 1000, z}, up});
+		vertices.push_back({{x1, 1200, z}, up});
+		vertices.push_back({{x0, 1200, z}, up});
+		// clockwise from above
+		for (std::uint32_t i : {0u, 3u, 2u, 0u, 2u, 1u})
+			indices.push_back(first + i);
+	}
+	gmxmap::Mesh mesh{};
+	mesh.vertexCount = static_cast<std::uint32_t>(vertices.size());
+	mesh.indexCount = static_cast<std::uint32_t>(indices.size());
+	mesh.flags = gmxmap::MeshCollides;
+	map.lumps[gmxmap::VerticesLump].data = gmxmap::BytesOf(vertices);
+	map.lumps[gmxmap::IndicesLump].data = gmxmap::BytesOf(indices);
+	map.lumps[gmxmap::MeshesLump].data = gmxmap::BytesOf(std::vector<gmxmap::Mesh>{mesh});
+	gmxmap::Tile tile{};
+	tile.pieceCount = 1;
+	tile.meshCount = 1;
+	tile.lodNode = gmxmap::NoIndex;
+	tile.boundsMax[0] = 1000.0f + Quads * 20.0f;
+	tile.boundsMax[1] = 1200.0f;
+	tile.boundsMax[2] = 100.0f;
+	map.lumps[gmxmap::TilesLump].data = gmxmap::BytesOf(std::vector<gmxmap::Tile>{tile});
+	auto loaded = gmx::level::Level::Load("test", std::move(map));
+	ASSERT_TRUE(loaded.has_value()) << (loaded ? "" : loaded.error());
+	const auto& level = **loaded;
+
+	for (int q = 0; q < Quads; ++q)
+	{
+		double x = 1010.0 + q * 20.0;
+		auto ray = gmx::level::Trace(level, {x, 1100, 500}, {0, 0, -1000}, {}, MaskSolid);
+		ASSERT_LT(ray.fraction, 1.0) << "quad " << q;
+		EXPECT_NEAR(500.0 - 1000.0 * ray.fraction, 10.0 + q, 0.1) << "quad " << q;
+		// a short one just above it, as a particle's
+		auto shortRay = gmx::level::Trace(level, {x, 1100, 12.0 + q}, {0, 0, -4}, {}, MaskSolid);
+		ASSERT_LT(shortRay.fraction, 1.0) << "quad " << q;
+		EXPECT_NEAR(12.0 + q - 4.0 * shortRay.fraction, 10.0 + q, 0.1) << "quad " << q;
+		auto box = gmx::level::Trace(level, {x, 1100, 500}, {0, 0, -1000}, {4, 4, 4}, MaskSolid);
+		ASSERT_LT(box.fraction, 1.0) << "quad " << q;
+	}
+}
+
+TEST(LevelTrace, ContentOutsideItsTileIsFound)
+{
+	// tile 0's cube moved two tiles' worth of cells west, its bounds with it
+	auto map = gmx::level::test::MakeMap();
+	gmxmap::HullData data;
+	for (int corner = 0; corner < 8; ++corner)
+		data.vertices.push_back({{corner & 1 ? -9936.0f : -10000.0f, corner & 2 ? 64.0f : 0.0f, corner & 4 ? 64.0f : 0.0f}});
+	data.planes = {{{1, 0, 0}, -9936, 0}, {{-1, 0, 0}, 10000, 0}, {{0, 1, 0}, 64, 0}, {{0, -1, 0}, 0, 0}, {{0, 0, 1}, 64, 0},
+		{{0, 0, -1}, 0, 0}};
+	map.lumps[gmxmap::HullDataLump].data = gmxmap::WriteHullData(data);
+	gmxmap::Tile tile{};
+	tile.pieceCount = 1;
+	tile.lodNode = gmxmap::NoIndex;
+	tile.boundsMin[0] = -10000.0f;
+	tile.boundsMax[0] = -9936.0f;
+	tile.boundsMax[1] = tile.boundsMax[2] = 64.0f;
+	map.lumps[gmxmap::TilesLump].data = gmxmap::BytesOf(std::vector<gmxmap::Tile>{tile});
+	auto loaded = gmx::level::Level::Load("test", std::move(map));
+	ASSERT_TRUE(loaded.has_value()) << (loaded ? "" : loaded.error());
+	const auto& level = **loaded;
+
+	auto hit = gmx::level::Trace(level, {-9968, 32, 200}, {0, 0, -200}, {}, MaskSolid);
+	ASSERT_LT(hit.fraction, 1.0);
+	EXPECT_NEAR(200.0 - 200.0 * hit.fraction, 64.0, 0.1);
+	EXPECT_EQ(gmx::level::PointContents(level, {-9968, 32, 32}), gmxmap::ContentsSolid);
+	// and once from a box reaching over both cells
+	int found = 0;
+	level.ForEachTileTouching({{-20000, -10, -10}, {100, 100, 100}}, [&](const gmxmap::Tile&) { ++found; });
+	EXPECT_EQ(found, 1);
+	EXPECT_EQ(gmx::level::PointContents(level, {32, 32, 32}), 0u);
+}
+
 // A map gmxc wrote, from GMX_LEVEL_TEST_MAP. Skipped without it
 TEST(LevelTrace, CompiledMapLoadsAndTraces)
 {

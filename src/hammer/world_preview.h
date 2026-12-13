@@ -13,6 +13,8 @@
 
 namespace gmx::hammer
 {
+	class TerrainGrid;
+
 	class WorldPreview
 	{
 	public:
@@ -32,6 +34,9 @@ namespace gmx::hammer
 
 		/// The map's files changed on disk (a heightmap or blend map): what's made from them is made again
 		void Reload(IHammerDocument* doc);
+		/// The heightmap ground's samples as the Terrain tool has them, instead of its files. It changed between min and max,
+		/// nullptr for the files'
+		void SetGround(IHammerDocument* doc, std::shared_ptr<const TerrainGrid> grid, double minX, double minY, double maxX, double maxY);
 
 		void Render3D(IHammerRender* render);
 		void Render2D(IHammerRender* render);

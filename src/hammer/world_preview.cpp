@@ -1,8 +1,8 @@
 #include "hammer/world_preview.h"
 
+#include "hammer/terrain_grid.h"
 #include "gmx/world/generator_registry.h"
 #include "gmx/world/grid_ground.h"
-#include "gmx/world/heightmap_ground.h"
 #include "gmx/world/mesh_trace.h"
 #include "gmx/world/triangle_mesh.h"
 
@@ -38,6 +38,8 @@ namespace gmx::hammer
 		constexpr int ResultsPerFrame = 24;
 
 		constexpr HammerColor UnknownMaterialColour{140, 140, 140, 255};
+		/// A four-way blend's textures tint the ground, the preview can't draw the blend itself
+		constexpr std::array<std::array<int, 3>, 4> BlendTints{{{255, 255, 255}, {255, 190, 120}, {130, 190, 255}, {170, 255, 140}}};
 		constexpr HammerColor BoundsColour{80, 160, 255, 255};
 		constexpr HammerColor TileColour{50, 90, 140, 255};
 
@@ -108,24 +110,20 @@ namespace gmx::hammer
 			double texelSize = 1.0;
 			double height = 0.0;
 			double extent = 32768.0;
-			std::optional<world::Heightmap> heights;
-			std::optional<world::BlendMap> blend;
+			/// Heightmap ground's
+			std::shared_ptr<const TerrainGrid> grid;
 			/// The tiles it has, and its lowest and highest point
 			double minX = 0.0, minY = 0.0, maxX = 0.0, maxY = 0.0;
 			double low = 0.0, high = 0.0;
 
-			/// Whole steps of the heightmap, as gmxbsp stores them
 			double HeightAt(double x, double y) const
 			{
-				if (!heights)
-					return height;
-				double steps = heights->At(x, y) / heights->scale;
-				return static_cast<double>(std::lround(std::clamp(steps, -32768.0, 32767.0))) * heights->scale;
+				return grid ? grid->HeightAt(x, y) : height;
 			}
 
 			std::array<std::uint8_t, 4> BlendAt(double x, double y) const
 			{
-				return blend->At(x, y);
+				return grid->BlendAt(x, y);
 			}
 		};
 
@@ -138,7 +136,7 @@ namespace gmx::hammer
 				u_ = {{1.0, 0.0, 0.0}, 0.0, ground.texelSize};
 				v_ = {{0.0, -1.0, 0.0}, 0.0, ground.texelSize};
 				heightAt_ = [this](double x, double y) { return ground_.HeightAt(x, y); };
-				if (ground.blend)
+				if (ground.grid && ground.grid->HasBlend())
 					blendAt_ = [this](double x, double y) { return ground_.BlendAt(x, y); };
 			}
 
@@ -202,8 +200,10 @@ namespace gmx::hammer
 			return std::vector<std::uint8_t>(std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>());
 		}
 
-		/// Errors read as Hammer's own messages: a full sentence
-		std::shared_ptr<World> BuildWorld(const std::vector<EntityKeys>& entities, const FileReader& readFile, std::string& error)
+		/// Errors read as Hammer's own messages: a full sentence. groundGrid is the heightmap ground's samples instead of its
+		/// files', when the Terrain tool has them
+		std::shared_ptr<World> BuildWorld(const std::vector<EntityKeys>& entities, const FileReader& readFile,
+			std::shared_ptr<const TerrainGrid> groundGrid, std::string& error)
 		{
 			auto made = std::make_shared<World>();
 			const EntityKeys* settings = nullptr;
@@ -258,39 +258,41 @@ namespace gmx::hammer
 				}
 				else if (*kind == "heightmap")
 				{
-					const std::string* file = settings->Get("ground_file");
-					auto bytes = file && !file->empty() ? readFile(*file) : std::nullopt;
-					if (!bytes)
+					if (!groundGrid)
 					{
-						error = std::format("gmx_map's Heightmap File \"{}\" can't be read.", file ? *file : "");
-						return nullptr;
-					}
-					auto heights = world::ParseHeightmap(*bytes);
-					if (!heights)
-					{
-						error = std::format("gmx_map's Heightmap File \"{}\": {}.", *file, heights.error());
-						return nullptr;
-					}
-					ground.heights = std::move(*heights);
-					const auto& h = *ground.heights;
-					minX = h.originX;
-					minY = h.originY;
-					maxX = h.originX + (h.columns - 1) * h.spacing;
-					maxY = h.originY + (h.rows - 1) * h.spacing;
-					auto [lowStep, highStep] = std::ranges::minmax(h.heights);
-					ground.low = lowStep * h.scale;
-					ground.high = highStep * h.scale;
-					if (const std::string* blendFile = settings->Get("ground_blendfile"); blendFile && !blendFile->empty())
-					{
-						auto blendBytes = readFile(*blendFile);
-						auto blend = blendBytes ? world::ParseBlendMap(*blendBytes) : std::unexpected(std::string("it can't be read"));
-						if (!blend)
+						const std::string* file = settings->Get("ground_file");
+						auto bytes = file && !file->empty() ? readFile(*file) : std::nullopt;
+						if (!bytes)
 						{
-							error = std::format("gmx_map's Blend Map File \"{}\": {}.", *blendFile, blend.error());
+							error = std::format("gmx_map's Heightmap File \"{}\" can't be read.", file ? *file : "");
 							return nullptr;
 						}
-						ground.blend = std::move(*blend);
+						auto grid = TerrainGrid::FromHeightFile(*bytes);
+						if (!grid)
+						{
+							error = std::format("gmx_map's Heightmap File \"{}\": {}.", *file, grid.error());
+							return nullptr;
+						}
+						if (const std::string* blendFile = settings->Get("ground_blendfile"); blendFile && !blendFile->empty())
+						{
+							auto blendBytes = readFile(*blendFile);
+							auto blend = blendBytes ? grid->LoadBlendFile(*blendBytes) : std::unexpected(std::string("it can't be read"));
+							if (!blend)
+							{
+								error = std::format("gmx_map's Blend Map File \"{}\": {}.", *blendFile, blend.error());
+								return nullptr;
+							}
+						}
+						groundGrid = std::make_shared<const TerrainGrid>(std::move(*grid));
 					}
+					ground.grid = groundGrid;
+					const auto& h = *ground.grid;
+					minX = h.OriginX();
+					minY = h.OriginY();
+					maxX = h.OriginX() + (h.Columns() - 1) * h.Spacing();
+					maxY = h.OriginY() + (h.Rows() - 1) * h.Spacing();
+					ground.low = h.LowestStep() * h.Scale();
+					ground.high = h.HighestStep() * h.Scale();
 				}
 				else
 				{
@@ -392,6 +394,7 @@ namespace gmx::hammer
 			std::vector<Vector3d> positions;
 			std::vector<math::Vector3f> normals;
 			std::vector<std::array<double, 2>> texels;
+			std::vector<std::array<std::uint8_t, 4>> blends;
 			std::vector<std::uint32_t> indices;
 		};
 
@@ -399,6 +402,7 @@ namespace gmx::hammer
 		{
 			IHammerDocument* doc = nullptr;
 			std::uint64_t generation = 0;
+			std::uint64_t serial = 0;
 			ChunkId id;
 			std::vector<Part> parts;
 			std::vector<world::Prop> props;
@@ -436,6 +440,7 @@ namespace gmx::hammer
 						const auto& n = vertex < normals.size() ? normals[vertex] : Vector3d{0.0, 0.0, 1.0};
 						part.normals.push_back({static_cast<float>(n.x), static_cast<float>(n.y), static_cast<float>(n.z)});
 						part.texels.push_back({source.texture[0], source.texture[1]});
+						part.blends.push_back(source.blend);
 					}
 					part.indices.push_back(remap[vertex]);
 				}
@@ -522,6 +527,7 @@ namespace gmx::hammer
 		{
 			IHammerDocument* doc;
 			std::uint64_t generation;
+			std::uint64_t serial;
 			std::shared_ptr<const World> world;
 			ChunkId id;
 			double distance;
@@ -597,6 +603,7 @@ namespace gmx::hammer
 				ChunkResult result = MakeChunk(*job.world, job.id);
 				result.doc = job.doc;
 				result.generation = job.generation;
+				result.serial = job.serial;
 				std::scoped_lock lock(mutex_);
 				--running_;
 				results_.push_back(std::move(result));
@@ -623,6 +630,8 @@ namespace gmx::hammer
 			};
 
 			State state = State::Queued;
+			/// Of the job that makes it: results of older jobs are dropped
+			std::uint64_t serial = 0;
 			std::vector<IHammerMeshBuffer*> buffers;
 			std::vector<world::Prop> props;
 			std::shared_ptr<world::MeshTraceTree> trace;
@@ -635,9 +644,17 @@ namespace gmx::hammer
 		std::string signature;
 		std::shared_ptr<const World> world;
 		std::uint64_t generation = 0;
+		std::uint64_t serial = 0;
 		std::map<ChunkId, Chunk> chunks;
 		std::uint64_t frame = 0;
 		std::string reported;
+		/// Files the world reads, by path, until Reload
+		std::map<std::filesystem::path, std::shared_ptr<const std::vector<std::uint8_t>>> files;
+
+		/// The Terrain tool's ground, and where it changed since the world was made: only the tiles there are made again
+		std::shared_ptr<const TerrainGrid> groundGrid;
+		bool groundChanged = false;
+		double changedMinX = 0.0, changedMinY = 0.0, changedMaxX = 0.0, changedMaxY = 0.0;
 
 		void ReleaseChunks()
 		{
@@ -705,6 +722,36 @@ namespace gmx::hammer
 	{
 		auto& document = DocumentOf(doc);
 		document.signature.clear();
+		document.files.clear();
+		document.dirty = true;
+		host_->RedrawAllViews();
+	}
+
+	void WorldPreview::SetGround(IHammerDocument* doc, std::shared_ptr<const TerrainGrid> grid, double minX, double minY, double maxX,
+		double maxY)
+	{
+		auto& document = DocumentOf(doc);
+		if (document.groundGrid && grid && minX <= maxX)
+		{
+			if (!document.groundChanged)
+			{
+				document.changedMinX = minX;
+				document.changedMinY = minY;
+				document.changedMaxX = maxX;
+				document.changedMaxY = maxY;
+			}
+			document.changedMinX = std::min(document.changedMinX, minX);
+			document.changedMinY = std::min(document.changedMinY, minY);
+			document.changedMaxX = std::max(document.changedMaxX, maxX);
+			document.changedMaxY = std::max(document.changedMaxY, maxY);
+			document.groundChanged = true;
+		}
+		else
+		{
+			// all of it
+			document.signature.clear();
+		}
+		document.groundGrid = std::move(grid);
 		document.dirty = true;
 		host_->RedrawAllViews();
 	}
@@ -747,7 +794,7 @@ namespace gmx::hammer
 				continue;
 			auto& document = *it->second;
 			auto chunk = document.chunks.find(result.id);
-			if (chunk == document.chunks.end())
+			if (chunk == document.chunks.end() || chunk->second.serial != result.serial)
 				continue;
 			auto& entry = chunk->second;
 			for (auto* buffer : entry.buffers)
@@ -782,7 +829,20 @@ namespace gmx::hammer
 					v.normal = {part.normals[i].x, part.normals[i].y, part.normals[i].z};
 					v.u = static_cast<float>((part.texels[i][0] - baseU) / width);
 					v.v = static_cast<float>((part.texels[i][1] - baseV) / height);
-					v.color = known ? HammerColor{255, 255, 255, 255} : UnknownMaterialColour;
+					if (!known)
+						v.color = UnknownMaterialColour;
+					else
+					{
+						int tint[3] = {0, 0, 0};
+						const auto& blend = part.blends[i];
+						int total = std::max(1, blend[0] + blend[1] + blend[2] + blend[3]);
+						for (int k = 0; k < 4; ++k)
+						{
+							for (int c = 0; c < 3; ++c)
+								tint[c] += BlendTints[k][c] * blend[k];
+						}
+						v.color = {std::uint8_t(tint[0] / total), std::uint8_t(tint[1] / total), std::uint8_t(tint[2] / total), 255};
+					}
 				}
 				HammerMesh mesh{};
 				mesh.pVertices = vertices.data();
@@ -844,11 +904,12 @@ namespace gmx::hammer
 				signature += value;
 			}
 		}
-		if (signature == document.signature)
+		const bool same = signature == document.signature;
+		if (same && !document.groundChanged)
 			return;
 		document.signature = std::move(signature);
 
-		FileReader reader = [folder](std::string_view name) -> std::optional<std::vector<std::uint8_t>> {
+		FileReader reader = [folder, &document](std::string_view name) -> std::optional<std::vector<std::uint8_t>> {
 			std::filesystem::path path(name);
 			if (path.is_relative())
 			{
@@ -856,14 +917,54 @@ namespace gmx::hammer
 					return std::nullopt;
 				path = folder / path;
 			}
-			return ReadFile(path);
+			auto& cached = document.files[path];
+			if (!cached)
+			{
+				auto bytes = ReadFile(path);
+				if (!bytes)
+				{
+					document.files.erase(path);
+					return std::nullopt;
+				}
+				cached = std::make_shared<const std::vector<std::uint8_t>>(std::move(*bytes));
+			}
+			return *cached;
 		};
 		std::string error;
-		auto world = BuildWorld(entities, reader, error);
+		auto world = BuildWorld(entities, reader, document.groundGrid, error);
 		if (!error.empty() && error != document.reported)
 			host_->Msg(HAMMER_MSG_WARNING, ("GMX world preview: " + error).c_str());
 		document.reported = error;
 
+		// only the ground changed: the tiles near the change are made again, the rest stay
+		if (same && document.groundChanged && world && document.world)
+		{
+			document.groundChanged = false;
+			document.world = std::move(world);
+			const double margin = document.world->tileSize;
+			for (auto it = document.chunks.begin(); it != document.chunks.end();)
+			{
+				const auto& bounds = it->second.bounds;
+				if (bounds.max.x < document.changedMinX - margin || bounds.min.x > document.changedMaxX + margin ||
+					bounds.max.y < document.changedMinY - margin || bounds.min.y > document.changedMaxY + margin)
+				{
+					++it;
+					continue;
+				}
+				// drawn as it was until the new one's made
+				if (it->second.state == Document::Chunk::State::Empty)
+				{
+					it = document.chunks.erase(it);
+					continue;
+				}
+				it->second.serial = ++document.serial;
+				workers_->Add({doc, document.generation, it->second.serial, document.world, it->first, 0.0});
+				++it;
+			}
+			return;
+		}
+
+		document.groundChanged = false;
 		++document.generation;
 		workers_->Forget(doc, document.generation);
 		document.ReleaseChunks();
@@ -924,7 +1025,8 @@ namespace gmx::hammer
 						else
 						{
 							double distance = across * tile + std::abs((tz + 0.5) * tile - eye.z);
-							workers_->Add({doc, document.generation, document.world, id, distance});
+							chunk.serial = ++document.serial;
+							workers_->Add({doc, document.generation, chunk.serial, document.world, id, distance});
 						}
 					}
 					if (chunk.state == Document::Chunk::State::Ready)

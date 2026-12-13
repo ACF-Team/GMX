@@ -2,6 +2,7 @@
 // interface through CreateInterface. Nothing here boots GMX, Hammer isn't the game
 
 #include "hammer/measure_tool.h"
+#include "hammer/terrain_tool.h"
 #include "hammer/world_preview.h"
 #include "gmx/version.h"
 
@@ -19,6 +20,7 @@ namespace gmx::hammer
 			{
 				host_ = host;
 				preview_.Init(host);
+				terrain_.Register(host);
 				measure_.Register(host);
 				const std::string message = "GMX " + std::string(Version) + " is running in Hammer";
 				host->Msg(HAMMER_MSG_INFO, message.c_str());
@@ -38,21 +40,26 @@ namespace gmx::hammer
 			void OnDocumentClosed(IHammerDocument* doc) override
 			{
 				measure_.OnDocumentClosed(doc);
+				terrain_.OnDocumentClosed(doc);
 				preview_.OnDocumentClosed(doc);
 			}
 
 			void OnActiveDocumentChanged(IHammerDocument* doc) override
 			{
 				measure_.OnActiveDocumentChanged(doc);
+				terrain_.OnActiveDocumentChanged(doc);
 			}
 
-			void OnDocumentSaved(IHammerDocument* doc, const char*) override
+			void OnDocumentSaved(IHammerDocument* doc, const char* fileName) override
 			{
+				// the terrain's files first, then the preview reads them
+				terrain_.OnDocumentSaved(doc, fileName);
 				preview_.OnDocumentSaved(doc);
 			}
 
 			void OnFrame() override
 			{
+				terrain_.OnFrame();
 				preview_.OnFrame();
 			}
 
@@ -68,6 +75,7 @@ namespace gmx::hammer
 
 			void OnEntityChanged(IHammerEntity* entity) override
 			{
+				terrain_.OnEntityChanged(entity);
 				preview_.OnEntityChanged(entity);
 			}
 
@@ -90,6 +98,7 @@ namespace gmx::hammer
 		private:
 			IHammerHost* host_ = nullptr;
 			WorldPreview preview_;
+			TerrainTool terrain_{preview_};
 			MeasureTool measure_;
 		};
 

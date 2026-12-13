@@ -15,6 +15,7 @@
 		"BSP"		"bin/win64/gmxbsp.exe"
 		"Vis"		"bin/win64/gmxvis.exe"
 		"Light"		"bin/win64/gmxrad.exe"
+		"BSPReadsMeshes"		"1"
 		"MapDir"		"garrysmod/maps"
 		"BSPDir"		"garrysmod/maps"
 		"CordonTexture"		"tools/toolsskybox"

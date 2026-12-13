@@ -44,6 +44,10 @@ namespace gmxc
 		double position[3];
 		/// In texels
 		double texel[2];
+		/// 0xAARRGGBB
+		std::uint32_t colour = 0xFFFFFFFFu;
+		/// 0xAARRGGBB: a four-way blend material's weights, as gmxmap::Vertex::blend
+		std::uint32_t blend = 0;
 	};
 
 	/// Clockwise seen from its front, as Source's faces

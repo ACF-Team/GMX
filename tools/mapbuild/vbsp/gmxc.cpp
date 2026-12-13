@@ -12,6 +12,7 @@
 #include "gmxmaplib.h"
 #include "gmxbsplib.h"
 #include "gmxc_layers.h"
+#include "hammer/hammermesh.h"
 #include "gamebspfile.h"
 #include "zip_utils.h"
 #include "studio.h"
@@ -71,6 +72,9 @@ namespace
 	const std::uint32_t OverlayMesh = 0x40000000u;
 	/// And this one for gmx_layers' meshes, which collide
 	const std::uint32_t LayerMesh = 0x20000000u;
+	/// With LayerMesh, for mesh objects' meshes that don't collide
+	const std::uint32_t NoCollideMesh = 0x10000000u;
+	const std::uint32_t MeshKinds = DisplacementMesh | OverlayMesh | LayerMesh | NoCollideMesh;
 	/// Faces' lightmaps are laid out in rows at most this wide in a mesh's chart
 	const int ChartWidth = 512;
 	/// The white material far LOD meshes are drawn with (LodFlatLevel), in the map's pakfile
@@ -242,6 +246,8 @@ namespace
 		double luxelSize = 16.0;
 		/// Where its entity is, for the ground it's on
 		DVector origin = DVector( 0, 0, 0 );
+		/// Its meshes collide
+		bool collides = true;
 		/// Its props: prop_static's solid, disableshadows and disablevertexlighting
 		bool solid = true;
 		bool castsShadows = true;
@@ -2360,7 +2366,7 @@ namespace
 			auto &tile = TileAt( ( mins + maxs ) * 0.5 );
 			const auto &name = out.materials[out.triangles[triangles[0]].material];
 			const auto &material = MaterialOf( name );
-			auto &mesh = tile.meshes[material.index | LayerMesh];
+			auto &mesh = tile.meshes[material.index | LayerMesh | ( storage.collides ? 0u : NoCollideMesh )];
 			const DVector &front = normals[triangles[0]];
 			FaceTexture texture;
 			texture.name = name;
@@ -2381,7 +2387,8 @@ namespace
 				vertex.uv[0] = (float)( out.vertices[order[i]].texel[0] - originU );
 				vertex.uv[1] = (float)( out.vertices[order[i]].texel[1] - originV );
 				luxels.Set( vertex, p );
-				vertex.colour = 0xFFFFFFFFu;
+				vertex.colour = out.vertices[order[i]].colour;
+				vertex.blend = out.vertices[order[i]].blend;
 				mesh.vertices.push_back( vertex );
 				tile.Add( p );
 			}
@@ -2438,6 +2445,84 @@ namespace
 		builder.layers.push_back( settings );
 		builder.layerStorage.push_back( storage );
 		entity->epairs = NULL;
+	}
+
+	/// One mesh's faces as layer output, a list per lightmap scale. Colours and blends from its vertices
+	void AddMeshData( const hammermesh::MeshData &data, bool bCollides, const char *pszMaterialOverride = nullptr )
+	{
+		std::map<int, gmxc::LayerOutput> outputs;
+		std::vector<std::uint32_t> triangle;
+		for ( std::uint32_t f = 0; f < data.faces.size(); f++ )
+		{
+			const auto &face = data.faces[f];
+			int nLuxel = face.lightmapScale > 0 ? face.lightmapScale : 16;
+			auto &out = outputs[nLuxel];
+			std::string material = pszMaterialOverride ? pszMaterialOverride :
+				face.material < data.materials.size() ? data.materials[face.material] : std::string( "tools/toolsnodraw" );
+			auto found = std::find( out.materials.begin(), out.materials.end(), material );
+			auto nMaterial = (std::uint32_t)( found - out.materials.begin() );
+			if ( found == out.materials.end() )
+				out.materials.push_back( material );
+			auto base = (std::uint32_t)out.vertices.size();
+			for ( std::uint32_t k = 0; k < face.cornerCount; k++ )
+			{
+				const auto &corner = data.corners[face.cornerFirst + k];
+				const auto &source = data.vertices[corner.vertex];
+				gmxc::LayerVertex vertex{};
+				for ( int axis = 0; axis < 3; ++axis )
+					vertex.position[axis] = source.position[axis];
+				double u = corner.uv[0], v = corner.uv[1];
+				if ( face.mapping == hammermesh::BrushMapping )
+					hammermesh::BrushTexel( face, source.position, u, v );
+				vertex.texel[0] = u;
+				vertex.texel[1] = v;
+				vertex.colour = ( std::uint32_t( source.colour[3] ) << 24 ) | ( std::uint32_t( source.colour[0] ) << 16 ) |
+					( std::uint32_t( source.colour[1] ) << 8 ) | source.colour[2];
+				// as the heightfield's blend becomes the engine's vertex specular
+				vertex.blend = ( std::uint32_t( source.blend[2] ) << 24 ) | ( std::uint32_t( source.blend[0] ) << 8 ) | source.blend[1];
+				out.vertices.push_back( vertex );
+			}
+			hammermesh::Triangulate( data, f, triangle );
+			for ( size_t k = 0; k + 2 < triangle.size(); k += 3 )
+			{
+				gmxc::LayerTriangle out3{};
+				for ( int c = 0; c < 3; ++c )
+					out3.vertices[c] = base + ( triangle[k + c] - face.cornerFirst );
+				out3.material = nMaterial;
+				out.triangles.push_back( out3 );
+			}
+		}
+		for ( auto &[nLuxel, out] : outputs )
+		{
+			LayerStorage storage;
+			storage.luxelSize = nLuxel;
+			storage.collides = bCollides;
+			AddLayerMesh( out, storage );
+		}
+	}
+
+	/// Hammer's mesh objects, from the .meshes file beside the VMF: their faces as lightmapped meshes, and what they
+	/// collide as
+	void CollectMeshes()
+	{
+		std::string name = std::string( source ) + ".meshes";
+		std::vector<std::uint8_t> bytes;
+		if ( !ReadWholeFile( name, bytes ) )
+			return;
+		std::vector<hammermesh::Mesh> meshes;
+		std::string error;
+		if ( !hammermesh::Read( bytes.data(), bytes.size(), meshes, &error ) )
+			Error( "gmxbsp: %s: %s\n", name.c_str(), error.c_str() );
+		int faces = 0;
+		for ( const auto &mesh : meshes )
+		{
+			AddMeshData( mesh.data, mesh.collision == hammermesh::CollisionFull );
+			// the collision mesh collides, unseen
+			if ( mesh.collision == hammermesh::CollisionSimplified && !mesh.collisionMesh.Empty() )
+				AddMeshData( mesh.collisionMesh, true, "tools/toolsnodraw" );
+			faces += (int)mesh.data.faces.size();
+		}
+		Msg( "gmxbsp: %d meshes, %d faces\n", (int)meshes.size(), faces );
 	}
 
 	/// The ground a layer is on: the gmx_ground its entity is over and not under, the highest one, else gmx_map's. Nullopt
@@ -2628,6 +2713,7 @@ void GmxcCollect()
 		if ( ground.bounded )
 			AddGroundSides( ground );
 	}
+	CollectMeshes();
 	MakeStubBrush( world );
 	g_MainMap->entities[0] = *world;
 	for ( auto *lighting : { &dlightdataLDR, &dlightdataHDR } )
@@ -2662,12 +2748,12 @@ namespace
 		while ( triangle * 3 < mesh.indices.size() )
 		{
 			gmxmap::Mesh record{};
-			record.material = key & ~( DisplacementMesh | OverlayMesh | LayerMesh );
+			record.material = key & ~MeshKinds;
 			record.vertexFirst = (std::uint32_t)vertices.size();
 			record.indexFirst = (std::uint32_t)indices.size();
 			const auto &info = builder.materials[record.material];
 			record.flags = gmxmap::MeshLightmapped | flags;
-			if ( key & ( DisplacementMesh | LayerMesh ) )
+			if ( ( key & ( DisplacementMesh | LayerMesh ) ) && !( key & NoCollideMesh ) )
 				record.flags |= gmxmap::MeshCollides;
 			if ( key & OverlayMesh )
 				record.flags |= gmxmap::MeshNoShadow;
@@ -2814,7 +2900,7 @@ namespace
 	{
 		if ( key & OverlayMesh )
 			return false;
-		auto material = key & ~( DisplacementMesh | OverlayMesh | LayerMesh );
+		auto material = key & ~MeshKinds;
 		return !( g_Builder->materials[material].flags & ( gmxmap::MaterialTranslucent | gmxmap::MaterialWater | gmxmap::MaterialNoDraw ) );
 	}
 
@@ -2825,7 +2911,7 @@ namespace
 			if ( !InLod( entry.first ) )
 				continue;
 			const auto &mesh = entry.second;
-			auto material = entry.first & ~( DisplacementMesh | OverlayMesh | LayerMesh );
+			auto material = entry.first & ~MeshKinds;
 			auto base = (std::uint32_t)content.vertices.size();
 			for ( const auto &vertex : mesh.vertices )
 			{

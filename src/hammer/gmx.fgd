@@ -66,13 +66,6 @@
 	]
 ]
 
-@PointClass base(GMXLayer, GMXLayerLuxels, GMXLayerTexture) size(-8 -8 -8, 8 8 8) color(120 200 90) = gmx_layer_flat : "GMX layer: flat ground at one height."
-[
-	height(float) : "Height" : "0" : "The ground's height."
-	material(material) : "Material" : "" : "The ground's material."
-	surfaceprop(string) : "Surface Property" : "default" : "What the ground is made of for physics and sounds, as surfaceproperties.txt names it."
-]
-
 @PointClass base(GMXLayer, GMXLayerLuxels, GMXLayerTexture) size(-8 -8 -8, 8 8 8) color(120 200 90) = gmx_layer_noise : "GMX layer: rolling ground from fractal noise. The noise is 0 at the origin, so the ground there is at the layer's height."
 [
 	material(material) : "Material" : "" : "The ground's material."
@@ -96,14 +89,6 @@
 	detailwavelength(float) : "Detail Wavelength" : "4096" : "How wide the largest detail bumps are."
 	detailoctaves(integer) : "Detail Octaves" : 4 : "How many sizes of detail bumps. 1 to 16."
 	detailseed(string) : "Detail Seed" : "0" : "Which detail noise. Any whole number from 0 to 2^64 - 1."
-]
-
-@PointClass base(GMXLayer, GMXLayerTexture) size(-8 -8 -8, 8 8 8) color(60 140 220) = gmx_layer_sea : "GMX layer: water everywhere from its height down to its floor. It doesn't stop at the ground: what's under the ground is water too."
-[
-	material(material) : "Material" : "" : "The water material its surface is drawn with from above."
-	underside(material) : "Underside Material" : "" : "What its surface is drawn with from below."
-	height(float) : "Height" : "0" : "The height of its surface."
-	depth(float) : "Depth" : "8192" : "How far down it goes."
 ]
 
 @PointClass base(GMXLayer, GMXLayerLuxels, GMXLayerTexture) size(-8 -8 -8, 8 8 8) color(200 170 90) = gmx_layer_paths : "GMX layer: roads and runways. A ribbon along each line of a GMXF features file, on the ground of the layers it reads. Lines marked as bridges run straight between their ends' ground, on piers."

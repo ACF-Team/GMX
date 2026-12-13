@@ -3,6 +3,7 @@
 #include "gmx/lua/lua_api.h"
 #include "gmx/math/vector.h"
 
+#include <array>
 #include <expected>
 #include <optional>
 #include <string>
@@ -27,6 +28,20 @@ namespace gmx::server::wrapping
 
 	/// Replaces the argument at index
 	void ReplaceVector(lua::lua_State* L, int index, const math::Vector3d& value);
+
+	/// A call's Vector arguments, by userdata, taken before the call
+	struct ArgumentVectors
+	{
+		std::array<const void*, 8> userdata{};
+		int count = 0;
+
+		bool Has(const void* vector) const;
+	};
+	ArgumentVectors VectorArguments(lua::lua_State* L);
+
+	/// Sets the result at index to value. A Vector a C function made is written in place when it has room for the doubles:
+	/// no second one for the garbage collector. One of the arguments, a stock-sized one or a Lua function's is replaced
+	void SetResultVector(lua::lua_State* L, int index, const math::Vector3d& value, const ArgumentVectors& arguments);
 
 	/// self:method() with self at index 1, its results left on the stack. False if there's no such method
 	bool CallMethod(lua::lua_State* L, const char* method, int results);

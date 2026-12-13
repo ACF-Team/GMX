@@ -337,6 +337,7 @@ namespace gmx::client
 				}
 			}
 
+			auto argumentVectors = spec.results ? wrapping::VectorArguments(L) : wrapping::ArgumentVectors{};
 			int results = wrapping::CallOriginal(L);
 			for (std::size_t i = 0; i < moved; ++i)
 				matrices[i]->first.Set(matrices[i]->second);
@@ -352,7 +353,7 @@ namespace gmx::client
 				if (!(spec.results & At(i)))
 					continue;
 				if (auto vector = wrapping::VectorArgument(L, i))
-					wrapping::ReplaceVector(L, i, *vector + *frame);
+					wrapping::SetResultVector(L, i, *vector + *frame, argumentVectors);
 			}
 			if (results >= 1)
 			{
@@ -378,7 +379,7 @@ namespace gmx::client
 			auto position = vector->Get() + (placedAt ? *placedAt : *frame);
 			if (handle && !placedAt)
 				position = ExactOrigin(*handle, vector->Floats(), *frame);
-			wrapping::ReplaceVector(L, 1, position);
+			wrapping::SetResultVector(L, 1, position, {});
 			return results;
 		}
 

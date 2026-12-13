@@ -75,6 +75,39 @@ namespace gmx::server::wrapping
 		api.remove(L, index + 1);
 	}
 
+	bool ArgumentVectors::Has(const void* vector) const
+	{
+		for (int i = 0; i < count; ++i)
+		{
+			if (userdata[i] == vector)
+				return true;
+		}
+		return false;
+	}
+
+	ArgumentVectors VectorArguments(lua::lua_State* L)
+	{
+		const auto& api = Lua();
+		ArgumentVectors vectors;
+		int top = api.gettop(L);
+		for (int i = 1; i <= top && vectors.count < static_cast<int>(vectors.userdata.size()); ++i)
+		{
+			if (lua::VectorRef::At(api, L, i))
+				vectors.userdata[vectors.count++] = api.touserdata(L, i);
+		}
+		return vectors;
+	}
+
+	void SetResultVector(lua::lua_State* L, int index, const math::Vector3d& value, const ArgumentVectors& arguments)
+	{
+		const auto& api = Lua();
+		auto vector = lua::VectorRef::At(api, L, index);
+		// a Lua function can give back a Vector it keeps
+		if (vector && vector->HasDoubles() && api.iscfunction(L, Original) && !arguments.Has(api.touserdata(L, index)))
+			return vector->Set(value);
+		ReplaceVector(L, index, value);
+	}
+
 	bool CallMethod(lua::lua_State* L, const char* method, int results)
 	{
 		return CallMethodOn(L, 1, method, results);

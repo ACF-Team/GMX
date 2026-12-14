@@ -254,8 +254,9 @@ namespace hammermesh
 		/// In the world
 		Array<Double3> positions;
 		Array<EdgeVerts> edges;
-		/// Each face's first corner, then one past the last face's: a face more than there are. Empty without faces
-		Array<std::uint32_t> faceOffsets;
+		/// Each face's first corner and how many it has. While an edit runs, corners no face uses can sit between faces
+		Array<std::uint32_t> faceFirst;
+		Array<std::uint32_t> faceSize;
 		/// Each corner's vertex
 		Array<std::uint32_t> cornerVerts;
 		/// The edge from each corner's vertex to the next corner's
@@ -280,15 +281,17 @@ namespace hammermesh
 		Array<Float2> uvs;
 		std::vector<VertexGroup> groups;
 		FaceMapping defaultMapping{ UvMapping, { 1, 0, 0, 0 }, { 0, -1, 0, 0 }, { 1, 1 }, 0 };
+		/// An editor's lookups made from the faces, shared by copies. Whatever changes the faces drops it
+		mutable std::shared_ptr<const void> lookups;
 
 		std::uint32_t VertexCount() const { return std::uint32_t( positions.size() ); }
 		std::uint32_t EdgeCount() const { return std::uint32_t( edges.size() ); }
-		std::uint32_t FaceCount() const { return faceOffsets.empty() ? 0 : std::uint32_t( faceOffsets.size() - 1 ); }
+		std::uint32_t FaceCount() const { return std::uint32_t( faceFirst.size() ); }
 		std::uint32_t CornerCount() const { return std::uint32_t( cornerVerts.size() ); }
 		bool Empty() const { return FaceCount() == 0; }
 
-		std::uint32_t FaceStart( std::uint32_t f ) const { return faceOffsets[f]; }
-		std::uint32_t FaceSize( std::uint32_t f ) const { return faceOffsets[f + 1] - faceOffsets[f]; }
+		std::uint32_t FaceStart( std::uint32_t f ) const { return faceFirst[f]; }
+		std::uint32_t FaceSize( std::uint32_t f ) const { return faceSize[f]; }
 
 		Byte4 Colour( std::uint32_t v ) const { return colours.empty() ? DefaultColour : colours[v]; }
 		Byte4 Blend( std::uint32_t v ) const { return blends.empty() ? Byte4{} : blends[v]; }
@@ -301,11 +304,35 @@ namespace hammermesh
 		Float2 Uv( std::uint32_t c ) const { return uvs.empty() ? Float2{} : uvs[c]; }
 		float Weight( const VertexGroup &group, std::uint32_t v ) const { return group.weights.empty() ? 0.0f : group.weights[v]; }
 
+		// Setting one makes its array when it's needed
+		void SetColour( std::uint32_t v, const Byte4 &value ) { Put( colours, VertexCount(), v, value, DefaultColour ); }
+		void SetBlend( std::uint32_t v, const Byte4 &value ) { Put( blends, VertexCount(), v, value, Byte4{} ); }
+		void SetVertexHidden( std::uint32_t v, bool bHidden ) { Put( hiddenVertices, VertexCount(), v, std::uint8_t( bHidden ), std::uint8_t( 0 ) ); }
+		void SetMaterial( std::uint32_t f, std::uint32_t value ) { Put( faceMaterials, FaceCount(), f, value, 0u ); }
+		void SetMapping( std::uint32_t f, const FaceMapping &value ) { Put( faceMappings, FaceCount(), f, value, defaultMapping ); }
+		void SetLightmapScale( std::uint32_t f, std::int32_t value ) { Put( lightmapScales, FaceCount(), f, value, DefaultLightmapScale ); }
+		void SetSmoothing( std::uint32_t f, std::uint32_t value ) { Put( smoothingGroups, FaceCount(), f, value, 0u ); }
+		void SetFaceHidden( std::uint32_t f, bool bHidden ) { Put( hiddenFaces, FaceCount(), f, std::uint8_t( bHidden ), std::uint8_t( 0 ) ); }
+		void SetUv( std::uint32_t c, const Float2 &value ) { Put( uvs, CornerCount(), c, value, Float2{} ); }
+		void SetWeight( VertexGroup &group, std::uint32_t v, float flWeight ) { Put( group.weights, VertexCount(), v, flWeight, 0.0f ); }
+
+		template <class T>
+		static void Put( Array<T> &array, std::size_t nCount, std::size_t i, const T &value, const T &fallback )
+		{
+			if ( array.empty() )
+			{
+				if ( std::memcmp( &value, &fallback, sizeof( T ) ) == 0 )
+					return;
+				array.resize( nCount, fallback );
+			}
+			array.Set( i, value );
+		}
+
 		/// What it holds, in bytes, pages shared with copies included
 		std::size_t Bytes() const
 		{
 			std::size_t n = positions.size() * sizeof( Double3 ) + edges.size() * sizeof( EdgeVerts ) +
-				( faceOffsets.size() + cornerVerts.size() + cornerEdges.size() ) * 4 + colours.size() * 4 + blends.size() * 4 +
+				( faceFirst.size() + faceSize.size() + cornerVerts.size() + cornerEdges.size() ) * 4 + colours.size() * 4 + blends.size() * 4 +
 				hiddenVertices.size() + faceMaterials.size() * 4 + faceMappings.size() * sizeof( FaceMapping ) + lightmapScales.size() * 4 +
 				smoothingGroups.size() * 4 + hiddenFaces.size() + uvs.size() * sizeof( Float2 );
 			for ( const auto &group : groups )
@@ -324,16 +351,53 @@ namespace hammermesh
 		}
 	};
 
+	/// Whether each face's corners follow the last face's, with none between
+	inline bool CornersInOrder( const MeshData &data )
+	{
+		std::uint32_t nAt = 0;
+		for ( std::uint32_t f = 0; f < data.FaceCount(); f++ )
+		{
+			if ( data.faceFirst[f] != nAt )
+				return false;
+			nAt += data.faceSize[f];
+		}
+		return nAt == data.CornerCount();
+	}
+
+	/// The corners laid out again in face order, those no face uses dropped
+	inline void CompactCorners( MeshData &data )
+	{
+		Array<std::uint32_t> verts, edges, first;
+		Array<Float2> uvs;
+		const bool bEdges = data.cornerEdges.size() == data.cornerVerts.size(), bUvs = !data.uvs.empty();
+		for ( std::uint32_t f = 0; f < data.FaceCount(); f++ )
+		{
+			first.push_back( std::uint32_t( verts.size() ) );
+			for ( std::uint32_t c = data.faceFirst[f]; c < data.faceFirst[f] + data.faceSize[f]; c++ )
+			{
+				verts.push_back( data.cornerVerts[c] );
+				if ( bEdges )
+					edges.push_back( data.cornerEdges[c] );
+				if ( bUvs )
+					uvs.push_back( data.uvs[c] );
+			}
+		}
+		data.cornerVerts = std::move( verts );
+		data.cornerEdges = std::move( edges );
+		data.uvs = std::move( uvs );
+		data.faceFirst = std::move( first );
+	}
+
 	/// The edges made again from the faces' corners, and each corner's edge. Edges come out ordered by their vertices
 	inline void RebuildEdges( MeshData &data )
 	{
 		const std::uint32_t nVertices = data.VertexCount(), nFaces = data.FaceCount();
 		// each corner's edge bucketed by its lower vertex
 		std::vector<std::uint32_t> start( std::size_t( nVertices ) + 1, 0 );
-		auto next = [&]( std::uint32_t f, std::uint32_t c ) { return c + 1 < data.faceOffsets[f + 1] ? c + 1 : data.faceOffsets[f]; };
+		auto next = [&]( std::uint32_t f, std::uint32_t c ) { return c + 1 < data.faceFirst[f] + data.faceSize[f] ? c + 1 : data.faceFirst[f]; };
 		for ( std::uint32_t f = 0; f < nFaces; f++ )
 		{
-			for ( std::uint32_t c = data.faceOffsets[f]; c < data.faceOffsets[f + 1]; c++ )
+			for ( std::uint32_t c = data.faceFirst[f]; c < data.faceFirst[f] + data.faceSize[f]; c++ )
 				start[(std::min)( data.cornerVerts[c], data.cornerVerts[next( f, c )] ) + 1]++;
 		}
 		for ( std::uint32_t v = 0; v < nVertices; v++ )
@@ -346,7 +410,7 @@ namespace hammermesh
 		std::vector<std::uint32_t> fill( start.begin(), start.end() - 1 );
 		for ( std::uint32_t f = 0; f < nFaces; f++ )
 		{
-			for ( std::uint32_t c = data.faceOffsets[f]; c < data.faceOffsets[f + 1]; c++ )
+			for ( std::uint32_t c = data.faceFirst[f]; c < data.faceFirst[f] + data.faceSize[f]; c++ )
 			{
 				const std::uint32_t a = data.cornerVerts[c], b = data.cornerVerts[next( f, c )];
 				entries[fill[(std::min)( a, b )]++] = { (std::max)( a, b ), c };
@@ -620,7 +684,8 @@ namespace hammermesh
 		for ( std::size_t f = 0; f < nFaces; f++ )
 		{
 			const Face &face = records.faces[f];
-			data.faceOffsets.push_back( std::uint32_t( data.cornerVerts.size() ) );
+			data.faceFirst.push_back( std::uint32_t( data.cornerVerts.size() ) );
+			data.faceSize.push_back( face.cornerCount );
 			for ( std::uint32_t k = 0; k < face.cornerCount; k++ )
 			{
 				const Corner &corner = records.corners[face.cornerFirst + k];
@@ -634,8 +699,6 @@ namespace hammermesh
 			data.smoothingGroups.push_back( face.smoothing );
 			data.hiddenFaces.push_back( ( face.flags & FaceHidden ) ? 1 : 0 );
 		}
-		if ( nFaces )
-			data.faceOffsets.push_back( std::uint32_t( data.cornerVerts.size() ) );
 		if ( !bUvs )
 			data.uvs.clear();
 		auto same = []( auto a, auto b ) { return a == b; };
@@ -951,8 +1014,22 @@ namespace hammermesh
 			EndChunk( out, start );
 		}
 
-		inline void PutData( std::vector<std::uint8_t> &out, const MeshData &data )
+		inline void PutData( std::vector<std::uint8_t> &out, const MeshData &original )
 		{
+			const MeshData *pData = &original;
+			MeshData compacted;
+			if ( !CornersInOrder( original ) )
+			{
+				compacted = original;
+				CompactCorners( compacted );
+				pData = &compacted;
+			}
+			const MeshData &data = *pData;
+			Array<std::uint32_t> offsets;
+			for ( std::uint32_t f = 0; f < data.FaceCount(); f++ )
+				offsets.push_back( data.faceFirst[f] );
+			if ( data.FaceCount() )
+				offsets.push_back( data.CornerCount() );
 			PutMaterials( out, data.materials );
 			auto sizes = BeginChunk( out, SizesTag );
 			PutValue( out, data.VertexCount() );
@@ -965,7 +1042,7 @@ namespace hammermesh
 			EndChunk( out, mapping );
 			PutArray( out, "position", DomainVertex, KindArray, 8, data.positions );
 			PutArray( out, ".edge_verts", DomainEdge, KindArray, 4, data.edges );
-			PutArray( out, ".face_offsets", DomainFace, KindArray, 4, data.faceOffsets );
+			PutArray( out, ".face_offsets", DomainFace, KindArray, 4, offsets );
 			PutArray( out, ".corner_vert", DomainCorner, KindArray, 4, data.cornerVerts );
 			PutArray( out, ".corner_edge", DomainCorner, KindArray, 4, data.cornerEdges );
 			PutArray( out, "Color", DomainVertex, KindArray, 1, data.colours );
@@ -1071,11 +1148,11 @@ namespace hammermesh
 				if ( !sized( group.weights, nVertices ) )
 					return false;
 			}
-			if ( nFaces && ( data.faceOffsets[0] != 0 || data.faceOffsets[nFaces] != nCorners ) )
+			if ( data.faceSize.size() != nFaces )
 				return false;
 			for ( std::uint32_t f = 0; f < nFaces; f++ )
 			{
-				if ( data.faceOffsets[f + 1] < data.faceOffsets[f] + 3 )
+				if ( data.faceSize[f] < 3 || std::uint64_t( data.faceFirst[f] ) + data.faceSize[f] > nCorners )
 					return false;
 				const std::uint32_t nMaterial = data.Material( f );
 				if ( ( !data.materials.empty() && nMaterial >= data.materials.size() ) || ( data.materials.empty() && nMaterial ) )
@@ -1133,7 +1210,7 @@ namespace hammermesh
 			return true;
 		}
 
-		inline bool GetAttribute( Reader contents, MeshData &data )
+		inline bool GetAttribute( Reader contents, MeshData &data, Array<std::uint32_t> &offsets )
 		{
 			AttributeHeader header{};
 			if ( !contents.Get( header ) || !contents.Has( header.nameLength ) )
@@ -1156,7 +1233,7 @@ namespace hammermesh
 			if ( name == ".edge_verts" )
 				return GetArray( header, contents, data.edges );
 			if ( name == ".face_offsets" )
-				return GetArray( header, contents, data.faceOffsets );
+				return GetArray( header, contents, offsets );
 			if ( name == ".corner_vert" )
 				return GetArray( header, contents, data.cornerVerts );
 			if ( name == ".corner_edge" )
@@ -1214,6 +1291,7 @@ namespace hammermesh
 			Reader contents{};
 			std::uint32_t sizes[4] = {};
 			bool bSizes = false;
+			Array<std::uint32_t> offsets;
 			// an older file's records
 			MeshRecords records;
 			bool bRecords = false;
@@ -1239,7 +1317,7 @@ namespace hammermesh
 				}
 				else if ( tag == AttributeTag )
 				{
-					if ( !GetAttribute( contents, data ) )
+					if ( !GetAttribute( contents, data, offsets ) )
 						return false;
 				}
 				else if ( tag == VerticesTag || tag == FacesTag || tag == CornersTag || tag == VertexGroupsTag )
@@ -1257,6 +1335,18 @@ namespace hammermesh
 					return false;
 				data = FromRecords( records );
 				return true;
+			}
+			if ( !offsets.empty() )
+			{
+				for ( std::size_t f = 0; f + 1 < offsets.size(); f++ )
+				{
+					if ( offsets[f + 1] < offsets[f] )
+						return false;
+					data.faceFirst.push_back( offsets[f] );
+					data.faceSize.push_back( offsets[f + 1] - offsets[f] );
+				}
+				if ( offsets[0] != 0 || offsets[offsets.size() - 1] != data.CornerCount() )
+					return false;
 			}
 			if ( bSizes && ( data.VertexCount() != sizes[0] || data.EdgeCount() != sizes[1] || data.FaceCount() != sizes[2] ||
 							   data.CornerCount() != sizes[3] ) )

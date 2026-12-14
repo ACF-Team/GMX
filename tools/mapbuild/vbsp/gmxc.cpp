@@ -1815,7 +1815,7 @@ namespace
 			auto base = (std::uint32_t)out.vertices.size();
 			const hammermesh::FaceMapping &mapping = data.Mapping( f );
 			const std::uint32_t nFirst = data.FaceStart( f );
-			for ( std::uint32_t c = nFirst; c < data.FaceStart( f + 1 ); c++ )
+			for ( std::uint32_t c = nFirst; c < nFirst + data.FaceSize( f ); c++ )
 			{
 				const std::uint32_t nSource = data.cornerVerts[c];
 				const hammermesh::Double3 &position = data.positions[nSource];

@@ -283,6 +283,8 @@ namespace hammermesh
 		FaceMapping defaultMapping{ UvMapping, { 1, 0, 0, 0 }, { 0, -1, 0, 0 }, { 1, 1 }, 0 };
 		/// An editor's lookups made from the faces, shared by copies. Whatever changes the faces drops it
 		mutable std::shared_ptr<const void> lookups;
+		/// An editor's tree of the faces, shared by copies and checked against the data before it's used
+		mutable std::shared_ptr<const void> tree;
 
 		std::uint32_t VertexCount() const { return std::uint32_t( positions.size() ); }
 		std::uint32_t EdgeCount() const { return std::uint32_t( edges.size() ); }

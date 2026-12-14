@@ -1850,8 +1850,8 @@ namespace
 		}
 	}
 
-	/// Hammer's mesh objects, from the .meshes file beside the VMF: their faces as lightmapped meshes, and what they
-	/// collide as
+	/// Hammer's mesh and curve objects, from the .meshes file beside the VMF: what they compile to (modifiers applied,
+	/// curves' geometry made) as lightmapped meshes, and what they collide as
 	void CollectMeshes()
 	{
 		std::string name = std::string( source ) + ".meshes";
@@ -1859,9 +1859,11 @@ namespace
 		if ( !ReadWholeFile( name, bytes ) )
 			return;
 		std::vector<hammermesh::Mesh> meshes;
+		std::vector<hammermesh::Curve> curves;
 		std::string error;
-		if ( !hammermesh::Read( bytes.data(), bytes.size(), meshes, &error ) )
+		if ( !hammermesh::Read( bytes.data(), bytes.size(), meshes, curves, &error ) )
 			Error( "gmxbsp: %s: %s\n", name.c_str(), error.c_str() );
+		meshes = hammermesh::Compiled( meshes, curves );
 		int faces = 0;
 		for ( const auto &mesh : meshes )
 		{

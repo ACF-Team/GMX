@@ -31,6 +31,8 @@ namespace hammermesh
 	constexpr std::uint32_t VerticesTag = Tag( 'V', 'E', 'R', 'T' );
 	constexpr std::uint32_t FacesTag = Tag( 'F', 'A', 'C', 'E' );
 	constexpr std::uint32_t CornersTag = Tag( 'C', 'O', 'R', 'N' );
+	/// Vertex groups: a u32 count, then each one's name (a u32 length then the characters) and a float weight a vertex
+	constexpr std::uint32_t VertexGroupsTag = Tag( 'V', 'G', 'R', 'P' );
 	constexpr std::uint32_t CollisionTag = Tag( 'C', 'O', 'L', 'L' );
 	/// What a mesh or curve compiles to, its modifiers applied and a curve's geometry made: a MATS, VERT, FACE and CORN of
 	/// its own. A mesh without one compiles as it is
@@ -204,14 +206,47 @@ namespace hammermesh
 		bool Empty() const { return splines.empty(); }
 	};
 
+	/// Blender's vertex groups: a name and a weight from 0 to 1 for each vertex, 0 where it isn't in the group
+	struct VertexGroup
+	{
+		std::string name;
+		std::vector<float> weights;
+	};
+
 	struct MeshData
 	{
 		std::vector<std::string> materials;
 		std::vector<Vertex> vertices;
 		std::vector<Face> faces;
 		std::vector<Corner> corners;
+		/// Each with a weight a vertex
+		std::vector<VertexGroup> groups;
 
 		bool Empty() const { return faces.empty(); }
+
+		/// A vertex added with its groups' weights: none, a vertex's, or between two of them
+		std::uint32_t AddVertex( const Vertex &vertex, std::int64_t from = -1, std::int64_t to = -1, float t = 0.0f )
+		{
+			vertices.push_back( vertex );
+			for ( auto &group : groups )
+			{
+				float weight = from >= 0 ? group.weights[std::size_t( from )] : 0.0f;
+				if ( from >= 0 && to >= 0 )
+					weight += ( group.weights[std::size_t( to )] - weight ) * t;
+				group.weights.push_back( weight );
+			}
+			return std::uint32_t( vertices.size() - 1 );
+		}
+		/// The group with a name, -1 for none
+		int FindGroup( const std::string &name ) const
+		{
+			for ( std::size_t i = 0; i < groups.size(); i++ )
+			{
+				if ( groups[i].name == name )
+					return int( i );
+			}
+			return -1;
+		}
 	};
 
 	struct Mesh
@@ -291,6 +326,18 @@ namespace hammermesh
 			PutRecords( out, VerticesTag, data.vertices );
 			PutRecords( out, FacesTag, data.faces );
 			PutRecords( out, CornersTag, data.corners );
+			if ( !data.groups.empty() )
+			{
+				auto start = BeginChunk( out, VertexGroupsTag );
+				PutValue( out, std::uint32_t( data.groups.size() ) );
+				for ( const auto &group : data.groups )
+				{
+					PutValue( out, std::uint32_t( group.name.size() ) );
+					Put( out, group.name.data(), group.name.size() );
+					Put( out, group.weights.data(), group.weights.size() * sizeof( float ) );
+				}
+				EndChunk( out, start );
+			}
 		}
 
 		struct Reader
@@ -348,6 +395,11 @@ namespace hammermesh
 				if ( corner.vertex >= data.vertices.size() )
 					return false;
 			}
+			for ( const auto &group : data.groups )
+			{
+				if ( group.weights.size() != data.vertices.size() )
+					return false;
+			}
 			return true;
 		}
 
@@ -381,6 +433,30 @@ namespace hammermesh
 					( tag == CornersTag && !GetRecords( contents, data.corners ) ) )
 				{
 					return false;
+				}
+				else if ( tag == VertexGroupsTag )
+				{
+					// after VERT, which says how many weights a group has
+					std::uint32_t count = 0;
+					if ( !contents.Get( count ) )
+						return false;
+					for ( std::uint32_t i = 0; i < count; i++ )
+					{
+						VertexGroup group;
+						std::uint32_t length = 0;
+						if ( !contents.Get( length ) || !contents.Has( length ) )
+							return false;
+						group.name.assign( reinterpret_cast<const char *>( contents.at ), length );
+						contents.at += length;
+						const std::size_t bytes = data.vertices.size() * sizeof( float );
+						if ( !contents.Has( bytes ) )
+							return false;
+						group.weights.resize( data.vertices.size() );
+						if ( bytes )
+							std::memcpy( group.weights.data(), contents.at, bytes );
+						contents.at += bytes;
+						data.groups.push_back( std::move( group ) );
+					}
 				}
 			}
 			return Valid( data );

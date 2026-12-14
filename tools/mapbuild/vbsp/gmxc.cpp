@@ -1801,34 +1801,39 @@ namespace
 	{
 		std::map<int, gmxc::TriangleMesh> outputs;
 		std::vector<std::uint32_t> triangle;
-		for ( std::uint32_t f = 0; f < data.faces.size(); f++ )
+		for ( std::uint32_t f = 0; f < data.FaceCount(); f++ )
 		{
-			const auto &face = data.faces[f];
-			int nLuxel = face.lightmapScale > 0 ? face.lightmapScale : 16;
+			int nLuxel = data.LightmapScale( f ) > 0 ? data.LightmapScale( f ) : 16;
 			auto &out = outputs[nLuxel];
+			const std::uint32_t nFaceMaterial = data.Material( f );
 			std::string material = pszMaterialOverride ? pszMaterialOverride :
-				face.material < data.materials.size() ? data.materials[face.material] : std::string( "tools/toolsnodraw" );
+				nFaceMaterial < data.materials.size() ? data.materials[nFaceMaterial] : std::string( "tools/toolsnodraw" );
 			auto found = std::find( out.materials.begin(), out.materials.end(), material );
 			auto nMaterial = (std::uint32_t)( found - out.materials.begin() );
 			if ( found == out.materials.end() )
 				out.materials.push_back( material );
 			auto base = (std::uint32_t)out.vertices.size();
-			for ( std::uint32_t k = 0; k < face.cornerCount; k++ )
+			const hammermesh::FaceMapping &mapping = data.Mapping( f );
+			const std::uint32_t nFirst = data.FaceStart( f );
+			for ( std::uint32_t c = nFirst; c < data.FaceStart( f + 1 ); c++ )
 			{
-				const auto &corner = data.corners[face.cornerFirst + k];
-				const auto &source = data.vertices[corner.vertex];
+				const std::uint32_t nSource = data.cornerVerts[c];
+				const hammermesh::Double3 &position = data.positions[nSource];
 				gmxc::MeshVertex vertex{};
-				for ( int axis = 0; axis < 3; ++axis )
-					vertex.position[axis] = source.position[axis];
-				double u = corner.uv[0], v = corner.uv[1];
-				if ( face.mapping == hammermesh::BrushMapping )
-					hammermesh::BrushTexel( face, source.position, u, v );
+				vertex.position[0] = position.x;
+				vertex.position[1] = position.y;
+				vertex.position[2] = position.z;
+				const hammermesh::Float2 uv = data.Uv( c );
+				double u = uv.u, v = uv.v;
+				if ( mapping.mapping == hammermesh::BrushMapping )
+					hammermesh::BrushTexel( mapping, &position.x, u, v );
 				vertex.texel[0] = u;
 				vertex.texel[1] = v;
-				vertex.colour = ( std::uint32_t( source.colour[3] ) << 24 ) | ( std::uint32_t( source.colour[0] ) << 16 ) |
-					( std::uint32_t( source.colour[1] ) << 8 ) | source.colour[2];
+				const hammermesh::Byte4 colour = data.Colour( nSource ), blend = data.Blend( nSource );
+				vertex.colour = ( std::uint32_t( colour.v[3] ) << 24 ) | ( std::uint32_t( colour.v[0] ) << 16 ) | ( std::uint32_t( colour.v[1] ) << 8 ) |
+					colour.v[2];
 				// as the heightfield's blend becomes the engine's vertex specular
-				vertex.blend = ( std::uint32_t( source.blend[2] ) << 24 ) | ( std::uint32_t( source.blend[0] ) << 8 ) | source.blend[1];
+				vertex.blend = ( std::uint32_t( blend.v[2] ) << 24 ) | ( std::uint32_t( blend.v[0] ) << 8 ) | blend.v[1];
 				out.vertices.push_back( vertex );
 			}
 			hammermesh::Triangulate( data, f, triangle );
@@ -1836,7 +1841,7 @@ namespace
 			{
 				gmxc::MeshTriangle out3{};
 				for ( int c = 0; c < 3; ++c )
-					out3.vertices[c] = base + ( triangle[k + c] - face.cornerFirst );
+					out3.vertices[c] = base + ( triangle[k + c] - nFirst );
 				out3.material = nMaterial;
 				out.triangles.push_back( out3 );
 			}
@@ -1871,7 +1876,7 @@ namespace
 			// the collision mesh collides, unseen
 			if ( mesh.collision == hammermesh::CollisionSimplified && !mesh.collisionMesh.Empty() )
 				AddMeshData( mesh.collisionMesh, true, "tools/toolsnodraw" );
-			faces += (int)mesh.data.faces.size();
+			faces += (int)mesh.data.FaceCount();
 		}
 		Msg( "gmxbsp: %d meshes, %d faces\n", (int)meshes.size(), faces );
 	}

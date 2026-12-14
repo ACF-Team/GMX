@@ -4,10 +4,16 @@
 // "curve" chunk, with its id) and its settings, this file has the geometry, by the same id.
 // Little endian. A file is a FileHeader, then chunks: a 4 character tag, a u32 length, that many bytes. Readers skip
 // tags they don't know, so new data goes in new tags.
-// Header only and C++17, for the compilers as well as Hammer
+// Meshes are laid out as Blender's: separate arrays for positions, edges, faces and corners, and each attribute its own
+// array, there only when it's used. Copies share the arrays' pages until one of them writes.
+// Header only and C++17, for the compilers as well as Hammer. Needs zstd
 
+#include <zstd.h>
+
+#include <algorithm>
 #include <cstdint>
 #include <cstring>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -23,20 +29,28 @@ namespace hammermesh
 	constexpr std::uint32_t FileMagic = Tag( 'H', 'M', 'S', 'H' );
 	constexpr std::uint32_t FileVersion = 1;
 
-	// The file's chunks: a MESH each. A MESH holds a MeshHeader, then its own chunks: MATS, VERT, FACE, CORN, and a
-	// COLL with the same four for its collision mesh
+	// The file's chunks: a MESH each. A MESH holds a MeshHeader, then its own chunks: MATS, SIZE, DMAP and an ATTR each
+	// array, and a COLL with the same for its collision mesh
 	constexpr std::uint32_t MeshTag = Tag( 'M', 'E', 'S', 'H' );
 	/// Its materials' names, each a u32 length then the characters
 	constexpr std::uint32_t MaterialsTag = Tag( 'M', 'A', 'T', 'S' );
+	/// How many vertices, edges, faces and corners, a u32 each
+	constexpr std::uint32_t SizesTag = Tag( 'S', 'I', 'Z', 'E' );
+	/// The FaceMapping of faces without their own
+	constexpr std::uint32_t DefaultMappingTag = Tag( 'D', 'M', 'A', 'P' );
+	/// One array: an AttributeHeader, its name, then its values packed with zstd
+	constexpr std::uint32_t AttributeTag = Tag( 'A', 'T', 'T', 'R' );
+	constexpr std::uint32_t CollisionTag = Tag( 'C', 'O', 'L', 'L' );
+	/// What a mesh or curve compiles to, its modifiers applied and a curve's geometry made: a mesh's chunks of its own. A
+	/// mesh without one compiles as it is
+	constexpr std::uint32_t BakedTag = Tag( 'B', 'A', 'K', 'D' );
+
+	// Older files' meshes: records of vertices, faces and corners (MeshRecords), read and converted
 	constexpr std::uint32_t VerticesTag = Tag( 'V', 'E', 'R', 'T' );
 	constexpr std::uint32_t FacesTag = Tag( 'F', 'A', 'C', 'E' );
 	constexpr std::uint32_t CornersTag = Tag( 'C', 'O', 'R', 'N' );
 	/// Vertex groups: a u32 count, then each one's name (a u32 length then the characters) and a float weight a vertex
 	constexpr std::uint32_t VertexGroupsTag = Tag( 'V', 'G', 'R', 'P' );
-	constexpr std::uint32_t CollisionTag = Tag( 'C', 'O', 'L', 'L' );
-	/// What a mesh or curve compiles to, its modifiers applied and a curve's geometry made: a MATS, VERT, FACE and CORN of
-	/// its own. A mesh without one compiles as it is
-	constexpr std::uint32_t BakedTag = Tag( 'B', 'A', 'K', 'D' );
 
 	// A CURV each curve object: a CurveHeader, then its own chunks: MATS, SPLN, CPNT and BAKD
 	constexpr std::uint32_t CurveTag = Tag( 'C', 'U', 'R', 'V' );
@@ -68,19 +82,6 @@ namespace hammermesh
 	};
 	static_assert( sizeof( MeshHeader ) == 8 );
 
-	struct Vertex
-	{
-		/// In the world
-		double position[3];
-		/// RGBA: the Colour attribute and, in a, the Alpha one
-		std::uint8_t colour[4];
-		/// The weights of a four-way blend material's second, third and fourth textures
-		std::uint8_t blend[3];
-		/// VertexFlags
-		std::uint8_t flags;
-	};
-	static_assert( sizeof( Vertex ) == 32 );
-
 	enum Mapping : std::uint32_t
 	{
 		/// As a brush face: its texels are a point's dot with each axis, divided by the scale, plus the shift
@@ -88,6 +89,369 @@ namespace hammermesh
 		/// Its corners' uv, in texels
 		UvMapping = 1,
 	};
+
+	/// An array split into pages. Copies share pages until one of them writes to one, so a copy costs what's changed
+	/// in it after
+	template <class T>
+	class Array
+	{
+	public:
+		static constexpr std::size_t PageBits = 14;
+		static constexpr std::size_t PageSize = std::size_t( 1 ) << PageBits;
+
+		std::size_t size() const { return m_nSize; }
+		bool empty() const { return m_nSize == 0; }
+		const T &operator[]( std::size_t i ) const { return ( *m_Pages[i >> PageBits] )[i & ( PageSize - 1 )]; }
+		/// To change one: its page made this array's own first
+		T &Write( std::size_t i ) { return Own( i >> PageBits )[i & ( PageSize - 1 )]; }
+		void Set( std::size_t i, const T &value ) { Write( i ) = value; }
+
+		void push_back( const T &value )
+		{
+			if ( ( m_nSize & ( PageSize - 1 ) ) == 0 )
+				m_Pages.push_back( std::make_shared<std::vector<T>>() );
+			Own( m_Pages.size() - 1 ).push_back( value );
+			m_nSize++;
+		}
+		void resize( std::size_t nSize, const T &fill = T() )
+		{
+			if ( nSize <= m_nSize )
+			{
+				m_Pages.resize( ( nSize + PageSize - 1 ) >> PageBits );
+				if ( nSize & ( PageSize - 1 ) )
+					Own( m_Pages.size() - 1 ).resize( nSize & ( PageSize - 1 ) );
+				m_nSize = nSize;
+				return;
+			}
+			while ( m_nSize < nSize )
+			{
+				if ( ( m_nSize & ( PageSize - 1 ) ) == 0 )
+					m_Pages.push_back( std::make_shared<std::vector<T>>() );
+				auto &page = Own( m_Pages.size() - 1 );
+				std::size_t nAdd = (std::min)( PageSize - page.size(), nSize - m_nSize );
+				page.resize( page.size() + nAdd, fill );
+				m_nSize += nAdd;
+			}
+		}
+		void clear()
+		{
+			m_Pages.clear();
+			m_nSize = 0;
+		}
+		void assign( const T *values, std::size_t nCount )
+		{
+			clear();
+			for ( std::size_t i = 0; i < nCount; i += PageSize )
+				m_Pages.push_back( std::make_shared<std::vector<T>>( values + i, values + (std::min)( nCount, i + PageSize ) ) );
+			m_nSize = nCount;
+		}
+		void assign( const std::vector<T> &values ) { assign( values.data(), values.size() ); }
+		std::vector<T> ToVector() const
+		{
+			std::vector<T> out;
+			out.reserve( m_nSize );
+			for ( const auto &page : m_Pages )
+				out.insert( out.end(), page->begin(), page->end() );
+			return out;
+		}
+
+		std::size_t PageCount() const { return m_Pages.size(); }
+		/// A page's values and how many
+		const T *Page( std::size_t nPage, std::size_t &nCount ) const
+		{
+			nCount = m_Pages[nPage]->size();
+			return m_Pages[nPage]->data();
+		}
+		/// Whether both hold the same memory for a page
+		bool SharesPage( const Array &other, std::size_t nPage ) const
+		{
+			return nPage < m_Pages.size() && nPage < other.m_Pages.size() && m_Pages[nPage] == other.m_Pages[nPage];
+		}
+		bool operator==( const Array &other ) const
+		{
+			if ( m_nSize != other.m_nSize )
+				return false;
+			for ( std::size_t p = 0; p < m_Pages.size(); p++ )
+			{
+				if ( m_Pages[p] != other.m_Pages[p] &&
+					std::memcmp( m_Pages[p]->data(), other.m_Pages[p]->data(), m_Pages[p]->size() * sizeof( T ) ) )
+					return false;
+			}
+			return true;
+		}
+		bool operator!=( const Array &other ) const { return !( *this == other ); }
+
+	private:
+		std::vector<T> &Own( std::size_t nPage )
+		{
+			auto &page = m_Pages[nPage];
+			if ( page.use_count() > 1 )
+			{
+				auto own = std::make_shared<std::vector<T>>();
+				own->reserve( PageSize );
+				own->assign( page->begin(), page->end() );
+				page = std::move( own );
+			}
+			return *page;
+		}
+
+		std::vector<std::shared_ptr<std::vector<T>>> m_Pages;
+		std::size_t m_nSize = 0;
+	};
+
+	struct Double3
+	{
+		double x, y, z;
+	};
+	struct Float2
+	{
+		float u, v;
+	};
+	struct Byte4
+	{
+		std::uint8_t v[4];
+	};
+	/// An edge's two vertices, the lower first
+	struct EdgeVerts
+	{
+		std::uint32_t a, b;
+	};
+
+	/// How a face's texture is placed
+	struct FaceMapping
+	{
+		/// Mapping
+		std::uint32_t mapping;
+		/// x, y, z and shift, as a brush face's uaxis and vaxis
+		float uAxis[4];
+		float vAxis[4];
+		/// World units per texel along each axis
+		float scale[2];
+		/// Degrees, as the Face Edit Sheet shows it
+		float rotation;
+	};
+	static_assert( sizeof( FaceMapping ) == 48 );
+
+	inline bool operator==( const FaceMapping &a, const FaceMapping &b ) { return std::memcmp( &a, &b, sizeof( a ) ) == 0; }
+
+	constexpr Byte4 DefaultColour = { { 255, 255, 255, 255 } };
+	constexpr std::int32_t DefaultLightmapScale = 16;
+
+	/// Blender's vertex groups: a name and a weight from 0 to 1 for each vertex. No weights is 0 for all of them
+	struct VertexGroup
+	{
+		std::string name;
+		Array<float> weights;
+	};
+
+	/// A mesh: polygons of any shape over shared vertices, as Blender's Mesh. Each face's corners are wound clockwise
+	/// seen from its front, as brush faces are. Attribute arrays are empty when they aren't used, and their getters
+	/// give the default then
+	struct MeshData
+	{
+		std::vector<std::string> materials;
+
+		/// In the world
+		Array<Double3> positions;
+		Array<EdgeVerts> edges;
+		/// Each face's first corner, then one past the last face's: a face more than there are. Empty without faces
+		Array<std::uint32_t> faceOffsets;
+		/// Each corner's vertex
+		Array<std::uint32_t> cornerVerts;
+		/// The edge from each corner's vertex to the next corner's
+		Array<std::uint32_t> cornerEdges;
+
+		/// RGBA: the Colour attribute and, in a, the Alpha one. White
+		Array<Byte4> colours;
+		/// The weights of a four-way blend material's second, third and fourth textures. 0
+		Array<Byte4> blends;
+		/// Hidden in Edit Mode
+		Array<std::uint8_t> hiddenVertices;
+		/// In the materials. 0
+		Array<std::uint32_t> faceMaterials;
+		/// defaultMapping
+		Array<FaceMapping> faceMappings;
+		/// World units between luxels. DefaultLightmapScale
+		Array<std::int32_t> lightmapScales;
+		/// Smoothing groups, a bit each, as brush faces have them. 0
+		Array<std::uint32_t> smoothingGroups;
+		Array<std::uint8_t> hiddenFaces;
+		/// UvMapping's, in texels. 0
+		Array<Float2> uvs;
+		std::vector<VertexGroup> groups;
+		FaceMapping defaultMapping{ UvMapping, { 1, 0, 0, 0 }, { 0, -1, 0, 0 }, { 1, 1 }, 0 };
+
+		std::uint32_t VertexCount() const { return std::uint32_t( positions.size() ); }
+		std::uint32_t EdgeCount() const { return std::uint32_t( edges.size() ); }
+		std::uint32_t FaceCount() const { return faceOffsets.empty() ? 0 : std::uint32_t( faceOffsets.size() - 1 ); }
+		std::uint32_t CornerCount() const { return std::uint32_t( cornerVerts.size() ); }
+		bool Empty() const { return FaceCount() == 0; }
+
+		std::uint32_t FaceStart( std::uint32_t f ) const { return faceOffsets[f]; }
+		std::uint32_t FaceSize( std::uint32_t f ) const { return faceOffsets[f + 1] - faceOffsets[f]; }
+
+		Byte4 Colour( std::uint32_t v ) const { return colours.empty() ? DefaultColour : colours[v]; }
+		Byte4 Blend( std::uint32_t v ) const { return blends.empty() ? Byte4{} : blends[v]; }
+		bool VertexHidden( std::uint32_t v ) const { return !hiddenVertices.empty() && hiddenVertices[v]; }
+		std::uint32_t Material( std::uint32_t f ) const { return faceMaterials.empty() ? 0 : faceMaterials[f]; }
+		const FaceMapping &Mapping( std::uint32_t f ) const { return faceMappings.empty() ? defaultMapping : faceMappings[f]; }
+		std::int32_t LightmapScale( std::uint32_t f ) const { return lightmapScales.empty() ? DefaultLightmapScale : lightmapScales[f]; }
+		std::uint32_t Smoothing( std::uint32_t f ) const { return smoothingGroups.empty() ? 0 : smoothingGroups[f]; }
+		bool FaceHidden( std::uint32_t f ) const { return !hiddenFaces.empty() && hiddenFaces[f]; }
+		Float2 Uv( std::uint32_t c ) const { return uvs.empty() ? Float2{} : uvs[c]; }
+		float Weight( const VertexGroup &group, std::uint32_t v ) const { return group.weights.empty() ? 0.0f : group.weights[v]; }
+
+		/// What it holds, in bytes, pages shared with copies included
+		std::size_t Bytes() const
+		{
+			std::size_t n = positions.size() * sizeof( Double3 ) + edges.size() * sizeof( EdgeVerts ) +
+				( faceOffsets.size() + cornerVerts.size() + cornerEdges.size() ) * 4 + colours.size() * 4 + blends.size() * 4 +
+				hiddenVertices.size() + faceMaterials.size() * 4 + faceMappings.size() * sizeof( FaceMapping ) + lightmapScales.size() * 4 +
+				smoothingGroups.size() * 4 + hiddenFaces.size() + uvs.size() * sizeof( Float2 );
+			for ( const auto &group : groups )
+				n += group.weights.size() * 4;
+			return n;
+		}
+		/// The group with a name, -1 for none
+		int FindGroup( const std::string &name ) const
+		{
+			for ( std::size_t i = 0; i < groups.size(); i++ )
+			{
+				if ( groups[i].name == name )
+					return int( i );
+			}
+			return -1;
+		}
+	};
+
+	/// The edges made again from the faces' corners, and each corner's edge. Edges come out ordered by their vertices
+	inline void RebuildEdges( MeshData &data )
+	{
+		const std::uint32_t nVertices = data.VertexCount(), nFaces = data.FaceCount();
+		// each corner's edge bucketed by its lower vertex
+		std::vector<std::uint32_t> start( std::size_t( nVertices ) + 1, 0 );
+		auto next = [&]( std::uint32_t f, std::uint32_t c ) { return c + 1 < data.faceOffsets[f + 1] ? c + 1 : data.faceOffsets[f]; };
+		for ( std::uint32_t f = 0; f < nFaces; f++ )
+		{
+			for ( std::uint32_t c = data.faceOffsets[f]; c < data.faceOffsets[f + 1]; c++ )
+				start[(std::min)( data.cornerVerts[c], data.cornerVerts[next( f, c )] ) + 1]++;
+		}
+		for ( std::uint32_t v = 0; v < nVertices; v++ )
+			start[v + 1] += start[v];
+		struct Entry
+		{
+			std::uint32_t other, corner;
+		};
+		std::vector<Entry> entries( start[nVertices] );
+		std::vector<std::uint32_t> fill( start.begin(), start.end() - 1 );
+		for ( std::uint32_t f = 0; f < nFaces; f++ )
+		{
+			for ( std::uint32_t c = data.faceOffsets[f]; c < data.faceOffsets[f + 1]; c++ )
+			{
+				const std::uint32_t a = data.cornerVerts[c], b = data.cornerVerts[next( f, c )];
+				entries[fill[(std::min)( a, b )]++] = { (std::max)( a, b ), c };
+			}
+		}
+		data.edges.clear();
+		data.cornerEdges.clear();
+		data.cornerEdges.resize( data.CornerCount(), 0 );
+		for ( std::uint32_t v = 0; v < nVertices; v++ )
+		{
+			auto first = entries.begin() + start[v], last = entries.begin() + start[v + 1];
+			std::sort( first, last, []( const Entry &x, const Entry &y ) { return x.other < y.other || ( x.other == y.other && x.corner < y.corner ); } );
+			for ( auto it = first; it != last; ++it )
+			{
+				if ( it == first || it->other != ( it - 1 )->other )
+					data.edges.push_back( { v, it->other } );
+				data.cornerEdges.Set( it->corner, data.EdgeCount() - 1 );
+			}
+		}
+	}
+
+	/// A polygon's triangles, as indices into its corners, clockwise seen from the front. Polygons that aren't convex are
+	/// cut by ear clipping in the plane they face most, so every reader cuts them the same way. position( k ) gives corner
+	/// k's position as 3 doubles
+	template <class Position>
+	void TriangulatePolygon( std::uint32_t nCount, Position position, std::vector<std::uint32_t> &corners )
+	{
+		corners.clear();
+		if ( nCount < 3 )
+			return;
+		if ( nCount == 3 )
+		{
+			corners.insert( corners.end(), { 0, 1, 2 } );
+			return;
+		}
+		double normal[3] = { 0.0, 0.0, 0.0 };
+		for ( std::uint32_t k = 0; k < nCount; k++ )
+		{
+			const double *a = position( k ), *b = position( ( k + 1 ) % nCount );
+			normal[0] += ( a[1] - b[1] ) * ( a[2] + b[2] );
+			normal[1] += ( a[2] - b[2] ) * ( a[0] + b[0] );
+			normal[2] += ( a[0] - b[0] ) * ( a[1] + b[1] );
+		}
+		auto absolute = []( double v ) { return v < 0.0 ? -v : v; };
+		int nAxis = absolute( normal[0] ) > absolute( normal[1] ) ? ( absolute( normal[0] ) > absolute( normal[2] ) ? 0 : 2 )
+																	: ( absolute( normal[1] ) > absolute( normal[2] ) ? 1 : 2 );
+		const int nU = ( nAxis + 1 ) % 3, nV = ( nAxis + 2 ) % 3;
+		const double flSign = normal[nAxis] >= 0.0 ? 1.0 : -1.0;
+		auto cross = [&]( std::uint32_t a, std::uint32_t b, std::uint32_t c ) {
+			const double *pa = position( a ), *pb = position( b ), *pc = position( c );
+			return ( ( pb[nU] - pa[nU] ) * ( pc[nV] - pa[nV] ) - ( pb[nV] - pa[nV] ) * ( pc[nU] - pa[nU] ) ) * flSign;
+		};
+		std::vector<std::uint32_t> left;
+		for ( std::uint32_t k = 0; k < nCount; k++ )
+			left.push_back( k );
+		std::uint32_t nGuard = 0;
+		while ( left.size() > 3 && nGuard++ < nCount * nCount )
+		{
+			bool bClipped = false;
+			for ( std::size_t i = 0; i < left.size() && !bClipped; i++ )
+			{
+				std::uint32_t a = left[( i + left.size() - 1 ) % left.size()], b = left[i], c = left[( i + 1 ) % left.size()];
+				if ( cross( a, b, c ) <= 0.0 )
+					continue;
+				bool bEar = true;
+				for ( std::size_t j = 0; j < left.size() && bEar; j++ )
+				{
+					std::uint32_t p = left[j];
+					if ( p != a && p != b && p != c && cross( a, b, p ) >= 0.0 && cross( b, c, p ) >= 0.0 && cross( c, a, p ) >= 0.0 )
+						bEar = false;
+				}
+				if ( !bEar )
+					continue;
+				corners.insert( corners.end(), { a, b, c } );
+				left.erase( left.begin() + (std::ptrdiff_t)i );
+				bClipped = true;
+			}
+			// degenerate: a fan over what's left
+			if ( !bClipped )
+				break;
+		}
+		for ( std::size_t i = 1; i + 1 < left.size(); i++ )
+			corners.insert( corners.end(), { left[0], left[i], left[i + 1] } );
+	}
+
+	/// A face's triangles as indices into the corners
+	inline void Triangulate( const MeshData &data, std::uint32_t nFace, std::vector<std::uint32_t> &corners )
+	{
+		const std::uint32_t nFirst = data.FaceStart( nFace );
+		TriangulatePolygon(
+			data.FaceSize( nFace ), [&]( std::uint32_t k ) { return &data.positions[data.cornerVerts[nFirst + k]].x; }, corners );
+		for ( auto &c : corners )
+			c += nFirst;
+	}
+
+	/// A brush-mapped face's texture coordinates at a point, in texels
+	inline void BrushTexel( const FaceMapping &face, const double position[3], double &u, double &v )
+	{
+		u = ( position[0] * face.uAxis[0] + position[1] * face.uAxis[1] + position[2] * face.uAxis[2] ) / ( face.scale[0] ? face.scale[0] : 1.0f ) +
+			face.uAxis[3];
+		v = ( position[0] * face.vAxis[0] + position[1] * face.vAxis[1] + position[2] * face.vAxis[2] ) / ( face.scale[1] ? face.scale[1] : 1.0f ) +
+			face.vAxis[3];
+	}
+
+	// Records: a mesh as older files hold it, a record a vertex, face and corner
 
 	enum VertexFlags : std::uint8_t
 	{
@@ -100,6 +464,19 @@ namespace hammermesh
 		/// Hidden in Edit Mode
 		FaceHidden = 1,
 	};
+
+	struct Vertex
+	{
+		/// In the world
+		double position[3];
+		/// RGBA: the Colour attribute and, in a, the Alpha one
+		std::uint8_t colour[4];
+		/// The weights of a four-way blend material's second, third and fourth textures
+		std::uint8_t blend[3];
+		/// VertexFlags
+		std::uint8_t flags;
+	};
+	static_assert( sizeof( Vertex ) == 32 );
 
 	/// A polygon, convex or not, its corners wound clockwise seen from its front as brush faces are
 	struct Face
@@ -134,6 +511,202 @@ namespace hammermesh
 		float uv[2];
 	};
 	static_assert( sizeof( Corner ) == 12 );
+
+	struct VertexGroupRecord
+	{
+		std::string name;
+		/// A weight a vertex
+		std::vector<float> weights;
+	};
+
+	struct MeshRecords
+	{
+		std::vector<std::string> materials;
+		std::vector<Vertex> vertices;
+		std::vector<Face> faces;
+		std::vector<Corner> corners;
+		std::vector<VertexGroupRecord> groups;
+
+		bool Empty() const { return faces.empty(); }
+
+		/// A vertex added with its groups' weights: none, a vertex's, or between two of them
+		std::uint32_t AddVertex( const Vertex &vertex, std::int64_t from = -1, std::int64_t to = -1, float t = 0.0f )
+		{
+			vertices.push_back( vertex );
+			for ( auto &group : groups )
+			{
+				float weight = from >= 0 ? group.weights[std::size_t( from )] : 0.0f;
+				if ( from >= 0 && to >= 0 )
+					weight += ( group.weights[std::size_t( to )] - weight ) * t;
+				group.weights.push_back( weight );
+			}
+			return std::uint32_t( vertices.size() - 1 );
+		}
+		/// The group with a name, -1 for none
+		int FindGroup( const std::string &name ) const
+		{
+			for ( std::size_t i = 0; i < groups.size(); i++ )
+			{
+				if ( groups[i].name == name )
+					return int( i );
+			}
+			return -1;
+		}
+	};
+
+	inline FaceMapping MappingOf( const Face &face )
+	{
+		FaceMapping mapping{};
+		mapping.mapping = face.mapping;
+		std::memcpy( mapping.uAxis, face.uAxis, sizeof( mapping.uAxis ) );
+		std::memcpy( mapping.vAxis, face.vAxis, sizeof( mapping.vAxis ) );
+		std::memcpy( mapping.scale, face.scale, sizeof( mapping.scale ) );
+		mapping.rotation = face.rotation;
+		return mapping;
+	}
+
+	/// A brush-mapped face's texture coordinates at a point, in texels
+	inline void BrushTexel( const Face &face, const double position[3], double &u, double &v ) { BrushTexel( MappingOf( face ), position, u, v ); }
+
+	/// A face's triangles as indices into the corners
+	inline void Triangulate( const MeshRecords &data, std::uint32_t nFace, std::vector<std::uint32_t> &corners )
+	{
+		const Face &face = data.faces[nFace];
+		TriangulatePolygon(
+			face.cornerCount, [&]( std::uint32_t k ) { return data.vertices[data.corners[face.cornerFirst + k].vertex].position; }, corners );
+		for ( auto &c : corners )
+			c += face.cornerFirst;
+	}
+
+	namespace detail
+	{
+		/// An array that's all one value dropped, as its getter gives that value
+		template <class T, class Equal>
+		void DropUniform( Array<T> &array, const T &value, Equal equal )
+		{
+			for ( std::size_t i = 0; i < array.size(); i++ )
+			{
+				if ( !equal( array[i], value ) )
+					return;
+			}
+			array.clear();
+		}
+	}
+
+	inline MeshData FromRecords( const MeshRecords &records )
+	{
+		MeshData data;
+		data.materials = records.materials;
+		const std::size_t nVertices = records.vertices.size(), nFaces = records.faces.size();
+		bool bColours = false, bBlends = false, bHidden = false;
+		for ( const auto &vertex : records.vertices )
+		{
+			data.positions.push_back( { vertex.position[0], vertex.position[1], vertex.position[2] } );
+			bColours |= std::memcmp( vertex.colour, DefaultColour.v, 4 ) != 0;
+			bBlends |= vertex.blend[0] || vertex.blend[1] || vertex.blend[2];
+			bHidden |= ( vertex.flags & VertexHidden ) != 0;
+		}
+		for ( std::size_t v = 0; v < nVertices && ( bColours || bBlends || bHidden ); v++ )
+		{
+			const Vertex &vertex = records.vertices[v];
+			if ( bColours )
+				data.colours.push_back( { { vertex.colour[0], vertex.colour[1], vertex.colour[2], vertex.colour[3] } } );
+			if ( bBlends )
+				data.blends.push_back( { { vertex.blend[0], vertex.blend[1], vertex.blend[2], 0 } } );
+			if ( bHidden )
+				data.hiddenVertices.push_back( ( vertex.flags & VertexHidden ) ? 1 : 0 );
+		}
+		bool bUvs = false;
+		for ( std::size_t f = 0; f < nFaces; f++ )
+		{
+			const Face &face = records.faces[f];
+			data.faceOffsets.push_back( std::uint32_t( data.cornerVerts.size() ) );
+			for ( std::uint32_t k = 0; k < face.cornerCount; k++ )
+			{
+				const Corner &corner = records.corners[face.cornerFirst + k];
+				data.cornerVerts.push_back( corner.vertex );
+				data.uvs.push_back( { corner.uv[0], corner.uv[1] } );
+				bUvs |= corner.uv[0] != 0.0f || corner.uv[1] != 0.0f;
+			}
+			data.faceMaterials.push_back( face.material );
+			data.faceMappings.push_back( MappingOf( face ) );
+			data.lightmapScales.push_back( face.lightmapScale );
+			data.smoothingGroups.push_back( face.smoothing );
+			data.hiddenFaces.push_back( ( face.flags & FaceHidden ) ? 1 : 0 );
+		}
+		if ( nFaces )
+			data.faceOffsets.push_back( std::uint32_t( data.cornerVerts.size() ) );
+		if ( !bUvs )
+			data.uvs.clear();
+		auto same = []( auto a, auto b ) { return a == b; };
+		detail::DropUniform( data.faceMaterials, 0u, same );
+		if ( nFaces )
+		{
+			data.defaultMapping = data.faceMappings[0];
+			detail::DropUniform( data.faceMappings, data.defaultMapping, same );
+		}
+		detail::DropUniform( data.lightmapScales, DefaultLightmapScale, same );
+		detail::DropUniform( data.smoothingGroups, 0u, same );
+		detail::DropUniform( data.hiddenFaces, std::uint8_t( 0 ), same );
+		for ( const auto &record : records.groups )
+		{
+			VertexGroup group;
+			group.name = record.name;
+			group.weights.assign( record.weights );
+			detail::DropUniform( group.weights, 0.0f, same );
+			data.groups.push_back( std::move( group ) );
+		}
+		RebuildEdges( data );
+		return data;
+	}
+
+	inline MeshRecords ToRecords( const MeshData &data )
+	{
+		MeshRecords records;
+		records.materials = data.materials;
+		records.vertices.resize( data.VertexCount() );
+		for ( std::uint32_t v = 0; v < data.VertexCount(); v++ )
+		{
+			Vertex &vertex = records.vertices[v];
+			const Double3 &p = data.positions[v];
+			vertex.position[0] = p.x, vertex.position[1] = p.y, vertex.position[2] = p.z;
+			const Byte4 colour = data.Colour( v ), blend = data.Blend( v );
+			std::memcpy( vertex.colour, colour.v, 4 );
+			std::memcpy( vertex.blend, blend.v, 3 );
+			vertex.flags = data.VertexHidden( v ) ? VertexHidden : 0;
+		}
+		records.faces.resize( data.FaceCount() );
+		records.corners.resize( data.CornerCount() );
+		for ( std::uint32_t f = 0; f < data.FaceCount(); f++ )
+		{
+			Face &face = records.faces[f];
+			face.cornerFirst = data.FaceStart( f );
+			face.cornerCount = data.FaceSize( f );
+			face.material = data.Material( f );
+			const FaceMapping &mapping = data.Mapping( f );
+			face.mapping = mapping.mapping;
+			std::memcpy( face.uAxis, mapping.uAxis, sizeof( face.uAxis ) );
+			std::memcpy( face.vAxis, mapping.vAxis, sizeof( face.vAxis ) );
+			std::memcpy( face.scale, mapping.scale, sizeof( face.scale ) );
+			face.rotation = mapping.rotation;
+			face.lightmapScale = data.LightmapScale( f );
+			face.smoothing = data.Smoothing( f );
+			face.flags = data.FaceHidden( f ) ? FaceHidden : 0;
+		}
+		for ( std::uint32_t c = 0; c < data.CornerCount(); c++ )
+		{
+			const Float2 uv = data.Uv( c );
+			records.corners[c] = { data.cornerVerts[c], { uv.u, uv.v } };
+		}
+		for ( const auto &group : data.groups )
+		{
+			VertexGroupRecord record;
+			record.name = group.name;
+			record.weights = group.weights.empty() ? std::vector<float>( data.VertexCount(), 0.0f ) : group.weights.ToVector();
+			records.groups.push_back( std::move( record ) );
+		}
+		return records;
+	}
 
 	struct CurveHeader
 	{
@@ -220,49 +793,6 @@ namespace hammermesh
 		bool Empty() const { return splines.empty(); }
 	};
 
-	/// Blender's vertex groups: a name and a weight from 0 to 1 for each vertex, 0 where it isn't in the group
-	struct VertexGroup
-	{
-		std::string name;
-		std::vector<float> weights;
-	};
-
-	struct MeshData
-	{
-		std::vector<std::string> materials;
-		std::vector<Vertex> vertices;
-		std::vector<Face> faces;
-		std::vector<Corner> corners;
-		/// Each with a weight a vertex
-		std::vector<VertexGroup> groups;
-
-		bool Empty() const { return faces.empty(); }
-
-		/// A vertex added with its groups' weights: none, a vertex's, or between two of them
-		std::uint32_t AddVertex( const Vertex &vertex, std::int64_t from = -1, std::int64_t to = -1, float t = 0.0f )
-		{
-			vertices.push_back( vertex );
-			for ( auto &group : groups )
-			{
-				float weight = from >= 0 ? group.weights[std::size_t( from )] : 0.0f;
-				if ( from >= 0 && to >= 0 )
-					weight += ( group.weights[std::size_t( to )] - weight ) * t;
-				group.weights.push_back( weight );
-			}
-			return std::uint32_t( vertices.size() - 1 );
-		}
-		/// The group with a name, -1 for none
-		int FindGroup( const std::string &name ) const
-		{
-			for ( std::size_t i = 0; i < groups.size(); i++ )
-			{
-				if ( groups[i].name == name )
-					return int( i );
-			}
-			return -1;
-		}
-	};
-
 	struct Mesh
 	{
 		std::int32_t id = 0;
@@ -286,6 +816,38 @@ namespace hammermesh
 		/// The geometry it makes, its modifiers applied. Empty when it makes none
 		MeshData baked;
 	};
+
+	// The arrays as the file names them, Blender's names where Blender has the array
+	enum Domain : std::uint8_t
+	{
+		DomainVertex = 0,
+		DomainEdge = 1,
+		DomainFace = 2,
+		DomainCorner = 3,
+	};
+
+	enum AttributeKind : std::uint8_t
+	{
+		/// One of MeshData's arrays, by name
+		KindArray = 0,
+		/// A vertex group, named as it is
+		KindVertexGroup = 1,
+	};
+
+	struct AttributeHeader
+	{
+		/// Domain
+		std::uint8_t domain;
+		/// AttributeKind
+		std::uint8_t kind;
+		/// The values are split into byte planes of this many bytes' values before packing. 1 for none
+		std::uint8_t planeSize;
+		std::uint8_t reserved;
+		std::uint32_t count;
+		std::uint32_t elementSize;
+		std::uint32_t nameLength;
+	};
+	static_assert( sizeof( AttributeHeader ) == 16 );
 
 	namespace detail
 	{
@@ -334,23 +896,99 @@ namespace hammermesh
 			EndChunk( out, start );
 		}
 
+		/// Byte planes: every value's first byte, then every second byte... Numbers next to each other differ mostly in
+		/// their low bytes, so planes pack much better
+		inline void SplitPlanes( const std::uint8_t *in, std::uint8_t *out, std::size_t nBytes, std::size_t nPlane )
+		{
+			const std::size_t nValues = nBytes / nPlane;
+			for ( std::size_t i = 0; i < nValues; i++ )
+			{
+				for ( std::size_t b = 0; b < nPlane; b++ )
+					out[b * nValues + i] = in[i * nPlane + b];
+			}
+		}
+
+		inline void JoinPlanes( const std::uint8_t *in, std::uint8_t *out, std::size_t nBytes, std::size_t nPlane )
+		{
+			const std::size_t nValues = nBytes / nPlane;
+			for ( std::size_t i = 0; i < nValues; i++ )
+			{
+				for ( std::size_t b = 0; b < nPlane; b++ )
+					out[i * nPlane + b] = in[b * nValues + i];
+			}
+		}
+
+		template <class T>
+		void PutArray( std::vector<std::uint8_t> &out, const char *pszName, Domain domain, AttributeKind kind, std::size_t nPlane, const Array<T> &array )
+		{
+			if ( array.empty() )
+				return;
+			const std::size_t nBytes = array.size() * sizeof( T );
+			std::vector<std::uint8_t> raw( nBytes );
+			std::size_t nAt = 0;
+			for ( std::size_t p = 0; p < array.PageCount(); p++ )
+			{
+				std::size_t nCount = 0;
+				const T *values = array.Page( p, nCount );
+				std::memcpy( raw.data() + nAt, values, nCount * sizeof( T ) );
+				nAt += nCount * sizeof( T );
+			}
+			if ( nPlane > 1 )
+			{
+				std::vector<std::uint8_t> planes( nBytes );
+				SplitPlanes( raw.data(), planes.data(), nBytes, nPlane );
+				raw.swap( planes );
+			}
+			auto start = BeginChunk( out, AttributeTag );
+			const std::uint32_t nNameLength = std::uint32_t( std::strlen( pszName ) );
+			PutValue( out, AttributeHeader{ domain, kind, std::uint8_t( nPlane ), 0, std::uint32_t( array.size() ), std::uint32_t( sizeof( T ) ), nNameLength } );
+			Put( out, pszName, nNameLength );
+			const std::size_t nAt2 = out.size();
+			out.resize( nAt2 + ZSTD_compressBound( nBytes ) );
+			// fast for big arrays, smaller for the rest
+			std::size_t nPacked = ZSTD_compress( out.data() + nAt2, out.size() - nAt2, raw.data(), nBytes, nBytes > ( 16u << 20 ) ? 1 : 3 );
+			out.resize( nAt2 + ( ZSTD_isError( nPacked ) ? 0 : nPacked ) );
+			EndChunk( out, start );
+		}
+
 		inline void PutData( std::vector<std::uint8_t> &out, const MeshData &data )
 		{
 			PutMaterials( out, data.materials );
-			PutRecords( out, VerticesTag, data.vertices );
-			PutRecords( out, FacesTag, data.faces );
-			PutRecords( out, CornersTag, data.corners );
-			if ( !data.groups.empty() )
+			auto sizes = BeginChunk( out, SizesTag );
+			PutValue( out, data.VertexCount() );
+			PutValue( out, data.EdgeCount() );
+			PutValue( out, data.FaceCount() );
+			PutValue( out, data.CornerCount() );
+			EndChunk( out, sizes );
+			auto mapping = BeginChunk( out, DefaultMappingTag );
+			PutValue( out, data.defaultMapping );
+			EndChunk( out, mapping );
+			PutArray( out, "position", DomainVertex, KindArray, 8, data.positions );
+			PutArray( out, ".edge_verts", DomainEdge, KindArray, 4, data.edges );
+			PutArray( out, ".face_offsets", DomainFace, KindArray, 4, data.faceOffsets );
+			PutArray( out, ".corner_vert", DomainCorner, KindArray, 4, data.cornerVerts );
+			PutArray( out, ".corner_edge", DomainCorner, KindArray, 4, data.cornerEdges );
+			PutArray( out, "Color", DomainVertex, KindArray, 1, data.colours );
+			PutArray( out, "blend", DomainVertex, KindArray, 1, data.blends );
+			PutArray( out, ".hide_vert", DomainVertex, KindArray, 1, data.hiddenVertices );
+			PutArray( out, "material_index", DomainFace, KindArray, 4, data.faceMaterials );
+			PutArray( out, "mapping", DomainFace, KindArray, 4, data.faceMappings );
+			PutArray( out, "lightmap_scale", DomainFace, KindArray, 4, data.lightmapScales );
+			PutArray( out, "smoothing", DomainFace, KindArray, 4, data.smoothingGroups );
+			PutArray( out, ".hide_poly", DomainFace, KindArray, 1, data.hiddenFaces );
+			PutArray( out, "UVMap", DomainCorner, KindArray, 4, data.uvs );
+			for ( const auto &group : data.groups )
 			{
-				auto start = BeginChunk( out, VertexGroupsTag );
-				PutValue( out, std::uint32_t( data.groups.size() ) );
-				for ( const auto &group : data.groups )
+				if ( group.weights.empty() )
 				{
-					PutValue( out, std::uint32_t( group.name.size() ) );
+					// no weights: an empty group, still named
+					auto start = BeginChunk( out, AttributeTag );
+					PutValue( out, AttributeHeader{ DomainVertex, KindVertexGroup, 1, 0, 0, 4, std::uint32_t( group.name.size() ) } );
 					Put( out, group.name.data(), group.name.size() );
-					Put( out, group.weights.data(), group.weights.size() * sizeof( float ) );
+					EndChunk( out, start );
+					continue;
 				}
-				EndChunk( out, start );
+				PutArray( out, group.name.c_str(), DomainVertex, KindVertexGroup, 4, group.weights );
 			}
 		}
 
@@ -396,7 +1034,7 @@ namespace hammermesh
 		}
 
 		/// Indices in range, so users needn't check
-		inline bool Valid( const MeshData &data )
+		inline bool Valid( const MeshRecords &data )
 		{
 			for ( const auto &face : data.faces )
 			{
@@ -417,6 +1055,45 @@ namespace hammermesh
 			return true;
 		}
 
+		/// Sizes agree and indices are in range, so users needn't check
+		inline bool Valid( const MeshData &data )
+		{
+			const std::uint32_t nVertices = data.VertexCount(), nFaces = data.FaceCount(), nCorners = data.CornerCount();
+			if ( data.cornerEdges.size() != nCorners || ( nFaces == 0 && nCorners != 0 ) )
+				return false;
+			auto sized = []( const auto &array, std::size_t n ) { return array.empty() || array.size() == n; };
+			if ( !sized( data.colours, nVertices ) || !sized( data.blends, nVertices ) || !sized( data.hiddenVertices, nVertices ) ||
+				!sized( data.faceMaterials, nFaces ) || !sized( data.faceMappings, nFaces ) || !sized( data.lightmapScales, nFaces ) ||
+				!sized( data.smoothingGroups, nFaces ) || !sized( data.hiddenFaces, nFaces ) || !sized( data.uvs, nCorners ) )
+				return false;
+			for ( const auto &group : data.groups )
+			{
+				if ( !sized( group.weights, nVertices ) )
+					return false;
+			}
+			if ( nFaces && ( data.faceOffsets[0] != 0 || data.faceOffsets[nFaces] != nCorners ) )
+				return false;
+			for ( std::uint32_t f = 0; f < nFaces; f++ )
+			{
+				if ( data.faceOffsets[f + 1] < data.faceOffsets[f] + 3 )
+					return false;
+				const std::uint32_t nMaterial = data.Material( f );
+				if ( ( !data.materials.empty() && nMaterial >= data.materials.size() ) || ( data.materials.empty() && nMaterial ) )
+					return false;
+			}
+			for ( std::uint32_t c = 0; c < nCorners; c++ )
+			{
+				if ( data.cornerVerts[c] >= nVertices || data.cornerEdges[c] >= data.EdgeCount() )
+					return false;
+			}
+			for ( std::uint32_t e = 0; e < data.EdgeCount(); e++ )
+			{
+				if ( data.edges[e].a >= nVertices || data.edges[e].b >= nVertices )
+					return false;
+			}
+			return true;
+		}
+
 		inline bool GetMaterials( Reader contents, std::vector<std::string> &materials )
 		{
 			while ( contents.at < contents.end )
@@ -430,10 +1107,116 @@ namespace hammermesh
 			return true;
 		}
 
+		template <class T>
+		bool GetArray( const AttributeHeader &header, Reader contents, Array<T> &array )
+		{
+			if ( header.elementSize != sizeof( T ) || ( header.planeSize > 1 && sizeof( T ) % header.planeSize ) )
+				return false;
+			const std::size_t nBytes = std::size_t( header.count ) * sizeof( T );
+			std::vector<std::uint8_t> raw( nBytes );
+			if ( nBytes )
+			{
+				const unsigned long long nUnpacked = ZSTD_getFrameContentSize( contents.at, std::size_t( contents.end - contents.at ) );
+				if ( nUnpacked != nBytes )
+					return false;
+				std::size_t nGot = ZSTD_decompress( raw.data(), nBytes, contents.at, std::size_t( contents.end - contents.at ) );
+				if ( ZSTD_isError( nGot ) || nGot != nBytes )
+					return false;
+			}
+			if ( header.planeSize > 1 )
+			{
+				std::vector<std::uint8_t> joined( nBytes );
+				JoinPlanes( raw.data(), joined.data(), nBytes, header.planeSize );
+				raw.swap( joined );
+			}
+			array.assign( reinterpret_cast<const T *>( raw.data() ), header.count );
+			return true;
+		}
+
+		inline bool GetAttribute( Reader contents, MeshData &data )
+		{
+			AttributeHeader header{};
+			if ( !contents.Get( header ) || !contents.Has( header.nameLength ) )
+				return false;
+			std::string name( reinterpret_cast<const char *>( contents.at ), header.nameLength );
+			contents.at += header.nameLength;
+			if ( header.kind == KindVertexGroup )
+			{
+				VertexGroup group;
+				group.name = name;
+				if ( header.count && !GetArray( header, contents, group.weights ) )
+					return false;
+				data.groups.push_back( std::move( group ) );
+				return true;
+			}
+			if ( header.kind != KindArray )
+				return true;
+			if ( name == "position" )
+				return GetArray( header, contents, data.positions );
+			if ( name == ".edge_verts" )
+				return GetArray( header, contents, data.edges );
+			if ( name == ".face_offsets" )
+				return GetArray( header, contents, data.faceOffsets );
+			if ( name == ".corner_vert" )
+				return GetArray( header, contents, data.cornerVerts );
+			if ( name == ".corner_edge" )
+				return GetArray( header, contents, data.cornerEdges );
+			if ( name == "Color" )
+				return GetArray( header, contents, data.colours );
+			if ( name == "blend" )
+				return GetArray( header, contents, data.blends );
+			if ( name == ".hide_vert" )
+				return GetArray( header, contents, data.hiddenVertices );
+			if ( name == "material_index" )
+				return GetArray( header, contents, data.faceMaterials );
+			if ( name == "mapping" )
+				return GetArray( header, contents, data.faceMappings );
+			if ( name == "lightmap_scale" )
+				return GetArray( header, contents, data.lightmapScales );
+			if ( name == "smoothing" )
+				return GetArray( header, contents, data.smoothingGroups );
+			if ( name == ".hide_poly" )
+				return GetArray( header, contents, data.hiddenFaces );
+			if ( name == "UVMap" )
+				return GetArray( header, contents, data.uvs );
+			return true;
+		}
+
+		/// An older file's VGRP, after its VERT, which says how many weights a group has
+		inline bool GetGroupRecords( Reader contents, MeshRecords &records )
+		{
+			std::uint32_t count = 0;
+			if ( !contents.Get( count ) )
+				return false;
+			for ( std::uint32_t i = 0; i < count; i++ )
+			{
+				VertexGroupRecord group;
+				std::uint32_t length = 0;
+				if ( !contents.Get( length ) || !contents.Has( length ) )
+					return false;
+				group.name.assign( reinterpret_cast<const char *>( contents.at ), length );
+				contents.at += length;
+				const std::size_t bytes = records.vertices.size() * sizeof( float );
+				if ( !contents.Has( bytes ) )
+					return false;
+				group.weights.resize( records.vertices.size() );
+				if ( bytes )
+					std::memcpy( group.weights.data(), contents.at, bytes );
+				contents.at += bytes;
+				records.groups.push_back( std::move( group ) );
+			}
+			return true;
+		}
+
 		inline bool GetData( Reader reader, MeshData &data )
 		{
 			std::uint32_t tag = 0;
 			Reader contents{};
+			std::uint32_t sizes[4] = {};
+			bool bSizes = false;
+			// an older file's records
+			MeshRecords records;
+			bool bRecords = false;
 			while ( reader.at < reader.end )
 			{
 				if ( !reader.Chunk( tag, contents ) )
@@ -443,36 +1226,41 @@ namespace hammermesh
 					if ( !GetMaterials( contents, data.materials ) )
 						return false;
 				}
-				else if ( ( tag == VerticesTag && !GetRecords( contents, data.vertices ) ) || ( tag == FacesTag && !GetRecords( contents, data.faces ) ) ||
-					( tag == CornersTag && !GetRecords( contents, data.corners ) ) )
+				else if ( tag == SizesTag )
 				{
-					return false;
-				}
-				else if ( tag == VertexGroupsTag )
-				{
-					// after VERT, which says how many weights a group has
-					std::uint32_t count = 0;
-					if ( !contents.Get( count ) )
+					if ( !contents.Get( sizes ) )
 						return false;
-					for ( std::uint32_t i = 0; i < count; i++ )
-					{
-						VertexGroup group;
-						std::uint32_t length = 0;
-						if ( !contents.Get( length ) || !contents.Has( length ) )
-							return false;
-						group.name.assign( reinterpret_cast<const char *>( contents.at ), length );
-						contents.at += length;
-						const std::size_t bytes = data.vertices.size() * sizeof( float );
-						if ( !contents.Has( bytes ) )
-							return false;
-						group.weights.resize( data.vertices.size() );
-						if ( bytes )
-							std::memcpy( group.weights.data(), contents.at, bytes );
-						contents.at += bytes;
-						data.groups.push_back( std::move( group ) );
-					}
+					bSizes = true;
+				}
+				else if ( tag == DefaultMappingTag )
+				{
+					if ( !contents.Get( data.defaultMapping ) )
+						return false;
+				}
+				else if ( tag == AttributeTag )
+				{
+					if ( !GetAttribute( contents, data ) )
+						return false;
+				}
+				else if ( tag == VerticesTag || tag == FacesTag || tag == CornersTag || tag == VertexGroupsTag )
+				{
+					bRecords = true;
+					if ( ( tag == VerticesTag && !GetRecords( contents, records.vertices ) ) || ( tag == FacesTag && !GetRecords( contents, records.faces ) ) ||
+						( tag == CornersTag && !GetRecords( contents, records.corners ) ) || ( tag == VertexGroupsTag && !GetGroupRecords( contents, records ) ) )
+						return false;
 				}
 			}
+			if ( bRecords )
+			{
+				records.materials = data.materials;
+				if ( !Valid( records ) )
+					return false;
+				data = FromRecords( records );
+				return true;
+			}
+			if ( bSizes && ( data.VertexCount() != sizes[0] || data.EdgeCount() != sizes[1] || data.FaceCount() != sizes[2] ||
+							   data.CornerCount() != sizes[3] ) )
+				return false;
 			return Valid( data );
 		}
 
@@ -637,86 +1425,5 @@ namespace hammermesh
 			out.push_back( std::move( compiled ) );
 		}
 		return out;
-	}
-
-	/// A face's triangles as indices into the corners, clockwise seen from the front. Faces that aren't convex are cut
-	/// by ear clipping in the plane they face most, so every reader cuts them the same way
-	inline void Triangulate( const MeshData &data, std::uint32_t nFace, std::vector<std::uint32_t> &corners )
-	{
-		corners.clear();
-		const Face &face = data.faces[nFace];
-		const std::uint32_t nCount = face.cornerCount;
-		auto position = [&]( std::uint32_t k ) { return data.vertices[data.corners[face.cornerFirst + k].vertex].position; };
-		if ( nCount < 3 )
-			return;
-		if ( nCount == 3 )
-		{
-			for ( std::uint32_t k = 0; k < 3; k++ )
-				corners.push_back( face.cornerFirst + k );
-			return;
-		}
-		double normal[3] = { 0.0, 0.0, 0.0 };
-		for ( std::uint32_t k = 0; k < nCount; k++ )
-		{
-			const double *a = position( k ), *b = position( ( k + 1 ) % nCount );
-			normal[0] += ( a[1] - b[1] ) * ( a[2] + b[2] );
-			normal[1] += ( a[2] - b[2] ) * ( a[0] + b[0] );
-			normal[2] += ( a[0] - b[0] ) * ( a[1] + b[1] );
-		}
-		auto absolute = []( double v ) { return v < 0.0 ? -v : v; };
-		int nAxis = absolute( normal[0] ) > absolute( normal[1] ) ? ( absolute( normal[0] ) > absolute( normal[2] ) ? 0 : 2 )
-																	: ( absolute( normal[1] ) > absolute( normal[2] ) ? 1 : 2 );
-		const int nU = ( nAxis + 1 ) % 3, nV = ( nAxis + 2 ) % 3;
-		const double flSign = normal[nAxis] >= 0.0 ? 1.0 : -1.0;
-		auto cross = [&]( std::uint32_t a, std::uint32_t b, std::uint32_t c ) {
-			const double *pa = position( a ), *pb = position( b ), *pc = position( c );
-			return ( ( pb[nU] - pa[nU] ) * ( pc[nV] - pa[nV] ) - ( pb[nV] - pa[nV] ) * ( pc[nU] - pa[nU] ) ) * flSign;
-		};
-		std::vector<std::uint32_t> left;
-		for ( std::uint32_t k = 0; k < nCount; k++ )
-			left.push_back( k );
-		std::uint32_t nGuard = 0;
-		while ( left.size() > 3 && nGuard++ < nCount * nCount )
-		{
-			bool bClipped = false;
-			for ( std::size_t i = 0; i < left.size() && !bClipped; i++ )
-			{
-				std::uint32_t a = left[( i + left.size() - 1 ) % left.size()], b = left[i], c = left[( i + 1 ) % left.size()];
-				if ( cross( a, b, c ) <= 0.0 )
-					continue;
-				bool bEar = true;
-				for ( std::size_t j = 0; j < left.size() && bEar; j++ )
-				{
-					std::uint32_t p = left[j];
-					if ( p != a && p != b && p != c && cross( a, b, p ) >= 0.0 && cross( b, c, p ) >= 0.0 && cross( c, a, p ) >= 0.0 )
-						bEar = false;
-				}
-				if ( !bEar )
-					continue;
-				corners.push_back( face.cornerFirst + a );
-				corners.push_back( face.cornerFirst + b );
-				corners.push_back( face.cornerFirst + c );
-				left.erase( left.begin() + (std::ptrdiff_t)i );
-				bClipped = true;
-			}
-			// degenerate: a fan over what's left
-			if ( !bClipped )
-				break;
-		}
-		for ( std::size_t i = 1; i + 1 < left.size(); i++ )
-		{
-			corners.push_back( face.cornerFirst + left[0] );
-			corners.push_back( face.cornerFirst + left[i] );
-			corners.push_back( face.cornerFirst + left[i + 1] );
-		}
-	}
-
-	/// A brush-mapped face's texture coordinates at a point, in texels
-	inline void BrushTexel( const Face &face, const double position[3], double &u, double &v )
-	{
-		u = ( position[0] * face.uAxis[0] + position[1] * face.uAxis[1] + position[2] * face.uAxis[2] ) / ( face.scale[0] ? face.scale[0] : 1.0f ) +
-			face.uAxis[3];
-		v = ( position[0] * face.vAxis[0] + position[1] * face.vAxis[1] + position[2] * face.vAxis[2] ) / ( face.scale[1] ? face.scale[1] : 1.0f ) +
-			face.vAxis[3];
 	}
 }

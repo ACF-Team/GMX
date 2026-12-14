@@ -33,8 +33,6 @@ add_executable(gmx_tests
 	vphysics/broadphase_tests.cpp
 	vphysics/constraint_frames_tests.cpp
 	vphysics/fast_impact_tests.cpp
-	world/brush_faces_tests.cpp
-	world/generator_tests.cpp
 	world/keyvalue_text_tests.cpp
 	world/mesh_simplify_tests.cpp
 	world/model_lighting_tests.cpp

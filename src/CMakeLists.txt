@@ -100,23 +100,10 @@ add_library(gmx STATIC
 	gmx/vphysics/vehicle_patch.cpp
 	gmx/vphysics/vphysics_binary.cpp
 	gmx/vphysics/vphysics_patch.cpp
-	gmx/world/boxes.cpp
-	gmx/world/brush_faces.cpp
-	gmx/world/displacement_grid.cpp
-	gmx/world/flat_ground.cpp
 	gmx/world/mesh_trace.cpp
-	gmx/world/noise_ground.cpp
-	gmx/world/grid_ground.cpp
-	gmx/world/heightmap_ground.cpp
-	gmx/world/sea.cpp
-	gmx/world/features.cpp
-	gmx/world/paths.cpp
-	gmx/world/footprints.cpp
-	gmx/world/generator_registry.cpp
 	gmx/world/keyvalue_text.cpp
 	gmx/world/model_lighting.cpp
 	gmx/world/pakfile.cpp
-	gmx/world/scatter.cpp
 	gmx/world/studio_model.cpp
 	gmx/world/triangle_mesh.cpp
 	gmx/world/vmt.cpp

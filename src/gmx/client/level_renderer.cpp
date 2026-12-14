@@ -19,7 +19,7 @@
 #include "gmx/platform/d3d9_device_patch.h"
 #include "gmx/platform/module.h"
 #include "gmx/platform/process.h"
-#include "gmx/world/generator.h"
+#include "gmx/world/prop.h"
 #include "gmx/world/model_lighting.h"
 
 #include <algorithm>

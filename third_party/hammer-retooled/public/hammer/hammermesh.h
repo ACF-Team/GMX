@@ -76,7 +76,8 @@ namespace hammermesh
 		std::uint8_t colour[4];
 		/// The weights of a four-way blend material's second, third and fourth textures
 		std::uint8_t blend[3];
-		std::uint8_t reserved;
+		/// VertexFlags
+		std::uint8_t flags;
 	};
 	static_assert( sizeof( Vertex ) == 32 );
 
@@ -86,6 +87,18 @@ namespace hammermesh
 		BrushMapping = 0,
 		/// Its corners' uv, in texels
 		UvMapping = 1,
+	};
+
+	enum VertexFlags : std::uint8_t
+	{
+		/// Hidden in Edit Mode
+		VertexHidden = 1,
+	};
+
+	enum FaceFlags : std::uint32_t
+	{
+		/// Hidden in Edit Mode
+		FaceHidden = 1,
 	};
 
 	/// A polygon, convex or not, its corners wound clockwise seen from its front as brush faces are
@@ -108,7 +121,8 @@ namespace hammermesh
 		std::int32_t lightmapScale;
 		/// Smoothing groups, a bit each, as brush faces have them
 		std::uint32_t smoothing;
-		std::uint32_t reserved;
+		/// FaceFlags
+		std::uint32_t flags;
 	};
 	static_assert( sizeof( Face ) == 72 );
 

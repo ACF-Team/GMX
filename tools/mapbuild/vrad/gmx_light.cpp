@@ -29,6 +29,7 @@ bool LoadStudioModel( char const *pModelName, CUtlBuffer &buf );
 bool LoadVTXFile( char const *pModelName, const studiohdr_t *pStudioHdr, CUtlBuffer &buf );
 
 bool g_bGmxNoGpu = false;
+bool g_bGmxAllowCpuFallback = false;
 
 namespace
 {
@@ -861,6 +862,19 @@ namespace
 #ifdef GMX_VRAD_GPU
 	// ---- light on the GPU
 
+	// The GPU can't light the map: on the CPU with -allowcpufallback, stopping otherwise
+	void CpuFallback( PRINTF_FORMAT_STRING const char *pszWhy, ... )
+	{
+		char szWhy[1024];
+		va_list args;
+		va_start( args, pszWhy );
+		V_vsnprintf( szWhy, sizeof( szWhy ), pszWhy, args );
+		va_end( args );
+		if ( !g_bGmxAllowCpuFallback )
+			Error( "GMX: %s. -allowcpufallback lights on the CPU instead, -nogpu on the CPU from the start\n", szWhy );
+		Msg( "GMX: %s, lighting on the CPU\n", szWhy );
+	}
+
 	// What the GPU's direct light leaves out: 3D skyboxes, texture shadows and quake lights
 	bool GpuLightsAll()
 	{
@@ -1020,7 +1034,7 @@ namespace
 		gpu->tracer = gmxgpu::Tracer::Create( why );
 		if ( !gpu->tracer )
 		{
-			Msg( "GMX: no GPU (%s), lighting on the CPU\n", why.c_str() );
+			CpuFallback( "no GPU (%s)", why.c_str() );
 			return nullptr;
 		}
 		Msg( "GMX: lighting on %s\n", gpu->tracer->DeviceName().c_str() );
@@ -1044,7 +1058,7 @@ namespace
 		}
 		if ( gpu->lightSamples > 0xFFFFFFFFull / 3 || chartLuxels >= 0xFFFFFFFFull )
 		{
-			Msg( "GMX: too many luxels for the GPU, lighting on the CPU\n" );
+			CpuFallback( "too many luxels for the GPU" );
 			return nullptr;
 		}
 		std::vector<std::uint32_t> slots;
@@ -1104,7 +1118,7 @@ namespace
 		}
 		catch ( const std::exception &e )
 		{
-			Msg( "GMX: the GPU can't hold the scene (%s), lighting on the CPU\n", e.what() );
+			CpuFallback( "the GPU can't hold the scene (%s)", e.what() );
 			return nullptr;
 		}
 		return gpu;
@@ -1145,7 +1159,7 @@ namespace
 		}
 		catch ( const std::exception &e )
 		{
-			Msg( "GMX: the GPU failed (%s), lighting on the CPU\n", e.what() );
+			CpuFallback( "the GPU failed (%s)", e.what() );
 			return false;
 		}
 		return true;
@@ -1219,7 +1233,7 @@ namespace
 		}
 		catch ( const std::exception &e )
 		{
-			Msg( "GMX: the GPU failed (%s), lighting on the CPU\n", e.what() );
+			CpuFallback( "the GPU failed (%s)", e.what() );
 			for ( std::size_t s = first; s < last; s++ )
 				world.surfaces[s].direct.clear();
 			return false;
@@ -1651,7 +1665,7 @@ namespace
 		}
 		catch ( const std::exception &e )
 		{
-			Msg( "GMX: the GPU failed (%s), lighting on the CPU\n", e.what() );
+			CpuFallback( "the GPU failed (%s)", e.what() );
 			return false;
 		}
 		for ( std::size_t i = 0; i < which.size(); i++ )
@@ -2279,7 +2293,7 @@ void GmxLightAndWrite()
 		}
 		catch ( const std::exception &e )
 		{
-			Msg( "GMX: the GPU failed (%s), lighting on the CPU\n", e.what() );
+			CpuFallback( "the GPU failed (%s)", e.what() );
 			gpu.reset();
 		}
 	}

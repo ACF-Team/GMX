@@ -9,6 +9,8 @@
 
 // -nogpu: light on the CPU even with a Vulkan GPU
 extern bool g_bGmxNoGpu;
+// -allowcpufallback: light on the CPU when the GPU can't, instead of stopping
+extern bool g_bGmxAllowCpuFallback;
 
 // The world of the GMX map at pFilename, read when it is one. False for any other map
 bool GmxLoadMap( const char *pFilename );

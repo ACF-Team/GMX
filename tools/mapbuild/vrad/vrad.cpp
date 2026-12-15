@@ -2539,6 +2539,10 @@ int ParseCommandLine( int argc, char **argv, bool *onlydetail )
 		{
 			g_bGmxNoGpu = true;
 		}
+		else if (!Q_stricmp(argv[i],"-allowcpufallback"))
+		{
+			g_bGmxAllowCpuFallback = true;
+		}
 		else if (!Q_stricmp(argv[i],"-fast"))
 		{
 			do_fast = true;
@@ -2860,6 +2864,7 @@ void PrintUsage( int argc, char **argv )
 		"  -bounce #       : Set max number of bounces (default: 100).\n"
 		"  -fast           : Quick and dirty lighting.\n"
 		"  -nogpu          : Light GMX maps on the CPU, not the GPU.\n"
+		"  -allowcpufallback : Light GMX maps on the CPU when the GPU can't, instead of stopping.\n"
 		"  -fastambient    : Per-leaf ambient sampling is lower quality to save compute time.\n"
 		"  -final          : High quality processing. equivalent to -extrasky 16.\n"
 		"  -extrasky n     : trace N times as many rays for indirect light and sky ambient.\n"

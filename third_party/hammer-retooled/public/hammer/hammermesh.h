@@ -11,9 +11,13 @@
 #include <zstd.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <memory>
+#include <new>
+#include <type_traits>
 #include <string>
 #include <vector>
 
@@ -90,6 +94,103 @@ namespace hammermesh
 		UvMapping = 1,
 	};
 
+	namespace detail
+	{
+		/// A page of an Array: one allocation holding how many arrays share it, its size, its room and its elements
+		template <class T>
+		class Page
+		{
+			static_assert( std::is_trivially_copyable<T>::value, "pages copy their elements as bytes" );
+
+		public:
+			Page() = default;
+			Page( const Page &other ) : m_p( other.m_p ) { AddRef(); }
+			Page( Page &&other ) noexcept : m_p( other.m_p ) { other.m_p = nullptr; }
+			Page &operator=( const Page &other )
+			{
+				Page copy( other );
+				std::swap( m_p, copy.m_p );
+				return *this;
+			}
+			Page &operator=( Page &&other ) noexcept
+			{
+				std::swap( m_p, other.m_p );
+				return *this;
+			}
+			~Page() { Release(); }
+
+			static Page Make( std::size_t nCapacity )
+			{
+				Page page;
+				page.m_p = static_cast<Header *>( std::malloc( Offset + ( std::max )( nCapacity, std::size_t( 1 ) ) * sizeof( T ) ) );
+				if ( !page.m_p )
+					throw std::bad_alloc();
+				new ( page.m_p ) Header{ { 1 }, 0, static_cast<std::uint32_t>( ( std::max )( nCapacity, std::size_t( 1 ) ) ) };
+				return page;
+			}
+			/// Its elements copied into one of its own
+			Page Copy( std::size_t nCapacity ) const
+			{
+				Page page = Make( ( std::max )( nCapacity, size() ) );
+				page.m_p->nSize = m_p->nSize;
+				if ( size() )
+					std::memcpy( page.data(), data(), size() * sizeof( T ) );
+				return page;
+			}
+
+			std::size_t size() const { return m_p ? m_p->nSize : 0; }
+			std::size_t capacity() const { return m_p ? m_p->nCapacity : 0; }
+			bool Shared() const { return m_p && m_p->nRefs.load( std::memory_order_acquire ) > 1; }
+			const T *data() const { return reinterpret_cast<const T *>( reinterpret_cast<const char *>( m_p ) + Offset ); }
+			T *data() { return reinterpret_cast<T *>( reinterpret_cast<char *>( m_p ) + Offset ); }
+			bool operator==( const Page &other ) const { return m_p == other.m_p; }
+			bool operator!=( const Page &other ) const { return m_p != other.m_p; }
+
+			/// Only on a page no other array shares
+			void Resize( std::size_t nSize, const T &fill, std::size_t nMax )
+			{
+				if ( nSize > capacity() )
+				{
+					const std::size_t nCapacity = ( std::min )( ( std::max )( nSize, capacity() * 2 ), nMax );
+					Header *p = static_cast<Header *>( std::realloc( m_p, Offset + nCapacity * sizeof( T ) ) );
+					if ( !p )
+						throw std::bad_alloc();
+					m_p = p;
+					m_p->nCapacity = static_cast<std::uint32_t>( nCapacity );
+				}
+				for ( std::size_t i = m_p->nSize; i < nSize; i++ )
+					data()[i] = fill;
+				m_p->nSize = static_cast<std::uint32_t>( nSize );
+			}
+
+		private:
+			struct Header
+			{
+				std::atomic<std::uint32_t> nRefs;
+				std::uint32_t nSize, nCapacity;
+			};
+			// the elements start here, aligned for any of them
+			static constexpr std::size_t Offset = 16;
+
+			void AddRef()
+			{
+				if ( m_p )
+					m_p->nRefs.fetch_add( 1, std::memory_order_relaxed );
+			}
+			void Release()
+			{
+				if ( m_p && m_p->nRefs.fetch_sub( 1, std::memory_order_acq_rel ) == 1 )
+				{
+					m_p->~Header();
+					std::free( m_p );
+				}
+				m_p = nullptr;
+			}
+
+			Header *m_p = nullptr;
+		};
+	}
+
 	/// An array split into pages. Copies share pages until one of them writes to one, so a copy costs what's changed
 	/// in it after
 	template <class T>
@@ -101,80 +202,95 @@ namespace hammermesh
 
 		std::size_t size() const { return m_nSize; }
 		bool empty() const { return m_nSize == 0; }
-		const T &operator[]( std::size_t i ) const { return ( *m_Pages[i >> PageBits] )[i & ( PageSize - 1 )]; }
+		const T &operator[]( std::size_t i ) const { return PageAt( i >> PageBits ).data()[i & ( PageSize - 1 )]; }
 		/// To change one: its page made this array's own first
-		T &Write( std::size_t i ) { return Own( i >> PageBits )[i & ( PageSize - 1 )]; }
+		T &Write( std::size_t i ) { return Own( i >> PageBits ).data()[i & ( PageSize - 1 )]; }
 		void Set( std::size_t i, const T &value ) { Write( i ) = value; }
 
 		void push_back( const T &value )
 		{
 			if ( ( m_nSize & ( PageSize - 1 ) ) == 0 )
-				m_Pages.push_back( std::make_shared<std::vector<T>>() );
-			Own( m_Pages.size() - 1 ).push_back( value );
+				AddPage( 4 );
+			detail::Page<T> &page = Own( m_nSize >> PageBits );
+			page.Resize( page.size() + 1, value, PageSize );
 			m_nSize++;
 		}
 		void resize( std::size_t nSize, const T &fill = T() )
 		{
 			if ( nSize <= m_nSize )
 			{
-				m_Pages.resize( ( nSize + PageSize - 1 ) >> PageBits );
-				if ( nSize & ( PageSize - 1 ) )
-					Own( m_Pages.size() - 1 ).resize( nSize & ( PageSize - 1 ) );
+				const std::size_t nPages = ( nSize + PageSize - 1 ) >> PageBits;
+				if ( nPages == 0 )
+					m_First = detail::Page<T>();
+				if ( m_Rest.size() > ( nPages > 0 ? nPages - 1 : 0 ) )
+					m_Rest.resize( nPages > 0 ? nPages - 1 : 0 );
 				m_nSize = nSize;
+				if ( nSize & ( PageSize - 1 ) )
+				{
+					detail::Page<T> &page = Own( nPages - 1 );
+					page.Resize( nSize & ( PageSize - 1 ), fill, PageSize );
+				}
 				return;
 			}
 			while ( m_nSize < nSize )
 			{
-				if ( ( m_nSize & ( PageSize - 1 ) ) == 0 )
-					m_Pages.push_back( std::make_shared<std::vector<T>>() );
-				auto &page = Own( m_Pages.size() - 1 );
-				std::size_t nAdd = (std::min)( PageSize - page.size(), nSize - m_nSize );
-				page.resize( page.size() + nAdd, fill );
+				const std::size_t nInPage = m_nSize & ( PageSize - 1 );
+				const std::size_t nAdd = ( std::min )( PageSize - nInPage, nSize - m_nSize );
+				if ( nInPage == 0 )
+					AddPage( nAdd );
+				detail::Page<T> &page = Own( m_nSize >> PageBits );
+				page.Resize( nInPage + nAdd, fill, PageSize );
 				m_nSize += nAdd;
 			}
 		}
 		void clear()
 		{
-			m_Pages.clear();
+			m_First = detail::Page<T>();
+			m_Rest.clear();
 			m_nSize = 0;
 		}
 		void assign( const T *values, std::size_t nCount )
 		{
 			clear();
 			for ( std::size_t i = 0; i < nCount; i += PageSize )
-				m_Pages.push_back( std::make_shared<std::vector<T>>( values + i, values + (std::min)( nCount, i + PageSize ) ) );
-			m_nSize = nCount;
+			{
+				const std::size_t n = ( std::min )( nCount - i, PageSize );
+				AddPage( n );
+				detail::Page<T> &page = PageAt( m_nSize >> PageBits );
+				page.Resize( n, T(), PageSize );
+				std::memcpy( page.data(), values + i, n * sizeof( T ) );
+				m_nSize += n;
+			}
 		}
 		void assign( const std::vector<T> &values ) { assign( values.data(), values.size() ); }
 		std::vector<T> ToVector() const
 		{
 			std::vector<T> out;
 			out.reserve( m_nSize );
-			for ( const auto &page : m_Pages )
-				out.insert( out.end(), page->begin(), page->end() );
+			for ( std::size_t p = 0; p < PageCount(); p++ )
+				out.insert( out.end(), PageAt( p ).data(), PageAt( p ).data() + PageAt( p ).size() );
 			return out;
 		}
 
-		std::size_t PageCount() const { return m_Pages.size(); }
+		std::size_t PageCount() const { return ( m_nSize + PageSize - 1 ) >> PageBits; }
 		/// A page's values and how many
 		const T *Page( std::size_t nPage, std::size_t &nCount ) const
 		{
-			nCount = m_Pages[nPage]->size();
-			return m_Pages[nPage]->data();
+			nCount = PageAt( nPage ).size();
+			return PageAt( nPage ).data();
 		}
 		/// Whether both hold the same memory for a page
 		bool SharesPage( const Array &other, std::size_t nPage ) const
 		{
-			return nPage < m_Pages.size() && nPage < other.m_Pages.size() && m_Pages[nPage] == other.m_Pages[nPage];
+			return nPage < PageCount() && nPage < other.PageCount() && PageAt( nPage ) == other.PageAt( nPage );
 		}
 		bool operator==( const Array &other ) const
 		{
 			if ( m_nSize != other.m_nSize )
 				return false;
-			for ( std::size_t p = 0; p < m_Pages.size(); p++ )
+			for ( std::size_t p = 0; p < PageCount(); p++ )
 			{
-				if ( m_Pages[p] != other.m_Pages[p] &&
-					std::memcmp( m_Pages[p]->data(), other.m_Pages[p]->data(), m_Pages[p]->size() * sizeof( T ) ) )
+				if ( PageAt( p ) != other.PageAt( p ) && std::memcmp( PageAt( p ).data(), other.PageAt( p ).data(), PageAt( p ).size() * sizeof( T ) ) )
 					return false;
 			}
 			return true;
@@ -182,17 +298,30 @@ namespace hammermesh
 		bool operator!=( const Array &other ) const { return !( *this == other ); }
 
 	private:
-		std::vector<T> &Own( std::size_t nPage )
+		const detail::Page<T> &PageAt( std::size_t nPage ) const { return nPage ? m_Rest[nPage - 1] : m_First; }
+		detail::Page<T> &PageAt( std::size_t nPage ) { return nPage ? m_Rest[nPage - 1] : m_First; }
+
+		// a new last page with room for some
+		void AddPage( std::size_t nRoom )
 		{
-			auto &page = m_Pages[nPage];
-			if ( page.use_count() > 1 )
-			{
-				page = std::make_shared<std::vector<T>>( *page );
-			}
-			return *page;
+			detail::Page<T> page = detail::Page<T>::Make( ( std::min )( nRoom, PageSize ) );
+			if ( m_nSize == 0 )
+				m_First = std::move( page );
+			else
+				m_Rest.push_back( std::move( page ) );
 		}
 
-		std::vector<std::shared_ptr<std::vector<T>>> m_Pages;
+		detail::Page<T> &Own( std::size_t nPage )
+		{
+			detail::Page<T> &page = PageAt( nPage );
+			if ( page.Shared() )
+				page = page.Copy( page.size() );
+			return page;
+		}
+
+		// the first page, and any after it
+		detail::Page<T> m_First;
+		std::vector<detail::Page<T>> m_Rest;
 		std::size_t m_nSize = 0;
 	};
 

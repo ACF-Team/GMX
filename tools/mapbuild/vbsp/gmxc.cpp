@@ -1680,7 +1680,7 @@ namespace
 	}
 
 	/// Triangles as faces in their tiles' meshes: the triangles that touch, share a material and lie in one plane are a
-	/// face, with a lightmap of its own in the mesh's chart
+	/// face, with a lightmap of its own in the mesh's chart. Faces facing up that touch share one instead
 	void AddTriangleMesh( const gmxc::TriangleMesh &out, const MeshStorage &storage )
 	{
 		size_t count = out.triangles.size();
@@ -1736,61 +1736,165 @@ namespace
 				faces[root( (std::uint32_t)t )].push_back( (std::uint32_t)t );
 		}
 
-		for ( const auto &entry : faces )
+		struct Group
 		{
-			const auto &triangles = entry.second;
+			const std::vector<std::uint32_t> *triangles = nullptr;
 			std::map<std::uint32_t, std::uint32_t> local;
 			std::vector<std::uint32_t> order;
 			std::vector<DVector> points;
-			DVector mins( 1e300, 1e300, 1e300 ), maxs( -1e300, -1e300, -1e300 );
+			DVector mins{ 1e300, 1e300, 1e300 }, maxs{ -1e300, -1e300, -1e300 };
 			double lowU = 1e300, lowV = 1e300;
-			for ( auto t : triangles )
+			TileBuild *tile = nullptr;
+			std::uint32_t meshKey = 0;
+			DVector front;
+			// faces facing up enough to be lit from above as one: their region, else -1
+			std::int64_t region = -1;
+		};
+		std::vector<Group> groups;
+		groups.reserve( faces.size() );
+		for ( const auto &entry : faces )
+		{
+			Group &group = groups.emplace_back();
+			group.triangles = &entry.second;
+			for ( auto t : entry.second )
 			{
 				for ( auto vertex : out.triangles[t].vertices )
 				{
-					if ( local.count( vertex ) )
+					if ( group.local.count( vertex ) )
 						continue;
-					local[vertex] = (std::uint32_t)points.size();
-					order.push_back( vertex );
-					points.push_back( at( vertex ) );
-					AddPointToBounds( points.back(), mins, maxs );
-					lowU = std::min( lowU, out.vertices[vertex].texel[0] );
-					lowV = std::min( lowV, out.vertices[vertex].texel[1] );
+					group.local[vertex] = (std::uint32_t)group.points.size();
+					group.order.push_back( vertex );
+					group.points.push_back( at( vertex ) );
+					AddPointToBounds( group.points.back(), group.mins, group.maxs );
+					group.lowU = std::min( group.lowU, out.vertices[vertex].texel[0] );
+					group.lowV = std::min( group.lowV, out.vertices[vertex].texel[1] );
 				}
 			}
-			auto &tile = TileAt( ( mins + maxs ) * 0.5 );
-			const auto &name = out.materials[out.triangles[triangles[0]].material];
+			group.tile = &TileAt( ( group.mins + group.maxs ) * 0.5 );
+			const auto &material = MaterialOf( out.materials[out.triangles[entry.second[0]].material] );
+			group.meshKey = material.index | ObjectMesh | ( storage.collides ? 0u : NoCollideMesh );
+			group.front = normals[entry.second[0]];
+		}
+
+		// Faces that touch, share a tile and material and face up share one lightmap laid out from above, so their luxels
+		// run on across their edges. A region grows face by face up to RegionLuxels across
+		const double RegionLuxels = 64.0, RegionUp = 0.3;
+		{
+			// each point's groups, by a hash of the point in sixteenths: groups that share a point touch
+			auto key = [&]( const DVector &p ) {
+				std::uint64_t h = 1469598103934665603ull;
+				for ( double v : { p.x, p.y, p.z } )
+					h = ( h ^ (std::uint64_t)(std::int64_t)floor( v * 16.0 + 0.5 ) ) * 1099511628211ull;
+				return h;
+			};
+			std::vector<std::pair<std::uint64_t, std::uint32_t>> byPoint;
+			for ( std::uint32_t g = 0; g < groups.size(); ++g )
+			{
+				if ( groups[g].front.z < RegionUp )
+					continue;
+				for ( const DVector &p : groups[g].points )
+					byPoint.push_back( { key( p ), g } );
+			}
+			std::sort( byPoint.begin(), byPoint.end() );
+			auto touching = [&]( const DVector &p ) {
+				const std::uint64_t k = key( p );
+				return std::equal_range( byPoint.begin(), byPoint.end(), std::make_pair( k, 0u ),
+					[]( const auto &a, const auto &b ) { return a.first < b.first; } );
+			};
+			std::int64_t nRegions = 0;
+			for ( std::uint32_t g = 0; g < groups.size(); ++g )
+			{
+				if ( groups[g].front.z < RegionUp || groups[g].region >= 0 )
+					continue;
+				const std::int64_t region = nRegions++;
+				DVector mins = groups[g].mins, maxs = groups[g].maxs;
+				std::vector<std::uint32_t> open = { g };
+				groups[g].region = region;
+				while ( !open.empty() )
+				{
+					const Group &here = groups[open.back()];
+					open.pop_back();
+					for ( const DVector &p : here.points )
+					{
+						const auto range = touching( p );
+						for ( auto it = range.first; it != range.second; ++it )
+						{
+							Group &next = groups[it->second];
+							if ( next.region >= 0 || next.tile != here.tile || next.meshKey != here.meshKey )
+								continue;
+							DVector grownMins = mins, grownMaxs = maxs;
+							AddPointToBounds( next.mins, grownMins, grownMaxs );
+							AddPointToBounds( next.maxs, grownMins, grownMaxs );
+							if ( std::max( grownMaxs.x - grownMins.x, grownMaxs.y - grownMins.y ) > RegionLuxels * storage.luxelSize )
+								continue;
+							mins = grownMins;
+							maxs = grownMaxs;
+							next.region = region;
+							open.push_back( it->second );
+						}
+					}
+				}
+			}
+		}
+		std::map<std::int64_t, std::vector<std::uint32_t>> regions;
+		for ( std::uint32_t g = 0; g < groups.size(); ++g )
+			regions[groups[g].region >= 0 ? groups[g].region : -1 - (std::int64_t)g].push_back( g );
+
+		for ( const auto &[region, members] : regions )
+		{
+			const Group &first = groups[members[0]];
+			auto &tile = *first.tile;
+			auto &mesh = tile.meshes[first.meshKey];
+			const auto &name = out.materials[out.triangles[( *first.triangles )[0]].material];
 			const auto &material = MaterialOf( name );
-			auto &mesh = tile.meshes[material.index | ObjectMesh | ( storage.collides ? 0u : NoCollideMesh )];
-			const DVector &front = normals[triangles[0]];
 			FaceTexture texture;
 			texture.name = name;
-			TightLuxelAxes( front, points, texture.luxelU, texture.luxelV );
 			texture.luxelSize = storage.luxelSize;
-			auto luxels = PlaceLuxels( mesh, texture, points.data(), (int)points.size() );
-			double originU = TextureOrigin( lowU, material.width );
-			double originV = TextureOrigin( lowV, material.height );
-			auto normal = gmxmap::PackNormal( (float)front.x, (float)front.y, (float)front.z );
-			auto base = (std::uint32_t)mesh.vertices.size();
-			for ( size_t i = 0; i < points.size(); ++i )
+			LuxelPlace luxels;
+			if ( members.size() == 1 )
 			{
-				const DVector &p = points[i];
-				gmxmap::Vertex vertex{};
-				for ( int axis = 0; axis < 3; ++axis )
-					vertex.position[axis] = (float)( p[axis] - tile.corner[axis] );
-				vertex.normal = normal;
-				vertex.uv[0] = (float)( out.vertices[order[i]].texel[0] - originU );
-				vertex.uv[1] = (float)( out.vertices[order[i]].texel[1] - originV );
-				luxels.Set( vertex, p );
-				vertex.colour = out.vertices[order[i]].colour;
-				vertex.blend = out.vertices[order[i]].blend;
-				mesh.vertices.push_back( vertex );
-				tile.Add( p );
+				TightLuxelAxes( first.front, first.points, texture.luxelU, texture.luxelV );
+				luxels = PlaceLuxels( mesh, texture, first.points.data(), (int)first.points.size() );
 			}
-			for ( auto t : triangles )
+			else
 			{
-				for ( auto vertex : out.triangles[t].vertices )
-					mesh.indices.push_back( base + local[vertex] );
+				// seen from above: luxel axes level, the region's points flattened onto the ground plane
+				std::vector<DVector> flat;
+				for ( auto g : members )
+				{
+					for ( const DVector &p : groups[g].points )
+						flat.push_back( DVector( p.x, p.y, 0.0 ) );
+				}
+				TightLuxelAxes( DVector( 0, 0, 1 ), flat, texture.luxelU, texture.luxelV );
+				luxels = PlaceLuxels( mesh, texture, flat.data(), (int)flat.size() );
+			}
+			for ( auto g : members )
+			{
+				const Group &group = groups[g];
+				double originU = TextureOrigin( group.lowU, material.width );
+				double originV = TextureOrigin( group.lowV, material.height );
+				auto normal = gmxmap::PackNormal( (float)group.front.x, (float)group.front.y, (float)group.front.z );
+				auto base = (std::uint32_t)mesh.vertices.size();
+				for ( size_t i = 0; i < group.points.size(); ++i )
+				{
+					const DVector &p = group.points[i];
+					gmxmap::Vertex vertex{};
+					for ( int axis = 0; axis < 3; ++axis )
+						vertex.position[axis] = (float)( p[axis] - tile.corner[axis] );
+					vertex.normal = normal;
+					vertex.uv[0] = (float)( out.vertices[group.order[i]].texel[0] - originU );
+					vertex.uv[1] = (float)( out.vertices[group.order[i]].texel[1] - originV );
+					luxels.Set( vertex, members.size() == 1 ? p : DVector( p.x, p.y, 0.0 ) );
+					vertex.colour = out.vertices[group.order[i]].colour;
+					vertex.blend = out.vertices[group.order[i]].blend;
+					mesh.vertices.push_back( vertex );
+					tile.Add( p );
+				}
+				for ( auto t : *group.triangles )
+				{
+					for ( auto vertex : out.triangles[t].vertices )
+						mesh.indices.push_back( base + group.local.at( vertex ) );
+				}
 			}
 			tile.solid = true;
 		}

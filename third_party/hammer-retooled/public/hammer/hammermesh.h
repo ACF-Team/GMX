@@ -465,20 +465,29 @@ namespace hammermesh
 			const double *pa = position( a ), *pb = position( b ), *pc = position( c );
 			return ( ( pb[nU] - pa[nU] ) * ( pc[nV] - pa[nV] ) - ( pb[nV] - pa[nV] ) * ( pc[nU] - pa[nU] ) ) * flSign;
 		};
-		std::vector<std::uint32_t> left;
+		// the corners not cut off yet, on the stack for most polygons
+		std::uint32_t nearby[32];
+		std::vector<std::uint32_t> big;
+		std::uint32_t *left = nearby;
+		if ( nCount > 32 )
+		{
+			big.resize( nCount );
+			left = big.data();
+		}
+		std::size_t nLeft = nCount;
 		for ( std::uint32_t k = 0; k < nCount; k++ )
-			left.push_back( k );
+			left[k] = k;
 		std::uint32_t nGuard = 0;
-		while ( left.size() > 3 && nGuard++ < nCount * nCount )
+		while ( nLeft > 3 && nGuard++ < nCount * nCount )
 		{
 			bool bClipped = false;
-			for ( std::size_t i = 0; i < left.size() && !bClipped; i++ )
+			for ( std::size_t i = 0; i < nLeft && !bClipped; i++ )
 			{
-				std::uint32_t a = left[( i + left.size() - 1 ) % left.size()], b = left[i], c = left[( i + 1 ) % left.size()];
+				std::uint32_t a = left[( i + nLeft - 1 ) % nLeft], b = left[i], c = left[( i + 1 ) % nLeft];
 				if ( cross( a, b, c ) <= 0.0 )
 					continue;
 				bool bEar = true;
-				for ( std::size_t j = 0; j < left.size() && bEar; j++ )
+				for ( std::size_t j = 0; j < nLeft && bEar; j++ )
 				{
 					std::uint32_t p = left[j];
 					if ( p != a && p != b && p != c && cross( a, b, p ) >= 0.0 && cross( b, c, p ) >= 0.0 && cross( c, a, p ) >= 0.0 )
@@ -487,14 +496,16 @@ namespace hammermesh
 				if ( !bEar )
 					continue;
 				corners.insert( corners.end(), { a, b, c } );
-				left.erase( left.begin() + (std::ptrdiff_t)i );
+				for ( std::size_t j = i; j + 1 < nLeft; j++ )
+					left[j] = left[j + 1];
+				nLeft--;
 				bClipped = true;
 			}
 			// degenerate: a fan over what's left
 			if ( !bClipped )
 				break;
 		}
-		for ( std::size_t i = 1; i + 1 < left.size(); i++ )
+		for ( std::size_t i = 1; i + 1 < nLeft; i++ )
 			corners.insert( corners.end(), { left[0], left[i], left[i + 1] } );
 	}
 

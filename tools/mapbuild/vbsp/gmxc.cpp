@@ -1865,7 +1865,26 @@ namespace
 					for ( const DVector &p : groups[g].points )
 						flat.push_back( DVector( p.x, p.y, 0.0 ) );
 				}
+				// on the world's luxel grid, which its neighbours share so their luxels meet without a seam, unless turning
+				// it saves half its luxels (a road going across the grid)
+				DVector gridU, gridV;
+				LuxelAxes( DVector( 0, 0, 1 ), gridU, gridV );
 				TightLuxelAxes( DVector( 0, 0, 1 ), flat, texture.luxelU, texture.luxelV );
+				auto area = [&]( const DVector &u, const DVector &v ) {
+					double low[2] = { 1e300, 1e300 }, high[2] = { -1e300, -1e300 };
+					for ( const DVector &p : flat )
+					{
+						const double at[2] = { DotProduct( p, u ), DotProduct( p, v ) };
+						for ( int k = 0; k < 2; ++k )
+							low[k] = std::min( low[k], at[k] ), high[k] = std::max( high[k], at[k] );
+					}
+					return ( high[0] - low[0] + texture.luxelSize ) * ( high[1] - low[1] + texture.luxelSize );
+				};
+				if ( area( texture.luxelU, texture.luxelV ) > 0.5 * area( gridU, gridV ) )
+				{
+					texture.luxelU = gridU;
+					texture.luxelV = gridV;
+				}
 				luxels = PlaceLuxels( mesh, texture, flat.data(), (int)flat.size() );
 			}
 			for ( auto g : members )

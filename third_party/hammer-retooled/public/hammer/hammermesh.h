@@ -200,8 +200,27 @@ namespace hammermesh
 		static constexpr std::size_t PageBits = 14;
 		static constexpr std::size_t PageSize = std::size_t( 1 ) << PageBits;
 
-		std::size_t size() const { return m_nSize; }
-		bool empty() const { return m_nSize == 0; }
+		Array() = default;
+		Array( const Array &other ) : m_First( other.m_First )
+		{
+			if ( other.m_pRest )
+				m_pRest = std::make_unique<std::vector<detail::Page<T>>>( *other.m_pRest );
+		}
+		Array( Array &&other ) noexcept = default;
+		Array &operator=( const Array &other )
+		{
+			if ( this != &other )
+			{
+				m_First = other.m_First;
+				m_pRest = other.m_pRest ? std::make_unique<std::vector<detail::Page<T>>>( *other.m_pRest ) : nullptr;
+			}
+			return *this;
+		}
+		Array &operator=( Array &&other ) noexcept = default;
+
+		// every page but the last is full
+		std::size_t size() const { return m_pRest ? m_pRest->size() * PageSize + m_pRest->back().size() : m_First.size(); }
+		bool empty() const { return m_First.size() == 0; }
 		const T &operator[]( std::size_t i ) const { return PageAt( i >> PageBits ).data()[i & ( PageSize - 1 )]; }
 		/// To change one: its page made this array's own first
 		T &Write( std::size_t i ) { return Own( i >> PageBits ).data()[i & ( PageSize - 1 )]; }
@@ -209,45 +228,42 @@ namespace hammermesh
 
 		void push_back( const T &value )
 		{
-			if ( ( m_nSize & ( PageSize - 1 ) ) == 0 )
-				AddPage( 4 );
-			detail::Page<T> &page = Own( m_nSize >> PageBits );
+			const std::size_t nSize = size();
+			if ( ( nSize & ( PageSize - 1 ) ) == 0 )
+				AddPage( nSize, 4 );
+			detail::Page<T> &page = Own( nSize >> PageBits );
 			page.Resize( page.size() + 1, value, PageSize );
-			m_nSize++;
 		}
 		void resize( std::size_t nSize, const T &fill = T() )
 		{
-			if ( nSize <= m_nSize )
+			std::size_t nHave = size();
+			if ( nSize <= nHave )
 			{
 				const std::size_t nPages = ( nSize + PageSize - 1 ) >> PageBits;
+				if ( nPages <= 1 )
+					m_pRest.reset();
+				else
+					m_pRest->resize( nPages - 1 );
 				if ( nPages == 0 )
 					m_First = detail::Page<T>();
-				if ( m_Rest.size() > ( nPages > 0 ? nPages - 1 : 0 ) )
-					m_Rest.resize( nPages > 0 ? nPages - 1 : 0 );
-				m_nSize = nSize;
-				if ( nSize & ( PageSize - 1 ) )
-				{
-					detail::Page<T> &page = Own( nPages - 1 );
-					page.Resize( nSize & ( PageSize - 1 ), fill, PageSize );
-				}
+				else if ( nSize & ( PageSize - 1 ) )
+					Own( nPages - 1 ).Resize( nSize & ( PageSize - 1 ), fill, PageSize );
 				return;
 			}
-			while ( m_nSize < nSize )
+			while ( nHave < nSize )
 			{
-				const std::size_t nInPage = m_nSize & ( PageSize - 1 );
-				const std::size_t nAdd = ( std::min )( PageSize - nInPage, nSize - m_nSize );
+				const std::size_t nInPage = nHave & ( PageSize - 1 );
+				const std::size_t nAdd = ( std::min )( PageSize - nInPage, nSize - nHave );
 				if ( nInPage == 0 )
-					AddPage( nAdd );
-				detail::Page<T> &page = Own( m_nSize >> PageBits );
-				page.Resize( nInPage + nAdd, fill, PageSize );
-				m_nSize += nAdd;
+					AddPage( nHave, nAdd );
+				Own( nHave >> PageBits ).Resize( nInPage + nAdd, fill, PageSize );
+				nHave += nAdd;
 			}
 		}
 		void clear()
 		{
 			m_First = detail::Page<T>();
-			m_Rest.clear();
-			m_nSize = 0;
+			m_pRest.reset();
 		}
 		void assign( const T *values, std::size_t nCount )
 		{
@@ -255,24 +271,23 @@ namespace hammermesh
 			for ( std::size_t i = 0; i < nCount; i += PageSize )
 			{
 				const std::size_t n = ( std::min )( nCount - i, PageSize );
-				AddPage( n );
-				detail::Page<T> &page = PageAt( m_nSize >> PageBits );
+				AddPage( i, n );
+				detail::Page<T> &page = PageAt( i >> PageBits );
 				page.Resize( n, T(), PageSize );
 				std::memcpy( page.data(), values + i, n * sizeof( T ) );
-				m_nSize += n;
 			}
 		}
 		void assign( const std::vector<T> &values ) { assign( values.data(), values.size() ); }
 		std::vector<T> ToVector() const
 		{
 			std::vector<T> out;
-			out.reserve( m_nSize );
+			out.reserve( size() );
 			for ( std::size_t p = 0; p < PageCount(); p++ )
 				out.insert( out.end(), PageAt( p ).data(), PageAt( p ).data() + PageAt( p ).size() );
 			return out;
 		}
 
-		std::size_t PageCount() const { return ( m_nSize + PageSize - 1 ) >> PageBits; }
+		std::size_t PageCount() const { return m_pRest ? m_pRest->size() + 1 : m_First.size() ? 1 : 0; }
 		/// A page's values and how many
 		const T *Page( std::size_t nPage, std::size_t &nCount ) const
 		{
@@ -286,7 +301,7 @@ namespace hammermesh
 		}
 		bool operator==( const Array &other ) const
 		{
-			if ( m_nSize != other.m_nSize )
+			if ( size() != other.size() )
 				return false;
 			for ( std::size_t p = 0; p < PageCount(); p++ )
 			{
@@ -298,17 +313,21 @@ namespace hammermesh
 		bool operator!=( const Array &other ) const { return !( *this == other ); }
 
 	private:
-		const detail::Page<T> &PageAt( std::size_t nPage ) const { return nPage ? m_Rest[nPage - 1] : m_First; }
-		detail::Page<T> &PageAt( std::size_t nPage ) { return nPage ? m_Rest[nPage - 1] : m_First; }
+		const detail::Page<T> &PageAt( std::size_t nPage ) const { return nPage ? ( *m_pRest )[nPage - 1] : m_First; }
+		detail::Page<T> &PageAt( std::size_t nPage ) { return nPage ? ( *m_pRest )[nPage - 1] : m_First; }
 
-		// a new last page with room for some
-		void AddPage( std::size_t nRoom )
+		// a new last page with room for some, after nSize elements
+		void AddPage( std::size_t nSize, std::size_t nRoom )
 		{
 			detail::Page<T> page = detail::Page<T>::Make( ( std::min )( nRoom, PageSize ) );
-			if ( m_nSize == 0 )
+			if ( nSize == 0 )
 				m_First = std::move( page );
 			else
-				m_Rest.push_back( std::move( page ) );
+			{
+				if ( !m_pRest )
+					m_pRest = std::make_unique<std::vector<detail::Page<T>>>();
+				m_pRest->push_back( std::move( page ) );
+			}
 		}
 
 		detail::Page<T> &Own( std::size_t nPage )
@@ -321,8 +340,7 @@ namespace hammermesh
 
 		// the first page, and any after it
 		detail::Page<T> m_First;
-		std::vector<detail::Page<T>> m_Rest;
-		std::size_t m_nSize = 0;
+		std::unique_ptr<std::vector<detail::Page<T>>> m_pRest;
 	};
 
 	struct Double3

@@ -318,12 +318,11 @@ namespace hammermesh
 		template <class T>
 		static void Put( Array<T> &array, std::size_t nCount, std::size_t i, const T &value, const T &fallback )
 		{
-			if ( array.empty() )
-			{
-				if ( std::memcmp( &value, &fallback, sizeof( T ) ) == 0 )
-					return;
+			if ( array.empty() && std::memcmp( &value, &fallback, sizeof( T ) ) == 0 )
+				return;
+			// also when elements were added since it was made
+			if ( array.size() < nCount )
 				array.resize( nCount, fallback );
-			}
 			array.Set( i, value );
 		}
 

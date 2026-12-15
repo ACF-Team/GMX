@@ -187,10 +187,7 @@ namespace hammermesh
 			auto &page = m_Pages[nPage];
 			if ( page.use_count() > 1 )
 			{
-				auto own = std::make_shared<std::vector<T>>();
-				own->reserve( PageSize );
-				own->assign( page->begin(), page->end() );
-				page = std::move( own );
+				page = std::make_shared<std::vector<T>>( *page );
 			}
 			return *page;
 		}

@@ -410,7 +410,7 @@ namespace
 
 	// Each luxel whose centre a triangle covers takes its point there; luxels around the triangle up to a luxel away
 	// that nothing covers take the triangle's nearest point. Into a surface with a sample for every luxel, and covered
-	// marking the ones that got one
+	// marking the ones that got one: 2 on a triangle, 1 beside one
 	void PlaceMeshSamples( Surface &surface, const gmxmap::Mesh &mesh, std::vector<char> &covered )
 	{
 		std::vector<float> distance( surface.Luxels(), 1e30f );
@@ -465,7 +465,7 @@ namespace
 					surface.normals[luxel] = normal;
 					if ( surface.colourInLight )
 						surface.colours[luxel] = ColourOf( v[0]->colour ) * c0 + ColourOf( v[1]->colour ) * c1 + ColourOf( v[2]->colour ) * c2;
-					covered[luxel] = 1;
+					covered[luxel] = away == 0.0f ? 2 : 1;
 					if ( surface.bumped )
 						SetBumpNormals( surface, luxel, s, t );
 				}
@@ -511,6 +511,15 @@ namespace
 					surface.slots[luxel] = (std::int32_t)surface.luxels.size();
 					surface.luxels.push_back( luxel );
 				}
+			}
+			// the luxels off its triangles take their light from those on them (FillBuried): their samples sit on an edge,
+			// often where something meets it and shades it, as the ground under a road's edge, and filtering spreads that
+			// over the surface
+			if ( std::find( covered.begin(), covered.end(), 2 ) != covered.end() )
+			{
+				surface.buried.assign( surface.Luxels(), 1 );
+				for ( int luxel = 0; luxel < surface.Luxels(); luxel++ )
+					surface.buried[luxel] = covered[luxel] != 2;
 			}
 		}
 		Allocate( surface, (int)surface.luxels.size() );

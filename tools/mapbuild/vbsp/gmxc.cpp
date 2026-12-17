@@ -2890,11 +2890,14 @@ void GmxcWrite()
 	if ( !file || fwrite( out.data(), 1, out.size(), file ) != out.size() )
 		Error( "gmxbsp: can't write %s\n", fileName );
 	fclose( file );
-	double luxels = 0.0;
+	double luxels = 0.0, lodLuxels = 0.0;
 	for ( const auto &mesh : meshes )
 		luxels += (double)mesh.chartWidth * mesh.chartHeight;
-	Msg( "gmxbsp: wrote %s, %d tiles, %d meshes, %d vertices, %.1fM luxels in mesh charts, %d instances, %d columns, %.1f MB\n", fileName,
-		(int)tiles.size(), (int)meshes.size(), (int)vertices.size(), luxels / 1e6, (int)instances.size(), (int)columns.size(), out.size() / 1048576.0 );
+	for ( const auto &mesh : lodMeshes )
+		lodLuxels += (double)mesh.chartWidth * mesh.chartHeight;
+	Msg( "gmxbsp: wrote %s, %d tiles, %d meshes, %d vertices, %.1fM luxels in mesh charts and %.1fM in LOD ones, %d instances, %d columns, %.1f MB\n",
+		fileName, (int)tiles.size(), (int)meshes.size(), (int)vertices.size(), luxels / 1e6, lodLuxels / 1e6, (int)instances.size(), (int)columns.size(),
+		out.size() / 1048576.0 );
 	delete g_Builder;
 	g_Builder = nullptr;
 }

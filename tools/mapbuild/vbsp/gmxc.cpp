@@ -31,6 +31,7 @@
 #include <numeric>
 #include <optional>
 #include <tuple>
+#include <unordered_map>
 #include <string>
 #include <vector>
 
@@ -1716,6 +1717,9 @@ namespace
 				t = parent[t] = parent[parent[t]];
 			return t;
 		};
+		// faces facing up are left apart: they share lightmaps in regions below, which keep to a size, where a flat run of
+		// them (ground levelled along a road) can wind a long way
+		const double RegionUp = 0.3;
 		for ( const auto &around : touching )
 		{
 			for ( size_t i = 0; i < around.size(); ++i )
@@ -1723,7 +1727,7 @@ namespace
 				for ( size_t j = i + 1; j < around.size(); ++j )
 				{
 					auto p = around[i], q = around[j];
-					if ( out.triangles[p].material == out.triangles[q].material && DotProduct( normals[p], normals[q] ) > 0.9999 &&
+					if ( normals[p].z < RegionUp && out.triangles[p].material == out.triangles[q].material && DotProduct( normals[p], normals[q] ) > 0.9999 &&
 						fabs( dists[p] - dists[q] ) < 0.05 )
 						parent[root( p )] = root( q );
 				}
@@ -1778,7 +1782,7 @@ namespace
 
 		// Faces that touch, share a tile and material and face up share one lightmap laid out from above, so their luxels
 		// run on across their edges. A region grows face by face up to RegionLuxels across
-		const double RegionLuxels = 64.0, RegionUp = 0.3;
+		const double RegionLuxels = 64.0;
 		{
 			// each point's groups, by a hash of the point in sixteenths: groups that share a point touch
 			auto key = [&]( const DVector &p ) {
@@ -1886,6 +1890,69 @@ namespace
 					texture.luxelV = gridV;
 				}
 				luxels = PlaceLuxels( mesh, texture, flat.data(), (int)flat.size() );
+
+				// its faces share vertices where they meet, normals averaged over the faces round each that face within
+				// about 25 degrees of each other: shaded smoothly, as the heightfield ground is
+				double lowU = 1e300, lowV = 1e300;
+				for ( auto g : members )
+					lowU = std::min( lowU, groups[g].lowU ), lowV = std::min( lowV, groups[g].lowV );
+				const double originU = TextureOrigin( lowU, material.width ), originV = TextureOrigin( lowV, material.height );
+				using SharedKey = std::tuple<std::int64_t, std::int64_t, std::int64_t, float, float, std::uint32_t, std::uint32_t>;
+				std::map<SharedKey, std::vector<std::pair<DVector, std::uint32_t>>> shared;
+				const auto first = (std::uint32_t)mesh.vertices.size();
+				std::vector<DVector> sums;
+				std::vector<std::uint32_t> index;
+				for ( auto g : members )
+				{
+					const Group &group = groups[g];
+					index.assign( group.points.size(), 0 );
+					for ( size_t i = 0; i < group.points.size(); ++i )
+					{
+						const DVector &p = group.points[i];
+						gmxmap::Vertex vertex{};
+						for ( int axis = 0; axis < 3; ++axis )
+							vertex.position[axis] = (float)( p[axis] - tile.corner[axis] );
+						vertex.uv[0] = (float)( out.vertices[group.order[i]].texel[0] - originU );
+						vertex.uv[1] = (float)( out.vertices[group.order[i]].texel[1] - originV );
+						luxels.Set( vertex, DVector( p.x, p.y, 0.0 ) );
+						vertex.colour = out.vertices[group.order[i]].colour;
+						vertex.blend = out.vertices[group.order[i]].blend;
+						auto &candidates = shared[{ (std::int64_t)floor( p.x * 16.0 + 0.5 ), (std::int64_t)floor( p.y * 16.0 + 0.5 ),
+							(std::int64_t)floor( p.z * 16.0 + 0.5 ), vertex.uv[0], vertex.uv[1], vertex.colour, vertex.blend }];
+						auto found = std::find_if( candidates.begin(), candidates.end(),
+							[&]( const auto &candidate ) { return DotProduct( candidate.first, group.front ) > 0.9; } );
+						if ( found != candidates.end() )
+						{
+							index[i] = found->second;
+							continue;
+						}
+						index[i] = (std::uint32_t)mesh.vertices.size();
+						candidates.push_back( { group.front, index[i] } );
+						mesh.vertices.push_back( vertex );
+						sums.push_back( DVector( 0, 0, 0 ) );
+						tile.Add( p );
+					}
+					for ( auto t : *group.triangles )
+					{
+						const auto &corners = out.triangles[t].vertices;
+						const double area = VectorLength( CrossProduct( at( corners[2] ) - at( corners[0] ), at( corners[1] ) - at( corners[0] ) ) );
+						for ( auto vertex : corners )
+						{
+							const std::uint32_t to = index[group.local.at( vertex )];
+							mesh.indices.push_back( to );
+							sums[to - first] += group.front * area;
+						}
+					}
+				}
+				for ( std::uint32_t v = first; v < mesh.vertices.size(); ++v )
+				{
+					DVector normal = sums[v - first];
+					const double length = VectorLength( normal );
+					normal = length > 1e-12 ? normal * ( 1.0 / length ) : DVector( 0, 0, 1 );
+					mesh.vertices[v].normal = gmxmap::PackNormal( (float)normal.x, (float)normal.y, (float)normal.z );
+				}
+				tile.solid = true;
+				continue;
 			}
 			for ( auto g : members )
 			{
@@ -1903,7 +1970,7 @@ namespace
 					vertex.normal = normal;
 					vertex.uv[0] = (float)( out.vertices[group.order[i]].texel[0] - originU );
 					vertex.uv[1] = (float)( out.vertices[group.order[i]].texel[1] - originV );
-					luxels.Set( vertex, members.size() == 1 ? p : DVector( p.x, p.y, 0.0 ) );
+					luxels.Set( vertex, p );
 					vertex.colour = out.vertices[group.order[i]].colour;
 					vertex.blend = out.vertices[group.order[i]].blend;
 					mesh.vertices.push_back( vertex );
@@ -1923,11 +1990,14 @@ namespace
 	void AddMeshData( const hammermesh::MeshData &data, bool bCollides, const char *pszMaterialOverride = nullptr )
 	{
 		std::map<int, gmxc::TriangleMesh> outputs;
-		std::vector<std::uint32_t> triangle;
+		// each output's vertices made from a mesh vertex: faces share them where their corners are the same
+		std::map<int, std::unordered_map<std::uint32_t, std::vector<std::uint32_t>>> made;
+		std::vector<std::uint32_t> triangle, corners;
 		for ( std::uint32_t f = 0; f < data.FaceCount(); f++ )
 		{
 			int nLuxel = data.LightmapScale( f ) > 0 ? data.LightmapScale( f ) : 16;
 			auto &out = outputs[nLuxel];
+			auto &fromSource = made[nLuxel];
 			const std::uint32_t nFaceMaterial = data.Material( f );
 			std::string material = pszMaterialOverride ? pszMaterialOverride :
 				nFaceMaterial < data.materials.size() ? data.materials[nFaceMaterial] : std::string( "tools/toolsnodraw" );
@@ -1935,9 +2005,9 @@ namespace
 			auto nMaterial = (std::uint32_t)( found - out.materials.begin() );
 			if ( found == out.materials.end() )
 				out.materials.push_back( material );
-			auto base = (std::uint32_t)out.vertices.size();
 			const hammermesh::FaceMapping &mapping = data.Mapping( f );
 			const std::uint32_t nFirst = data.FaceStart( f );
+			corners.clear();
 			for ( std::uint32_t c = nFirst; c < nFirst + data.FaceSize( f ); c++ )
 			{
 				const std::uint32_t nSource = data.cornerVerts[c];
@@ -1957,6 +2027,17 @@ namespace
 					colour.v[2];
 				// as the heightfield's blend becomes the engine's vertex specular
 				vertex.blend = ( std::uint32_t( blend.v[2] ) << 24 ) | ( std::uint32_t( blend.v[0] ) << 8 ) | blend.v[1];
+				auto &same = fromSource[nSource];
+				auto found = std::find_if( same.begin(), same.end(), [&]( std::uint32_t v ) {
+					return out.vertices[v].texel[0] == vertex.texel[0] && out.vertices[v].texel[1] == vertex.texel[1];
+				} );
+				if ( found != same.end() )
+				{
+					corners.push_back( *found );
+					continue;
+				}
+				corners.push_back( (std::uint32_t)out.vertices.size() );
+				same.push_back( corners.back() );
 				out.vertices.push_back( vertex );
 			}
 			hammermesh::Triangulate( data, f, triangle );
@@ -1964,7 +2045,7 @@ namespace
 			{
 				gmxc::MeshTriangle out3{};
 				for ( int c = 0; c < 3; ++c )
-					out3.vertices[c] = base + ( triangle[k + c] - nFirst );
+					out3.vertices[c] = corners[triangle[k + c] - nFirst];
 				out3.material = nMaterial;
 				out.triangles.push_back( out3 );
 			}
@@ -2809,8 +2890,11 @@ void GmxcWrite()
 	if ( !file || fwrite( out.data(), 1, out.size(), file ) != out.size() )
 		Error( "gmxbsp: can't write %s\n", fileName );
 	fclose( file );
-	Msg( "gmxbsp: wrote %s, %d tiles, %d meshes, %d vertices, %d instances, %d columns, %.1f MB\n", fileName, (int)tiles.size(),
-		(int)meshes.size(), (int)vertices.size(), (int)instances.size(), (int)columns.size(), out.size() / 1048576.0 );
+	double luxels = 0.0;
+	for ( const auto &mesh : meshes )
+		luxels += (double)mesh.chartWidth * mesh.chartHeight;
+	Msg( "gmxbsp: wrote %s, %d tiles, %d meshes, %d vertices, %.1fM luxels in mesh charts, %d instances, %d columns, %.1f MB\n", fileName,
+		(int)tiles.size(), (int)meshes.size(), (int)vertices.size(), luxels / 1e6, (int)instances.size(), (int)columns.size(), out.size() / 1048576.0 );
 	delete g_Builder;
 	g_Builder = nullptr;
 }

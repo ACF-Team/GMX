@@ -317,8 +317,8 @@ namespace
 				material.flags |= gmxmap::MaterialWater;
 			if ( True( GetMaterialVar( handle, "$translucent" ) ) )
 				material.flags |= gmxmap::MaterialTranslucent;
-			const char *bump = GetMaterialVar( handle, "$bumpmap" );
-			if ( bump && *bump )
+			// as vbsp's SURF_BUMPLIGHT: the shader says. Its $bumpmap is always there, set or not
+			if ( GetMaterialShaderPropertyBool( handle, UTILMATLIB_NEEDS_BUMPED_LIGHTMAPS ) )
 				material.flags |= gmxmap::MaterialBumped;
 		}
 		else

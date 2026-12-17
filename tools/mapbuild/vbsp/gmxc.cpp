@@ -1781,8 +1781,10 @@ namespace
 		}
 
 		// Faces that touch, share a tile and material and face up share one lightmap laid out from above, so their luxels
-		// run on across their edges. A region grows face by face up to RegionLuxels across
-		const double RegionLuxels = 64.0;
+		// run on across their edges. A region grows face by face up to RegionLuxels across, onto faces within about 45
+		// degrees of the one they touch (RegionTurn, the cosine): a fold, like a road's deck and the skirt down its side, would put both faces'
+		// samples in the luxels along it, the skirt's under the ground
+		const double RegionLuxels = 64.0, RegionTurn = 0.7;
 		{
 			// each point's groups, by a hash of the point in sixteenths: groups that share a point touch
 			auto key = [&]( const DVector &p ) {
@@ -1824,7 +1826,8 @@ namespace
 						for ( auto it = range.first; it != range.second; ++it )
 						{
 							Group &next = groups[it->second];
-							if ( next.region >= 0 || next.tile != here.tile || next.meshKey != here.meshKey )
+							if ( next.region >= 0 || next.tile != here.tile || next.meshKey != here.meshKey ||
+								DotProduct( next.front, here.front ) < RegionTurn )
 								continue;
 							DVector grownMins = mins, grownMaxs = maxs;
 							AddPointToBounds( next.mins, grownMins, grownMaxs );

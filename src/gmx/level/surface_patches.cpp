@@ -58,8 +58,13 @@ namespace gmx::level
 					if (light && meshIndex < light->meshes.size())
 						place = light->meshes[meshIndex];
 					auto [width, height] = pageSize(place.page);
+					thread_local std::vector<gmxmap::Vertex> vertices;
+					thread_local std::vector<std::uint16_t> indices;
+					level.MeshGeometry(meshIndex, false, vertices, indices);
+					if (vertices.empty())
+						continue;
 					auto at = [&](std::uint32_t index) {
-						const auto& v = level.vertices[mesh.vertexFirst + level.indices[mesh.indexFirst + index]];
+						const auto& v = vertices[indices[index]];
 						Corner out;
 						out.position = corner + math::Vector3d{v.position[0], v.position[1], v.position[2]};
 						out.lightmap[0] = static_cast<float>((place.x + v.luxel[0]) / width);

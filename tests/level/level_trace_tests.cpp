@@ -12,6 +12,7 @@
 #include <iterator>
 #include <string>
 #include <tuple>
+#include <vector>
 
 namespace
 {
@@ -187,9 +188,8 @@ TEST(LevelTrace, ShapesAloneTraceAsWholeVertices)
 	auto whole = MakeLevel(true);
 	auto shapes = MakeLevel(true, gmx::level::VertexUse::Shape);
 	ASSERT_TRUE(whole && shapes);
-	EXPECT_TRUE(shapes->vertices.empty());
-	ASSERT_EQ(shapes->VertexCount(), whole->VertexCount());
-	for (std::size_t v = 0; v < whole->VertexCount(); ++v)
+	ASSERT_EQ(shapes->shapeVertices.size(), whole->shapeVertices.size());
+	for (std::size_t v = 0; v < whole->shapeVertices.size(); ++v)
 	{
 		auto a = whole->Shape(v), b = shapes->Shape(v);
 		EXPECT_EQ(std::memcmp(&a, &b, sizeof(a)), 0);
@@ -207,6 +207,65 @@ TEST(LevelTrace, ShapesAloneTraceAsWholeVertices)
 		EXPECT_EQ(a.fraction, b.fraction);
 		EXPECT_EQ(a.normal, b.normal);
 	}
+}
+
+TEST(LevelTrace, MeshesComeBackAsTheMapHasThem)
+{
+	auto map = gmx::level::test::MakeMap(true);
+	auto vertices = gmxmap::RecordsOf<gmxmap::Vertex>(map.lumps[gmxmap::VerticesLump].data);
+	auto indices = gmxmap::RecordsOf<std::uint32_t>(map.lumps[gmxmap::IndicesLump].data);
+	for (std::uint32_t v = 0; v < vertices.size(); ++v)
+	{
+		vertices[v].uv[0] = 1.5f * v;
+		vertices[v].uv[1] = -2.25f * v;
+		vertices[v].luxel[0] = 0.5f + v;
+		vertices[v].luxel[1] = 3.75f + v;
+		vertices[v].colour = 0xFF102030u + v;
+		vertices[v].blend = 0x01020304u * (v + 1);
+	}
+	auto ramp = vertices;
+	auto rampIndices = indices;
+	// a LOD mesh of its own after the ramp's
+	auto lodVertices = vertices;
+	for (auto& vertex : lodVertices)
+	{
+		vertex.position[2] += 7.0f;
+		vertex.colour ^= 0x00FFFF00u;
+	}
+	std::vector<std::uint32_t> lodIndices{3, 1, 0, 3, 2, 1};
+	gmxmap::Mesh lod{};
+	lod.vertexFirst = static_cast<std::uint32_t>(vertices.size());
+	lod.vertexCount = 4;
+	lod.indexFirst = static_cast<std::uint32_t>(indices.size());
+	lod.indexCount = 6;
+	vertices.insert(vertices.end(), lodVertices.begin(), lodVertices.end());
+	indices.insert(indices.end(), lodIndices.begin(), lodIndices.end());
+	map.lumps[gmxmap::VerticesLump].data = gmxmap::BytesOf(vertices);
+	map.lumps[gmxmap::IndicesLump].data = gmxmap::BytesOf(indices);
+	map.lumps[gmxmap::LodMeshesLump].data = gmxmap::BytesOf(std::vector<gmxmap::Mesh>{lod});
+
+	auto whole = gmx::level::Level::Load("test", map, gmx::level::LightRange::None, gmx::level::VertexUse::Drawn);
+	auto shapes = gmx::level::Level::Load("test", map, gmx::level::LightRange::None, gmx::level::VertexUse::Shape);
+	ASSERT_TRUE(whole && shapes);
+	std::vector<gmxmap::Vertex> got;
+	std::vector<std::uint16_t> gotIndices;
+	auto narrow = [](const std::vector<std::uint32_t>& list) { return std::vector<std::uint16_t>(list.begin(), list.end()); };
+	(*whole)->MeshGeometry(0, false, got, gotIndices);
+	ASSERT_EQ(got.size(), ramp.size());
+	EXPECT_EQ(std::memcmp(got.data(), ramp.data(), ramp.size() * sizeof(gmxmap::Vertex)), 0);
+	EXPECT_EQ(gotIndices, narrow(rampIndices));
+	(*whole)->MeshGeometry(0, true, got, gotIndices);
+	ASSERT_EQ(got.size(), lodVertices.size());
+	EXPECT_EQ(std::memcmp(got.data(), lodVertices.data(), lodVertices.size() * sizeof(gmxmap::Vertex)), 0);
+	EXPECT_EQ(gotIndices, narrow(lodIndices));
+	ASSERT_EQ((*whole)->lodMeshBounds.size(), 1u);
+	EXPECT_EQ((*whole)->lodMeshBounds[0].max.z, 107.0);
+	// the LOD mesh's vertices aren't kept as shapes
+	EXPECT_EQ((*whole)->shapeVertices.size(), ramp.size());
+
+	(*shapes)->MeshGeometry(0, false, got, gotIndices);
+	EXPECT_TRUE(got.empty());
+	EXPECT_EQ(gotIndices, narrow(rampIndices));
 }
 
 TEST(LevelTrace, RayLandsOnACollidingMesh)

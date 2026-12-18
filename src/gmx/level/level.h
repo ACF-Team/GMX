@@ -18,7 +18,8 @@
 #include <unordered_map>
 #include <vector>
 
-// A GMX map (gmxmap.h) loaded whole: its lumps as records, and lookups over its tiles and heightfield columns.
+// A GMX map (gmxmap.h) loaded: its lumps as records, its meshes packed (MeshGeometry), and lookups over its tiles and
+// heightfield columns.
 // The heightfield's cells are split from their south west corner to their north east one: a cell is the triangle on
 // the east side of that diagonal and the one on the north side
 
@@ -70,6 +71,7 @@ namespace gmx::level
 		/// The columns', and the meshes' until the renderer takes them (TakeMeshLightmaps)
 		mutable gmxmap::Lightmaps lightmaps;
 		gmxmap::InstanceLight instances;
+		/// Empty once loaded: the level keeps the samples by AmbientAt's grid
 		gmxmap::Ambient ambient;
 		std::vector<gmxmap::WorldLight> worldLights;
 		/// LIGHTMAPS as the map stores it, for the meshes' lightmaps again once they're taken. Without its data it's read
@@ -102,10 +104,11 @@ namespace gmx::level
 		/// GROUNDS, or the one World gives a map without the lump
 		std::vector<gmxmap::Ground> grounds;
 		std::vector<Column> columns;
-		/// VERTICES whole, or empty when only their shapes were kept
-		std::vector<gmxmap::Vertex> vertices;
+		/// The shapes of MESHES' and MODEL_MESHES' vertices, by their place in VERTICES. The rest of them, and LOD_MESHES'
+		/// vertices, come from MeshGeometry
 		std::vector<ShapeVertex> shapeVertices;
-		std::vector<std::uint32_t> indices;
+		/// MESHES' and MODEL_MESHES' indices, by their place in INDICES. LOD_MESHES' come from MeshGeometry
+		std::vector<std::uint16_t> indices;
 		std::vector<gmxmap::Mesh> meshes;
 		std::vector<gmxmap::Model> models;
 		std::vector<gmxmap::Mesh> modelMeshes;
@@ -122,6 +125,8 @@ namespace gmx::level
 		std::vector<partition::Bounds> hullBounds;
 		/// By MESHES record, its vertices' bounds in its tile
 		std::vector<partition::Bounds> meshBounds;
+		/// By LOD_MESHES record, the same
+		std::vector<partition::Bounds> lodMeshBounds;
 		/// A colliding mesh's triangles in runs of TrianglesPerRun, each run's box in its tile
 		struct TriangleRun
 		{
@@ -136,15 +141,12 @@ namespace gmx::level
 		/// Seas aren't in it: a map's sea can reach far past its land
 		partition::Bounds extent{{1e300, 1e300, 1e300}, {-1e300, -1e300, -1e300}};
 
-		/// A vertex's shape, whichever were kept
-		ShapeVertex Shape(std::size_t vertex) const
-		{
-			if (vertex < shapeVertices.size())
-				return shapeVertices[vertex];
-			const auto& whole = vertices[vertex];
-			return {{whole.position[0], whole.position[1], whole.position[2]}, whole.normal};
-		}
-		std::size_t VertexCount() const { return vertices.empty() ? shapeVertices.size() : vertices.size(); }
+		/// A MESHES or MODEL_MESHES vertex's shape
+		ShapeVertex Shape(std::size_t vertex) const { return shapeVertices[vertex]; }
+
+		/// A MESHES record's vertices whole, as VERTICES has them, and its indices. lod: a LOD_MESHES record's. No vertices
+		/// when only their shapes were kept. Any thread
+		void MeshGeometry(std::uint32_t mesh, bool lod, std::vector<gmxmap::Vertex>& vertices, std::vector<std::uint16_t>& meshIndices) const;
 
 		double TileSize() const { return world.tileSize; }
 		math::Vector3d Corner(const gmxmap::Tile& tile) const;
@@ -269,11 +271,33 @@ namespace gmx::level
 		static constexpr double AmbientGrid = 512.0;
 		static Key AmbientKey(const math::Vector3d& point);
 
-		/// The ambient samples' positions in the world, the samples with each AmbientGrid cell's together, and by cell, where
-		/// its are in that
-		std::vector<math::Vector3d> ambientPositions_;
-		std::vector<std::uint32_t> ambientByCell_;
-		std::unordered_map<Key, std::pair<std::uint32_t, std::uint32_t>, KeyHash> ambientIndex_;
+		/// An ambient sample from its AmbientGrid cell's corner, in AmbientGrid / 65536 steps
+		struct AmbientSample
+		{
+			std::uint16_t position[3];
+			std::uint16_t reserved;
+			gmxmap::ColorRGBExp32 cube[6];
+		};
+		/// The AmbientGrid cells that have samples, by key, with where their samples start in ambientSamples_, and one past
+		/// the last cell where they end
+		struct AmbientCell
+		{
+			Key key;
+			std::uint32_t first;
+		};
+		std::vector<AmbientSample> ambientSamples_;
+		std::vector<AmbientCell> ambientCells_;
+		/// Open addressing over ambientCells_ by KeyHash, NoAmbientCell where empty. A power of two long
+		std::vector<std::uint32_t> ambientSlots_;
+		static constexpr std::uint32_t NoAmbientCell = 0xFFFFFFFF;
+		/// The cell with that key, or NoAmbientCell
+		std::uint32_t FindAmbientCell(const Key& key) const;
+		math::Vector3d AmbientPosition(std::uint32_t cell, const AmbientSample& sample) const;
+
+		/// zstd frames by MESHES record then LOD_MESHES record, empty when only shapes were kept: a MESHES record's vertices
+		/// past their shapes, a LOD_MESHES record's whole and then its indices. Each field's bytes are together, a byte of
+		/// every vertex at a time
+		std::vector<std::vector<std::byte>> packedMeshes_;
 
 		/// By tile, BoundsOf
 		std::vector<partition::Bounds> tileBounds_;

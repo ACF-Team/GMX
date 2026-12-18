@@ -946,14 +946,14 @@ namespace gmx::client
 
 
 		/// A map mesh's vertices and indices as drawn, its light where piece says on a page that size
-		void ConvertMesh(const level::Level& level, const gmxmap::Mesh& mesh, const DrawnPiece& piece, std::pair<int, int> pageSize,
-			std::vector<Vertex>& vertices, std::vector<std::uint16_t>& indices)
+		void ConvertMesh(const level::Level& level, const DrawnPiece& piece, std::pair<int, int> pageSize, std::vector<Vertex>& vertices,
+			std::vector<std::uint16_t>& indices)
 		{
+			thread_local std::vector<gmxmap::Vertex> whole;
+			level.MeshGeometry(piece.mesh, piece.lod, whole, indices);
 			vertices.clear();
-			indices.clear();
-			for (std::uint32_t v = 0; v < mesh.vertexCount; ++v)
+			for (const auto& in : whole)
 			{
-				const auto& in = level.vertices[mesh.vertexFirst + v];
 				Vertex out;
 				out.position = {in.position[0], in.position[1], in.position[2]};
 				float nx = 0, ny = 0, nz = 0;
@@ -971,8 +971,6 @@ namespace gmx::client
 				}
 				vertices.push_back(out);
 			}
-			for (std::uint32_t i = 0; i < mesh.indexCount; ++i)
-				indices.push_back(static_cast<std::uint16_t>(level.indices[mesh.indexFirst + i]));
 		}
 
 		const gmxmap::Mesh& MeshOf(const level::Level& level, const DrawnPiece& piece)
@@ -992,7 +990,7 @@ namespace gmx::client
 			out.indices.reserve(static_cast<std::size_t>(drawn.triangles) * 3);
 			for (const auto& piece : drawn.pieces)
 			{
-				ConvertMesh(level, MeshOf(level, piece), piece, pageSize, part, partIndices);
+				ConvertMesh(level, piece, pageSize, part, partIndices);
 				if (drawn.tangents)
 					Tangents(part, partIndices);
 				auto first = static_cast<std::uint16_t>(out.vertices.size());
@@ -1892,12 +1890,10 @@ namespace gmx::client
 			if (batch.vertices + mesh.vertexCount > MeshVertexLimit)
 				Add(graphics, material, batch, page, key.node, key.lod);
 			piece.offset = (corner - batch.corner).ToFloat();
-			for (std::uint32_t v = 0; v < mesh.vertexCount; ++v)
-			{
-				const auto& position = level.vertices[mesh.vertexFirst + v].position;
-				math::Vector3f at{position[0] + piece.offset.x, position[1] + piece.offset.y, position[2] + piece.offset.z};
-				Grow(batch.bounds, batch.corner + math::Vector3d(at));
-			}
+			const auto& bounds = piece.lod ? level.lodMeshBounds[piece.mesh] : level.meshBounds[piece.mesh];
+			auto offset = batch.corner + math::Vector3d(piece.offset);
+			Grow(batch.bounds, bounds.min + offset);
+			Grow(batch.bounds, bounds.max + offset);
 			batch.vertices += mesh.vertexCount;
 			batch.indices += mesh.indexCount;
 			batch.pieces.push_back(piece);

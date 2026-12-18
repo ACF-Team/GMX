@@ -1,12 +1,16 @@
 #include "gmx/level/level.h"
 
+#include <zstd.h>
+
 #include <algorithm>
 #include <atomic>
 #include <cmath>
+#include <cstddef>
 #include <cstring>
 #include <execution>
 #include <format>
 #include <numbers>
+#include <numeric>
 #include <utility>
 
 namespace gmx::level
@@ -33,27 +37,58 @@ namespace gmx::level
 			return true;
 		}
 
-		/// VERTICES, whole or as their shapes. Shapes are made a record at a time, so the whole ones are never all held
-		bool ReadVertices(gmxmap::Map& map, VertexUse use, Level& level, std::string& error)
+		/// Where a vertex's fields past its shape start
+		constexpr std::size_t ShapeBytes = offsetof(gmxmap::Vertex, uv);
+		static_assert(sizeof(ShapeVertex) == ShapeBytes && offsetof(gmxmap::Vertex, normal) == offsetof(ShapeVertex, normal));
+
+		struct FreeCompressor
 		{
-			if (use == VertexUse::Drawn)
-				return Read(map, gmxmap::VerticesLump, level.vertices, error);
-			const auto& data = map.lumps[gmxmap::VerticesLump].data;
-			if (data.size() % sizeof(gmxmap::Vertex) != 0)
+			void operator()(ZSTD_CCtx* context) const { ZSTD_freeCCtx(context); }
+		};
+		struct FreeDecompressor
+		{
+			void operator()(ZSTD_DCtx* context) const { ZSTD_freeDCtx(context); }
+		};
+
+		/// The bytes a mesh packs: its vertices from byte from on, a byte of every vertex at a time, then with indices its
+		/// indices' low bytes and their high bytes
+		std::size_t PlanesSize(const gmxmap::Mesh& mesh, std::size_t from, bool withIndices)
+		{
+			return static_cast<std::size_t>(mesh.vertexCount) * (sizeof(gmxmap::Vertex) - from) + (withIndices ? mesh.indexCount * 2ull : 0);
+		}
+
+		/// A mesh's planes as one zstd frame, from VERTICES and INDICES as the map stores them. Nullopt if it doesn't pack
+		std::optional<std::vector<std::byte>> PackMesh(const gmxmap::Bytes& vertexLump, const gmxmap::Bytes& indexLump, const gmxmap::Mesh& mesh,
+			std::size_t from, bool withIndices)
+		{
+			thread_local std::unique_ptr<ZSTD_CCtx, FreeCompressor> context(ZSTD_createCCtx());
+			thread_local std::vector<std::byte> planes, packed;
+			planes.resize(PlanesSize(mesh, from, withIndices));
+			const auto* vertices = reinterpret_cast<const std::byte*>(vertexLump.data()) + static_cast<std::size_t>(mesh.vertexFirst) * sizeof(gmxmap::Vertex);
+			std::size_t count = mesh.vertexCount;
+			for (std::size_t b = from; b < sizeof(gmxmap::Vertex); ++b)
 			{
-				error = std::format("lump {} is {} bytes, not a whole number of {} byte records", static_cast<int>(gmxmap::VerticesLump), data.size(),
-					sizeof(gmxmap::Vertex));
-				return false;
+				auto* plane = planes.data() + (b - from) * count;
+				for (std::size_t v = 0; v < count; ++v)
+					plane[v] = vertices[v * sizeof(gmxmap::Vertex) + b];
 			}
-			level.shapeVertices.resize(data.size() / sizeof(gmxmap::Vertex));
-			for (std::size_t v = 0; v < level.shapeVertices.size(); ++v)
+			if (withIndices)
 			{
-				gmxmap::Vertex whole;
-				std::memcpy(&whole, data.data() + v * sizeof(whole), sizeof(whole));
-				level.shapeVertices[v] = {{whole.position[0], whole.position[1], whole.position[2]}, whole.normal};
+				auto* low = planes.data() + count * (sizeof(gmxmap::Vertex) - from);
+				auto* high = low + mesh.indexCount;
+				for (std::uint32_t i = 0; i < mesh.indexCount; ++i)
+				{
+					std::uint32_t index;
+					std::memcpy(&index, indexLump.data() + (static_cast<std::size_t>(mesh.indexFirst) + i) * sizeof(index), sizeof(index));
+					low[i] = static_cast<std::byte>(index & 0xFF);
+					high[i] = static_cast<std::byte>((index >> 8) & 0xFF);
+				}
 			}
-			Drop(map, gmxmap::VerticesLump);
-			return true;
+			packed.resize(ZSTD_compressBound(planes.size()));
+			auto size = ZSTD_compressCCtx(context.get(), packed.data(), packed.size(), planes.data(), planes.size(), 1);
+			if (ZSTD_isError(size))
+				return std::nullopt;
+			return std::vector<std::byte>(packed.begin(), packed.begin() + static_cast<std::ptrdiff_t>(size));
 		}
 
 		std::atomic<std::shared_ptr<const Level>>& Loaded()
@@ -183,7 +218,6 @@ namespace gmx::level
 			return std::unexpected(error);
 		Drop(map, gmxmap::HullDataLump);
 		if (!Read(map, gmxmap::MaterialsLump, level->materials, error) || !Read(map, gmxmap::TilesLump, level->tiles, error) ||
-			!ReadVertices(map, use, *level, error) || !Read(map, gmxmap::IndicesLump, level->indices, error) ||
 			!Read(map, gmxmap::MeshesLump, level->meshes, error) || !Read(map, gmxmap::ModelsLump, level->models, error) ||
 			!Read(map, gmxmap::ModelMeshesLump, level->modelMeshes, error) || !Read(map, gmxmap::HullsLump, level->hulls, error) ||
 			!Read(map, gmxmap::PiecesLump, level->pieces, error) || !Read(map, gmxmap::InstancesLump, level->instances, error) ||
@@ -192,6 +226,22 @@ namespace gmx::level
 			return std::unexpected(error);
 		if (level->tiles.size() != world.tileCount || level->seas.size() != world.seaCount)
 			return std::unexpected("its counts don't match WORLD's");
+
+		// VERTICES and INDICES stay as the map has them until what's kept of them is made
+		const auto& vertexLump = map.lumps[gmxmap::VerticesLump].data;
+		const auto& indexLump = map.lumps[gmxmap::IndicesLump].data;
+		if (vertexLump.size() % sizeof(gmxmap::Vertex) != 0 || indexLump.size() % sizeof(std::uint32_t) != 0)
+			return std::unexpected("VERTICES or INDICES isn't a whole number of records");
+		auto vertexAt = [&](std::size_t v) {
+			gmxmap::Vertex vertex;
+			std::memcpy(&vertex, vertexLump.data() + v * sizeof(vertex), sizeof(vertex));
+			return vertex;
+		};
+		auto indexAt = [&](std::size_t i) {
+			std::uint32_t index;
+			std::memcpy(&index, indexLump.data() + i * sizeof(index), sizeof(index));
+			return index;
+		};
 
 		// every index in range, so nothing past here checks
 		auto within = [](std::uint64_t first, std::uint64_t count, std::size_t size) { return first + count <= size; };
@@ -202,13 +252,15 @@ namespace gmx::level
 				!within(tile.pieceFirst, tile.pieceCount, level->pieces.size()))
 				return std::unexpected("a tile's ranges are past their lumps");
 		}
+		// indices fit 16 bits, as the engine draws them
 		auto meshFits = [&](const gmxmap::Mesh& mesh) {
-			if (!within(mesh.vertexFirst, mesh.vertexCount, level->VertexCount()) ||
-				!within(mesh.indexFirst, mesh.indexCount, level->indices.size()) || mesh.material >= level->materials.size())
+			if (!within(mesh.vertexFirst, mesh.vertexCount, vertexLump.size() / sizeof(gmxmap::Vertex)) ||
+				!within(mesh.indexFirst, mesh.indexCount, indexLump.size() / sizeof(std::uint32_t)) || mesh.material >= level->materials.size() ||
+				mesh.vertexCount > 65536)
 				return false;
 			for (std::uint32_t i = 0; i < mesh.indexCount; ++i)
 			{
-				if (level->indices[mesh.indexFirst + i] >= mesh.vertexCount)
+				if (indexAt(mesh.indexFirst + i) >= mesh.vertexCount)
 					return false;
 			}
 			return true;
@@ -269,6 +321,57 @@ namespace gmx::level
 				(material.surfaceProp != gmxmap::NoIndex && material.surfaceProp >= level->strings.size()))
 				return std::unexpected("a material's strings are past STRINGS");
 		}
+
+		std::size_t shapesEnd = 0, indicesEnd = 0;
+		for (const auto* list : {&level->meshes, &level->modelMeshes})
+		{
+			for (const auto& mesh : *list)
+			{
+				shapesEnd = std::max<std::size_t>(shapesEnd, std::size_t{mesh.vertexFirst} + mesh.vertexCount);
+				indicesEnd = std::max<std::size_t>(indicesEnd, std::size_t{mesh.indexFirst} + mesh.indexCount);
+			}
+		}
+		level->shapeVertices.resize(shapesEnd);
+		for (std::size_t v = 0; v < shapesEnd; ++v)
+			std::memcpy(&level->shapeVertices[v], vertexLump.data() + v * sizeof(gmxmap::Vertex), sizeof(ShapeVertex));
+		level->indices.resize(indicesEnd);
+		for (std::size_t i = 0; i < indicesEnd; ++i)
+			level->indices[i] = static_cast<std::uint16_t>(indexAt(i));
+		level->lodMeshBounds.reserve(level->lodMeshes.size());
+		for (const auto& mesh : level->lodMeshes)
+		{
+			partition::Bounds bounds{{1e300, 1e300, 1e300}, {-1e300, -1e300, -1e300}};
+			for (std::uint32_t v = 0; v < mesh.vertexCount; ++v)
+			{
+				auto vertex = vertexAt(std::size_t{mesh.vertexFirst} + v);
+				for (std::size_t axis = 0; axis < 3; ++axis)
+				{
+					bounds.min[axis] = std::min(bounds.min[axis], static_cast<double>(vertex.position[axis]));
+					bounds.max[axis] = std::max(bounds.max[axis], static_cast<double>(vertex.position[axis]));
+				}
+			}
+			level->lodMeshBounds.push_back(bounds);
+		}
+		if (use == VertexUse::Drawn)
+		{
+			level->packedMeshes_.resize(level->meshes.size() + level->lodMeshes.size());
+			std::vector<std::uint32_t> order(level->packedMeshes_.size());
+			std::iota(order.begin(), order.end(), 0u);
+			std::atomic<bool> packed = true;
+			std::for_each(std::execution::par, order.begin(), order.end(), [&](std::uint32_t k) {
+				bool lod = k >= level->meshes.size();
+				const auto& mesh = lod ? level->lodMeshes[k - level->meshes.size()] : level->meshes[k];
+				auto frame = PackMesh(vertexLump, indexLump, mesh, lod ? 0 : ShapeBytes, lod);
+				if (frame)
+					level->packedMeshes_[k] = std::move(*frame);
+				else
+					packed = false;
+			});
+			if (!packed)
+				return std::unexpected("its meshes' vertices don't pack");
+		}
+		Drop(map, gmxmap::VerticesLump);
+		Drop(map, gmxmap::IndicesLump);
 
 		level->hullBounds.reserve(level->hulls.size());
 		for (const auto& hull : level->hulls)
@@ -401,36 +504,66 @@ namespace gmx::level
 
 		if (auto light = ReadLight(map, range, *level); !light)
 			return std::unexpected(light.error());
-		const auto& ambient = level->light.ambient;
-		level->ambientPositions_.resize(ambient.samples.size());
-		// each sample's grid cell, then the samples sorted by it
+		// the samples by grid cell, each from its cell's corner. The map's cells and samples go
+		auto& ambient = level->light.ambient;
 		constexpr std::uint32_t NoSample = 0xFFFFFFFF;
-		std::vector<std::pair<Key, std::uint32_t>> keyed(ambient.samples.size(), {Key{}, NoSample});
+		struct Placed
+		{
+			Key key;
+			std::uint32_t sample;
+			std::uint16_t position[3];
+		};
+		std::vector<Placed> placed(ambient.samples.size(), Placed{Key{}, NoSample, {}});
 		std::for_each(std::execution::par, ambient.cells.begin(), ambient.cells.end(), [&](const auto& cell) {
-			for (std::uint32_t s = cell.sampleFirst; s < cell.sampleFirst + cell.sampleCount && s < keyed.size(); ++s)
+			for (std::uint32_t s = cell.sampleFirst; s < cell.sampleFirst + cell.sampleCount && s < placed.size(); ++s)
 			{
-				auto& at = level->ambientPositions_[s];
+				math::Vector3d at;
 				for (std::size_t axis = 0; axis < 3; ++axis)
 					at[axis] = (cell.index[axis] + ambient.samples[s].position[axis] / 65536.0) * world.tileSize;
-				keyed[s] = {AmbientKey(at), s};
+				auto& out = placed[s];
+				out.key = AmbientKey(at);
+				out.sample = s;
+				const std::int32_t corner[3] = {out.key.x, out.key.y, out.key.z};
+				for (std::size_t axis = 0; axis < 3; ++axis)
+				{
+					double steps = std::round((at[axis] - corner[axis] * AmbientGrid) * (65536.0 / AmbientGrid));
+					out.position[axis] = static_cast<std::uint16_t>(std::clamp(steps, 0.0, 65535.0));
+				}
 			}
 		});
-		std::sort(std::execution::par, keyed.begin(), keyed.end(), [](const auto& a, const auto& b) {
-			return std::tie(a.first.x, a.first.y, a.first.z, a.second) < std::tie(b.first.x, b.first.y, b.first.z, b.second);
+		std::erase_if(placed, [](const Placed& p) { return p.sample == NoSample; });
+		std::sort(std::execution::par, placed.begin(), placed.end(), [](const Placed& a, const Placed& b) {
+			return std::tie(a.key.x, a.key.y, a.key.z, a.sample) < std::tie(b.key.x, b.key.y, b.key.z, b.sample);
 		});
-		level->ambientByCell_.reserve(keyed.size());
-		for (std::size_t i = 0; i < keyed.size();)
+		level->ambientSamples_.resize(placed.size());
+		for (std::size_t i = 0; i < placed.size(); ++i)
 		{
-			auto key = keyed[i].first;
-			auto first = static_cast<std::uint32_t>(level->ambientByCell_.size());
-			for (; i < keyed.size() && keyed[i].first.x == key.x && keyed[i].first.y == key.y && keyed[i].first.z == key.z; ++i)
+			auto& sample = level->ambientSamples_[i];
+			std::memcpy(sample.position, placed[i].position, sizeof(sample.position));
+			sample.reserved = 0;
+			std::memcpy(sample.cube, ambient.samples[placed[i].sample].cube, sizeof(sample.cube));
+			if (i == 0 || placed[i].key != placed[i - 1].key)
+				level->ambientCells_.push_back({placed[i].key, static_cast<std::uint32_t>(i)});
+		}
+		level->ambientCells_.push_back({Key{}, static_cast<std::uint32_t>(placed.size())});
+		level->ambientCells_.shrink_to_fit();
+		std::vector<Placed>().swap(placed);
+		ambient = {};
+		auto cellCount = static_cast<std::uint32_t>(level->ambientCells_.size() - 1);
+		std::size_t slots = 1;
+		while (slots < cellCount + cellCount / 2 + 1)
+			slots *= 2;
+		level->ambientSlots_.assign(slots, NoAmbientCell);
+		for (std::uint32_t c = 0; c < cellCount; ++c)
+		{
+			for (auto at = KeyHash{}(level->ambientCells_[c].key) & (slots - 1);; at = (at + 1) & (slots - 1))
 			{
-				if (keyed[i].second != NoSample)
-					level->ambientByCell_.push_back(keyed[i].second);
+				if (level->ambientSlots_[at] == NoAmbientCell)
+				{
+					level->ambientSlots_[at] = c;
+					break;
+				}
 			}
-			auto last = static_cast<std::uint32_t>(level->ambientByCell_.size());
-			if (last > first)
-				level->ambientIndex_.emplace(key, std::pair(first, last));
 		}
 		return level;
 	}
@@ -441,19 +574,43 @@ namespace gmx::level
 			static_cast<std::int32_t>(std::floor(point.z / AmbientGrid))};
 	}
 
+	std::uint32_t Level::FindAmbientCell(const Key& key) const
+	{
+		auto mask = ambientSlots_.size() - 1;
+		for (auto at = KeyHash{}(key) & mask;; at = (at + 1) & mask)
+		{
+			auto cell = ambientSlots_[at];
+			if (cell == NoAmbientCell || ambientCells_[cell].key == key)
+				return cell;
+		}
+	}
+
+	math::Vector3d Level::AmbientPosition(std::uint32_t cell, const AmbientSample& sample) const
+	{
+		const auto& key = ambientCells_[cell].key;
+		constexpr double Step = AmbientGrid / 65536.0;
+		return {key.x * AmbientGrid + sample.position[0] * Step, key.y * AmbientGrid + sample.position[1] * Step,
+			key.z * AmbientGrid + sample.position[2] * Step};
+	}
+
 	std::optional<Level::Cube> Level::AmbientAt(const math::Vector3d& point) const
 	{
-		if (ambientPositions_.empty())
+		if (ambientSamples_.empty())
 			return std::nullopt;
-		std::vector<std::uint32_t> near;
+		// samples, with their positions
+		std::vector<std::pair<std::uint32_t, math::Vector3d>> near;
+		auto addCell = [&](std::uint32_t cell) {
+			for (auto s = ambientCells_[cell].first; s < ambientCells_[cell + 1].first; ++s)
+				near.emplace_back(s, AmbientPosition(cell, ambientSamples_[s]));
+		};
 		auto key = AmbientKey(point);
 		for (int dz = -1; dz <= 1; ++dz)
 			for (int dy = -1; dy <= 1; ++dy)
 				for (int dx = -1; dx <= 1; ++dx)
 				{
-					auto found = ambientIndex_.find(Key{key.x + dx, key.y + dy, key.z + dz});
-					if (found != ambientIndex_.end())
-						near.insert(near.end(), ambientByCell_.begin() + found->second.first, ambientByCell_.begin() + found->second.second);
+					auto cell = FindAmbientCell(Key{key.x + dx, key.y + dy, key.z + dz});
+					if (cell != NoAmbientCell)
+						addCell(cell);
 				}
 
 		// the ground's lattice points around it, when they're further apart than the cells reach
@@ -479,15 +636,15 @@ namespace gmx::level
 						auto high = AmbientKey(at + math::Vector3d{0.0, 0.0, 8.0});
 						for (auto cellKey : {low, high})
 						{
-							auto found = ambientIndex_.find(cellKey);
-							if (found == ambientIndex_.end())
+							auto cell = FindAmbientCell(cellKey);
+							if (cell == NoAmbientCell)
 								continue;
-							for (auto k = found->second.first; k < found->second.second; ++k)
+							for (auto s = ambientCells_[cell].first; s < ambientCells_[cell + 1].first; ++s)
 							{
-								auto s = ambientByCell_[k];
-								auto delta = ambientPositions_[s] - at;
+								auto position = AmbientPosition(cell, ambientSamples_[s]);
+								auto delta = position - at;
 								if (std::abs(delta.x) < 1.0 && std::abs(delta.y) < 1.0 && std::abs(delta.z) < 8.0)
-									near.push_back(s);
+									near.emplace_back(s, position);
 							}
 							if (high == low)
 								break;
@@ -495,19 +652,19 @@ namespace gmx::level
 					}
 				}
 		}
-		std::sort(near.begin(), near.end());
-		near.erase(std::unique(near.begin(), near.end()), near.end());
+		std::sort(near.begin(), near.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+		near.erase(std::unique(near.begin(), near.end(), [](const auto& a, const auto& b) { return a.first == b.first; }), near.end());
 
 		Cube cube{};
 		double total = 0.0;
-		for (auto s : near)
+		for (const auto& [s, position] : near)
 		{
-			auto delta = ambientPositions_[s] - point;
+			auto delta = position - point;
 			double weight = 1.0 / (math::Dot(delta, delta) + 1.0);
 			total += weight;
 			for (std::size_t face = 0; face < 6; ++face)
 			{
-				const auto& c = light.ambient.samples[s].cube[face];
+				const auto& c = ambientSamples_[s].cube[face];
 				float scale = static_cast<float>(weight) * std::ldexp(1.0f / 255.0f, c.exponent);
 				cube[face].x += c.r * scale;
 				cube[face].y += c.g * scale;
@@ -684,6 +841,46 @@ namespace gmx::level
 		return index < strings.size() ? strings[index] : none;
 	}
 
+	void Level::MeshGeometry(std::uint32_t index, bool lod, std::vector<gmxmap::Vertex>& vertices, std::vector<std::uint16_t>& meshIndices) const
+	{
+		const auto& mesh = lod ? lodMeshes[index] : meshes[index];
+		vertices.clear();
+		meshIndices.clear();
+		if (!lod)
+			meshIndices.assign(indices.begin() + mesh.indexFirst, indices.begin() + mesh.indexFirst + mesh.indexCount);
+		auto k = lod ? meshes.size() + index : std::size_t{index};
+		if (k >= packedMeshes_.size())
+			return;
+		thread_local std::unique_ptr<ZSTD_DCtx, FreeDecompressor> context(ZSTD_createDCtx());
+		thread_local std::vector<std::byte> planes;
+		std::size_t from = lod ? 0 : ShapeBytes;
+		planes.resize(PlanesSize(mesh, from, lod));
+		const auto& packed = packedMeshes_[k];
+		auto size = ZSTD_decompressDCtx(context.get(), planes.data(), planes.size(), packed.data(), packed.size());
+		if (ZSTD_isError(size) || size != planes.size())
+			return;
+		std::size_t count = mesh.vertexCount;
+		vertices.resize(count);
+		auto* out = reinterpret_cast<std::byte*>(vertices.data());
+		for (std::size_t b = from; b < sizeof(gmxmap::Vertex); ++b)
+		{
+			const auto* plane = planes.data() + (b - from) * count;
+			for (std::size_t v = 0; v < count; ++v)
+				out[v * sizeof(gmxmap::Vertex) + b] = plane[v];
+		}
+		if (!lod)
+		{
+			for (std::size_t v = 0; v < count; ++v)
+				std::memcpy(&vertices[v], &shapeVertices[mesh.vertexFirst + v], sizeof(ShapeVertex));
+			return;
+		}
+		const auto* low = planes.data() + count * sizeof(gmxmap::Vertex);
+		const auto* high = low + mesh.indexCount;
+		meshIndices.resize(mesh.indexCount);
+		for (std::uint32_t i = 0; i < mesh.indexCount; ++i)
+			meshIndices[i] = static_cast<std::uint16_t>(std::to_integer<unsigned>(low[i]) | (std::to_integer<unsigned>(high[i]) << 8));
+	}
+
 	std::vector<std::pair<const char*, std::size_t>> Level::BytesByPart() const
 	{
 		auto capacity = [](const auto& list) { return list.capacity() * sizeof(list[0]); };
@@ -702,16 +899,19 @@ namespace gmx::level
 		std::size_t instanceLight = capacity(light.instances);
 		for (const auto& colours : light.instances)
 			instanceLight += capacity(colours);
-		std::size_t lookups = capacity(ambientPositions_) + capacity(ambientByCell_) + capacity(surfaceIndices) + capacity(tileBounds_) +
+		std::size_t lookups = capacity(ambientCells_) + capacity(ambientSlots_) + capacity(surfaceIndices) + capacity(tileBounds_) +
 			capacity(tileCells_) + capacity(tileCellTiles_) + capacity(meshRuns) + capacity(triangleRuns);
 		lookups += tileIndex_.size() * (sizeof(Key) + sizeof(std::uint32_t) + 2 * sizeof(void*)) + tileIndex_.bucket_count() * sizeof(void*);
 		lookups += columnIndex_.size() * (sizeof(Key) + 8 + 2 * sizeof(void*)) + columnIndex_.bucket_count() * sizeof(void*) +
 			capacity(columnsAt_);
-		lookups += ambientIndex_.size() * (sizeof(Key) + 8 + 2 * sizeof(void*)) + ambientIndex_.bucket_count() * sizeof(void*);
+		std::size_t packed = capacity(packedMeshes_);
+		for (const auto& frame : packedMeshes_)
+			packed += frame.capacity();
 		return {
-			{"vertices", capacity(vertices) + capacity(shapeVertices)},
+			{"vertex shapes", capacity(shapeVertices)},
+			{"packed meshes", packed},
 			{"indices", capacity(indices)},
-			{"meshes", capacity(meshes) + capacity(modelMeshes) + capacity(lodMeshes) + capacity(meshBounds)},
+			{"meshes", capacity(meshes) + capacity(modelMeshes) + capacity(lodMeshes) + capacity(meshBounds) + capacity(lodMeshBounds)},
 			{"ground", ground},
 			{"instances", capacity(instances)},
 			{"hulls", capacity(hulls) + capacity(hullBounds) + capacity(hullData.vertices) + capacity(hullData.planes) + capacity(pieces)},
@@ -721,7 +921,7 @@ namespace gmx::level
 			{"mesh lightmaps", luxels(light.lightmaps.meshes)},
 			{"packed lightmaps", light.stored.data.capacity()},
 			{"instance light", instanceLight},
-			{"ambient light", capacity(light.ambient.cells) + capacity(light.ambient.samples) + capacity(light.worldLights)},
+			{"ambient light", capacity(ambientSamples_) + capacity(light.ambient.cells) + capacity(light.ambient.samples) + capacity(light.worldLights)},
 			{"lookups", lookups},
 		};
 	}

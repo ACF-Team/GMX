@@ -352,7 +352,20 @@ namespace gmxmap
 			out.clear();
 			return true;
 		}
-		return Decode(stored.data.data(), stored.entry, stored.lump, out, error);
+		if (stored.data.size() < stored.entry.length)
+			return Fail(error, "GMX lump %d is cut short", stored.lump);
+		try
+		{
+			return Decode(stored.data.data(), stored.entry, stored.lump, out, error);
+		}
+		catch (const std::bad_alloc&)
+		{
+			return Fail(error, "its lumps are bigger than there's memory for");
+		}
+		catch (const std::length_error&)
+		{
+			return Fail(error, "its lumps are bigger than there's memory for");
+		}
 	}
 
 	namespace

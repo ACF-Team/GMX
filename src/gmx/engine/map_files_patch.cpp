@@ -35,7 +35,6 @@ namespace gmx::engine
 		constexpr const char* FileSystemVersion = "VFileSystem022";
 		/// IBaseFileSystem::Seek's FILESYSTEM_SEEK_HEAD
 		constexpr int SeekHead = 0;
-		constexpr int SeekTail = 2;
 
 		using OpenExFn = void* (*)(void* self, const char* name, const char* options, unsigned flags, const char* pathId, char** resolved);
 		using OpenFn = void* (*)(void* self, const char* name, const char* options, const char* pathId);
@@ -45,7 +44,6 @@ namespace gmx::engine
 		using CloseFn = void (*)(void* self, void* file);
 		/// Seek(file, position, seekType): the position is 64-bit
 		using SeekFn = void (*)(void* self, void* file, std::int64_t position, int seekType);
-		using TellFn = unsigned (*)(void* self, void* file);
 
 		struct Converted
 		{
@@ -80,7 +78,6 @@ namespace gmx::engine
 			int readSlot = 0;
 			int closeSlot = 0;
 			int seekSlot = 0;
-			int tellSlot = 0;
 		};
 
 		std::expected<Layout, std::string> ResolveLayout()
@@ -98,7 +95,6 @@ namespace gmx::engine
 			take(sites::BaseFileSystemReadSlot, layout.readSlot);
 			take(sites::BaseFileSystemCloseSlot, layout.closeSlot);
 			take(sites::BaseFileSystemSeekSlot, layout.seekSlot);
-			take(sites::BaseFileSystemTellSlot, layout.tellSlot);
 			if (!missing.empty())
 				return std::unexpected(missing);
 			return layout;
@@ -214,9 +210,27 @@ namespace gmx::engine
 		/// size bytes from position, false if the file has fewer
 		bool ReadAt(void* base, void* file, std::size_t position, std::size_t size, std::vector<std::uint8_t>& out)
 		{
+			out.clear();
+			if (size == 0)
+				return true;
+			if (position > std::numeric_limits<std::size_t>::max() - size ||
+				position + size > static_cast<std::size_t>(std::numeric_limits<std::int64_t>::max()))
+				return false;
+			// its last byte first, so a size past the file's end isn't allocated
+			std::uint8_t last = 0;
+			Slot<SeekFn>(base, Offsets().seekSlot)(base, file, static_cast<std::int64_t>(position + size - 1), SeekHead);
+			if (Slot<ReadFn>(base, Offsets().readSlot)(base, &last, 1, file) != 1)
+				return false;
 			out.resize(size);
 			Slot<SeekFn>(base, Offsets().seekSlot)(base, file, static_cast<std::int64_t>(position), SeekHead);
-			return Slot<ReadFn>(base, Offsets().readSlot)(base, out.data(), static_cast<int>(size), file) == static_cast<int>(size);
+			constexpr std::size_t Piece = 64 << 20;
+			for (std::size_t at = 0; at < size; at += Piece)
+			{
+				auto length = static_cast<int>(std::min(Piece, size - at));
+				if (Slot<ReadFn>(base, Offsets().readSlot)(base, out.data() + at, length, file) != length)
+					return false;
+			}
+			return true;
 		}
 
 		/// A GMX map's header, game lump entries and directory. Empty when the file isn't a GMX map
@@ -274,8 +288,6 @@ namespace gmx::engine
 		bool ReadLumpAgain(void* fileSystem, const char* path, const char* pathId, const std::vector<std::uint8_t>& fingerprint,
 			gmxmap::StoredLump& stored)
 		{
-			if (stored.entry.length > static_cast<std::uint64_t>(std::numeric_limits<int>::max()))
-				return false;
 			void* file = Current().openEx(fileSystem, path, "rb", 0, pathId, nullptr);
 			if (!file)
 				return false;
@@ -315,49 +327,53 @@ namespace gmx::engine
 					return known->second.level;
 				}
 			}
-			std::vector<std::uint8_t> data;
-			constexpr int Chunk = 1 << 20;
-			// room for all of it up front: grown a chunk at a time it ends up half as big again. Tell's size is only a hint
-			Slot<SeekFn>(base, Offsets().seekSlot)(base, file, 0, SeekTail);
-			data.reserve(static_cast<std::size_t>(Slot<TellFn>(base, Offsets().tellSlot)(base, file)) + Chunk);
-			Slot<SeekFn>(base, Offsets().seekSlot)(base, file, 0, SeekHead);
-			for (;;)
-			{
-				auto at = data.size();
-				data.resize(at + Chunk);
-				int read = Slot<ReadFn>(base, Offsets().readSlot)(base, data.data() + at, Chunk, file);
-				data.resize(at + std::max(read, 0));
-				if (read < Chunk)
-					break;
-			}
-			close();
-
 			auto started = std::chrono::steady_clock::now();
 			std::shared_ptr<level::Level> loaded;
-			gmxmap::Map map;
-			std::string error;
 			auto range = level::CurrentLightRange();
-			auto unread = level::UnreadLightLumps(range);
-			bool parsed = gmxmap::Load(data.data(), data.size(), map, &error, &unread);
-			// the map's lumps hold all that's wanted of the file
-			std::vector<std::uint8_t>().swap(data);
-			if (!parsed)
-				Log::Error("map {}: not a GMX map GMX can read: {}", name, error);
+			// the lumps a level wants, each read from the file as it's wanted, so the file and its big lumps are never all held
+			gmxmap::StockHeader stock;
+			std::memcpy(&stock, fingerprint.data(), sizeof(stock));
+			gmxmap::Directory directory;
+			std::memcpy(&directory, fingerprint.data() + fingerprint.size() - sizeof(directory), sizeof(directory));
+			std::string error;
+			std::vector<std::uint8_t> entityBytes;
+			const auto& entityLump = stock.lumps[gmxmap::StockEntitiesLump];
+			if (directory.magic != gmxmap::DirectoryMagic)
+				error = "the GMX directory's magic is wrong";
+			else if (directory.version != gmxmap::DirectoryVersion || directory.lumpCount != gmxmap::LumpCount)
+				error = std::format("GMX directory version {} with {} lumps, this reads version {} with {}", directory.version, directory.lumpCount,
+					gmxmap::DirectoryVersion, gmxmap::LumpCount);
+			else if (entityLump.offset < 0 || entityLump.length < 0 ||
+					 !ReadAt(base, file, static_cast<std::size_t>(entityLump.offset), static_cast<std::size_t>(entityLump.length), entityBytes))
+				error = "the entity lump is cut short";
+			std::string entities(entityBytes.begin(), entityBytes.end());
+			while (!entities.empty() && entities.back() == '\0')
+				entities.pop_back();
+			level::LumpSource lumps = [&](int lump, gmxmap::Bytes& out, std::string& why) {
+				gmxmap::StoredLump stored;
+				stored.lump = lump;
+				stored.entry = directory.lumps[lump];
+				if (!ReadAt(base, file, static_cast<std::size_t>(stored.entry.offset), static_cast<std::size_t>(stored.entry.length), stored.data))
+				{
+					why = std::format("GMX lump {} is cut short", lump);
+					return false;
+				}
+				return gmxmap::Unpack(stored, out, &why);
+			};
 			// a dedicated server draws nothing: collision and traces take only the vertices' shapes
-			else if (auto made = level::Level::Load(name, std::move(map), range,
-						 platform::IsDedicatedServer() ? level::VertexUse::Shape : level::VertexUse::Drawn);
-				!made)
+			auto made = error.empty() ? level::Level::Load(name, std::move(entities), lumps, range,
+											platform::IsDedicatedServer() ? level::VertexUse::Shape : level::VertexUse::Drawn)
+									  : std::unexpected(error);
+			close();
+			if (!made)
 				Log::Error("map {}: not a GMX map GMX can read: {}", name, made.error());
 			else
 			{
 				loaded = std::move(*made);
 				if (loaded->light.Baked())
 				{
-					// where they are in the file, from the directory at the end of the fingerprint, to read them again when
-					// they're needed
+					// where they are in the file, to read them again when they're needed
 					int lump = range == level::LightRange::Hdr ? gmxmap::LightmapsHdrLump : gmxmap::LightmapsLump;
-					gmxmap::Directory directory;
-					std::memcpy(&directory, fingerprint.data() + fingerprint.size() - sizeof(directory), sizeof(directory));
 					loaded->light.stored.lump = lump;
 					loaded->light.stored.entry = directory.lumps[lump];
 					loaded->light.reread = [fileSystem, path = std::string(path), pathId = pathId ? std::optional<std::string>(pathId) : std::nullopt,

@@ -88,10 +88,17 @@ namespace gmx::level
 		std::vector<gmxmap::Lightmap> TakeMeshLightmaps() const;
 	};
 
+	/// Reads one of a map's lumps into out, as gmxmap::Load has them. False with why in error when it can't
+	using LumpSource = std::function<bool(int lump, gmxmap::Bytes& out, std::string& error)>;
+
 	struct Level
 	{
 		/// range: the light it reads. Each of map's lumps is let go of once it's read
 		static std::expected<std::shared_ptr<Level>, std::string> Load(std::string name, gmxmap::Map map,
+			LightRange range = LightRange::None, VertexUse use = VertexUse::Drawn);
+		/// The same from lumps read as they're wanted, each let go of once it's read, so the big ones are never all held.
+		/// entities: the stub's entity lump
+		static std::expected<std::shared_ptr<Level>, std::string> Load(std::string name, std::string entities, const LumpSource& lumps,
 			LightRange range = LightRange::None, VertexUse use = VertexUse::Drawn);
 
 		std::string name;

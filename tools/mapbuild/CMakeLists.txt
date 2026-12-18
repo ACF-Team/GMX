@@ -146,5 +146,6 @@ add_subdirectory(vbsp)
 add_subdirectory(vvis)
 add_subdirectory(vrad)
 add_subdirectory(launcher)
+add_subdirectory(gmxcordonvmf)
 
-add_custom_target(mapbuild DEPENDS vbsp gmxbsp vvis_launcher vrad_launcher)
+add_custom_target(mapbuild DEPENDS vbsp gmxbsp gmxcordonvmf vvis_launcher vrad_launcher)

@@ -319,19 +319,22 @@ namespace gmx::engine
 		{
 			if constexpr (R == FloatRow)
 				return {.value = {SentAxis(object, prop, value[0], AxisOf(kind)), 0.0, 0.0}, .world = true};
-			auto& state = Current();
-			math::Vector3f floats{value[0], value[1], value[2]};
-			std::optional<SentOrigin> sent;
-			if (auto provider = state.provider.load(); provider && kind == Kind::EntityOrigin && objectId >= 0)
-				sent = provider(objectId, floats);
-			if (!sent && kind == Kind::Position && !ThreadFrame())
+			else
 			{
-				if (auto field = FieldDouble(object, prop, floats))
-					sent = SentOrigin{.value = *field};
+				auto& state = Current();
+				math::Vector3f floats{value[0], value[1], value[2]};
+				std::optional<SentOrigin> sent;
+				if (auto provider = state.provider.load(); provider && kind == Kind::EntityOrigin && objectId >= 0)
+					sent = provider(objectId, floats);
+				if (!sent && kind == Kind::Position && !ThreadFrame())
+				{
+					if (auto field = FieldDouble(object, prop, floats))
+						sent = SentOrigin{.value = *field};
+				}
+				if (!sent)
+					sent = SentOrigin{.value = Sent(floats)};
+				return *sent;
 			}
-			if (!sent)
-				sent = SentOrigin{.value = Sent(floats)};
-			return *sent;
 		}
 
 		template <Row R>

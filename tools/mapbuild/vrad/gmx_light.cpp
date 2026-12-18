@@ -23,6 +23,7 @@
 #include <memory>
 #include <string>
 #include <tuple>
+#include <unordered_map>
 #include <vector>
 
 bool LoadStudioModel( char const *pModelName, CUtlBuffer &buf );
@@ -410,64 +411,200 @@ namespace
 
 	// Each luxel whose centre a triangle covers takes its point there; luxels around the triangle up to a luxel away
 	// that nothing covers take the triangle's nearest point. Into a surface with a sample for every luxel, and covered
-	// marking the ones that got one: 2 on a triangle, 1 beside one
+	// marking the ones that got one: 2 on a triangle, 1 beside one.
+	// A centre within half a luxel of an edge where the surface ends takes its point half a luxel in from it instead, as
+	// vrad keeps samples inside a face: right on the edge, it's often at the foot of what the surface meets (the ground
+	// at a road's side), shaded there and nowhere else, and the luxel stands for all round it
 	void PlaceMeshSamples( Surface &surface, const gmxmap::Mesh &mesh, std::vector<char> &covered )
 	{
 		std::vector<float> distance( surface.Luxels(), 1e30f );
 		covered.assign( surface.Luxels(), 0 );
-		for ( std::uint32_t k = 0; k + 2 < mesh.indexCount; k += 3 )
+		struct Corners
 		{
 			const gmxmap::Vertex *v[3];
+			std::uint32_t index[3];
 			DVector p[3];
+			Vector2D luxel[3];
+			Vector s, t;
+			float area;
+		};
+		auto corners = [&]( std::uint32_t k, Corners &c ) {
 			float uv[3][2];
 			for ( int n = 0; n < 3; n++ )
 			{
-				v[n] = &g_pWorld->vertices[mesh.vertexFirst + g_pWorld->indices[mesh.indexFirst + k + n]];
-				p[n] = surface.corner + DVector( v[n]->position[0], v[n]->position[1], v[n]->position[2] );
-				uv[n][0] = v[n]->uv[0];
-				uv[n][1] = v[n]->uv[1];
+				c.index[n] = g_pWorld->indices[mesh.indexFirst + k + n];
+				c.v[n] = &g_pWorld->vertices[mesh.vertexFirst + c.index[n]];
+				c.p[n] = surface.corner + DVector( c.v[n]->position[0], c.v[n]->position[1], c.v[n]->position[2] );
+				c.luxel[n] = Vector2D( c.v[n]->luxel[0], c.v[n]->luxel[1] );
+				uv[n][0] = c.v[n]->uv[0];
+				uv[n][1] = c.v[n]->uv[1];
 			}
-			Vector s, t;
-			TextureAxes( p, uv, s, t );
-			Vector2D a( v[0]->luxel[0], v[0]->luxel[1] ), b( v[1]->luxel[0], v[1]->luxel[1] ), c( v[2]->luxel[0], v[2]->luxel[1] );
-			float area = ( b.x - a.x ) * ( c.y - a.y ) - ( c.x - a.x ) * ( b.y - a.y );
-			if ( fabs( area ) < 1e-6f )
+			TextureAxes( c.p, uv, c.s, c.t );
+			const Vector2D &a = c.luxel[0], &b = c.luxel[1], &d = c.luxel[2];
+			c.area = ( b.x - a.x ) * ( d.y - a.y ) - ( d.x - a.x ) * ( b.y - a.y );
+			return fabs( c.area ) >= 1e-6f;
+		};
+		auto weights = [&]( const Corners &c, const Vector2D &q, float &w0, float &w1, float &w2 ) {
+			const Vector2D &a = c.luxel[0], &b = c.luxel[1], &d = c.luxel[2];
+			w1 = ( ( q.x - a.x ) * ( d.y - a.y ) - ( d.x - a.x ) * ( q.y - a.y ) ) / c.area;
+			w2 = ( ( b.x - a.x ) * ( q.y - a.y ) - ( q.x - a.x ) * ( b.y - a.y ) ) / c.area;
+			w0 = 1.0f - w1 - w2;
+		};
+		auto place = [&]( int luxel, const Corners &c, float c0, float c1, float c2 ) {
+			surface.positions[luxel] = c.p[0] * c0 + c.p[1] * c1 + c.p[2] * c2;
+			Vector normal = Unpacked( c.v[0]->normal ) * c0 + Unpacked( c.v[1]->normal ) * c1 + Unpacked( c.v[2]->normal ) * c2;
+			VectorNormalize( normal );
+			surface.normals[luxel] = normal;
+			if ( surface.colourInLight )
+				surface.colours[luxel] = ColourOf( c.v[0]->colour ) * c0 + ColourOf( c.v[1]->colour ) * c1 + ColourOf( c.v[2]->colour ) * c2;
+			if ( surface.bumped )
+				SetBumpNormals( surface, luxel, c.s, c.t );
+		};
+		auto box = [&]( const Corners &c, int &x0, int &y0, int &x1, int &y1 ) {
+			const Vector2D &a = c.luxel[0], &b = c.luxel[1], &d = c.luxel[2];
+			x0 = (std::max)( (int)floor( (std::min)( { a.x, b.x, d.x } ) ) - 1, 0 );
+			y0 = (std::max)( (int)floor( (std::min)( { a.y, b.y, d.y } ) ) - 1, 0 );
+			x1 = (std::min)( (int)ceil( (std::max)( { a.x, b.x, d.x } ) ) + 1, surface.width - 1 );
+			y1 = (std::min)( (int)ceil( (std::max)( { a.y, b.y, d.y } ) ) + 1, surface.height - 1 );
+		};
+
+		// the edges only one triangle has
+		std::unordered_map<std::uint64_t, int> edgeUses;
+		auto edgeKey = []( std::uint32_t a, std::uint32_t b ) { return ( std::uint64_t( (std::min)( a, b ) ) << 32 ) | (std::max)( a, b ); };
+		for ( std::uint32_t k = 0; k + 2 < mesh.indexCount; k += 3 )
+		{
+			for ( int n = 0; n < 3; n++ )
+				edgeUses[edgeKey( g_pWorld->indices[mesh.indexFirst + k + n], g_pWorld->indices[mesh.indexFirst + k + ( n + 1 ) % 3] )]++;
+		}
+		// where luxels near those take their point instead, in luxels
+		std::vector<Vector2D> inward;
+		std::vector<int> moving;
+
+		Corners c;
+		for ( std::uint32_t k = 0; k + 2 < mesh.indexCount; k += 3 )
+		{
+			if ( !corners( k, c ) )
 				continue;
-			int x0 = (std::max)( (int)floor( (std::min)( { a.x, b.x, c.x } ) ) - 1, 0 );
-			int y0 = (std::max)( (int)floor( (std::min)( { a.y, b.y, c.y } ) ) - 1, 0 );
-			int x1 = (std::min)( (int)ceil( (std::max)( { a.x, b.x, c.x } ) ) + 1, surface.width - 1 );
-			int y1 = (std::min)( (int)ceil( (std::max)( { a.y, b.y, c.y } ) ) + 1, surface.height - 1 );
+			int x0, y0, x1, y1;
+			box( c, x0, y0, x1, y1 );
 			for ( int y = y0; y <= y1; y++ )
 			{
 				for ( int x = x0; x <= x1; x++ )
 				{
 					Vector2D q( x + 0.5f, y + 0.5f );
-					float w1 = ( ( q.x - a.x ) * ( c.y - a.y ) - ( c.x - a.x ) * ( q.y - a.y ) ) / area;
-					float w2 = ( ( b.x - a.x ) * ( q.y - a.y ) - ( q.x - a.x ) * ( b.y - a.y ) ) / area;
-					float w0 = 1.0f - w1 - w2;
+					float w0, w1, w2;
+					weights( c, q, w0, w1, w2 );
 					// outside: the nearest point, by clamping the weights
 					float c0 = (std::max)( w0, 0.0f ), c1 = (std::max)( w1, 0.0f ), c2 = (std::max)( w2, 0.0f );
 					float sum = c0 + c1 + c2;
 					c0 /= sum;
 					c1 /= sum;
 					c2 /= sum;
-					Vector2D nearest( a.x * c0 + b.x * c1 + c.x * c2, a.y * c0 + b.y * c1 + c.y * c2 );
-					float away = ( nearest - q ).Length();
-					if ( w0 >= 0.0f && w1 >= 0.0f && w2 >= 0.0f )
-						away = 0.0f;
+					Vector2D nearest = c.luxel[0] * c0 + c.luxel[1] * c1 + c.luxel[2] * c2;
+					bool inside = w0 >= 0.0f && w1 >= 0.0f && w2 >= 0.0f;
+					float away = inside ? 0.0f : ( nearest - q ).Length();
 					int luxel = y * surface.width + x;
 					if ( away > 1.0f || away >= distance[luxel] )
 						continue;
 					distance[luxel] = away;
-					surface.positions[luxel] = p[0] * c0 + p[1] * c1 + p[2] * c2;
-					Vector normal = Unpacked( v[0]->normal ) * c0 + Unpacked( v[1]->normal ) * c1 + Unpacked( v[2]->normal ) * c2;
-					VectorNormalize( normal );
-					surface.normals[luxel] = normal;
-					if ( surface.colourInLight )
-						surface.colours[luxel] = ColourOf( v[0]->colour ) * c0 + ColourOf( v[1]->colour ) * c1 + ColourOf( v[2]->colour ) * c2;
-					covered[luxel] = away == 0.0f ? 2 : 1;
-					if ( surface.bumped )
-						SetBumpNormals( surface, luxel, s, t );
+					place( luxel, c, c0, c1, c2 );
+					covered[luxel] = inside ? 2 : 1;
+				}
+			}
+		}
+
+		// the open edges, each with the way into its triangle, by the luxels within half a luxel of it
+		struct OpenEdge
+		{
+			Vector2D from, along, across;
+			float length;
+		};
+		std::vector<OpenEdge> open;
+		std::unordered_map<int, std::vector<int>> nearLuxel;
+		for ( std::uint32_t k = 0; k + 2 < mesh.indexCount; k += 3 )
+		{
+			if ( !corners( k, c ) )
+				continue;
+			for ( int n = 0; n < 3; n++ )
+			{
+				if ( edgeUses[edgeKey( c.index[n], c.index[( n + 1 ) % 3] )] != 1 )
+					continue;
+				const Vector2D &e0 = c.luxel[n], &e1 = c.luxel[( n + 1 ) % 3], &opposite = c.luxel[( n + 2 ) % 3];
+				OpenEdge edge;
+				edge.from = e0;
+				edge.along = e1 - e0;
+				edge.length = edge.along.Length();
+				if ( edge.length < 1e-6f )
+					continue;
+				edge.along /= edge.length;
+				edge.across = Vector2D( -edge.along.y, edge.along.x );
+				if ( ( opposite - e0 ).Dot( edge.across ) < 0.0f )
+					edge.across = -edge.across;
+				const int index = (int)open.size();
+				open.push_back( edge );
+				const int x0 = (std::max)( (int)floor( (std::min)( e0.x, e1.x ) - 1.0f ), 0 ), x1 = (std::min)( (int)ceil( (std::max)( e0.x, e1.x ) + 1.0f ), surface.width - 1 );
+				const int y0 = (std::max)( (int)floor( (std::min)( e0.y, e1.y ) - 1.0f ), 0 ), y1 = (std::min)( (int)ceil( (std::max)( e0.y, e1.y ) + 1.0f ), surface.height - 1 );
+				for ( int y = y0; y <= y1; y++ )
+				{
+					for ( int x = x0; x <= x1; x++ )
+						nearLuxel[y * surface.width + x].push_back( index );
+				}
+			}
+		}
+		// each luxel on the surface near one: half a luxel in from the nearest
+		for ( const auto &[luxel, edges] : nearLuxel )
+		{
+			if ( covered[luxel] != 2 )
+				continue;
+			const Vector2D q( luxel % surface.width + 0.5f, luxel / surface.width + 0.5f );
+			float nearest = 0.5f;
+			Vector2D way( 0, 0 );
+			for ( int e : edges )
+			{
+				const OpenEdge &edge = open[e];
+				const float t = std::clamp( ( q - edge.from ).Dot( edge.along ), 0.0f, edge.length );
+				const float d = ( q - ( edge.from + edge.along * t ) ).Length();
+				if ( d >= nearest )
+					continue;
+				nearest = d;
+				way = edge.across;
+			}
+			if ( nearest < 0.5f )
+			{
+				moving.push_back( luxel );
+				inward.push_back( q + way * ( 0.5f - nearest ) );
+			}
+		}
+		if ( moving.empty() )
+			return;
+
+		// each moved point on whichever triangle has it
+		std::vector<int> target( surface.Luxels(), -1 );
+		for ( int m = 0; m < (int)moving.size(); m++ )
+			target[moving[m]] = m;
+		std::vector<char> placed( moving.size(), 0 );
+		for ( std::uint32_t k = 0; k + 2 < mesh.indexCount; k += 3 )
+		{
+			if ( !corners( k, c ) )
+				continue;
+			int x0, y0, x1, y1;
+			box( c, x0, y0, x1, y1 );
+			// a moved point is at most half a luxel from its luxel
+			x0 = (std::max)( x0 - 1, 0 ), y0 = (std::max)( y0 - 1, 0 );
+			x1 = (std::min)( x1 + 1, surface.width - 1 ), y1 = (std::min)( y1 + 1, surface.height - 1 );
+			for ( int y = y0; y <= y1; y++ )
+			{
+				for ( int x = x0; x <= x1; x++ )
+				{
+					int m = target[y * surface.width + x];
+					if ( m < 0 || placed[m] )
+						continue;
+					float w0, w1, w2;
+					weights( c, inward[m], w0, w1, w2 );
+					if ( w0 < 0.0f || w1 < 0.0f || w2 < 0.0f )
+						continue;
+					place( moving[m], c, w0, w1, w2 );
+					placed[m] = 1;
 				}
 			}
 		}
@@ -486,6 +623,62 @@ namespace
 		surface.reflectivity = ReflectivityOf( mesh.material );
 		surface.corner = g_pWorld->meshCorner[m];
 		return surface;
+	}
+
+	// Up-facing mesh faces this close over the ground, as a road or a floor lies on it, shade the ground under them
+	constexpr double BuriedHeight = 64.0;
+
+	// The tiles' meshes' up-facing triangles that block light, by squares seen from above (MarkBuried): mesh, then
+	// first index
+	struct LyingFaces
+	{
+		double cell = 512.0;
+		std::unordered_map<std::uint64_t, std::vector<std::pair<std::uint32_t, std::uint32_t>>> squares;
+
+		std::uint64_t Square( double x, double y ) const
+		{
+			return ( std::uint64_t( std::uint32_t( std::int32_t( floor( x / cell ) ) ) ) << 32 ) | std::uint32_t( std::int32_t( floor( y / cell ) ) );
+		}
+	};
+	LyingFaces g_LyingFaces;
+
+	// Whether an up-facing face lies over a point, from a little over it up to BuriedHeight, or reaches within LyingReach
+	// of over it: a point on the edge of what lies on it is under it too. Its own surface's count, as ground left under
+	// ground
+	constexpr double LyingReach = 4.0;
+	bool LiesUnder( const DVector &point )
+	{
+		const auto found = g_LyingFaces.squares.find( g_LyingFaces.Square( point.x, point.y ) );
+		if ( found == g_LyingFaces.squares.end() )
+			return false;
+		const auto &world = *g_pWorld;
+		for ( const auto &[m, k] : found->second )
+		{
+			const auto &mesh = world.meshes[m];
+			DVector p[3];
+			for ( int n = 0; n < 3; n++ )
+			{
+				const auto &v = world.vertices[mesh.vertexFirst + world.indices[mesh.indexFirst + k + n]];
+				p[n] = world.meshCorner[m] + DVector( v.position[0], v.position[1], v.position[2] );
+			}
+			const double denominator = ( p[1].y - p[2].y ) * ( p[0].x - p[2].x ) + ( p[2].x - p[1].x ) * ( p[0].y - p[2].y );
+			if ( fabs( denominator ) < 1e-12 )
+				continue;
+			const double w0 = ( ( p[1].y - p[2].y ) * ( point.x - p[2].x ) + ( p[2].x - p[1].x ) * ( point.y - p[2].y ) ) / denominator;
+			const double w1 = ( ( p[2].y - p[0].y ) * ( point.x - p[2].x ) + ( p[0].x - p[2].x ) * ( point.y - p[2].y ) ) / denominator;
+			const double w2 = 1.0 - w0 - w1;
+			// the triangle's nearest point seen from above, by clamping the weights
+			double c0 = (std::max)( w0, 0.0 ), c1 = (std::max)( w1, 0.0 ), c2 = (std::max)( w2, 0.0 );
+			const double sum = c0 + c1 + c2;
+			c0 /= sum, c1 /= sum, c2 /= sum;
+			const DVector nearest = p[0] * c0 + p[1] * c1 + p[2] * c2;
+			if ( ( nearest.x - point.x ) * ( nearest.x - point.x ) + ( nearest.y - point.y ) * ( nearest.y - point.y ) > LyingReach * LyingReach )
+				continue;
+			const double over = nearest.z - point.z;
+			if ( over > 0.25 && over <= BuriedHeight )
+				return true;
+		}
+		return false;
 	}
 
 	void PlaceMesh( Surface &surface )
@@ -520,6 +713,12 @@ namespace
 				surface.buried.assign( surface.Luxels(), 1 );
 				for ( int luxel = 0; luxel < surface.Luxels(); luxel++ )
 					surface.buried[luxel] = covered[luxel] != 2;
+				// and those facing up with something lying on them, as the ground left under a road
+				for ( int luxel = 0; luxel < surface.Luxels(); luxel++ )
+				{
+					if ( covered[luxel] == 2 && whole.normals[luxel].z >= 0.5f && LiesUnder( whole.positions[luxel] ) )
+						surface.buried[luxel] = 1;
+				}
 			}
 		}
 		Allocate( surface, (int)surface.luxels.size() );
@@ -1736,8 +1935,40 @@ namespace
 		}
 	}
 
-	// Up-facing mesh faces this close over the ground, as a road or a floor lies on it, shade the ground under them
-	constexpr double BuriedHeight = 64.0;
+	// The tiles' meshes' up-facing faces that block light, filed for LiesUnder before any mesh is placed
+	void FileLyingFaces()
+	{
+		auto &world = *g_pWorld;
+		const double cell = g_LyingFaces.cell;
+		for ( std::uint32_t m = 0; m < world.tileMeshes; m++ )
+		{
+			const auto &mesh = world.meshes[m];
+			if ( !BlocksLight( mesh ) )
+				continue;
+			for ( std::uint32_t k = 0; k + 2 < mesh.indexCount; k += 3 )
+			{
+				DVector p[3];
+				for ( int n = 0; n < 3; n++ )
+				{
+					const auto &v = world.vertices[mesh.vertexFirst + world.indices[mesh.indexFirst + k + n]];
+					p[n] = world.meshCorner[m] + DVector( v.position[0], v.position[1], v.position[2] );
+				}
+				// clockwise seen from the front, so this points back
+				DVector e1 = p[1] - p[0], e2 = p[2] - p[0];
+				DVector normal( e1.y * e2.z - e1.z * e2.y, e1.z * e2.x - e1.x * e2.z, e1.x * e2.y - e1.y * e2.x );
+				double length = normal.Length();
+				if ( !( length > 0.0 ) || -normal.z / length < 0.5 )
+					continue;
+				double x0 = (std::min)( { p[0].x, p[1].x, p[2].x } ) - LyingReach, x1 = (std::max)( { p[0].x, p[1].x, p[2].x } ) + LyingReach;
+				double y0 = (std::min)( { p[0].y, p[1].y, p[2].y } ) - LyingReach, y1 = (std::max)( { p[0].y, p[1].y, p[2].y } ) + LyingReach;
+				for ( double y = floor( y0 / cell ) * cell; y <= y1; y += cell )
+				{
+					for ( double x = floor( x0 / cell ) * cell; x <= x1; x += cell )
+						g_LyingFaces.squares[g_LyingFaces.Square( x + cell * 0.5, y + cell * 0.5 )].push_back( { m, k } );
+				}
+			}
+		}
+	}
 
 	// The columns' luxels under such faces. The ground there is in their shade, and filtering spreads it past their edges,
 	// so these take their light from the nearest ones not under one (FillBuried)
@@ -1762,10 +1993,11 @@ namespace
 					const auto &v = world.vertices[mesh.vertexFirst + world.indices[mesh.indexFirst + k + n]];
 					p[n] = corner + DVector( v.position[0], v.position[1], v.position[2] );
 				}
+				// clockwise seen from the front, so this points back
 				DVector e1 = p[1] - p[0], e2 = p[2] - p[0];
 				DVector normal( e1.y * e2.z - e1.z * e2.y, e1.z * e2.x - e1.x * e2.z, e1.x * e2.y - e1.y * e2.x );
 				double length = normal.Length();
-				if ( !( length > 0.0 ) || normal.z / length < 0.5 )
+				if ( !( length > 0.0 ) || -normal.z / length < 0.5 )
 					continue;
 				double denominator = ( p[1].y - p[2].y ) * ( p[0].x - p[2].x ) + ( p[2].x - p[1].x ) * ( p[0].y - p[2].y );
 				double minX = (std::min)( { p[0].x, p[1].x, p[2].x } ), maxX = (std::max)( { p[0].x, p[1].x, p[2].x } );
@@ -2186,6 +2418,7 @@ void GmxAddRayTraceGeometry()
 			world.surfaces.push_back( MeshSurface( m ) );
 		}
 	}
+	FileLyingFaces();
 	RunThreadsOnIndividual( (int)world.surfaces.size(), true, ThreadMeasure );
 	MarkBuried();
 

@@ -63,9 +63,10 @@ namespace
 	const double BounceSettled = 0.005;
 	// ambient samples through a tile's content. Those over the ground are gmxmap::GroundAmbientSide a chunk
 	const double TileAmbientSpacing = 256.0;
-	// a chunk gets a luxel a cell, or in one that something can shade, luxels about this far apart
-	const double ShadedLuxelSize = 32.0;
-	// how far past a chunk something can shade it
+	// a chunk gets a luxel a cell, or in one that something can shade, luxels about this far apart: what the importers
+	// give roads and buildings
+	const double ShadedLuxelSize = 128.0;
+	// how far past a chunk something can shade it at most
 	const double ShadowReach = 2048.0;
 	// luxels on a chunk lightmap's side at most
 	const int MostChunkLuxels = 4097;
@@ -2143,36 +2144,69 @@ namespace
 		}
 	}
 
-	// By chunk, whether something can shade it: a tile's mesh or an instance that blocks light within ShadowReach of it,
-	// seen from above, and not under it
+	// The highest ground under a point, as a height in the world. False off every heightmap
+	bool GroundZ( const DVector &point, double &z )
+	{
+		bool found = false;
+		for ( auto c : ChunksAt( point.x, point.y ) )
+		{
+			const auto &h = HeightmapOf( c );
+			const auto &chunk = g_pWorld->chunks[c];
+			const double cells = h.chunkCells;
+			DVector local = LocalOf( h, point );
+			double ground;
+			if ( !CellHeight( c, local.x - chunk.x * cells, local.y - chunk.y * cells, ground ) )
+				continue;
+			double at = PointWorld( h, local.x, local.y, ground ).z;
+			if ( !found || at > z )
+				z = at;
+			found = true;
+		}
+		return found;
+	}
+
+	// By chunk, whether something can shade it: a tile's mesh triangle or an instance that blocks light and stands more
+	// than BuriedHeight over the ground, within three times that height of it (ShadowReach at most), seen from above.
+	// What lies on the ground, as a road, shades only what's under it
 	std::vector<char> ShadedChunks()
 	{
 		auto &world = *g_pWorld;
 		std::vector<char> shaded( world.chunks.size(), 0 );
-		auto mark = [&]( DVector low, DVector high ) {
-			low.x -= ShadowReach;
-			low.y -= ShadowReach;
-			high.x += ShadowReach;
-			high.y += ShadowReach;
+		auto mark = [&]( DVector low, DVector high, double reach ) {
+			low.x -= reach;
+			low.y -= reach;
+			high.x += reach;
+			high.y += reach;
 			ForEachChunkNear( low, high, [&]( std::uint32_t c ) {
 				const auto &[chunkLow, chunkHigh] = world.chunkBounds[c];
 				if ( chunkLow.x <= high.x && chunkHigh.x >= low.x && chunkLow.y <= high.y && chunkHigh.y >= low.y && high.z >= chunkLow.z )
 					shaded[c] = 1;
 			} );
 		};
+		// how high a point stands over the ground, or its own height off every heightmap
+		auto standing = [&]( const DVector &point ) {
+			double z;
+			return GroundZ( point, z ) ? point.z - z : 0.0;
+		};
 		for ( std::uint32_t m = 0; m < world.tileMeshes; m++ )
 		{
 			const auto &mesh = world.meshes[m];
 			if ( !BlocksLight( mesh ) )
 				continue;
-			DVector low( 1e300, 1e300, 1e300 ), high( -1e300, -1e300, -1e300 );
-			for ( std::uint32_t k = 0; k < mesh.indexCount; k++ )
+			for ( std::uint32_t k = 0; k + 2 < mesh.indexCount; k += 3 )
 			{
-				const float *p = world.vertices[mesh.vertexFirst + world.indices[mesh.indexFirst + k]].position;
-				AddPointToBounds( world.meshCorner[m] + DVector( p[0], p[1], p[2] ), low, high );
+				DVector low( 1e300, 1e300, 1e300 ), high( -1e300, -1e300, -1e300 );
+				double tallest = 0.0;
+				for ( int n = 0; n < 3; n++ )
+				{
+					const float *p = world.vertices[mesh.vertexFirst + world.indices[mesh.indexFirst + k + n]].position;
+					DVector point = world.meshCorner[m] + DVector( p[0], p[1], p[2] );
+					AddPointToBounds( point, low, high );
+					tallest = (std::max)( tallest, standing( point ) );
+				}
+				if ( tallest > BuriedHeight )
+					mark( low, high, (std::min)( tallest * 3.0, ShadowReach ) );
 			}
-			if ( mesh.indexCount )
-				mark( low, high );
 		}
 		for ( const auto &instance : world.instances )
 		{
@@ -2185,7 +2219,9 @@ namespace
 				reach = (std::max)( { reach, fabs( (double)model.boundsMin[k] ), fabs( (double)model.boundsMax[k] ) } );
 			reach *= sqrt( 3.0 ) * instance.scale;
 			DVector origin( instance.origin[0], instance.origin[1], instance.origin[2] );
-			mark( origin - DVector( reach, reach, reach ), origin + DVector( reach, reach, reach ) );
+			double tallest = standing( origin + DVector( 0, 0, reach ) );
+			if ( tallest > BuriedHeight )
+				mark( origin - DVector( reach, reach, reach ), origin + DVector( reach, reach, reach ), (std::min)( tallest * 3.0, ShadowReach ) );
 		}
 		return shaded;
 	}

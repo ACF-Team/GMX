@@ -2183,7 +2183,7 @@ namespace
 					shaded[c] = 1;
 			} );
 		};
-		// how high a point stands over the ground, or its own height off every heightmap
+		// how high a point stands over the ground, 0 off every heightmap
 		auto standing = [&]( const DVector &point ) {
 			double z;
 			return GroundZ( point, z ) ? point.z - z : 0.0;

@@ -2157,11 +2157,41 @@ void GmxcWorldBounds( DVector &mins, DVector &maxs )
 		mins = maxs = DVector( 0, 0, 0 );
 }
 
+// Every file in a game folder and the folders in it into the map's pak, as found through GAME
+static void PackFolder( const std::string &folder, int &packed )
+{
+	FileFindHandle_t handle;
+	std::vector<std::string> files, folders;
+	for ( const char *name = g_pFullFileSystem->FindFirstEx( ( folder + "/*" ).c_str(), "GAME", &handle ); name;
+		  name = g_pFullFileSystem->FindNext( handle ) )
+	{
+		if ( !strcmp( name, "." ) || !strcmp( name, ".." ) )
+			continue;
+		( g_pFullFileSystem->FindIsDirectory( handle ) ? folders : files ).push_back( folder + "/" + name );
+	}
+	g_pFullFileSystem->FindClose( handle );
+	for ( const auto &file : files )
+	{
+		CUtlBuffer buffer;
+		if ( !g_pFullFileSystem->ReadFile( file.c_str(), "GAME", buffer ) )
+			continue;
+		AddBufferToPak( GetPakFile(), file.c_str(), buffer.Base(), buffer.TellPut(), V_stricmp( V_GetFileExtension( file.c_str() ), "vmt" ) == 0 );
+		packed++;
+	}
+	for ( const auto &inner : folders )
+		PackFolder( inner, packed );
+}
+
 void GmxcCollect()
 {
 	AddBufferToPak( GetPakFile(), ( std::string( "materials/" ) + LodFlatMaterial + ".vmt" ).c_str(), (void *)LodFlatVmt, (int)strlen( LodFlatVmt ), true );
 	char mapName[MAX_PATH];
 	V_FileBase( source, mapName, sizeof( mapName ) );
+	// the map's own materials, as Hammer's importers make them, go with it
+	int packed = 0;
+	PackFolder( std::string( "materials/" ) + mapName, packed );
+	if ( packed )
+		Msg( "gmxbsp: %d files of materials/%s packed\n", packed, mapName );
 	GmxcHeightmapMaterials(
 		mapName,
 		[]( const std::string &material, std::string &baseTexture, int &width, int &height, std::string &surfaceProp ) {

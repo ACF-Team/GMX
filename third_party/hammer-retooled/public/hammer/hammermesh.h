@@ -57,10 +57,12 @@ namespace hammermesh
 	/// Vertex groups: a u32 count, then each one's name (a u32 length then the characters) and a float weight a vertex
 	constexpr std::uint32_t VertexGroupsTag = Tag( 'V', 'G', 'R', 'P' );
 
-	// A CURV each curve object: a CurveHeader, then its own chunks: MATS, SPLN, CPNT and BAKD
+	// A CURV each curve object: a CurveHeader, then its own chunks: MATS, SPLN, CPNT, BAKD and LITE
 	constexpr std::uint32_t CurveTag = Tag( 'C', 'U', 'R', 'V' );
 	constexpr std::uint32_t SplinesTag = Tag( 'S', 'P', 'L', 'N' );
 	constexpr std::uint32_t PointsTag = Tag( 'C', 'P', 'N', 'T' );
+	/// A u32 CurveLighting. Without one, CurveLightingAuto
+	constexpr std::uint32_t LightingTag = Tag( 'L', 'I', 'T', 'E' );
 
 	// A HGHT each heightmap object: a HeightmapHeader, then its own chunks: GRID, a LAYR each layer that holds heights,
 	// BAKD, all its layers put together, for the compilers, and CUTS. LAYR and BAKD hold TILEs
@@ -1042,10 +1044,23 @@ namespace hammermesh
 		const MeshData &Compiled() const { return hasBaked ? baked : data; }
 	};
 
+	/// Which light a curve's pieces take: their own lightmaps, or the ground's under them. gmxbsp counts each in its log
+	/// and bakes them all
+	enum CurveLighting : std::uint32_t
+	{
+		/// Each piece as suits it: the ground's where it lies on the ground, its own anywhere else
+		CurveLightingAuto = 0,
+		/// Its own lightmaps, everywhere
+		CurveLightingBaked = 1,
+		/// The ground's under it, everywhere
+		CurveLightingFromGround = 2,
+	};
+
 	struct Curve
 	{
 		std::int32_t id = 0;
 		std::uint32_t collision = CollisionFull;
+		std::uint32_t lighting = CurveLightingAuto;
 		CurveData data;
 		/// The geometry it makes, its modifiers applied. Empty when it makes none
 		MeshData baked;
@@ -1759,7 +1774,8 @@ namespace hammermesh
 					return false;
 				if ( ( tag == MaterialsTag && !GetMaterials( contents, curve.data.materials ) ) ||
 					( tag == SplinesTag && !GetRecords( contents, curve.data.splines ) ) ||
-					( tag == PointsTag && !GetRecords( contents, curve.data.points ) ) || ( tag == BakedTag && !GetData( contents, curve.baked ) ) )
+					( tag == PointsTag && !GetRecords( contents, curve.data.points ) ) || ( tag == BakedTag && !GetData( contents, curve.baked ) ) ||
+					( tag == LightingTag && ( !contents.Get( curve.lighting ) || curve.lighting > CurveLightingFromGround ) ) )
 					return false;
 			}
 			return ValidCurve( curve.data );
@@ -1799,6 +1815,12 @@ namespace hammermesh
 			auto baked = detail::BeginChunk( out, BakedTag );
 			detail::PutData( out, curve.baked );
 			detail::EndChunk( out, baked );
+			if ( curve.lighting != CurveLightingAuto )
+			{
+				auto lighting = detail::BeginChunk( out, LightingTag );
+				detail::PutValue( out, curve.lighting );
+				detail::EndChunk( out, lighting );
+			}
 			detail::EndChunk( out, start );
 		}
 		for ( const auto &heightmap : heightmaps )

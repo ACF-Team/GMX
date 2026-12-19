@@ -286,25 +286,39 @@ namespace
 	}
 
 	// The height in a chunk at u, v in its cells, holes or not. A cell is cut from (0, 0) to (1, 1) as the game cuts it, and
-	// in a cell cut along curves it's the height of its triangle there, if any
+	// a cell cut along curves has its triangles' heights. A point on a cell's edge takes them from any cell it touches
 	double SurfaceHeight( std::uint32_t c, double u, double v )
 	{
 		int cells = (int)HeightmapOf( c ).chunkCells;
-		int i = std::clamp( (int)floor( u ), 0, cells - 1 ), j = std::clamp( (int)floor( v ), 0, cells - 1 );
 		const auto &view = g_pWorld->chunkViews[c];
-		if ( const auto *cut = view.Cut( i, j ) )
+		// the cells the point touches: four on a corner, two on an edge
+		int i0 = std::clamp( (int)ceil( u ) - 1, 0, cells - 1 ), i1 = std::clamp( (int)floor( u ), 0, cells - 1 );
+		int j0 = std::clamp( (int)ceil( v ) - 1, 0, cells - 1 ), j1 = std::clamp( (int)floor( v ), 0, cells - 1 );
+		int i = i1, j = j1;
+		bool bPlane = false;
+		const double slack = 1e-6;
+		for ( int cj = j0; cj <= j1; cj++ )
 		{
-			const double slack = 1e-6;
-			for ( std::uint32_t t = cut->triangleFirst; t < cut->triangleFirst + cut->triangleCount; t++ )
+			for ( int ci = i0; ci <= i1; ci++ )
 			{
-				const auto *p = view.cutPoints + (std::size_t)t * 3;
-				double area = ( p[1].u - p[0].u ) * ( p[2].v - p[0].v ) - ( p[2].u - p[0].u ) * ( p[1].v - p[0].v );
-				if ( fabs( area ) < 1e-12 )
+				const auto *cut = view.Cut( ci, cj );
+				if ( !cut )
+				{
+					if ( !bPlane )
+						i = ci, j = cj, bPlane = true;
 					continue;
-				double w1 = ( ( u - p[0].u ) * ( p[2].v - p[0].v ) - ( p[2].u - p[0].u ) * ( v - p[0].v ) ) / area;
-				double w2 = ( ( p[1].u - p[0].u ) * ( v - p[0].v ) - ( u - p[0].u ) * ( p[1].v - p[0].v ) ) / area;
-				if ( w1 >= -slack && w2 >= -slack && w1 + w2 <= 1.0 + slack )
-					return g_pWorld->chunks[c].base + p[0].h * ( 1.0 - w1 - w2 ) + p[1].h * w1 + p[2].h * w2;
+				}
+				for ( std::uint32_t t = cut->triangleFirst; t < cut->triangleFirst + cut->triangleCount; t++ )
+				{
+					const auto *p = view.cutPoints + (std::size_t)t * 3;
+					double area = ( p[1].u - p[0].u ) * ( p[2].v - p[0].v ) - ( p[2].u - p[0].u ) * ( p[1].v - p[0].v );
+					if ( fabs( area ) < 1e-12 )
+						continue;
+					double w1 = ( ( u - p[0].u ) * ( p[2].v - p[0].v ) - ( p[2].u - p[0].u ) * ( v - p[0].v ) ) / area;
+					double w2 = ( ( p[1].u - p[0].u ) * ( v - p[0].v ) - ( u - p[0].u ) * ( p[1].v - p[0].v ) ) / area;
+					if ( w1 >= -slack && w2 >= -slack && w1 + w2 <= 1.0 + slack )
+						return g_pWorld->chunks[c].base + p[0].h * ( 1.0 - w1 - w2 ) + p[1].h * w1 + p[2].h * w2;
+				}
 			}
 		}
 		double fu = std::clamp( u - i, 0.0, 1.0 ), fv = std::clamp( v - j, 0.0, 1.0 );

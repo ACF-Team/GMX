@@ -1391,8 +1391,10 @@ namespace
 				for ( std::uint32_t i = 0; i <= cells; i++ )
 					heights.push_back( (float)( level.Steps( i, j ) * h.heightStep ) );
 			}
+			// the walker passes over a cut cell as a hole: its triangles are in the scene's
+			const auto &view = world.chunkViews[c];
 			out.holeFirst = gmxgpu::None;
-			if ( level.holes )
+			if ( level.holes || view.cutCellCount )
 			{
 				out.holeFirst = (std::uint32_t)holes.size();
 				holes.resize( holes.size() + ( (std::size_t)cells * cells + 31 ) / 32 );
@@ -1401,7 +1403,7 @@ namespace
 					for ( std::uint32_t i = 0; i < cells; i++ )
 					{
 						std::uint32_t bit = j * cells + i;
-						if ( level.Hole( i, j ) )
+						if ( ( level.holes && level.Hole( i, j ) ) || view.Cut( i, j ) )
 							holes[out.holeFirst + bit / 32] |= 1u << ( bit % 32 );
 					}
 				}
@@ -1435,6 +1437,13 @@ namespace
 			lookupTriangles[t].surface = world.triangles[t].surface;
 			for ( int n = 0; n < 3; n++ )
 				lookupTriangles[t].vertex[n] = world.triangles[t].vertex[n];
+		}
+		// a chunk's: no vertices, then its place among GpuGround's chunks, for the triangles of its cut cells
+		std::uint32_t walked = 0;
+		for ( std::uint32_t c = 0; c < world.chunks.size(); c++ )
+		{
+			if ( world.chunkTriangle[c] != None )
+				lookupTriangles[world.chunkTriangle[c]].vertex[1] = walked++;
 		}
 		std::vector<gmxgpu::LookupSurface> surfaces( world.surfaces.size() );
 		std::size_t chartLuxels = 0;
@@ -2409,6 +2418,27 @@ namespace
 		}
 	}
 
+	// Hands add each triangle of a cut cell, the one from chunk c's point (i, j) on, in the world. False for a cell that
+	// isn't cut
+	template <class F>
+	bool ForEachCutTriangle( std::uint32_t c, std::uint32_t i, std::uint32_t j, F add )
+	{
+		const auto &view = g_pWorld->chunkViews[c];
+		const auto *cut = view.Cut( i, j );
+		if ( !cut )
+			return false;
+		const auto &chunk = g_pWorld->chunks[c];
+		const auto &h = HeightmapOf( c );
+		double cells = h.chunkCells;
+		auto at = [&]( const gmxmap::CutPoint &q ) { return PointWorld( h, chunk.x * cells + q.u, chunk.y * cells + q.v, chunk.base + q.h ); };
+		for ( std::uint32_t t = cut->triangleFirst; t < cut->triangleFirst + cut->triangleCount; t++ )
+		{
+			const auto *p = view.cutPoints + (std::size_t)t * 3;
+			add( at( p[0] ), at( p[1] ), at( p[2] ) );
+		}
+		return true;
+	}
+
 	// Hands add each heightmap chunk's triangles for the CPU's ray tracer, its holes left out, each with the chunk's place
 	// in triangles
 	template <class F>
@@ -2430,6 +2460,8 @@ namespace
 				for ( std::uint32_t i = 0; i < cells; i++ )
 				{
 					if ( IsHole( c, i, j ) )
+						continue;
+					if ( ForEachCutTriangle( c, i, j, [&]( const DVector &a, const DVector &b, const DVector &d ) { add( world.chunkTriangle[c], a, b, d ); } ) )
 						continue;
 					add( world.chunkTriangle[c], at( i, j ), at( i + 1, j ), at( i + 1, j + 1 ) );
 					add( world.chunkTriangle[c], at( i, j ), at( i + 1, j + 1 ), at( i, j + 1 ) );
@@ -2738,6 +2770,18 @@ void GmxAddRayTraceGeometry()
 		world.triangles.push_back( { world.chunkSurface[c], { None, None, None } } );
 	}
 	world.chunkTriangles = (std::uint32_t)world.triangles.size();
+	for ( std::uint32_t c = 0; c < world.chunks.size(); c++ )
+	{
+		if ( world.chunkTriangle[c] == None || !world.chunkViews[c].cutCellCount )
+			continue;
+		const auto &view = world.chunkViews[c];
+		std::uint32_t side = view.levels[0].side - 1;
+		for ( std::uint32_t k = 0; k < view.cutCellCount; k++ )
+		{
+			ForEachCutTriangle( c, view.cutCells[k].cell % side, view.cutCells[k].cell / side,
+				[&]( const DVector &a, const DVector &b, const DVector &d ) { TraceOnGpu( a, b, d, world.chunkTriangle[c] ); } );
+		}
+	}
 	ForEachBlocker( [&world]( const Triangle *triangle, int32 id, const DVector &a, const DVector &b, const DVector &c, const Vector & ) {
 		if ( !triangle )
 		{

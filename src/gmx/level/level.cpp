@@ -871,6 +871,23 @@ namespace gmx::level
 		auto j = static_cast<std::uint32_t>(std::clamp(std::floor(v), 0.0, last));
 		if (IsHole(chunk, i, j))
 			return std::nullopt;
+		if (chunk.view.Cut(i, j))
+		{
+			// the cut triangle it's over, if any: none is under what cut it
+			std::optional<double> height;
+			ForEachCellTriangle(chunk, i, j, [&](const GroundPoint& a, const GroundPoint& b, const GroundPoint& c) {
+				double area = (b.u - a.u) * (c.v - a.v) - (c.u - a.u) * (b.v - a.v);
+				if (height || std::abs(area) < 1e-12)
+					return;
+				double wb = ((u - a.u) * (c.v - a.v) - (c.u - a.u) * (v - a.v)) / area;
+				double wc = ((b.u - a.u) * (v - a.v) - (u - a.u) * (b.v - a.v)) / area;
+				double wa = 1.0 - wb - wc;
+				const double slack = -1e-7;
+				if (wa >= slack && wb >= slack && wc >= slack)
+					height = a.h * wa + b.h * wb + c.h * wc;
+			});
+			return height;
+		}
 		double fu = std::clamp(u - i, 0.0, 1.0);
 		double fv = std::clamp(v - j, 0.0, 1.0);
 		double h00 = PointHeight(chunk, i, j);

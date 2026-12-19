@@ -14,6 +14,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <thread>
+#include <unordered_map>
 
 namespace
 {
@@ -93,6 +94,10 @@ namespace
 		// a cell each, from its point on x and y
 		std::vector<std::uint8_t> holes;
 		float low = 0.0f, high = 0.0f;
+		// where Hammer's Level to Curves cuts its ground away: triangles, three points each, in its own frame
+		std::vector<V3> cuts;
+		// by cell, j * (pointsX - 1) + i, the first points of the cuts that reach it (IndexCuts)
+		std::unordered_map<std::uint64_t, std::vector<std::uint32_t>> cutsAt;
 
 		float Height( std::uint32_t i, std::uint32_t j ) const { return heights[(std::size_t)j * pointsX + i]; }
 		V3 LocalToWorld( const V3 &l ) const { return center + axes[0] * l.x + axes[1] * l.y + axes[2] * l.z; }
@@ -256,6 +261,8 @@ namespace
 		f.holes.assign( (std::size_t)( f.pointsX - 1 ) * ( f.pointsY - 1 ), 0 );
 		if ( !pData )
 			return f;
+		for ( const auto &p : pData->cuts )
+			f.cuts.push_back( { p.x, p.y, p.z } );
 
 		std::vector<float> holeAmount;
 		for ( const auto &tile : pData->baked )
@@ -425,6 +432,190 @@ namespace
 		}
 	}
 
+	// A cut triangle further than this over the ground (a bridge) or under it (a tunnel) at all its points isn't cut into it
+	const double CutReach = 256.0;
+	// pieces of a cut cell smaller than this, in cells, are left out
+	const double MinPieceArea = 1e-7;
+
+	// A point seen from above, in points from the heightmap's first
+	struct Flat
+	{
+		double u, v;
+	};
+
+	double SignedArea( const std::vector<Flat> &p )
+	{
+		double a = 0.0;
+		for ( std::size_t k = 0; k < p.size(); k++ )
+		{
+			const Flat &s = p[k], &t = p[( k + 1 ) % p.size()];
+			a += s.u * t.v - t.u * s.v;
+		}
+		return a * 0.5;
+	}
+
+	// What's left of a convex polygon outside a triangle, as convex polygons. False when the triangle doesn't reach it
+	bool Subtract( const std::vector<Flat> &polygon, const Flat triangle[3], std::vector<std::vector<Flat>> &out )
+	{
+		// anticlockwise: its inside is left of each edge
+		Flat t[3] = { triangle[0], triangle[1], triangle[2] };
+		const double area = ( t[1].u - t[0].u ) * ( t[2].v - t[0].v ) - ( t[2].u - t[0].u ) * ( t[1].v - t[0].v );
+		if ( fabs( area ) < 1e-12 )
+			return false;
+		if ( area < 0.0 )
+			std::swap( t[1], t[2] );
+		auto side = [&]( int e, const Flat &p ) {
+			const Flat &a = t[e], &b = t[( e + 1 ) % 3];
+			return ( b.u - a.u ) * ( p.v - a.v ) - ( b.v - a.v ) * ( p.u - a.u );
+		};
+		// all of it outside one edge: untouched
+		for ( int e = 0; e < 3; e++ )
+		{
+			if ( std::all_of( polygon.begin(), polygon.end(), [&]( const Flat &p ) { return side( e, p ) <= 0.0; } ) )
+				return false;
+		}
+		std::vector<Flat> inside = polygon;
+		for ( int e = 0; e < 3 && inside.size() >= 3; e++ )
+		{
+			std::vector<Flat> in, outside;
+			for ( std::size_t k = 0; k < inside.size(); k++ )
+			{
+				const Flat &p = inside[k], &q = inside[( k + 1 ) % inside.size()];
+				const double sp = side( e, p ), sq = side( e, q );
+				if ( sp >= 0.0 )
+					in.push_back( p );
+				if ( sp <= 0.0 )
+					outside.push_back( p );
+				if ( ( sp > 0.0 && sq < 0.0 ) || ( sp < 0.0 && sq > 0.0 ) )
+				{
+					const double s = sp / ( sp - sq );
+					const Flat x{ p.u + ( q.u - p.u ) * s, p.v + ( q.v - p.v ) * s };
+					in.push_back( x );
+					outside.push_back( x );
+				}
+			}
+			if ( outside.size() >= 3 && fabs( SignedArea( outside ) ) > MinPieceArea )
+				out.push_back( std::move( outside ) );
+			inside = std::move( in );
+		}
+		return true;
+	}
+
+	// Its cut triangles in points from its first point at their own heights, by the cells they reach: those that come
+	// within CutReach of the ground
+	void IndexCuts( Field &f )
+	{
+		f.cutsAt.clear();
+		for ( std::size_t t = 0; t + 2 < f.cuts.size(); t += 3 )
+		{
+			bool near = false;
+			double u0 = 1e300, v0 = 1e300, u1 = -1e300, v1 = -1e300;
+			for ( int k = 0; k < 3; k++ )
+			{
+				const V3 &p = f.cuts[t + k];
+				double h;
+				near = near || ( f.GroundAt( p.x, p.y, h ) && fabs( p.z - h ) <= CutReach );
+				const double u = ( p.x + f.sizeX * 0.5 ) / f.stepX, v = ( p.y + f.sizeY * 0.5 ) / f.stepY;
+				u0 = std::min( u0, u ), v0 = std::min( v0, v ), u1 = std::max( u1, u ), v1 = std::max( v1, v );
+			}
+			if ( !near )
+				continue;
+			const long long i0 = std::max( (long long)floor( u0 ), 0LL ), i1 = std::min( (long long)floor( u1 ), (long long)f.pointsX - 2 );
+			const long long j0 = std::max( (long long)floor( v0 ), 0LL ), j1 = std::min( (long long)floor( v1 ), (long long)f.pointsY - 2 );
+			for ( long long j = j0; j <= j1; j++ )
+			{
+				for ( long long i = i0; i <= i1; i++ )
+					f.cutsAt[(std::uint64_t)j * ( f.pointsX - 1 ) + i].push_back( (std::uint32_t)t );
+			}
+		}
+	}
+
+	// Cell (i, j)'s ground with the cut triangles that reach it taken out: triangles, three points each, in points from
+	// the heightmap's first point and its own heights, clockwise seen from above. False when they leave it whole
+	bool CutCell( const Field &f, std::uint32_t i, std::uint32_t j, const std::vector<std::uint32_t> &cuts, std::vector<V3> &triangles )
+	{
+		// the cuts in points
+		std::vector<V3> c;
+		for ( std::uint32_t t : cuts )
+		{
+			for ( int k = 0; k < 3; k++ )
+			{
+				const V3 &p = f.cuts[t + k];
+				c.push_back( { ( p.x + f.sizeX * 0.5 ) / f.stepX, ( p.y + f.sizeY * 0.5 ) / f.stepY, p.z } );
+			}
+		}
+		const double h00 = f.Height( i, j ), h10 = f.Height( i + 1, j ), h01 = f.Height( i, j + 1 ), h11 = f.Height( i + 1, j + 1 );
+		// the cell's two triangles, each cut on its own: the ground between the cuts stays on its own plane
+		const Flat corners[2][3] = { { { 0, 0 }, { 1, 0 }, { 1, 1 } }, { { 0, 0 }, { 1, 1 }, { 0, 1 } } };
+		bool cut = false;
+		std::vector<std::pair<int, std::vector<Flat>>> pieces;
+		for ( int half = 0; half < 2; half++ )
+		{
+			std::vector<std::vector<Flat>> left;
+			left.push_back( {} );
+			for ( const Flat &corner : corners[half] )
+				left.back().push_back( { i + corner.u, j + corner.v } );
+			for ( std::size_t t = 0; t + 2 < c.size(); t += 3 )
+			{
+				const Flat triangle[3] = { { c[t].x, c[t].y }, { c[t + 1].x, c[t + 1].y }, { c[t + 2].x, c[t + 2].y } };
+				std::vector<std::vector<Flat>> next;
+				for ( const auto &polygon : left )
+				{
+					if ( Subtract( polygon, triangle, next ) )
+						cut = true;
+					else
+						next.push_back( polygon );
+				}
+				left = std::move( next );
+			}
+			for ( auto &polygon : left )
+				pieces.push_back( { half, std::move( polygon ) } );
+		}
+		if ( !cut )
+			return false;
+
+		// on a cut's edge, its height there. Anywhere else the ground's, on its half's plane
+		auto height = [&]( int half, const Flat &p ) {
+			double sum = 0.0;
+			int count = 0;
+			for ( std::size_t t = 0; t + 2 < c.size(); t += 3 )
+			{
+				for ( int k = 0; k < 3; k++ )
+				{
+					const V3 &a = c[t + k], &b = c[t + ( k + 1 ) % 3];
+					const double du = b.x - a.x, dv = b.y - a.y, length = du * du + dv * dv;
+					const double s = length > 1e-18 ? std::clamp( ( ( p.u - a.x ) * du + ( p.v - a.y ) * dv ) / length, 0.0, 1.0 ) : 0.0;
+					const double eu = a.x + du * s - p.u, ev = a.y + dv * s - p.v;
+					if ( eu * eu + ev * ev < 1e-10 )
+					{
+						sum += a.z + ( b.z - a.z ) * s;
+						count++;
+					}
+				}
+			}
+			if ( count )
+				return sum / count;
+			const double fu = p.u - i, fv = p.v - j;
+			return half == 0 ? h00 + ( h10 - h00 ) * fu + ( h11 - h10 ) * fv : h00 + ( h01 - h00 ) * fv + ( h11 - h01 ) * fu;
+		};
+		for ( auto &[half, polygon] : pieces )
+		{
+			// clockwise seen from above
+			if ( SignedArea( polygon ) > 0.0 )
+				std::reverse( polygon.begin(), polygon.end() );
+			for ( std::size_t k = 1; k + 1 < polygon.size(); k++ )
+			{
+				const Flat fan[3] = { polygon[0], polygon[k], polygon[k + 1] };
+				const double area = ( fan[1].u - fan[0].u ) * ( fan[2].v - fan[0].v ) - ( fan[2].u - fan[0].u ) * ( fan[1].v - fan[0].v );
+				if ( fabs( area ) * 0.5 <= MinPieceArea )
+					continue;
+				for ( const Flat &p : fan )
+					triangles.push_back( { p.u, p.v, height( half, p ) } );
+			}
+		}
+		return true;
+	}
+
 	std::uint32_t ChunkCellsFor( double spacing, double tileSize )
 	{
 		// about a world tile, 32 to 256 cells
@@ -504,6 +695,39 @@ namespace
 		if ( holes == (std::size_t)cells * cells || cellsIn == 0 )
 			r.flags |= gmxmap::ChunkEmpty;
 
+		// its own cells that cuts reach, in cells from its first point and heights from its base
+		gmxmap::ChunkCuts cuts;
+		if ( !f.cutsAt.empty() && !( r.flags & gmxmap::ChunkEmpty ) )
+		{
+			std::vector<V3> triangles;
+			for ( std::uint32_t j = 0; j < cells; j++ )
+			{
+				for ( std::uint32_t i = 0; i < cells; i++ )
+				{
+					const std::uint32_t gi = i0 + i, gj = j0 + j;
+					if ( gi + 1 >= f.pointsX || gj + 1 >= f.pointsY || f.Hole( gi, gj ) )
+						continue;
+					const auto found = f.cutsAt.find( (std::uint64_t)gj * ( f.pointsX - 1 ) + gi );
+					triangles.clear();
+					if ( found == f.cutsAt.end() || !CutCell( f, gi, gj, found->second, triangles ) )
+						continue;
+					cuts.cells.push_back( { j * cells + i, (std::uint32_t)( cuts.points.size() / 3 ), (std::uint32_t)( triangles.size() / 3 ) } );
+					for ( const V3 &p : triangles )
+					{
+						const float h = (float)( p.z - low );
+						cuts.points.push_back( { (float)( p.x - i0 ), (float)( p.y - j0 ), h } );
+						r.heightMin = std::min( r.heightMin, h );
+						r.heightMax = std::max( r.heightMax, h );
+					}
+				}
+			}
+			if ( !cuts.cells.empty() )
+			{
+				r.flags |= gmxmap::ChunkCut;
+				r.cutCells = (std::uint32_t)cuts.cells.size();
+			}
+		}
+
 		std::vector<gmxmap::ChunkLevel> levels;
 		for ( std::uint32_t l = 0; l <= out.lodCount; l++ )
 		{
@@ -562,7 +786,7 @@ namespace
 			}
 			levels.push_back( std::move( level ) );
 		}
-		e.data = gmxmap::EncodeChunk( slots, bits, levels );
+		e.data = gmxmap::EncodeChunk( slots, bits, levels, cuts );
 		return e;
 	}
 }
@@ -679,6 +903,8 @@ void GmxcCompileHeightmaps( const char *pszSource, double tileSize, const std::f
 	}
 	data.clear();
 	ResolveOverlaps( fields );
+	for ( Field &f : fields )
+		IndexCuts( f );
 
 	std::vector<gmxmap::Bytes> chunkData;
 	for ( const Field &f : fields )
@@ -715,19 +941,20 @@ void GmxcCompileHeightmaps( const char *pszSource, double tileSize, const std::f
 		ParallelFor( encoded.size(), [&]( std::size_t k ) {
 			encoded[k] = EncodeChunk( f, h, (std::uint32_t)( k % h.chunksX ), (std::uint32_t)( k / h.chunksX ) );
 		} );
-		std::size_t bytesOut = 0, empty = 0;
+		std::size_t bytesOut = 0, empty = 0, cutCells = 0;
 		int widest = 0;
 		for ( Encoded &e : encoded )
 		{
 			e.record.heightmap = (std::uint32_t)out.heightmaps.size();
 			bytesOut += e.data.size();
 			empty += ( e.record.flags & gmxmap::ChunkEmpty ) != 0;
+			cutCells += e.record.cutCells;
 			widest = std::max( widest, (int)e.record.bits );
 			out.chunks.push_back( e.record );
 			chunkData.push_back( std::move( e.data ) );
 		}
-		Msg( "gmxbsp: heightmap %d: %u x %u points, %u x %u chunks of %u cells (%zu empty), %u coarser copies, up to %d bits, %.1f MB\n", f.id,
-			h.pointsX, h.pointsY, h.chunksX, h.chunksY, h.chunkCells, empty, h.lodCount, widest, bytesOut / 1048576.0 );
+		Msg( "gmxbsp: heightmap %d: %u x %u points, %u x %u chunks of %u cells (%zu empty, %zu cells cut along curves), %u coarser copies, up to %d bits, %.1f MB\n",
+			f.id, h.pointsX, h.pointsY, h.chunksX, h.chunksY, h.chunkCells, empty, cutCells, h.lodCount, widest, bytesOut / 1048576.0 );
 		out.heightmaps.push_back( h );
 		out.slots.push_back( {} );
 		for ( const std::string &material : f.materials )

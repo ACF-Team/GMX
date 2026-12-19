@@ -1646,6 +1646,8 @@ namespace gmx::client
 			std::vector<Vertex> vertices;
 			std::vector<std::uint16_t> indices;
 			std::vector<bool> present(static_cast<std::size_t>(n) * n);
+			// each point's blend weights, for the points of cut cells between them
+			std::vector<std::array<double, 4>> weights(static_cast<std::size_t>(n) * n);
 			for (int j = 0; j < n; ++j)
 			{
 				for (int i = 0; i < n; ++i)
@@ -1683,6 +1685,7 @@ namespace gmx::client
 						}
 						auto byte = [](double v) { return static_cast<std::uint32_t>(std::lround(std::clamp(v, 0.0, 1.0) * 255.0)); };
 						out.specular = (byte(w[3]) << 24) | (byte(w[1]) << 8) | byte(w[2]);
+						weights[static_cast<std::size_t>(j) * n + i] = w;
 					}
 					vertices.push_back(out);
 				}
@@ -1698,6 +1701,59 @@ namespace gmx::client
 					auto corner00 = point(i, j);
 					if (corner00.chunk->view.levels[static_cast<std::size_t>(lod)].Hole(corner00.i, corner00.j))
 						continue;
+					// a cut cell's own triangles, each point between the cell's corners
+					if (lod == 0 && corner00.chunk->view.Cut(corner00.i, corner00.j))
+					{
+						const auto& chunk = *corner00.chunk;
+						std::size_t before = vertices.size();
+						bool fits = true;
+						level.ForEachCellTriangle(chunk, corner00.i, corner00.j,
+							[&](const level::Level::GroundPoint& a, const level::Level::GroundPoint& b, const level::Level::GroundPoint& c) {
+								if (vertices.size() + 3 + 8 * static_cast<std::size_t>(n - 1) > MeshVertexLimit)
+								{
+									fits = false;
+									return;
+								}
+								for (const auto* p : {&a, &b, &c})
+								{
+									double fu = std::clamp(p->u - corner00.i, 0.0, 1.0), fv = std::clamp(p->v - corner00.j, 0.0, 1.0);
+									const Vertex& v00 = vertices[vertex(i, j)];
+									const Vertex& v10 = vertices[vertex(i + 1, j)];
+									const Vertex& v01 = vertices[vertex(i, j + 1)];
+									const Vertex& v11 = vertices[vertex(i + 1, j + 1)];
+									auto mix = [&](float a00, float a10, float a01, float a11) {
+										return static_cast<float>((a00 * (1.0 - fu) + a10 * fu) * (1.0 - fv) + (a01 * (1.0 - fu) + a11 * fu) * fv);
+									};
+									Vertex out = v00;
+									double gu = static_cast<double>(baseX) + p->u - corner00.i + i, gv = static_cast<double>(baseY) + p->v - corner00.j + j;
+									out.position = (heightmap.Point(gu, gv, p->h) - node.corner).ToFloat();
+									out.normal = {mix(v00.normal.x, v10.normal.x, v01.normal.x, v11.normal.x),
+										mix(v00.normal.y, v10.normal.y, v01.normal.y, v11.normal.y),
+										mix(v00.normal.z, v10.normal.z, v01.normal.z, v11.normal.z)};
+									for (int k = 0; k < 2; ++k)
+									{
+										out.base[k] = mix(v00.base[k], v10.base[k], v01.base[k], v11.base[k]);
+										out.lightmap[k] = mix(v00.lightmap[k], v10.lightmap[k], v01.lightmap[k], v11.lightmap[k]);
+									}
+									if (node.slotCount > 1)
+									{
+										auto weight = [&](std::size_t k) {
+											auto w = [&](int a, int b) { return weights[static_cast<std::size_t>(b) * n + a][k]; };
+											return (w(i, j) * (1.0 - fu) + w(i + 1, j) * fu) * (1.0 - fv) + (w(i, j + 1) * (1.0 - fu) + w(i + 1, j + 1) * fu) * fv;
+										};
+										auto byte = [](double v) { return static_cast<std::uint32_t>(std::lround(std::clamp(v, 0.0, 1.0) * 255.0)); };
+										out.specular = (byte(weight(3)) << 24) | (byte(weight(1)) << 8) | byte(weight(2));
+									}
+									indices.push_back(static_cast<std::uint16_t>(vertices.size()));
+									vertices.push_back(out);
+								}
+							});
+						if (fits)
+							continue;
+						// too many for the mesh's indices: the cell as it is
+						indices.resize(indices.size() - (vertices.size() - before));
+						vertices.resize(before);
+					}
 					// clockwise seen from above
 					indices.insert(indices.end(), {vertex(i, j), vertex(i + 1, j + 1), vertex(i + 1, j), vertex(i, j), vertex(i, j + 1),
 						vertex(i + 1, j + 1)});

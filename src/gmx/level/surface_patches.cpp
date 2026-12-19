@@ -104,26 +104,22 @@ namespace gmx::level
 				auto i1 = static_cast<std::uint32_t>(std::clamp(std::floor(u1), 0.0, cells - 1.0));
 				auto j0 = static_cast<std::uint32_t>(std::clamp(std::floor(v0), 0.0, cells - 1.0));
 				auto j1 = static_cast<std::uint32_t>(std::clamp(std::floor(v1), 0.0, cells - 1.0));
-				auto point = [&](std::uint32_t i, std::uint32_t j) {
+				auto point = [&](const Level::GroundPoint& p) {
 					Corner out;
-					out.position = level.PointWorld(chunk, i, j);
-					out.lightmap[0] = static_cast<float>((place.x + i * perCell + 0.5) / width);
-					out.lightmap[1] = static_cast<float>((place.y + j * perCell + 0.5) / height);
+					out.position = heightmap.Point(chunk.record.x * cells + p.u, chunk.record.y * cells + p.v, p.h);
+					out.lightmap[0] = static_cast<float>((place.x + p.u * perCell + 0.5) / width);
+					out.lightmap[1] = static_cast<float>((place.y + p.v * perCell + 0.5) / height);
 					return out;
 				};
 				for (auto j = j0; j <= j1; ++j)
 				{
 					for (auto i = i0; i <= i1; ++i)
 					{
-						if (level.IsHole(chunk, i, j))
-							continue;
-						auto s00 = point(i, j), s10 = point(i + 1, j), s11 = point(i + 1, j + 1), s01 = point(i, j + 1);
-						// clockwise seen from above: the x side of the diagonal, then the y side
-						for (const auto& [a, b, c] : {std::tuple{s00, s11, s10}, std::tuple{s00, s01, s11}})
-						{
+						level.ForEachCellTriangle(chunk, i, j, [&](const Level::GroundPoint& pa, const Level::GroundPoint& pb, const Level::GroundPoint& pc) {
+							auto a = point(pa), b = point(pb), c = point(pc);
 							if (Overlaps(box, a.position, b.position, c.position))
 								fn(a, b, c, FrontOf(a.position, b.position, c.position), place.page, place.mapWidth, width);
-						}
+						});
 					}
 				}
 			});

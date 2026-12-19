@@ -256,12 +256,14 @@ namespace gmxmap
 		/// Material slots it uses
 		std::uint8_t slotCount;
 		std::uint16_t flags;
-		std::uint32_t reserved;
+		/// Its cells cut along curves (ChunkCut)
+		std::uint32_t cutCells;
 		/// From the start of the lump. slotCount u8 slots of its heightmap's, the first having what the others leave,
 		/// then each level, its own points then each coarser copy's, n points a side: n * n heights of bits bits from
 		/// the lowest bit up, then (slotCount - 1) * n * n u8 amounts of the slots after the first, a slot after
 		/// another, then with ChunkHoles a bit each of the (n - 1) * (n - 1) cells, a cell being from its point on to
-		/// the next on x and y. Points and cells go in rows from y 0, and each part starts on 4 bytes
+		/// the next on x and y. Points and cells go in rows from y 0, and each part starts on 4 bytes. With ChunkCut,
+		/// then its cutCells CutCells and their triangles, three CutPoints each
 		std::uint64_t dataOffset;
 		std::uint64_t dataLength;
 	};
@@ -271,6 +273,25 @@ namespace gmxmap
 	inline constexpr std::uint16_t ChunkHoles = 1u << 0;
 	/// Every cell is a hole: nothing to draw or collide with
 	inline constexpr std::uint16_t ChunkEmpty = 1u << 1;
+	/// Some of its own cells are cut along curves (a road's sides): their ground is the triangles the chunk has for them,
+	/// in place of the cell's two. Its coarser copies aren't cut
+	inline constexpr std::uint16_t ChunkCut = 1u << 2;
+
+	/// A cut cell of a chunk, by the cell from point (i, j) on as j * chunkCells + i, in order of that
+	struct CutCell
+	{
+		std::uint32_t cell;
+		std::uint32_t triangleFirst, triangleCount;
+	};
+	static_assert(sizeof(CutCell) == 12);
+
+	/// A corner of a cut cell's triangle: u and v in cells from the chunk's point (0, 0), h from its base along its
+	/// heightmap's up. Clockwise seen from above, as the cells' triangles
+	struct CutPoint
+	{
+		float u, v, h;
+	};
+	static_assert(sizeof(CutPoint) == 12);
 
 	struct Vertex
 	{

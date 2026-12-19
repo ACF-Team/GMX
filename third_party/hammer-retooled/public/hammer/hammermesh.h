@@ -63,7 +63,7 @@ namespace hammermesh
 	constexpr std::uint32_t PointsTag = Tag( 'C', 'P', 'N', 'T' );
 
 	// A HGHT each heightmap object: a HeightmapHeader, then its own chunks: GRID, a LAYR each layer that holds heights,
-	// and BAKD, all its layers put together, for the compilers. LAYR and BAKD hold TILEs
+	// BAKD, all its layers put together, for the compilers, and CUTS. LAYR and BAKD hold TILEs
 	constexpr std::uint32_t HeightmapTag = Tag( 'H', 'G', 'H', 'T' );
 	/// A HeightGrid
 	constexpr std::uint32_t GridTag = Tag( 'G', 'R', 'I', 'D' );
@@ -73,6 +73,8 @@ namespace hammermesh
 	constexpr std::uint32_t TileTag = Tag( 'T', 'I', 'L', 'E' );
 	/// Empty: the layer's heights are BAKD's, stored once
 	constexpr std::uint32_t SameAsBakedTag = Tag( 'S', 'A', 'M', 'E' );
+	/// A u32 triangle count, then three Double3 each: Heightmap::cuts
+	constexpr std::uint32_t CutsTag = Tag( 'C', 'U', 'T', 'S' );
 
 	struct FileHeader
 	{
@@ -1117,6 +1119,9 @@ namespace hammermesh
 		std::vector<HeightLayer> layers;
 		/// All its layers put together. A tile that isn't here is flat at 0
 		std::vector<HeightTile> baked;
+		/// Where its ground is cut away under curves (Level to Curves with Cut): triangles, three points each, in its own
+		/// frame (from its middle along its x, y and up), at the heights the ground meets them
+		std::vector<Double3> cuts;
 	};
 
 	inline std::uint32_t TilesAcross( std::uint32_t nPoints, std::uint32_t nTilePoints )
@@ -1728,6 +1733,18 @@ namespace hammermesh
 				}
 				else if ( tag == BakedTag && ( !bGrid || !GetTiles( contents, heightmap.grid, heightmap.baked ) ) )
 					return false;
+				else if ( tag == CutsTag )
+				{
+					std::uint32_t nTriangles = 0;
+					if ( !contents.Get( nTriangles ) || (std::uint64_t)nTriangles * 3 * sizeof( Double3 ) > (std::uint64_t)( contents.end - contents.at ) )
+						return false;
+					heightmap.cuts.resize( (std::size_t)nTriangles * 3 );
+					for ( auto &point : heightmap.cuts )
+					{
+						if ( !contents.Get( point ) )
+							return false;
+					}
+				}
 			}
 			return bGrid;
 		}
@@ -1805,6 +1822,14 @@ namespace hammermesh
 			for ( const auto &tile : heightmap.baked )
 				detail::PutTile( out, heightmap.grid, tile );
 			detail::EndChunk( out, baked );
+			if ( !heightmap.cuts.empty() )
+			{
+				auto cuts = detail::BeginChunk( out, CutsTag );
+				detail::PutValue( out, (std::uint32_t)( heightmap.cuts.size() / 3 ) );
+				for ( const auto &point : heightmap.cuts )
+					detail::PutValue( out, point );
+				detail::EndChunk( out, cuts );
+			}
 			detail::EndChunk( out, start );
 		}
 		return out;

@@ -279,6 +279,33 @@ namespace gmx::level
 		math::Vector3d PointWorld(const Chunk& chunk, std::uint32_t i, std::uint32_t j) const;
 		/// The cell from a chunk's point (i, j) on
 		bool IsHole(const Chunk& chunk, std::uint32_t i, std::uint32_t j) const { return chunk.view.levels[0].Hole(i, j); }
+		/// A point of a chunk's ground: u and v in cells from its point (0, 0), h along its heightmap's up
+		struct GroundPoint
+		{
+			double u, v, h;
+		};
+		/// Calls fn(a, b, c) with each triangle of the ground of the cell from a chunk's point (i, j) on, clockwise seen
+		/// from above: its own two, a cut cell's (gmxmap::ChunkCut), none in a hole
+		template <class Fn>
+		void ForEachCellTriangle(const Chunk& chunk, std::uint32_t i, std::uint32_t j, Fn&& fn) const
+		{
+			if (IsHole(chunk, i, j))
+				return;
+			if (const auto* cut = chunk.view.Cut(i, j))
+			{
+				for (auto t = cut->triangleFirst; t < cut->triangleFirst + cut->triangleCount; ++t)
+				{
+					const auto* p = chunk.view.cutPoints + static_cast<std::size_t>(t) * 3;
+					auto at = [&](const gmxmap::CutPoint& q) { return GroundPoint{q.u, q.v, chunk.record.base + q.h}; };
+					fn(at(p[0]), at(p[1]), at(p[2]));
+				}
+				return;
+			}
+			auto at = [&](std::uint32_t a, std::uint32_t b) { return GroundPoint{double(a), double(b), PointHeight(chunk, a, b)}; };
+			auto p00 = at(i, j), p10 = at(i + 1, j), p11 = at(i + 1, j + 1), p01 = at(i, j + 1);
+			fn(p00, p11, p10);
+			fn(p00, p01, p11);
+		}
 		/// A chunk's ground height along its heightmap's up at (u, v) cells from its point (0, 0). Nullopt off it and in
 		/// its holes
 		std::optional<double> CellHeight(const Chunk& chunk, double u, double v) const;

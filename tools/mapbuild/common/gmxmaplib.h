@@ -121,8 +121,16 @@ namespace gmxmap
 		std::vector<std::uint8_t> holes;
 	};
 
-	/// The bytes of a chunk's data: its slots, then its levels. Every level has the same holes or none
-	Bytes EncodeChunk(const std::vector<std::uint8_t>& slots, int bits, const std::vector<ChunkLevel>& levels);
+	/// A chunk's cut cells and their triangles, to write
+	struct ChunkCuts
+	{
+		std::vector<CutCell> cells;
+		/// Three a triangle
+		std::vector<CutPoint> points;
+	};
+
+	/// The bytes of a chunk's data: its slots, then its levels, then any cuts. Every level has the same holes or none
+	Bytes EncodeChunk(const std::vector<std::uint8_t>& slots, int bits, const std::vector<ChunkLevel>& levels, const ChunkCuts& cuts = {});
 
 	/// One level of a heightmap chunk's data, read where it lies
 	struct ChunkLevelView
@@ -150,6 +158,12 @@ namespace gmxmap
 		int slotCount = 0;
 		/// Its own points, then its coarser copies
 		std::vector<ChunkLevelView> levels;
+		const CutCell* cutCells = nullptr;
+		std::uint32_t cutCellCount = 0;
+		const CutPoint* cutPoints = nullptr;
+
+		/// The cut cell from point (i, j) on, or null for one the cell's own two triangles cover
+		const CutCell* Cut(std::uint32_t i, std::uint32_t j) const;
 	};
 
 	/// A chunk's data in lump, which has to outlive the view

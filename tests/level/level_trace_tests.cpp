@@ -167,6 +167,30 @@ TEST(LevelTrace, StackedGroundsEachHaveTheirHeight)
 	EXPECT_DOUBLE_EQ(level->GroundHeight(6000.0, 100.0).value_or(0.0), -100.0);
 }
 
+TEST(LevelTrace, CutCellsKeepOnlyTheirTriangles)
+{
+	auto level = MakeLevel(false, gmx::level::VertexUse::Drawn, false, true);
+	ASSERT_TRUE(level);
+	const auto& chunk = level->chunks[3];
+	ASSERT_NE(chunk.view.Cut(2, 0), nullptr);
+	EXPECT_EQ(chunk.view.Cut(2, 0)->triangleCount, 1u);
+	EXPECT_EQ(chunk.view.Cut(0, 0), nullptr);
+	EXPECT_EQ(chunk.view.Cut(3, 0), nullptr);
+
+	EXPECT_DOUBLE_EQ(level->GroundHeight(1100.0, 100.0).value_or(0.0), -90.0);
+	EXPECT_FALSE(level->GroundHeight(1400.0, 400.0));
+	EXPECT_DOUBLE_EQ(level->GroundHeight(2000.0, 100.0).value_or(0.0), -100.0);
+
+	auto kept = gmx::level::Trace(*level, {1100, 100, 0}, {0, 0, -1000}, {}, MaskSolid);
+	ASSERT_LT(kept.fraction, 1.0);
+	EXPECT_NEAR(-1000.0 * kept.fraction, -90.0, 0.1);
+	EXPECT_NEAR(kept.normal.z, 1.0, 1e-9);
+	auto through = gmx::level::Trace(*level, {1400, 400, 0}, {0, 0, -1000}, {}, MaskSolid);
+	EXPECT_EQ(through.fraction, 1.0);
+	auto beside = gmx::level::Trace(*level, {2000, 100, 0}, {0, 0, -1000}, {}, MaskSolid);
+	EXPECT_NEAR(-1000.0 * beside.fraction, -100.0, 0.1);
+}
+
 TEST(LevelTrace, StackedGroundsAreSolidToTheirDepth)
 {
 	auto level = MakeLevel(false, gmx::level::VertexUse::Drawn, true);

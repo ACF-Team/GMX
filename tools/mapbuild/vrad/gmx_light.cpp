@@ -285,11 +285,28 @@ namespace
 		return view.levels[0].holes && view.levels[0].Hole( i, j );
 	}
 
-	// The height in a chunk at u, v in its cells, holes or not. A cell is cut from (0, 0) to (1, 1) as the game cuts it
+	// The height in a chunk at u, v in its cells, holes or not. A cell is cut from (0, 0) to (1, 1) as the game cuts it, and
+	// in a cell cut along curves it's the height of its triangle there, if any
 	double SurfaceHeight( std::uint32_t c, double u, double v )
 	{
 		int cells = (int)HeightmapOf( c ).chunkCells;
 		int i = std::clamp( (int)floor( u ), 0, cells - 1 ), j = std::clamp( (int)floor( v ), 0, cells - 1 );
+		const auto &view = g_pWorld->chunkViews[c];
+		if ( const auto *cut = view.Cut( i, j ) )
+		{
+			const double slack = 1e-6;
+			for ( std::uint32_t t = cut->triangleFirst; t < cut->triangleFirst + cut->triangleCount; t++ )
+			{
+				const auto *p = view.cutPoints + (std::size_t)t * 3;
+				double area = ( p[1].u - p[0].u ) * ( p[2].v - p[0].v ) - ( p[2].u - p[0].u ) * ( p[1].v - p[0].v );
+				if ( fabs( area ) < 1e-12 )
+					continue;
+				double w1 = ( ( u - p[0].u ) * ( p[2].v - p[0].v ) - ( p[2].u - p[0].u ) * ( v - p[0].v ) ) / area;
+				double w2 = ( ( p[1].u - p[0].u ) * ( v - p[0].v ) - ( u - p[0].u ) * ( p[1].v - p[0].v ) ) / area;
+				if ( w1 >= -slack && w2 >= -slack && w1 + w2 <= 1.0 + slack )
+					return g_pWorld->chunks[c].base + p[0].h * ( 1.0 - w1 - w2 ) + p[1].h * w1 + p[2].h * w2;
+			}
+		}
 		double fu = std::clamp( u - i, 0.0, 1.0 ), fv = std::clamp( v - j, 0.0, 1.0 );
 		double h00 = PointHeight( c, i, j ), h10 = PointHeight( c, i + 1, j );
 		double h01 = PointHeight( c, i, j + 1 ), h11 = PointHeight( c, i + 1, j + 1 );
@@ -2309,6 +2326,62 @@ namespace
 		}
 	}
 
+	// Whether the ground is at u, v in chunk c's cells: in a cell that isn't a hole, and in a cut cell on one of its triangles
+	bool GroundLeftAt( std::uint32_t c, double u, double v )
+	{
+		const auto &view = g_pWorld->chunkViews[c];
+		int cells = (int)HeightmapOf( c ).chunkCells;
+		// the cells the point touches: four on a corner, two on an edge
+		int i0 = std::clamp( (int)ceil( u ) - 1, 0, cells - 1 ), i1 = std::clamp( (int)floor( u ), 0, cells - 1 );
+		int j0 = std::clamp( (int)ceil( v ) - 1, 0, cells - 1 ), j1 = std::clamp( (int)floor( v ), 0, cells - 1 );
+		const double slack = 1e-6;
+		for ( int j = j0; j <= j1; j++ )
+		{
+			for ( int i = i0; i <= i1; i++ )
+			{
+				if ( IsHole( c, i, j ) )
+					continue;
+				const auto *cut = view.Cut( i, j );
+				if ( !cut )
+					return true;
+				for ( std::uint32_t t = cut->triangleFirst; t < cut->triangleFirst + cut->triangleCount; t++ )
+				{
+					const auto *p = view.cutPoints + (std::size_t)t * 3;
+					double area = ( p[1].u - p[0].u ) * ( p[2].v - p[0].v ) - ( p[2].u - p[0].u ) * ( p[1].v - p[0].v );
+					if ( fabs( area ) < 1e-12 )
+						continue;
+					double w1 = ( ( u - p[0].u ) * ( p[2].v - p[0].v ) - ( p[2].u - p[0].u ) * ( v - p[0].v ) ) / area;
+					double w2 = ( ( p[1].u - p[0].u ) * ( v - p[0].v ) - ( u - p[0].u ) * ( p[1].v - p[0].v ) ) / area;
+					if ( w1 >= -slack && w2 >= -slack && w1 + w2 <= 1.0 + slack )
+						return true;
+				}
+			}
+		}
+		return false;
+	}
+
+	// The chunks' luxels where a cut took their ground away, under a road whatever its height over them: they take their
+	// light from the nearest ones with ground (FillBuried)
+	void MarkCut()
+	{
+		auto &world = *g_pWorld;
+		for ( std::uint32_t c = 0; c < world.chunks.size(); c++ )
+		{
+			if ( world.chunkSurface[c] == None || !world.chunkViews[c].cutCellCount )
+				continue;
+			auto &surface = world.surfaces[world.chunkSurface[c]];
+			for ( int luxel = 0; luxel < surface.Luxels(); luxel++ )
+			{
+				double u = ( luxel % surface.width ) * surface.cellsPerLuxel, v = ( luxel / surface.width ) * surface.cellsPerLuxel;
+				if ( GroundLeftAt( c, u, v ) )
+					continue;
+				if ( surface.buried.empty() )
+					surface.buried.assign( surface.Luxels(), 0 );
+				surface.buried[luxel] = 1;
+			}
+		}
+	}
+
 	// A buried luxel and its neighbours one step nearer the luxels that aren't, in the order they're filled: outward from
 	// those, a ring at a time
 	std::vector<std::pair<int, std::vector<int>>> FillOrder( const Surface &surface )
@@ -2757,6 +2830,7 @@ void GmxAddRayTraceGeometry()
 	FileLyingFaces();
 	RunThreadsOnIndividual( (int)world.surfaces.size(), true, ThreadMeasure );
 	MarkBuried();
+	MarkCut();
 
 	world.instanceModel.assign( world.instances.size(), nullptr );
 	world.instanceLight.assign( world.instances.size(), {} );

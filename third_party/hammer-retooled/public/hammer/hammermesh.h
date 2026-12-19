@@ -1,7 +1,7 @@
 #pragma once
 
-// Hammer's mesh and curve objects as the .meshes file beside a VMF holds them. The VMF has each object (its "mesh" or
-// "curve" chunk, with its id) and its settings, this file has the geometry, by the same id.
+// Hammer's mesh, curve and heightmap objects as the .meshes file beside a VMF holds them. The VMF has each object (its
+// "mesh", "curve" or "heightmap" chunk, with its id) and its settings, this file has the geometry, by the same id.
 // Little endian. A file is a FileHeader, then chunks: a 4 character tag, a u32 length, that many bytes. Readers skip
 // tags they don't know, so new data goes in new tags.
 // Meshes are laid out as Blender's: separate arrays for positions, edges, faces and corners, and each attribute its own
@@ -12,6 +12,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
@@ -60,6 +61,18 @@ namespace hammermesh
 	constexpr std::uint32_t CurveTag = Tag( 'C', 'U', 'R', 'V' );
 	constexpr std::uint32_t SplinesTag = Tag( 'S', 'P', 'L', 'N' );
 	constexpr std::uint32_t PointsTag = Tag( 'C', 'P', 'N', 'T' );
+
+	// A HGHT each heightmap object: a HeightmapHeader, then its own chunks: GRID, a LAYR each layer that holds heights,
+	// and BAKD, all its layers put together, for the compilers. LAYR and BAKD hold TILEs
+	constexpr std::uint32_t HeightmapTag = Tag( 'H', 'G', 'H', 'T' );
+	/// A HeightGrid
+	constexpr std::uint32_t GridTag = Tag( 'G', 'R', 'I', 'D' );
+	/// The layer's id, a u32, then its TILEs, or SAME
+	constexpr std::uint32_t LayerTag = Tag( 'L', 'A', 'Y', 'R' );
+	/// A TileHeader, then the tile's values as its format says, packed with zstd
+	constexpr std::uint32_t TileTag = Tag( 'T', 'I', 'L', 'E' );
+	/// Empty: the layer's heights are BAKD's, stored once
+	constexpr std::uint32_t SameAsBakedTag = Tag( 'S', 'A', 'M', 'E' );
 
 	struct FileHeader
 	{
@@ -1036,6 +1049,91 @@ namespace hammermesh
 		MeshData baked;
 	};
 
+	struct HeightmapHeader
+	{
+		std::int32_t id;
+		std::uint32_t flags;
+	};
+	static_assert( sizeof( HeightmapHeader ) == 8 );
+
+	/// A heightmap's points, in square tiles of tilePoints a side; the last row and column of tiles are cut short
+	struct HeightGrid
+	{
+		std::uint32_t pointsX, pointsY;
+		std::uint32_t tilePoints;
+		std::uint32_t reserved;
+	};
+	static_assert( sizeof( HeightGrid ) == 16 );
+
+	enum TileChannel : std::uint16_t
+	{
+		ChannelHeight = 0,
+		/// How much of a layer shows at each point, 0 to 1
+		ChannelWeight = 1,
+		/// How much of a hole, 0 to 1
+		ChannelHoles = 2,
+		/// How much of material slot N, ChannelMaterial + N, 0 to 1. The baked heights have none for the first slot, which
+		/// has what the others leave
+		ChannelMaterial = 0x100,
+	};
+
+	enum TileFormat : std::uint16_t
+	{
+		/// A u16 a point, the value base + u16 * step. Its two bytes are planes, as attributes' are
+		FormatQuantized16 = 0,
+	};
+
+	struct TileHeader
+	{
+		std::uint32_t x, y;
+		std::uint16_t channel;
+		std::uint16_t format;
+		float base, step;
+		std::uint32_t reserved;
+	};
+	static_assert( sizeof( TileHeader ) == 24 );
+
+	/// Its points' values row by row, as many as TileSize gives
+	struct HeightTile
+	{
+		std::uint32_t x = 0, y = 0;
+		std::uint16_t channel = ChannelHeight;
+		std::vector<float> values;
+	};
+
+	/// Only the tiles it changes
+	struct HeightLayer
+	{
+		std::int32_t id = 0;
+		std::vector<HeightTile> tiles;
+		/// Its heights are the baked ones, which the file holds once. Its tiles are then empty
+		bool sameAsBaked = false;
+	};
+
+	struct Heightmap
+	{
+		std::int32_t id = 0;
+		HeightGrid grid{ 0, 0, 256, 0 };
+		std::vector<HeightLayer> layers;
+		/// All its layers put together. A tile that isn't here is flat at 0
+		std::vector<HeightTile> baked;
+	};
+
+	inline std::uint32_t TilesAcross( std::uint32_t nPoints, std::uint32_t nTilePoints )
+	{
+		return nTilePoints ? ( nPoints + nTilePoints - 1 ) / nTilePoints : 0;
+	}
+
+	/// How many points a tile has across and down; 0 for a tile outside the grid
+	inline void TileSize( const HeightGrid &grid, std::uint32_t x, std::uint32_t y, std::uint32_t &nWidth, std::uint32_t &nHeight )
+	{
+		nWidth = nHeight = 0;
+		if ( !grid.tilePoints || x >= TilesAcross( grid.pointsX, grid.tilePoints ) || y >= TilesAcross( grid.pointsY, grid.tilePoints ) )
+			return;
+		nWidth = std::min( grid.tilePoints, grid.pointsX - x * grid.tilePoints );
+		nHeight = std::min( grid.tilePoints, grid.pointsY - y * grid.tilePoints );
+	}
+
 	// The arrays as the file names them, Blender's names where Blender has the array
 	enum Domain : std::uint8_t
 	{
@@ -1521,6 +1619,119 @@ namespace hammermesh
 			return true;
 		}
 
+		inline void PutTile( std::vector<std::uint8_t> &out, const HeightGrid &grid, const HeightTile &tile )
+		{
+			std::uint32_t nWidth = 0, nHeight = 0;
+			TileSize( grid, tile.x, tile.y, nWidth, nHeight );
+			const std::size_t nCount = std::size_t( nWidth ) * nHeight;
+			if ( !nCount || tile.values.size() != nCount )
+				return;
+			float flLow = 0.0f, flHigh = 0.0f;
+			bool bAny = false;
+			for ( float v : tile.values )
+			{
+				if ( !std::isfinite( v ) )
+					continue;
+				flLow = bAny ? std::min( flLow, v ) : v;
+				flHigh = bAny ? std::max( flHigh, v ) : v;
+				bAny = true;
+			}
+			const float flStep = flHigh > flLow ? ( flHigh - flLow ) / 65535.0f : 0.0f;
+			std::vector<std::uint16_t> quantized( nCount );
+			for ( std::size_t i = 0; i < nCount; i++ )
+			{
+				const float v = std::isfinite( tile.values[i] ) ? tile.values[i] : flLow;
+				const long n = flStep > 0.0f ? std::lround( ( v - flLow ) / flStep ) : 0;
+				quantized[i] = std::uint16_t( std::clamp( n, 0L, 65535L ) );
+			}
+			const std::size_t nBytes = nCount * 2;
+			std::vector<std::uint8_t> planes( nBytes );
+			SplitPlanes( reinterpret_cast<const std::uint8_t *>( quantized.data() ), planes.data(), nBytes, 2 );
+			auto start = BeginChunk( out, TileTag );
+			PutValue( out, TileHeader{ tile.x, tile.y, tile.channel, FormatQuantized16, flLow, flStep, 0 } );
+			const std::size_t nAt = out.size();
+			out.resize( nAt + ZSTD_compressBound( nBytes ) );
+			const std::size_t nPacked = ZSTD_compress( out.data() + nAt, out.size() - nAt, planes.data(), nBytes, 3 );
+			out.resize( nAt + ( ZSTD_isError( nPacked ) ? 0 : nPacked ) );
+			EndChunk( out, start );
+		}
+
+		inline bool GetTile( Reader contents, const HeightGrid &grid, HeightTile &tile )
+		{
+			TileHeader header{};
+			if ( !contents.Get( header ) || header.format != FormatQuantized16 )
+				return false;
+			std::uint32_t nWidth = 0, nHeight = 0;
+			TileSize( grid, header.x, header.y, nWidth, nHeight );
+			const std::size_t nCount = std::size_t( nWidth ) * nHeight;
+			if ( !nCount )
+				return false;
+			const std::size_t nBytes = nCount * 2;
+			std::vector<std::uint8_t> planes( nBytes ), raw( nBytes );
+			const std::size_t nUnpacked = ZSTD_decompress( planes.data(), nBytes, contents.at, std::size_t( contents.end - contents.at ) );
+			if ( ZSTD_isError( nUnpacked ) || nUnpacked != nBytes )
+				return false;
+			JoinPlanes( planes.data(), raw.data(), nBytes, 2 );
+			tile.x = header.x;
+			tile.y = header.y;
+			tile.channel = header.channel;
+			tile.values.resize( nCount );
+			for ( std::size_t i = 0; i < nCount; i++ )
+			{
+				std::uint16_t n = 0;
+				std::memcpy( &n, raw.data() + i * 2, 2 );
+				tile.values[i] = header.base + float( n ) * header.step;
+			}
+			return true;
+		}
+
+		inline bool GetTiles( Reader contents, const HeightGrid &grid, std::vector<HeightTile> &tiles, bool *pSameAsBaked = nullptr )
+		{
+			std::uint32_t tag = 0;
+			Reader tile{};
+			while ( contents.at < contents.end )
+			{
+				if ( !contents.Chunk( tag, tile ) )
+					return false;
+				if ( tag == SameAsBakedTag && pSameAsBaked )
+					*pSameAsBaked = true;
+				if ( tag != TileTag )
+					continue;
+				tiles.emplace_back();
+				if ( !GetTile( tile, grid, tiles.back() ) )
+					return false;
+			}
+			return true;
+		}
+
+		inline bool GetHeightmap( Reader reader, Heightmap &heightmap )
+		{
+			std::uint32_t tag = 0;
+			Reader contents{};
+			bool bGrid = false;
+			while ( reader.at < reader.end )
+			{
+				if ( !reader.Chunk( tag, contents ) )
+					return false;
+				if ( tag == GridTag )
+				{
+					if ( !contents.Get( heightmap.grid ) || !heightmap.grid.tilePoints )
+						return false;
+					bGrid = true;
+				}
+				else if ( tag == LayerTag )
+				{
+					HeightLayer layer;
+					if ( !bGrid || !contents.Get( layer.id ) || !GetTiles( contents, heightmap.grid, layer.tiles, &layer.sameAsBaked ) )
+						return false;
+					heightmap.layers.push_back( std::move( layer ) );
+				}
+				else if ( tag == BakedTag && ( !bGrid || !GetTiles( contents, heightmap.grid, heightmap.baked ) ) )
+					return false;
+			}
+			return bGrid;
+		}
+
 		inline bool GetCurve( Reader reader, Curve &curve )
 		{
 			std::uint32_t tag = 0;
@@ -1538,7 +1749,7 @@ namespace hammermesh
 		}
 	}
 
-	inline std::vector<std::uint8_t> Write( const std::vector<Mesh> &meshes, const std::vector<Curve> &curves = {} )
+	inline std::vector<std::uint8_t> Write( const std::vector<Mesh> &meshes, const std::vector<Curve> &curves, const std::vector<Heightmap> &heightmaps )
 	{
 		std::vector<std::uint8_t> out;
 		detail::PutValue( out, FileHeader{ FileMagic, FileVersion } );
@@ -1573,12 +1784,40 @@ namespace hammermesh
 			detail::EndChunk( out, baked );
 			detail::EndChunk( out, start );
 		}
+		for ( const auto &heightmap : heightmaps )
+		{
+			auto start = detail::BeginChunk( out, HeightmapTag );
+			detail::PutValue( out, HeightmapHeader{ heightmap.id, 0 } );
+			auto grid = detail::BeginChunk( out, GridTag );
+			detail::PutValue( out, heightmap.grid );
+			detail::EndChunk( out, grid );
+			for ( const auto &layer : heightmap.layers )
+			{
+				auto layerStart = detail::BeginChunk( out, LayerTag );
+				detail::PutValue( out, layer.id );
+				if ( layer.sameAsBaked )
+					detail::EndChunk( out, detail::BeginChunk( out, SameAsBakedTag ) );
+				for ( const auto &tile : layer.tiles )
+					detail::PutTile( out, heightmap.grid, tile );
+				detail::EndChunk( out, layerStart );
+			}
+			auto baked = detail::BeginChunk( out, BakedTag );
+			for ( const auto &tile : heightmap.baked )
+				detail::PutTile( out, heightmap.grid, tile );
+			detail::EndChunk( out, baked );
+			detail::EndChunk( out, start );
+		}
 		return out;
+	}
+
+	inline std::vector<std::uint8_t> Write( const std::vector<Mesh> &meshes, const std::vector<Curve> &curves = {} )
+	{
+		return Write( meshes, curves, {} );
 	}
 
 	/// False and why when it's malformed
 	inline bool Read( const std::uint8_t *data, std::size_t size, std::vector<Mesh> &meshes, std::vector<Curve> &curves,
-		std::string *error = nullptr )
+		std::vector<Heightmap> &heightmaps, std::string *error = nullptr )
 	{
 		auto fail = [&]( const char *why ) {
 			if ( error )
@@ -1610,6 +1849,18 @@ namespace hammermesh
 				curves.push_back( std::move( curve ) );
 				continue;
 			}
+			if ( tag == HeightmapTag )
+			{
+				Heightmap heightmap;
+				HeightmapHeader heightmapHeader{};
+				if ( !contents.Get( heightmapHeader ) )
+					return fail( "a heightmap is cut short" );
+				heightmap.id = heightmapHeader.id;
+				if ( !detail::GetHeightmap( contents, heightmap ) )
+					return fail( "a heightmap is malformed" );
+				heightmaps.push_back( std::move( heightmap ) );
+				continue;
+			}
 			if ( tag != MeshTag )
 				continue;
 			Mesh mesh;
@@ -1637,6 +1888,13 @@ namespace hammermesh
 			meshes.push_back( std::move( mesh ) );
 		}
 		return true;
+	}
+
+	inline bool Read( const std::uint8_t *data, std::size_t size, std::vector<Mesh> &meshes, std::vector<Curve> &curves,
+		std::string *error = nullptr )
+	{
+		std::vector<Heightmap> heightmaps;
+		return Read( data, size, meshes, curves, heightmaps, error );
 	}
 
 	inline bool Read( const std::uint8_t *data, std::size_t size, std::vector<Mesh> &meshes, std::string *error = nullptr )

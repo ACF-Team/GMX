@@ -28,6 +28,7 @@
 #include <functional>
 #include <map>
 #include <mutex>
+#include <set>
 #include <string_view>
 #include <memory>
 #include <limits>
@@ -255,6 +256,11 @@ namespace gmx::vphysics
 			std::shared_ptr<const InstanceShapes> shapes;
 			std::vector<Placement> placements;
 			std::vector<Retired> retired;
+			/// The seas' water, made a SeaPiece square at a time as something comes near (SeasAround): each sea cut to
+			/// around what the map has, and the squares made of each so far
+			std::vector<gmxmap::Sea> seas;
+			std::set<std::tuple<std::size_t, std::int64_t, std::int64_t>> seaPieces;
+			int waterSurface = 0;
 			/// The player's place they were last placed for
 			std::optional<math::Vector3d> placedAround;
 			bool placed = false;
@@ -598,6 +604,8 @@ namespace gmx::vphysics
 
 		/// A client in a game makes the placements in reach of its player and lets the rest go, a server makes them all. The
 		/// first time all at once, after that a few a frame: what's out of reach goes first, then the nearest are made
+		int SeasAround(State& state, const level::Level& level, const std::optional<partition::Bounds>& box);
+
 		void PlaceInReach(State& state, const std::optional<math::Vector3d>& player)
 		{
 			bool reaching = state.client && player;
@@ -609,6 +617,10 @@ namespace gmx::vphysics
 				state.placed = true;
 				state.placedAround = reaching ? player : std::nullopt;
 				const auto& around = state.placedAround;
+				if (around)
+					SeasAround(state, *state.level, partition::Bounds{{around->x - ClientReach, around->y - ClientReach, 0.0}, {around->x + ClientReach, around->y + ClientReach, 0.0}});
+				else if (!state.client)
+					SeasAround(state, *state.level, std::nullopt);
 				std::vector<std::pair<double, std::size_t>> making;
 				std::vector<std::size_t> going;
 				for (std::size_t i = 0; i < state.placements.size(); ++i)
@@ -682,24 +694,16 @@ namespace gmx::vphysics
 			state.placements.back().built = false;
 		}
 
-		/// Each sea as boxes of water from its bottom to its surface, over the parts of its rectangle the ground dips under,
-		/// floating what's in them. The number of boxes
+		void IndexPlacement(State& state, std::size_t index);
+
+		/// The seas, each cut to around what the map has, a SeaPiece further at most: a sea can reach far past the map. Their
+		/// water is made later (SeasAround). The number of seas
 		int MakeSeas(State& state, const level::Level& level)
 		{
 			const auto& interfaces = PhysicsInterfaces();
-			auto* collision = interfaces.collision;
-			int water = interfaces.surfaceProps ? Virtual<GetSurfaceIndexFn>(interfaces.surfaceProps, PhysicsSlots().getSurfaceIndex)(interfaces.surfaceProps, "water") : 0;
-			int made = 0;
-			// whether water's over the ground anywhere in a square: a chunk there dips under the surface, or there's none
-			auto wet = [&](const gmxmap::Sea& sea, double x0, double y0, double x1, double y1) {
-				bool any = false, under = false;
-				level.ForEachChunkTouching(partition::Bounds{{x0, y0, -1e300}, {x1, y1, 1e300}}, [&](const level::Chunk& chunk) {
-					any = true;
-					under = under || chunk.bounds.min.z < sea.surface;
-				});
-				return !any || under;
-			};
-			// a sea can reach far past the map, and is only made around what the map has, a box further at most
+			state.waterSurface = interfaces.surfaceProps ? std::max(Virtual<GetSurfaceIndexFn>(interfaces.surfaceProps, PhysicsSlots().getSurfaceIndex)(interfaces.surfaceProps, "water"), 0) : 0;
+			state.seas.clear();
+			state.seaPieces.clear();
 			double extentMin[2] = {1e300, 1e300}, extentMax[2] = {-1e300, -1e300};
 			auto grow = [&](double x0, double y0, double x1, double y1) {
 				extentMin[0] = std::min(extentMin[0], x0);
@@ -717,28 +721,61 @@ namespace gmx::vphysics
 				auto bounds = level.BoundsOf(tile);
 				grow(bounds.min.x, bounds.min.y, bounds.max.x, bounds.max.y);
 			}
-			for (std::size_t s = 0; s < level.seas.size(); ++s)
+			for (auto sea : level.seas)
 			{
-				auto sea = level.seas[s];
 				sea.areaMin[0] = std::max(sea.areaMin[0], extentMin[0] - SeaPiece);
 				sea.areaMin[1] = std::max(sea.areaMin[1], extentMin[1] - SeaPiece);
 				sea.areaMax[0] = std::min(sea.areaMax[0], extentMax[0] + SeaPiece);
 				sea.areaMax[1] = std::min(sea.areaMax[1], extentMax[1] + SeaPiece);
 				if (!(sea.areaMax[0] > sea.areaMin[0] && sea.areaMax[1] > sea.areaMin[1] && sea.surface > sea.bottom))
+					sea.surface = sea.bottom = 0.0;
+				state.seas.push_back(sea);
+			}
+			return static_cast<int>(level.seas.size());
+		}
+
+		/// The seas' water over a box seen from above, where it isn't made yet: a box of water from a sea's bottom to its
+		/// surface on each SeaPiece square where the ground dips under it, floating what's in it. All of it without a box,
+		/// up to MaxSeaBoxes. The number of boxes made
+		int SeasAround(State& state, const level::Level& level, const std::optional<partition::Bounds>& box)
+		{
+			auto* collision = PhysicsInterfaces().collision;
+			int made = 0;
+			// whether water's over the ground anywhere in a square: a chunk there dips under the surface, or there's none
+			auto wet = [&](const gmxmap::Sea& sea, double x0, double y0, double x1, double y1) {
+				bool any = false, under = false;
+				level.ForEachChunkTouching(partition::Bounds{{x0, y0, -1e300}, {x1, y1, 1e300}}, [&](const level::Chunk& chunk) {
+					any = true;
+					under = under || chunk.bounds.min.z < sea.surface;
+				});
+				return !any || under;
+			};
+			for (std::size_t s = 0; s < state.seas.size(); ++s)
+			{
+				const auto& sea = state.seas[s];
+				if (!(sea.surface > sea.bottom))
 					continue;
-				alignas(16) std::byte fluid[FluidSize]{};
-				if (!SeaFluid(collision, sea, sea.surface, fluid))
-					continue;
-				// in pieces a stock map's size at most, over the squares where it's over the ground
-				for (double y = std::floor(sea.areaMin[1] / SeaPiece) * SeaPiece; y < sea.areaMax[1]; y += SeaPiece)
+				double low[2] = {sea.areaMin[0], sea.areaMin[1]}, high[2] = {sea.areaMax[0], sea.areaMax[1]};
+				if (box)
 				{
-					for (double x = std::floor(sea.areaMin[0] / SeaPiece) * SeaPiece; x < sea.areaMax[0]; x += SeaPiece)
+					low[0] = std::max(low[0], box->min.x);
+					low[1] = std::max(low[1], box->min.y);
+					high[0] = std::min(high[0], box->max.x);
+					high[1] = std::min(high[1], box->max.y);
+				}
+				if (!(high[0] > low[0] && high[1] > low[1]))
+					continue;
+				for (auto py = static_cast<std::int64_t>(std::floor(low[1] / SeaPiece)); py * SeaPiece < high[1]; ++py)
+				{
+					for (auto px = static_cast<std::int64_t>(std::floor(low[0] / SeaPiece)); px * SeaPiece < high[0]; ++px)
 					{
-						double x0 = std::max(x, sea.areaMin[0]), x1 = std::min(x + SeaPiece, sea.areaMax[0]);
-						double y0 = std::max(y, sea.areaMin[1]), y1 = std::min(y + SeaPiece, sea.areaMax[1]);
+						if (!state.seaPieces.insert({s, px, py}).second)
+							continue;
+						double x0 = std::max(px * SeaPiece, sea.areaMin[0]), x1 = std::min((px + 1) * SeaPiece, sea.areaMax[0]);
+						double y0 = std::max(py * SeaPiece, sea.areaMin[1]), y1 = std::min((py + 1) * SeaPiece, sea.areaMax[1]);
 						if (x1 <= x0 || y1 <= y0 || !wet(sea, x0, y0, x1, y1))
 							continue;
-						if (made >= MaxSeaBoxes)
+						if (!box && made >= MaxSeaBoxes)
 						{
 							Log::Warning("map {}: its seas need more than {} boxes, the rest has no water physics", level.name, MaxSeaBoxes);
 							return made;
@@ -749,8 +786,10 @@ namespace gmx::vphysics
 						auto* collide = Virtual<void* (*)(void*, const Vector3f*, const Vector3f*)>(collision, PhysicsSlots().bBoxToCollide)(collision, &mins, &maxs);
 						if (!collide)
 							continue;
-						Add(state, collide, std::max(water, 0), std::nullopt, {x0 + halfX, y0 + halfY, sea.bottom}, x0, y0, x1, y1, "gmx sea", {}, true,
+						Add(state, collide, state.waterSurface, std::nullopt, {x0 + halfX, y0 + halfY, sea.bottom}, x0, y0, x1, y1, "gmx sea", {}, true,
 							static_cast<int>(s));
+						if (state.aroundActivity)
+							IndexPlacement(state, state.placements.size() - 1);
 						++made;
 					}
 				}
@@ -847,7 +886,7 @@ namespace gmx::vphysics
 				}
 			}
 			int seas = MakeSeas(state, level);
-			Log::Info("map {}: {} hulls, {} meshes, {} ground chunks, {} instances and {} sea boxes in {} static objects, in {:.0f} ms", level.name,
+			Log::Info("map {}: {} hulls, {} meshes, {} ground chunks, {} instances and {} seas in {} static objects, in {:.0f} ms", level.name,
 				hullCount, meshCount, chunks, instances, seas, state.placements.size(),
 				std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count());
 		}
@@ -910,22 +949,25 @@ namespace gmx::vphysics
 			return false;
 		}
 
+		void IndexPlacement(State& state, std::size_t index)
+		{
+			auto& placement = state.placements[index];
+			placement.cellMin[0] = CellIndex(placement.min[0]);
+			placement.cellMin[1] = CellIndex(placement.min[1]);
+			placement.cellMax[0] = CellIndex(placement.max[0]);
+			placement.cellMax[1] = CellIndex(placement.max[1]);
+			ForEachCell(placement, [&](CellKey key) {
+				auto& cell = state.cells[key];
+				cell.placements.push_back(static_cast<std::uint32_t>(index));
+				if (!Done(placement))
+					++cell.missing;
+			});
+		}
+
 		void IndexCells(State& state)
 		{
 			for (std::size_t i = 0; i < state.placements.size(); ++i)
-			{
-				auto& placement = state.placements[i];
-				placement.cellMin[0] = CellIndex(placement.min[0]);
-				placement.cellMin[1] = CellIndex(placement.min[1]);
-				placement.cellMax[0] = CellIndex(placement.max[0]);
-				placement.cellMax[1] = CellIndex(placement.max[1]);
-				ForEachCell(placement, [&](CellKey key) {
-					auto& cell = state.cells[key];
-					cell.placements.push_back(static_cast<std::uint32_t>(i));
-					if (!Done(placement))
-						++cell.missing;
-				});
-			}
+				IndexPlacement(state, i);
 		}
 
 		/// Its cells' missing counts, after it went from wasDone to what it is
@@ -1020,6 +1062,12 @@ namespace gmx::vphysics
 		/// keeping is let go
 		void Reach(State& state, std::vector<CellKey> centres)
 		{
+			for (const auto& centre : centres)
+			{
+				double low[2] = {(centre.x - KeepCells) * CellSize, (centre.y - KeepCells) * CellSize};
+				double high[2] = {(centre.x + KeepCells + 1) * CellSize, (centre.y + KeepCells + 1) * CellSize};
+				SeasAround(state, *state.level, partition::Bounds{{low[0], low[1], 0.0}, {high[0], high[1], 0.0}});
+			}
 			std::unordered_map<CellKey, int, CellHash> wanted;
 			std::unordered_set<CellKey, CellHash> kept;
 			for (const auto& centre : centres)
@@ -1211,6 +1259,7 @@ namespace gmx::vphysics
 				double reach = StepReach(object, seconds);
 				double low[2] = {at.x - reach, at.y - reach};
 				double high[2] = {at.x + reach, at.y + reach};
+				SeasAround(state, *state.level, partition::Bounds{{low[0], low[1], 0.0}, {high[0], high[1], 0.0}});
 				for (auto y = CellIndex(low[1]); y <= CellIndex(high[1]); ++y)
 				{
 					for (auto x = CellIndex(low[0]); x <= CellIndex(high[0]); ++x)

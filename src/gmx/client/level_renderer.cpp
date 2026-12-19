@@ -439,6 +439,8 @@ namespace gmx::client
 			std::vector<std::int32_t> watered;
 			std::uint64_t frame = 0;
 			int meshes = 0;
+			/// Of meshes, those of kept nodes
+			int keptMeshes = 0;
 		};
 
 		struct Graphics
@@ -1288,7 +1290,7 @@ namespace gmx::client
 			return low < sea.surface && sea.areaMin[0] < x1 && sea.areaMax[0] > x0 && sea.areaMin[1] < y1 && sea.areaMax[1] > y0;
 		}
 
-		/// Ground meshes made a frame at most, and for how long, and kept at most
+		/// Ground meshes made a frame at most, and for how long, and kept at most besides the kept levels' meshes
 		constexpr int GroundMeshesPerFrame = 48;
 		constexpr auto GroundMeshTime = std::chrono::milliseconds(4);
 		constexpr int GroundMeshesKept = 3072;
@@ -2296,6 +2298,7 @@ namespace gmx::client
 				MakeSeaMeshes(state, *context, level, node);
 				node.kept = true;
 				ground.meshes += node.mesh ? 1 : 0;
+				ground.keptMeshes += node.mesh ? 1 : 0;
 			}
 
 			// the instances, a set of static props per tile at its corner, lit by the baked ambient light, or fullbright as the
@@ -2503,10 +2506,18 @@ namespace gmx::client
 					bool ready = true;
 					for (auto child : node.children)
 					{
-						if (child >= 0 && !ground.nodes[static_cast<std::size_t>(child)].mesh)
+						if (child < 0)
+							continue;
+						auto& made = ground.nodes[static_cast<std::size_t>(child)];
+						if (!made.mesh)
 						{
 							ask(child);
 							ready = false;
+						}
+						else
+						{
+							// held while its siblings are made
+							made.used = ground.frame;
 						}
 					}
 					if (ready || !node.mesh)
@@ -2687,6 +2698,7 @@ namespace gmx::client
 					continue;
 				if (made++ >= GroundMeshesPerFrame || (made > 1 && std::chrono::steady_clock::now() - started > GroundMeshTime))
 					break;
+				node.used = ground.frame;
 				MakeGroundMesh(state, *context, *state.level, *state.graphics, node);
 				MakeSeaMeshes(state, *context, *state.level, node);
 				++timer.count;
@@ -2694,7 +2706,7 @@ namespace gmx::client
 					++ground.meshes;
 			}
 			ground.requests.clear();
-			if (ground.meshes <= GroundMeshesKept)
+			if (ground.meshes - ground.keptMeshes <= GroundMeshesKept)
 				return;
 			std::vector<std::int32_t> held;
 			for (std::size_t n = 0; n < ground.nodes.size(); ++n)
@@ -2707,7 +2719,7 @@ namespace gmx::client
 			});
 			for (auto n : held)
 			{
-				if (ground.meshes <= GroundMeshesKept * 3 / 4)
+				if (ground.meshes - ground.keptMeshes <= GroundMeshesKept * 3 / 4)
 					break;
 				auto& node = ground.nodes[static_cast<std::size_t>(n)];
 				Virtual<void (*)(void*, void*)>(*context, layout.destroyStaticMeshSlot)(*context, node.mesh);

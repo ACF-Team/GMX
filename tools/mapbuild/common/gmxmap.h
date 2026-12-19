@@ -202,7 +202,8 @@ namespace gmxmap
 
 	/// HEIGHTMAPS: the records, then their material slots. A heightmap is a grid of heights over a rectangle that can sit
 	/// anywhere and turn any way, cut into square chunks. Where heightmaps overlapped in the editor the compiler has
-	/// already cut the hidden ground out as holes and blended the borders, so each one is drawn and collided as it is
+	/// already cut the hidden ground out as holes and blended the borders, so each one is drawn and collided as it is.
+	/// They're in the editor's order, lowest first: where two overlap, the later one is on top
 	struct Heightmap
 	{
 		/// Point (0, 0) in the world

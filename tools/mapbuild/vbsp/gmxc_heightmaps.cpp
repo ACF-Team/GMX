@@ -638,7 +638,11 @@ void GmxcHeightmapMaterials( const char *pszMap, const GmxcMaterialLook &look, c
 
 void GmxcAddHeightmap( const GmxcKeys &keys, const std::vector<GmxcKeys> &layers )
 {
-	Sources().push_back( { keys, layers } );
+	// lowest order first, as HEIGHTMAPS has them
+	auto &sources = Sources();
+	const double order = Number( keys, "order", 0 );
+	auto at = std::find_if( sources.begin(), sources.end(), [&]( const Source &s ) { return Number( s.keys, "order", 0 ) > order; } );
+	sources.insert( at, { keys, layers } );
 }
 
 void GmxcCompileHeightmaps( const char *pszSource, double tileSize, const std::function<std::uint32_t( const std::string & )> &materialIndex,

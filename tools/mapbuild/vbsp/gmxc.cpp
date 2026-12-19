@@ -225,6 +225,8 @@ namespace
 		std::map<std::string, std::uint32_t> modelIndex;
 		std::map<TileKey, TileBuild> tiles;
 		Sea sea;
+		/// The world's water brushes that are boxes
+		std::vector<gmxmap::Sea> waterBoxes;
 		/// gmx_map's lighting, worldgen and light_compression
 		gmxmap::LightingMode lighting = gmxmap::Lightmapped;
 		gmxmap::WorldGeneration worldGeneration = gmxmap::VbspGeneration;
@@ -533,12 +535,60 @@ namespace
 			tile.solid = true;
 	}
 
+	/// A water brush that's a box as a sea: its top face's material, and that material's $bottommaterial seen from under it.
+	/// False for any other brush
+	bool CollectWaterBox( mapbrush_t *b )
+	{
+		if ( !( b->contents & ( CONTENTS_WATER | CONTENTS_SLIME ) ) )
+			return false;
+		CMapFile *map = g_MainMap;
+		const char *top = nullptr;
+		int sides = 0;
+		for ( int i = 0; i < b->numsides; ++i )
+		{
+			const side_t &side = b->original_sides[i];
+			if ( side.bevel )
+				continue;
+			const plane_t &plane = map->mapplanes[side.planenum];
+			int axes = 0;
+			for ( int axis = 0; axis < 3; ++axis )
+				axes += fabs( plane.normal[axis] ) > 0.999 ? 1 : 0;
+			if ( axes != 1 )
+				return false;
+			if ( plane.normal[2] > 0.999 )
+				top = map->side_brushtextures[&side - map->brushsides].name;
+			sides++;
+		}
+		if ( sides != 6 || !top || !*top )
+			return false;
+		gmxmap::Sea sea{};
+		sea.surface = b->maxs[2];
+		sea.bottom = b->mins[2];
+		for ( int axis = 0; axis < 2; ++axis )
+		{
+			sea.areaMin[axis] = b->mins[axis];
+			sea.areaMax[axis] = b->maxs[axis];
+		}
+		sea.surfaceMaterial = MaterialOf( top ).index;
+		sea.undersideMaterial = gmxmap::NoIndex;
+		bool exists = false;
+		MaterialSystemMaterial_t handle = FindMaterial( NormalizedPath( top ).c_str(), &exists, false );
+		const char *bottom = exists ? GetMaterialVar( handle, "$bottommaterial" ) : nullptr;
+		if ( bottom && *bottom )
+			sea.undersideMaterial = MaterialOf( bottom ).index;
+		sea.contents = ( b->contents & CONTENTS_SLIME ) ? CONTENTS_SLIME : CONTENTS_WATER;
+		g_Builder->waterBoxes.push_back( sea );
+		return true;
+	}
+
 	void CollectBrush( mapbrush_t *b )
 	{
 		auto &builder = *g_Builder;
 		if ( b->numsides <= 0 || !( b->contents & PieceContents ) )
 			return;
 		if ( b->mins[0] > b->maxs[0] )
+			return;
+		if ( CollectWaterBox( b ) )
 			return;
 		CMapFile *map = g_MainMap;
 		std::vector<SideInput> sides( b->numsides );
@@ -2862,6 +2912,7 @@ void GmxcWrite()
 		sea.contents = CONTENTS_WATER;
 		seas.push_back( sea );
 	}
+	seas.insert( seas.end(), builder.waterBoxes.begin(), builder.waterBoxes.end() );
 	world.seaCount = (std::uint32_t)seas.size();
 
 	lumps[gmxmap::WorldLump].data = gmxmap::BytesOf( std::vector<gmxmap::World>{ world } );
@@ -2906,9 +2957,9 @@ void GmxcWrite()
 		luxels += (double)mesh.chartWidth * mesh.chartHeight;
 	for ( const auto &mesh : lodMeshes )
 		lodLuxels += (double)mesh.chartWidth * mesh.chartHeight;
-	Msg( "gmxbsp: wrote %s, %d tiles, %d meshes, %d vertices, %.1fM luxels in mesh charts and %.1fM in LOD ones, %d instances, %d heightmap chunks, %.1f MB\n",
+	Msg( "gmxbsp: wrote %s, %d tiles, %d meshes, %d vertices, %.1fM luxels in mesh charts and %.1fM in LOD ones, %d instances, %d heightmap chunks, %d seas, %.1f MB\n",
 		fileName, (int)tiles.size(), (int)meshes.size(), (int)vertices.size(), luxels / 1e6, lodLuxels / 1e6, (int)instances.size(), (int)heightmaps.chunks.size(),
-		out.size() / 1048576.0 );
+		(int)seas.size(), out.size() / 1048576.0 );
 	delete g_Builder;
 	g_Builder = nullptr;
 }

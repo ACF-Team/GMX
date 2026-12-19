@@ -1739,20 +1739,87 @@ namespace gmx::client
 			}
 		}
 
-		/// The surfaces of the seas over a node's ground: a quad over the part of its box each covers, and one facing down with
-		/// its underside material
+		/// A square seen from above
+		struct Square
+		{
+			double x0, y0, x1, y1;
+		};
+
+		/// A heightmap's rectangle seen from above, when it lies flat along the world's axes
+		std::optional<Square> FlatFootprint(const level::Heightmap& heightmap)
+		{
+			const auto& x = heightmap.axes[0];
+			const auto& y = heightmap.axes[1];
+			bool flat = heightmap.upright && heightmap.axes[2].z > 0.9999;
+			bool alongAxes = (std::abs(x.x) > 0.9999 && std::abs(y.y) > 0.9999) || (std::abs(x.y) > 0.9999 && std::abs(y.x) > 0.9999);
+			if (!flat || !alongAxes)
+				return std::nullopt;
+			auto a = heightmap.Point(0.0, 0.0, 0.0);
+			auto b = heightmap.Point(heightmap.record.pointsX - 1.0, heightmap.record.pointsY - 1.0, 0.0);
+			return Square{std::min(a.x, b.x), std::min(a.y, b.y), std::max(a.x, b.x), std::max(a.y, b.y)};
+		}
+
+		/// What's left of squares with cut taken out of them
+		std::vector<Square> Without(const std::vector<Square>& squares, const Square& cut)
+		{
+			std::vector<Square> out;
+			for (const auto& s : squares)
+			{
+				if (cut.x0 >= s.x1 || cut.x1 <= s.x0 || cut.y0 >= s.y1 || cut.y1 <= s.y0)
+				{
+					out.push_back(s);
+					continue;
+				}
+				// the strips below and above the cut, then the pieces left and right of it between them
+				double y0 = std::max(s.y0, cut.y0), y1 = std::min(s.y1, cut.y1);
+				if (cut.y0 > s.y0)
+					out.push_back({s.x0, s.y0, s.x1, cut.y0});
+				if (cut.y1 < s.y1)
+					out.push_back({s.x0, cut.y1, s.x1, s.y1});
+				if (cut.x0 > s.x0)
+					out.push_back({s.x0, y0, cut.x0, y1});
+				if (cut.x1 < s.x1)
+					out.push_back({cut.x1, y0, s.x1, y1});
+			}
+			return out;
+		}
+
+		/// The surfaces of the seas over a node's ground: quads over the part of its box each covers, and the same facing down
+		/// with its underside material. Not where a later heightmap is on top, or past its own heightmap's edges, when they lie
+		/// flat along the world's axes: the seas there are the other heightmap's to draw
 		void MakeSeaMeshes(State& state, void* context, const level::Level& level, GroundNode& node)
 		{
 			if (!node.waters.empty())
 				return;
 			math::Vector3d corner{node.bounds.min.x, node.bounds.min.y, 0.0};
 			const double sizeX = node.bounds.max.x - node.bounds.min.x, sizeY = node.bounds.max.y - node.bounds.min.y;
+			std::vector<Square> own{{corner.x, corner.y, corner.x + sizeX, corner.y + sizeY}};
+			if (node.heightmap < level.heightmaps.size())
+			{
+				if (auto footprint = FlatFootprint(level.heightmaps[node.heightmap]))
+				{
+					own[0] = {std::max(own[0].x0, footprint->x0), std::max(own[0].y0, footprint->y0), std::min(own[0].x1, footprint->x1),
+						std::min(own[0].y1, footprint->y1)};
+				}
+				for (std::size_t later = node.heightmap + 1; later < level.heightmaps.size(); ++later)
+				{
+					if (auto footprint = FlatFootprint(level.heightmaps[later]))
+						own = Without(own, *footprint);
+				}
+			}
 			for (const auto& sea : level.seas)
 			{
 				if (!SeaOver(sea, corner.x, corner.y, corner.x + sizeX, corner.y + sizeY, node.bounds.min.z))
 					continue;
-				double x0 = std::max(corner.x, sea.areaMin[0]) - corner.x, x1 = std::min(corner.x + sizeX, sea.areaMax[0]) - corner.x;
-				double y0 = std::max(corner.y, sea.areaMin[1]) - corner.y, y1 = std::min(corner.y + sizeY, sea.areaMax[1]) - corner.y;
+				std::vector<Square> squares;
+				for (const auto& s : own)
+				{
+					Square in{std::max(s.x0, sea.areaMin[0]), std::max(s.y0, sea.areaMin[1]), std::min(s.x1, sea.areaMax[0]), std::min(s.y1, sea.areaMax[1])};
+					if (in.x1 > in.x0 && in.y1 > in.y0)
+						squares.push_back(in);
+				}
+				if (squares.empty())
+					continue;
 				for (bool underside : {false, true})
 				{
 					auto materialIndex = underside ? sea.undersideMaterial : sea.surfaceMaterial;
@@ -1766,17 +1833,23 @@ namespace gmx::client
 					double originU = std::floor(corner.x / SeaTexelSize / textureWidth) * textureWidth;
 					double originV = std::floor(-corner.y / SeaTexelSize / textureHeight) * textureHeight;
 					std::vector<Vertex> vertices;
-					for (auto [x, y] : {std::pair{x0, y0}, {x1, y0}, {x1, y1}, {x0, y1}})
+					std::vector<std::uint16_t> indices;
+					for (const auto& s : squares)
 					{
-						Vertex vertex;
-						vertex.position = (math::Vector3d{corner.x + x, corner.y + y, sea.surface} - node.corner).ToFloat();
-						vertex.normal = {0.0f, 0.0f, underside ? -1.0f : 1.0f};
-						vertex.base[0] = static_cast<float>((corner.x + x) / SeaTexelSize - originU);
-						vertex.base[1] = static_cast<float>(-(corner.y + y) / SeaTexelSize - originV);
-						vertices.push_back(vertex);
+						auto first = static_cast<std::uint16_t>(vertices.size());
+						for (auto [x, y] : {std::pair{s.x0, s.y0}, {s.x1, s.y0}, {s.x1, s.y1}, {s.x0, s.y1}})
+						{
+							Vertex vertex;
+							vertex.position = (math::Vector3d{x, y, sea.surface} - node.corner).ToFloat();
+							vertex.normal = {0.0f, 0.0f, underside ? -1.0f : 1.0f};
+							vertex.base[0] = static_cast<float>(x / SeaTexelSize - originU);
+							vertex.base[1] = static_cast<float>(-y / SeaTexelSize - originV);
+							vertices.push_back(vertex);
+						}
+						// clockwise from the side it faces
+						for (int k : underside ? std::array{0, 1, 2, 0, 2, 3} : std::array{0, 2, 1, 0, 3, 2})
+							indices.push_back(static_cast<std::uint16_t>(first + k));
 					}
-					// clockwise from the side it faces
-					std::vector<std::uint16_t> indices = underside ? std::vector<std::uint16_t>{0, 1, 2, 0, 2, 3} : std::vector<std::uint16_t>{0, 2, 1, 0, 3, 2};
 					Tangents(vertices, indices);
 					platform::DeviceMemoryTag tag("sea meshes");
 					auto* mesh = MakeMesh(context, material, vertices, indices);

@@ -72,6 +72,11 @@ namespace gmxgpu
 			AmbientPoints,
 			Cubes,
 			Slots,
+			GroundChunks,
+			GroundNodes,
+			Heights,
+			Blocks,
+			Holes,
 			BindingCount,
 		};
 
@@ -182,24 +187,15 @@ namespace gmxgpu
 			}
 		};
 
-		struct FloatTriangle
-		{
-			float a[3], b[3], c[3];
-		};
-
-		// Binned surface area heuristic, a leaf at four triangles or fewer. An inner node's children are next to each other
-		std::vector<BuildNode> BuildBvh( const std::vector<FloatTriangle> &triangles, std::vector<std::uint32_t> &order )
+		// Binned surface area heuristic, a leaf at four boxes or fewer. An inner node's children are next to each other
+		std::vector<BuildNode> BuildBvh( const std::vector<Box> &boxes, std::vector<std::uint32_t> &order )
 		{
 			const int Bins = 16;
 			const std::uint32_t LeafSize = 4;
-			std::size_t n = triangles.size();
-			std::vector<Box> boxes( n );
+			std::size_t n = boxes.size();
 			std::vector<std::array<float, 3>> centres( n );
 			for ( std::size_t i = 0; i < n; i++ )
 			{
-				boxes[i].Grow( triangles[i].a );
-				boxes[i].Grow( triangles[i].b );
-				boxes[i].Grow( triangles[i].c );
 				for ( int k = 0; k < 3; k++ )
 					centres[i][k] = ( boxes[i].lo[k] + boxes[i].hi[k] ) * 0.5f;
 			}
@@ -560,20 +556,19 @@ namespace gmxgpu
 			void SetScene( const std::vector<Triangle> &triangles, const std::vector<LookupTriangle> &lookupTriangles,
 				const std::vector<LookupSurface> &surfaces, const std::vector<LookupVertex> &vertices, const std::vector<std::uint32_t> &slots ) override
 			{
-				std::vector<FloatTriangle> flat( triangles.size() );
+				std::vector<Box> boxes( triangles.size() );
 				for ( std::size_t t = 0; t < triangles.size(); t++ )
 				{
-					for ( int k = 0; k < 3; k++ )
+					for ( const double *p : { triangles[t].a, triangles[t].b, triangles[t].c } )
 					{
-						flat[t].a[k] = (float)triangles[t].a[k];
-						flat[t].b[k] = (float)triangles[t].b[k];
-						flat[t].c[k] = (float)triangles[t].c[k];
+						float point[3] = { (float)p[0], (float)p[1], (float)p[2] };
+						boxes[t].Grow( point );
 					}
 				}
 				std::vector<std::uint32_t> order;
-				auto nodes = BuildBvh( flat, order );
-				flat.clear();
-				flat.shrink_to_fit();
+				auto nodes = BuildBvh( boxes, order );
+				boxes.clear();
+				boxes.shrink_to_fit();
 
 				std::vector<std::uint32_t> tris;
 				std::vector<std::uint32_t> ids;
@@ -595,15 +590,16 @@ namespace gmxgpu
 					tris.push_back( Bits( cell[2] ) );
 					ids.push_back( tri.id );
 				}
+				// the empty BVH's one leaf reads a triangle with no area
+				if ( tris.empty() )
+				{
+					tris.assign( 12, 0u );
+					ids.push_back( None );
+				}
 				std::vector<std::uint32_t> lookupSurfaces;
 				for ( const auto &surface : surfaces )
 				{
-					std::int32_t cell[3];
-					float corner[3];
-					Split( surface.corner, cell, corner );
-					lookupSurfaces.insert( lookupSurfaces.end(), { surface.slotOffset, surface.width, surface.height, surface.column ? 1u : 0u,
-						Bits( corner[0] ), Bits( corner[1] ), Bits( corner[2] ), Bits( surface.luxelSize ),
-						Bits( cell[0] ), Bits( cell[1] ), Bits( cell[2] ), 0u,
+					lookupSurfaces.insert( lookupSurfaces.end(), { surface.slotOffset, surface.width, surface.height, 0u,
 						Bits( surface.reflectivity[0] ), Bits( surface.reflectivity[1] ), Bits( surface.reflectivity[2] ), 0u } );
 				}
 				std::vector<float> lookupVertices;
@@ -617,6 +613,73 @@ namespace gmxgpu
 				Put( LookupVertices, lookupVertices.data(), lookupVertices.size() * sizeof( float ) );
 				Put( Slots, slots.data(), slots.size() * 4 );
 				lookupCount_ = (std::uint32_t)lookupTriangles.size();
+			}
+
+			void SetGround( const std::vector<GroundChunk> &chunks, const std::vector<float> &heights, const std::vector<std::uint32_t> &holes ) override
+			{
+				std::vector<Box> boxes( chunks.size() );
+				for ( std::size_t c = 0; c < chunks.size(); c++ )
+				{
+					const auto &chunk = chunks[c];
+					for ( int corner = 0; corner < 8; corner++ )
+					{
+						double i = corner & 1 ? chunk.cells : 0.0, j = corner & 2 ? chunk.cells : 0.0;
+						double h = corner & 4 ? chunk.heightMax : chunk.heightMin;
+						float point[3];
+						for ( int k = 0; k < 3; k++ )
+							point[k] = (float)( chunk.origin[k] + chunk.x[k] * i + chunk.y[k] * j + chunk.up[k] * h );
+						boxes[c].Grow( point );
+					}
+				}
+				std::vector<std::uint32_t> order;
+				auto nodes = BuildBvh( boxes, order );
+				boxes.clear();
+				boxes.shrink_to_fit();
+
+				// each chunk's 8x8 blocks of cells, the lowest and highest of the points around each
+				std::vector<float> blocks;
+				std::vector<std::uint32_t> words;
+				words.reserve( std::max<std::size_t>( chunks.size(), 1 ) * 24 );
+				for ( auto c : order )
+				{
+					const auto &chunk = chunks[c];
+					std::uint32_t side = std::min( chunk.cells, 8u ), count = chunk.cells / side, points = chunk.cells + 1;
+					auto blockFirst = (std::uint32_t)( blocks.size() / 2 );
+					for ( std::uint32_t by = 0; by < count; by++ )
+					{
+						for ( std::uint32_t bx = 0; bx < count; bx++ )
+						{
+							float lo = FLT_MAX, hi = -FLT_MAX;
+							for ( std::uint32_t j = by * side; j <= ( by + 1 ) * side; j++ )
+							{
+								for ( std::uint32_t i = bx * side; i <= ( bx + 1 ) * side; i++ )
+								{
+									float h = heights[chunk.heightFirst + j * points + i];
+									lo = std::min( lo, h );
+									hi = std::max( hi, h );
+								}
+							}
+							blocks.insert( blocks.end(), { lo, hi } );
+						}
+					}
+					std::int32_t cell[3];
+					float origin[3];
+					Split( chunk.origin, cell, origin );
+					words.insert( words.end(), { Bits( origin[0] ), Bits( origin[1] ), Bits( origin[2] ), chunk.cells,
+						Bits( cell[0] ), Bits( cell[1] ), Bits( cell[2] ), chunk.heightFirst,
+						Bits( (float)chunk.x[0] ), Bits( (float)chunk.x[1] ), Bits( (float)chunk.x[2] ), blockFirst,
+						Bits( (float)chunk.y[0] ), Bits( (float)chunk.y[1] ), Bits( (float)chunk.y[2] ), chunk.holeFirst,
+						Bits( (float)chunk.up[0] ), Bits( (float)chunk.up[1] ), Bits( (float)chunk.up[2] ), Bits( chunk.heightMin ),
+						Bits( chunk.heightMax ), chunk.lookup, side, count } );
+				}
+				// the empty BVH's one leaf reads a chunk with no cells
+				if ( words.empty() )
+					words.assign( 24, 0u );
+				Put( GroundNodes, nodes.data(), nodes.size() * sizeof( BuildNode ) );
+				Put( GroundChunks, words.data(), words.size() * 4 );
+				Put( Heights, heights.data(), heights.size() * sizeof( float ) );
+				Put( Blocks, blocks.data(), blocks.size() * sizeof( float ) );
+				Put( Holes, holes.data(), holes.size() * 4 );
 			}
 
 			void SetSamples( std::size_t count, std::function<void( std::size_t, std::size_t, Sample * )> samplesAt ) override

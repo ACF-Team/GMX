@@ -6,22 +6,27 @@
 #include <cstdint>
 
 // Traces through a GMX map's world, as CM_BoxTrace goes through a BSP's brushes: the box is clipped against each convex
-// piece by its planes and bevels the way CM_ClipBoxToBrush does it, the heightfield's cells are prisms solid down from
+// piece by its planes and bevels the way CM_ClipBoxToBrush does it, heightmaps' cells are prisms solid down from
 // the ground, a colliding mesh's triangles are slabs MeshSlab thick behind their fronts, and a sea is a box of water.
 // The nearest hit wins. Only what has contents in the mask is seen.
 // Instances aren't traced here
 
 namespace gmx::level
 {
-	/// How deep under the ground its cells' prisms reach, unless its ground has a depth of its own
+	/// How deep under the ground its cells' prisms reach, unless its heightmap has a depth of its own
 	inline constexpr double GroundDepth = 512.0;
 
-	/// How far under its surface a column's ground is solid
-	inline double DepthOf(const Level& level, const Column& column)
+	/// How far under its surface a heightmap is solid
+	inline double DepthOf(const Heightmap& heightmap)
 	{
-		double depth = level.grounds[column.record.ground].depth;
-		return depth > 0.0 ? depth : GroundDepth;
+		return heightmap.record.depth > 0.0 ? heightmap.record.depth : GroundDepth;
 	}
+
+	/// How far under the ground the deepest heightmap is solid
+	double DeepestGround(const Level& level);
+
+	/// The material of a chunk's cell from point (i, j) on: the slot with the most there
+	std::uint32_t CellMaterial(const Level& level, const Chunk& chunk, std::uint32_t i, std::uint32_t j);
 
 	struct TraceResult
 	{

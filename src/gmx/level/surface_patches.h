@@ -9,7 +9,7 @@
 #include <vector>
 
 // A GMX map's own triangles cut to a convex volume, for what the engine draws over a BSP's surfaces instead: decals,
-// shadows. The meshes' opaque triangles and the heightfield's cells, each cut by the volume's planes, keep where their
+// shadows. The meshes' opaque triangles and the heightmaps' cells, each cut by the volume's planes, keep where their
 // light is on the lightmap pages
 
 namespace gmx::level
@@ -23,15 +23,16 @@ namespace gmx::level
 		double y = 0.0;
 		/// A bumped block's map width, else 0
 		int mapWidth = 0;
+		/// A heightmap chunk's: its luxels a cell
+		double luxelsPerCell = 0.0;
 	};
 
 	struct LightLayout
 	{
 		/// By MESHES record
 		std::vector<LightPlace> meshes;
-		/// By column. Its luxels are groundSpacing apart, from the column's corner
-		std::vector<LightPlace> columns;
-		double groundSpacing = 0.0;
+		/// By heightmap chunk, its luxels evenly over it from its point (0, 0)
+		std::vector<LightPlace> chunks;
 		/// Width and height by page
 		std::vector<std::pair<int, int>> pageSizes;
 	};

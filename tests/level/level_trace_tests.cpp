@@ -158,8 +158,8 @@ TEST(LevelTrace, StackedGroundsEachHaveTheirHeight)
 {
 	auto level = MakeLevel(false, gmx::level::VertexUse::Drawn, true);
 	ASSERT_TRUE(level);
-	EXPECT_EQ(level->ColumnsAt(0, 0).size(), 2u);
-	EXPECT_EQ(level->ColumnsAt(-1, 0).size(), 1u);
+	EXPECT_EQ(level->heightmaps.size(), 2u);
+	EXPECT_EQ(level->chunks.size(), 5u);
 	EXPECT_DOUBLE_EQ(level->GroundHeight(100.0, 100.0).value_or(0.0), 2000.0);
 	EXPECT_DOUBLE_EQ(level->GroundHeight(100.0, 100.0, 1000.0).value_or(0.0), -100.0);
 	EXPECT_DOUBLE_EQ(level->GroundHeightNear(100.0, 100.0, 50.0).value_or(0.0), -100.0);

@@ -39,6 +39,9 @@ namespace gmx::level
 			/// Lets go of a lump once it's read
 			void Drop(int lump) { gmxmap::Bytes().swap(data_[static_cast<std::size_t>(lump)]); }
 
+			/// Hands a read lump over
+			gmxmap::Bytes Take(int lump) { return std::exchange(data_[static_cast<std::size_t>(lump)], {}); }
+
 		private:
 			const LumpSource& source_;
 			std::array<gmxmap::Bytes, gmxmap::LumpCount> data_;
@@ -124,6 +127,87 @@ namespace gmx::level
 		std::atomic<LightRange (*)()> lightRangeSource = nullptr;
 
 		/// The light's lumps in the range, and whether their counts fit the level's
+		/// HEIGHTMAPS and HEIGHTMAP_CHUNKS. The chunk lump is kept: the chunks' views point into it
+		std::expected<void, std::string> ReadHeightmaps(Lumps& lumps, Level& level)
+		{
+			std::string error;
+			const auto* heightmapData = lumps.Get(gmxmap::HeightmapsLump, error);
+			if (!heightmapData)
+				return std::unexpected(error);
+			const auto& heightmapLump = *heightmapData;
+			const auto& world = level.world;
+			if (heightmapLump.size() < static_cast<std::size_t>(world.heightmapCount) * sizeof(gmxmap::Heightmap))
+				return std::unexpected("HEIGHTMAPS is shorter than its records");
+			level.heightmaps.resize(world.heightmapCount);
+			for (std::uint32_t h = 0; h < world.heightmapCount; ++h)
+			{
+				auto& heightmap = level.heightmaps[h];
+				std::memcpy(&heightmap.record, heightmapLump.data() + h * sizeof(gmxmap::Heightmap), sizeof(gmxmap::Heightmap));
+				const auto& r = heightmap.record;
+				if (static_cast<std::size_t>(r.slotOffset) + static_cast<std::size_t>(r.slotCount) * 4 > heightmapLump.size() || r.slotCount == 0)
+					return std::unexpected("a heightmap's slots are past HEIGHTMAPS");
+				heightmap.slots.resize(r.slotCount);
+				std::memcpy(heightmap.slots.data(), heightmapLump.data() + r.slotOffset, r.slotCount * 4);
+				for (auto slot : heightmap.slots)
+				{
+					if (slot >= level.materials.size())
+						return std::unexpected("a heightmap's material is past MATERIALS");
+				}
+				if (!(r.spacing[0] > 0.0) || !(r.spacing[1] > 0.0) || !(r.heightStep > 0.0) || r.chunkCells < 1 ||
+					(r.chunkCells & (r.chunkCells - 1)) || r.pointsX < 2 || r.pointsY < 2 ||
+					static_cast<std::uint64_t>(r.chunkFirst) + static_cast<std::uint64_t>(r.chunksX) * r.chunksY > world.chunkCount ||
+					(r.chunkCells >> r.lodCount) == 0)
+					return std::unexpected("a heightmap's grid doesn't add up");
+				heightmap.origin = {r.origin[0], r.origin[1], r.origin[2]};
+				for (std::size_t a = 0; a < 3; ++a)
+					heightmap.axes[a] = {r.axes[a][0], r.axes[a][1], r.axes[a][2]};
+				heightmap.upright = heightmap.axes[2].z > 0.999;
+			}
+			lumps.Drop(gmxmap::HeightmapsLump);
+
+			if (!lumps.Get(gmxmap::HeightmapChunksLump, error))
+				return std::unexpected(error);
+			level.chunkBytes = lumps.Take(gmxmap::HeightmapChunksLump);
+			const auto& chunkLump = level.chunkBytes;
+			if (chunkLump.size() < static_cast<std::size_t>(world.chunkCount) * sizeof(gmxmap::HeightmapChunk))
+				return std::unexpected("HEIGHTMAP_CHUNKS is shorter than its records");
+			level.chunks.resize(world.chunkCount);
+			for (std::uint32_t c = 0; c < world.chunkCount; ++c)
+			{
+				auto& chunk = level.chunks[c];
+				std::memcpy(&chunk.record, chunkLump.data() + c * sizeof(gmxmap::HeightmapChunk), sizeof(gmxmap::HeightmapChunk));
+				if (chunk.record.heightmap >= level.heightmaps.size())
+					return std::unexpected("a chunk's heightmap is past HEIGHTMAPS");
+				const auto& heightmap = level.heightmaps[chunk.record.heightmap];
+				if (chunk.record.x >= heightmap.record.chunksX || chunk.record.y >= heightmap.record.chunksY ||
+					chunk.record.slotCount > heightmap.slots.size())
+					return std::unexpected("a chunk isn't in its heightmap");
+				if (!gmxmap::ViewChunk(chunkLump, heightmap.record, chunk.record, chunk.view, &error))
+					return std::unexpected(error);
+				for (int k = 0; k < chunk.view.slotCount; ++k)
+				{
+					if (chunk.view.slots[k] >= heightmap.slots.size())
+						return std::unexpected("a chunk's slot is past its heightmap's");
+				}
+				// its corners at its lowest and highest
+				const double cells = heightmap.record.chunkCells;
+				const double i0 = chunk.record.x * cells, j0 = chunk.record.y * cells;
+				partition::Bounds bounds{{1e300, 1e300, 1e300}, {-1e300, -1e300, -1e300}};
+				for (int corner = 0; corner < 8; ++corner)
+				{
+					auto at = heightmap.Point(i0 + ((corner & 1) ? cells : 0.0), j0 + ((corner & 2) ? cells : 0.0),
+						chunk.record.base + ((corner & 4) ? chunk.record.heightMax : chunk.record.heightMin));
+					for (std::size_t axis = 0; axis < 3; ++axis)
+					{
+						bounds.min[axis] = std::min(bounds.min[axis], at[axis]);
+						bounds.max[axis] = std::max(bounds.max[axis], at[axis]);
+					}
+				}
+				chunk.bounds = bounds;
+			}
+			return {};
+		}
+
 		std::expected<void, std::string> ReadLight(Lumps& lumps, LightRange range, Level& level)
 		{
 			auto& light = level.light;
@@ -149,16 +233,16 @@ namespace gmx::level
 			lumps.Drop(ambient);
 			if (!Read(lumps, hdr ? gmxmap::WorldLightsHdrLump : gmxmap::WorldLightsLump, light.worldLights, error))
 				return std::unexpected(error);
-			light.baked = !light.lightmaps.columns.empty() || !light.lightmaps.meshes.empty();
+			light.baked = !light.lightmaps.chunks.empty() || !light.lightmaps.meshes.empty();
 			// lit before it had a LOD tree: the tree goes, as it has no light
 			if (light.Baked() && !level.lodMeshes.empty() && light.lightmaps.meshes.size() == level.meshes.size())
 			{
 				level.lodNodes.clear();
 				level.lodMeshes.clear();
 			}
-			if (light.Baked() && (light.lightmaps.columns.size() != level.columns.size() ||
+			if (light.Baked() && (light.lightmaps.chunks.size() != level.chunks.size() ||
 				light.lightmaps.meshes.size() != level.meshes.size() + level.lodMeshes.size()))
-				return std::unexpected("its lightmaps don't match its columns and meshes");
+				return std::unexpected("its lightmaps don't match its heightmap chunks and meshes");
 			if (!light.instances.empty() && light.instances.size() != level.instances.size())
 				return std::unexpected("its instance light doesn't match its instances");
 			for (std::size_t m = 0; m < light.lightmaps.meshes.size(); ++m)
@@ -247,9 +331,6 @@ namespace gmx::level
 		const auto& world = level->world;
 		if (!(world.tileSize >= 1.0))
 			return std::unexpected(std::format("its tile size is {}", world.tileSize));
-		if (world.columnCount && (!(world.heightSpacing > 0.0) || world.samplesPerColumn < 2 ||
-			std::abs((world.samplesPerColumn - 1) * world.heightSpacing - world.tileSize) > 1e-6))
-			return std::unexpected("its heightfield's spacing doesn't fit its tiles");
 
 		const auto* strings = map.Get(gmxmap::StringsLump, error);
 		if (!strings || !gmxmap::ReadStrings(*strings, level->strings, &error))
@@ -486,50 +567,9 @@ namespace gmx::level
 		}
 		level->IndexTiles();
 
-		if (!Read(map, gmxmap::GroundsLump, level->grounds, error))
-			return std::unexpected(error);
-		if (level->grounds.empty())
-			level->grounds.push_back({world.heightScale, world.heightOffset, 0.0, {}});
-		const auto* columnData = map.Get(gmxmap::ColumnsLump, error);
-		if (!columnData)
-			return std::unexpected(error);
-		const auto& columnLump = *columnData;
-		if (columnLump.size() < static_cast<std::size_t>(world.columnCount) * sizeof(gmxmap::Column))
-			return std::unexpected("COLUMNS is shorter than its records");
-		level->columns.resize(world.columnCount);
-		for (std::uint32_t i = 0; i < world.columnCount; ++i)
-		{
-			auto& column = level->columns[i];
-			std::memcpy(&column.record, columnLump.data() + static_cast<std::size_t>(i) * sizeof(gmxmap::Column), sizeof(gmxmap::Column));
-			if (column.record.material >= level->materials.size())
-				return std::unexpected("a column's material is past MATERIALS");
-			gmxmap::ColumnSamples samples;
-			if (!gmxmap::ReadColumnSamples(columnLump, column.record.dataOffset, world.samplesPerColumn, samples, &error))
-				return std::unexpected(error);
-			column.heights = std::move(samples.heights);
-			column.blend = std::move(samples.blend);
-			column.holes = std::move(samples.holes);
-			if (column.record.ground >= level->grounds.size())
-				return std::unexpected("a column's ground is past GROUNDS");
-		}
-		map.Drop(gmxmap::ColumnsLump);
-		{
-			std::vector<std::pair<Key, std::uint32_t>> keyed;
-			keyed.reserve(level->columns.size());
-			for (std::uint32_t i = 0; i < level->columns.size(); ++i)
-				keyed.emplace_back(Key{level->columns[i].record.index[0], level->columns[i].record.index[1], 0}, i);
-			std::sort(keyed.begin(), keyed.end(),
-				[](const auto& a, const auto& b) { return std::tie(a.first.x, a.first.y, a.second) < std::tie(b.first.x, b.first.y, b.second); });
-			level->columnsAt_.reserve(keyed.size());
-			for (std::size_t i = 0; i < keyed.size();)
-			{
-				auto key = keyed[i].first;
-				auto first = static_cast<std::uint32_t>(level->columnsAt_.size());
-				for (; i < keyed.size() && keyed[i].first == key; ++i)
-					level->columnsAt_.push_back(&level->columns[keyed[i].second]);
-				level->columnIndex_.emplace(key, std::pair(first, static_cast<std::uint32_t>(level->columnsAt_.size()) - first));
-			}
-		}
+		if (auto read = ReadHeightmaps(map, *level); !read)
+			return std::unexpected(read.error());
+		level->IndexChunks();
 
 		auto grow = [&](const math::Vector3d& low, const math::Vector3d& high) {
 			for (std::size_t axis = 0; axis < 3; ++axis)
@@ -543,12 +583,10 @@ namespace gmx::level
 			auto bounds = level->BoundsOf(tile);
 			grow(bounds.min, bounds.max);
 		}
-		for (const auto& column : level->columns)
+		for (const auto& chunk : level->chunks)
 		{
-			math::Vector3d corner{column.record.index[0] * world.tileSize, column.record.index[1] * world.tileSize, 0.0};
-			double a = level->HeightOf(column, column.record.heightMin);
-			double b = level->HeightOf(column, column.record.heightMax);
-			grow({corner.x, corner.y, std::min(a, b)}, {corner.x + world.tileSize, corner.y + world.tileSize, std::max(a, b)});
+			if (!(chunk.record.flags & gmxmap::ChunkEmpty))
+				grow(chunk.bounds.min, chunk.bounds.max);
 		}
 
 		if (auto light = ReadLight(map, range, *level); !light)
@@ -671,24 +709,21 @@ namespace gmx::level
 						addCell(cell);
 				}
 
-		// the ground's lattice points around it, when they're further apart than the cells reach
-		double step = gmxmap::GroundAmbientStep(world);
-		if (step > AmbientGrid)
+		// the ground lattice's points over the chunks under it
+		for (const auto* chunk : ChunksAt(point.x, point.y))
 		{
-			double nx = std::floor(point.x / step - 0.5);
-			double ny = std::floor(point.y / step - 0.5);
-			for (int j = 0; j <= 1; ++j)
-				for (int i = 0; i <= 1; ++i)
+			const auto& heightmap = HeightmapOf(*chunk);
+			const double cells = heightmap.record.chunkCells;
+			for (int j = 0; j < gmxmap::GroundAmbientSide; ++j)
+				for (int i = 0; i < gmxmap::GroundAmbientSide; ++i)
 				{
-					double x = (nx + i + 0.5) * step;
-					double y = (ny + j + 0.5) * step;
-					// the ground under the point, or just over it where the point's on a slope
-					auto ground = GroundHeight(x, y, point.z + 64.0);
+					double u = (i + 0.5) * cells / gmxmap::GroundAmbientSide, v = (j + 0.5) * cells / gmxmap::GroundAmbientSide;
+					auto ground = CellHeight(*chunk, u, v);
 					if (!ground)
 						continue;
 					for (double above : gmxmap::GroundAmbientHeights)
 					{
-						math::Vector3d at{x, y, *ground + above};
+						auto at = heightmap.Point(chunk->record.x * cells + u, chunk->record.y * cells + v, *ground + above);
 						// vrad's ground height can round into the next cell
 						auto low = AmbientKey(at - math::Vector3d{0.0, 0.0, 8.0});
 						auto high = AmbientKey(at + math::Vector3d{0.0, 0.0, 8.0});
@@ -784,58 +819,99 @@ namespace gmx::level
 		return static_cast<std::int32_t>(std::clamp(index, -2147483647.0, 2147483647.0));
 	}
 
-	std::span<const Column* const> Level::ColumnsAt(std::int32_t x, std::int32_t y) const
+	void Level::IndexChunks()
 	{
-		auto found = columnIndex_.find(Key{x, y, 0});
-		if (found == columnIndex_.end())
+		std::vector<std::pair<Key, std::uint32_t>> keyed;
+		for (std::uint32_t c = 0; c < chunks.size(); ++c)
+		{
+			const auto& chunk = chunks[c];
+			if (chunk.record.flags & gmxmap::ChunkEmpty)
+				continue;
+			auto x0 = static_cast<std::int32_t>(std::floor(chunk.bounds.min.x / ChunkGrid)), x1 = static_cast<std::int32_t>(std::floor(chunk.bounds.max.x / ChunkGrid));
+			auto y0 = static_cast<std::int32_t>(std::floor(chunk.bounds.min.y / ChunkGrid)), y1 = static_cast<std::int32_t>(std::floor(chunk.bounds.max.y / ChunkGrid));
+			for (auto y = y0; y <= y1; ++y)
+				for (auto x = x0; x <= x1; ++x)
+					keyed.emplace_back(Key{x, y, 0}, c);
+		}
+		std::sort(keyed.begin(), keyed.end(),
+			[](const auto& a, const auto& b) { return std::tie(a.first.x, a.first.y, a.second) < std::tie(b.first.x, b.first.y, b.second); });
+		chunksAt_.reserve(keyed.size());
+		for (std::size_t i = 0; i < keyed.size();)
+		{
+			auto key = keyed[i].first;
+			auto first = static_cast<std::uint32_t>(chunksAt_.size());
+			for (; i < keyed.size() && keyed[i].first == key; ++i)
+				chunksAt_.push_back(&chunks[keyed[i].second]);
+			chunkIndex_.emplace(key, std::pair(first, static_cast<std::uint32_t>(chunksAt_.size()) - first));
+		}
+	}
+
+	std::span<const Chunk* const> Level::ChunksAt(double x, double y) const
+	{
+		auto found = chunkIndex_.find(Key{static_cast<std::int32_t>(std::floor(x / ChunkGrid)), static_cast<std::int32_t>(std::floor(y / ChunkGrid)), 0});
+		if (found == chunkIndex_.end())
 			return {};
-		return std::span<const Column* const>(columnsAt_).subspan(found->second.first, found->second.second);
+		return std::span<const Chunk* const>(chunksAt_).subspan(found->second.first, found->second.second);
 	}
 
-	double Level::SampleHeight(const Column& column, std::uint32_t i, std::uint32_t j) const
+	math::Vector3d Level::PointWorld(const Chunk& chunk, std::uint32_t i, std::uint32_t j) const
 	{
-		return HeightOf(column, column.heights[static_cast<std::size_t>(j) * world.samplesPerColumn + i]);
+		const auto& heightmap = HeightmapOf(chunk);
+		const double cells = heightmap.record.chunkCells;
+		return heightmap.Point(chunk.record.x * cells + i, chunk.record.y * cells + j, PointHeight(chunk, i, j));
 	}
 
-	math::Vector3d Level::SamplePoint(const Column& column, std::uint32_t i, std::uint32_t j) const
+	std::optional<double> Level::CellHeight(const Chunk& chunk, double u, double v) const
 	{
-		return {column.record.index[0] * world.tileSize + i * world.heightSpacing, column.record.index[1] * world.tileSize + j * world.heightSpacing,
-			SampleHeight(column, i, j)};
-	}
-
-	bool Level::IsHole(const Column& column, std::uint32_t i, std::uint32_t j) const
-	{
-		auto at = static_cast<std::size_t>(j) * world.samplesPerColumn + i;
-		return (column.holes[at / 8] >> (at % 8)) & 1;
-	}
-
-	std::optional<double> Level::ColumnHeight(const Column& column, double x, double y) const
-	{
-		double u = (x - column.record.index[0] * world.tileSize) / world.heightSpacing;
-		double v = (y - column.record.index[1] * world.tileSize) / world.heightSpacing;
-		auto last = world.samplesPerColumn - 2;
-		auto i = static_cast<std::uint32_t>(std::clamp(std::floor(u), 0.0, static_cast<double>(last)));
-		auto j = static_cast<std::uint32_t>(std::clamp(std::floor(v), 0.0, static_cast<double>(last)));
-		if (IsHole(column, i, j))
+		const double cells = HeightmapOf(chunk).record.chunkCells;
+		if (u < 0.0 || v < 0.0 || u > cells || v > cells)
+			return std::nullopt;
+		auto last = cells - 1.0;
+		auto i = static_cast<std::uint32_t>(std::clamp(std::floor(u), 0.0, last));
+		auto j = static_cast<std::uint32_t>(std::clamp(std::floor(v), 0.0, last));
+		if (IsHole(chunk, i, j))
 			return std::nullopt;
 		double fu = std::clamp(u - i, 0.0, 1.0);
 		double fv = std::clamp(v - j, 0.0, 1.0);
-		double h00 = SampleHeight(column, i, j);
-		double h10 = SampleHeight(column, i + 1, j);
-		double h11 = SampleHeight(column, i + 1, j + 1);
-		double h01 = SampleHeight(column, i, j + 1);
-		// east of the diagonal: (0,0) (1,0) (1,1). North of it: (0,0) (1,1) (0,1)
+		double h00 = PointHeight(chunk, i, j);
+		double h10 = PointHeight(chunk, i + 1, j);
+		double h11 = PointHeight(chunk, i + 1, j + 1);
+		double h01 = PointHeight(chunk, i, j + 1);
+		// on the x side of the diagonal: (0,0) (1,0) (1,1). On the y side: (0,0) (1,1) (0,1)
 		if (fu >= fv)
 			return h00 + (h10 - h00) * fu + (h11 - h10) * fv;
 		return h00 + (h11 - h01) * fu + (h01 - h00) * fv;
 	}
 
+	std::optional<double> Level::ChunkHeight(const Chunk& chunk, double x, double y) const
+	{
+		const auto& heightmap = HeightmapOf(chunk);
+		if (!heightmap.upright)
+			return std::nullopt;
+		const double cells = heightmap.record.chunkCells;
+		// a heightmap leaning a little: its x and y move with the height, so find where the line meets it again
+		double z = heightmap.origin.z + chunk.record.base;
+		double height = 0.0;
+		for (int pass = 0; pass < 2; ++pass)
+		{
+			auto local = heightmap.Local({x, y, z});
+			double u = local.x - chunk.record.x * cells;
+			double v = local.y - chunk.record.y * cells;
+			auto h = CellHeight(chunk, u, v);
+			if (!h)
+				return std::nullopt;
+			height = heightmap.Point(local.x, local.y, *h).z;
+			z = height;
+		}
+		return height;
+	}
+
 	std::optional<double> Level::GroundHeight(double x, double y, double below) const
 	{
 		std::optional<double> best;
-		for (const auto* column : ColumnsAt(TileIndexOf(x), TileIndexOf(y)))
+		for (const auto* chunk : ChunksAt(x, y))
 		{
-			auto height = ColumnHeight(*column, x, y);
+			auto height = ChunkHeight(*chunk, x, y);
 			if (height && *height <= below && (!best || *height > *best))
 				best = height;
 		}
@@ -845,9 +921,9 @@ namespace gmx::level
 	std::optional<double> Level::GroundHeightNear(double x, double y, double z) const
 	{
 		std::optional<double> best;
-		for (const auto* column : ColumnsAt(TileIndexOf(x), TileIndexOf(y)))
+		for (const auto* chunk : ChunksAt(x, y))
 		{
-			auto height = ColumnHeight(*column, x, y);
+			auto height = ChunkHeight(*chunk, x, y);
 			if (height && (!best || std::abs(*height - z) < std::abs(*best - z)))
 				best = height;
 		}
@@ -856,10 +932,10 @@ namespace gmx::level
 
 	bool Level::UnderGround(const math::Vector3d& point) const
 	{
-		for (const auto* column : ColumnsAt(TileIndexOf(point.x), TileIndexOf(point.y)))
+		for (const auto* chunk : ChunksAt(point.x, point.y))
 		{
-			auto height = ColumnHeight(*column, point.x, point.y);
-			double depth = grounds[column->record.ground].depth;
+			auto height = ChunkHeight(*chunk, point.x, point.y);
+			double depth = HeightmapOf(*chunk).record.depth;
 			if (height && point.z < *height && (depth <= 0.0 || point.z > *height - depth))
 				return true;
 		}
@@ -945,9 +1021,9 @@ namespace gmx::level
 		std::size_t text = entities.capacity();
 		for (const auto& string : strings)
 			text += string.capacity() + sizeof(std::string);
-		std::size_t ground = capacity(columns);
-		for (const auto& column : columns)
-			ground += capacity(column.heights) + capacity(column.blend) + capacity(column.holes);
+		std::size_t ground = capacity(chunks) + chunkBytes.capacity() + capacity(heightmaps);
+		for (const auto& chunk : chunks)
+			ground += capacity(chunk.view.levels);
 		auto luxels = [](const std::vector<gmxmap::Lightmap>& lightmaps) {
 			std::size_t bytes = lightmaps.capacity() * sizeof(gmxmap::Lightmap);
 			for (const auto& lightmap : lightmaps)
@@ -960,8 +1036,8 @@ namespace gmx::level
 		std::size_t lookups = capacity(ambientCells_) + capacity(ambientSlots_) + capacity(surfaceIndices) + capacity(tileBounds_) +
 			capacity(tileCells_) + capacity(tileCellTiles_) + capacity(meshRuns) + capacity(triangleRuns);
 		lookups += tileIndex_.size() * (sizeof(Key) + sizeof(std::uint32_t) + 2 * sizeof(void*)) + tileIndex_.bucket_count() * sizeof(void*);
-		lookups += columnIndex_.size() * (sizeof(Key) + 8 + 2 * sizeof(void*)) + columnIndex_.bucket_count() * sizeof(void*) +
-			capacity(columnsAt_);
+		lookups += chunkIndex_.size() * (sizeof(Key) + 8 + 2 * sizeof(void*)) + chunkIndex_.bucket_count() * sizeof(void*) +
+			capacity(chunksAt_);
 		std::size_t packed = capacity(packedMeshes_);
 		for (const auto& frame : packedMeshes_)
 			packed += frame.capacity();
@@ -975,7 +1051,7 @@ namespace gmx::level
 			{"hulls", capacity(hulls) + capacity(hullBounds) + capacity(hullData.vertices) + capacity(hullData.planes) + capacity(pieces)},
 			{"tiles, models, materials and LOD nodes", capacity(tiles) + capacity(models) + capacity(materials) + capacity(lodNodes)},
 			{"text", text},
-			{"column lightmaps", luxels(light.lightmaps.columns)},
+			{"heightmap lightmaps", luxels(light.lightmaps.chunks)},
 			{"mesh lightmaps", luxels(light.lightmaps.meshes)},
 			{"packed lightmaps", light.stored.data.capacity()},
 			{"instance light", instanceLight},
@@ -1015,15 +1091,13 @@ namespace gmx::level
 		return reach * std::sqrt(3.0) * instance.scale;
 	}
 
-	bool Submerged(const Level& level, const Column& column, double depth)
+	bool Submerged(const Level& level, const Chunk& chunk, double depth)
 	{
-		const auto& world = level.world;
-		double top = level.HeightOf(column, column.record.heightMax);
-		double x0 = column.record.index[0] * world.tileSize, y0 = column.record.index[1] * world.tileSize;
+		const auto& b = chunk.bounds;
 		for (const auto& sea : level.seas)
 		{
-			if (sea.areaMin[0] <= x0 && sea.areaMin[1] <= y0 && sea.areaMax[0] >= x0 + world.tileSize && sea.areaMax[1] >= y0 + world.tileSize &&
-				top < sea.surface - depth)
+			if (sea.areaMin[0] <= b.min.x && sea.areaMin[1] <= b.min.y && sea.areaMax[0] >= b.max.x && sea.areaMax[1] >= b.max.y &&
+				b.max.z < sea.surface - depth)
 				return true;
 		}
 		return false;

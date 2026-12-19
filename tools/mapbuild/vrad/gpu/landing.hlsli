@@ -3,11 +3,8 @@
 
 struct Surface
 {
-	// slotOffset, width, height, column
+	// slotOffset, width, height
 	uint4 info;
-	// A column's first luxel from the corner of cornerCell, w the units between luxels
-	float4 corner;
-	int4 cornerCell;
 	float4 reflectivity;
 };
 
@@ -73,10 +70,15 @@ bool LandedOn(int3 cell, float3 start, float3 direction, float maxDistance, uint
 	float distance;
 	uint hit;
 	float2 uv;
-	if (!Closest(cell, start, direction, maxDistance, distance, hit, uv))
+	bool onTriangle = Closest(cell, start, direction, maxDistance, distance, hit, uv);
+	float groundDistance;
+	uint chunk;
+	float2 at;
+	float3 groundFacing;
+	bool onGround = ClosestGround(cell, start, direction, onTriangle ? distance : maxDistance, false, groundDistance, chunk, at, groundFacing);
+	if (!onTriangle && !onGround)
 		return false;
-	Tri tri = tris[hit];
-	uint triangleId = triIds[hit];
+	uint triangleId = onGround ? asuint(groundChunks[chunk].more.y) : triIds[hit];
 	if (triangleId >= lookupCount)
 		return true;
 	uint4 lookup = lookupTriangles[triangleId];
@@ -88,13 +90,12 @@ bool LandedOn(int3 cell, float3 start, float3 direction, float maxDistance, uint
 	Surface surface = surfaces[lookup.x];
 	float3 seen;
 	float3 facing;
-	if (surface.info.w != 0)
+	if (onGround)
 	{
-		float3 landed = float3(cell - surface.cornerCell.xyz) * CellSize + (start - surface.corner.xyz) + direction * distance;
-		seen = LightAtLuxel(surface, landed.x / surface.corner.w, landed.y / surface.corner.w);
-		facing = normalize(cross(tri.e1.xyz, tri.e2.xyz));
-		if (facing.z < 0.0)
-			facing = -facing;
+		// the chunk's luxels from its first point to its last
+		float cells = (float)asuint(groundChunks[chunk].origin.w);
+		seen = LightAtLuxel(surface, at.x * (surface.info.y - 1.0) / cells, at.y * (surface.info.z - 1.0) / cells);
+		facing = groundFacing;
 	}
 	else
 	{

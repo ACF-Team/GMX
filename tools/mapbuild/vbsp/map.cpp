@@ -20,6 +20,12 @@
 #include "VmfImport.h"
 #endif // VSVMFIO
 
+#ifdef GMXC
+#include <string>
+#include <utility>
+#include <vector>
+#endif
+
 
 // undefine to make plane finding use linear sort
 #define	USE_HASHING
@@ -1546,6 +1552,39 @@ ChunkFileResult_t LoadEntityCallback(CChunkFile *pFile, int nParam)
 	return g_LoadingMap->LoadEntityCallback( pFile, nParam );
 }
 
+#ifdef GMXC
+using GmxcKeys = std::vector<std::pair<std::string, std::string>>;
+
+// gmxc.cpp: a Hammer heightmap object's keys, and each of its layers'
+void GmxcAddHeightmap( const GmxcKeys &keys, const std::vector<GmxcKeys> &layers );
+
+static ChunkFileResult_t LoadGmxcKeyCallback( const char *szKey, const char *szValue, GmxcKeys *pKeys )
+{
+	pKeys->push_back( { szKey, szValue } );
+	return ChunkFile_Ok;
+}
+
+static ChunkFileResult_t LoadHeightmapLayerCallback( CChunkFile *pFile, std::vector<GmxcKeys> *pLayers )
+{
+	pLayers->emplace_back();
+	return pFile->ReadChunk( (KeyHandler_t)LoadGmxcKeyCallback, &pLayers->back() );
+}
+
+static ChunkFileResult_t LoadHeightmapCallback( CChunkFile *pFile, void * )
+{
+	GmxcKeys keys;
+	std::vector<GmxcKeys> layers;
+	CChunkHandlerMap Handlers;
+	Handlers.AddHandler( "layer", (ChunkHandler_t)LoadHeightmapLayerCallback, &layers );
+	pFile->PushHandlers( &Handlers );
+	ChunkFileResult_t eResult = pFile->ReadChunk( (KeyHandler_t)LoadGmxcKeyCallback, &keys );
+	pFile->PopHandlers();
+	if ( eResult == ChunkFile_Ok )
+		GmxcAddHeightmap( keys, layers );
+	return eResult;
+}
+#endif
+
 //-----------------------------------------------------------------------------
 // Purpose: 
 // Input  : *pFile - 
@@ -1582,6 +1621,9 @@ ChunkFileResult_t CMapFile::LoadEntityCallback(CChunkFile *pFile, int nParam)
 	Handlers.AddHandler("solid", (ChunkHandler_t)::LoadSolidCallback, &LoadEntity);
 	Handlers.AddHandler("connections", (ChunkHandler_t)LoadConnectionsCallback, &LoadEntity);
 	Handlers.AddHandler( "overlaytransition", ( ChunkHandler_t )LoadOverlayTransitionCallback, 0 );
+#ifdef GMXC
+	Handlers.AddHandler( "heightmap", ( ChunkHandler_t )LoadHeightmapCallback, 0 );
+#endif
 
 	//
 	// Read the entity chunk.

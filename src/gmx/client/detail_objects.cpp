@@ -100,12 +100,10 @@ namespace gmx::client
 			bool gpuTried = false;
 		};
 
-		/// A ground material's types by its textures, -1 for none, and its blend ramps
+		/// A heightmap material's detail type, -1 for none
 		struct GroundDetails
 		{
-			std::array<int, 4> types{-1, -1, -1, -1};
-			std::array<float, 3> blendStart{0.0f, 0.0f, 0.0f};
-			std::array<float, 3> blendEnd{1.0f, 1.0f, 1.0f};
+			int type = -1;
 		};
 
 		struct Gpu
@@ -280,27 +278,19 @@ namespace gmx::client
 			return random.Unit() > along ? &type.groups[start] : &type.groups[end];
 		}
 
-		float Smoothstep(float start, float end, float x)
-		{
-			if (end <= start)
-				return x >= end ? 1.0f : 0.0f;
-			float t = std::clamp((x - start) / (end - start), 0.0f, 1.0f);
-			return t * t * (3.0f - 2.0f * t);
-		}
-
-		/// The ground's light at a point, the column's lightmap read between its luxels, its styles added up
-		std::array<float, 3> GroundLight(const level::Level& level, const level::Column& column, double x, double y)
+		/// The ground's light at (u, v) cells into a chunk, its lightmap read between its luxels, its styles added up
+		std::array<float, 3> GroundLight(const level::Level& level, const level::Chunk& chunk, double u, double v)
 		{
 			std::array<float, 3> white{1.0f, 1.0f, 1.0f};
-			auto index = static_cast<std::size_t>(&column - level.columns.data());
-			if (!level.light.Baked() || index >= level.light.lightmaps.columns.size())
+			auto index = static_cast<std::size_t>(&chunk - level.chunks.data());
+			if (!level.light.Baked() || index >= level.light.lightmaps.chunks.size())
 				return white;
-			const auto& lightmap = level.light.lightmaps.columns[index];
-			if (lightmap.luxels.empty() || !lightmap.width || !lightmap.height)
+			const auto& lightmap = level.light.lightmaps.chunks[index];
+			if (lightmap.luxels.empty() || lightmap.width < 2 || lightmap.height < 2)
 				return white;
-			double spacing = level.world.groundLuxelSize > 0.0f ? level.world.groundLuxelSize : gmxmap::DefaultGroundLuxelSize;
-			double u = std::clamp((x - column.record.index[0] * level.TileSize()) / spacing, 0.0, lightmap.width - 1.0);
-			double v = std::clamp((y - column.record.index[1] * level.TileSize()) / spacing, 0.0, lightmap.height - 1.0);
+			const double cells = level.HeightmapOf(chunk).record.chunkCells;
+			u = std::clamp(u * (lightmap.width - 1) / cells, 0.0, lightmap.width - 1.0);
+			v = std::clamp(v * (lightmap.height - 1) / cells, 0.0, lightmap.height - 1.0);
 			int i = std::min(static_cast<int>(u), std::max(lightmap.width - 2, 0));
 			int j = std::min(static_cast<int>(v), std::max(lightmap.height - 2, 0));
 			double fu = std::clamp(u - i, 0.0, 1.0), fv = std::clamp(v - j, 0.0, 1.0);
@@ -326,41 +316,18 @@ namespace gmx::client
 			return out;
 		}
 
-		/// How much each of a four-way blend's textures shows at a point, as Lightmapped_4WayBlend lays them over each other
-		std::array<float, 4> Coverage(const level::Level& level, const level::Column& column, double x, double y, const GroundDetails& ground)
+		/// How much of a chunk's slot k there is at (u, v) cells into it, 0 to 1, between its points
+		float SlotAmount(const level::Level& level, const level::Chunk& chunk, int k, double u, double v)
 		{
-			if (column.blend.empty())
-				return {1.0f, 0.0f, 0.0f, 0.0f};
-			const auto& world = level.world;
-			double u = (x - column.record.index[0] * world.tileSize) / world.heightSpacing;
-			double v = (y - column.record.index[1] * world.tileSize) / world.heightSpacing;
-			auto last = static_cast<double>(world.samplesPerColumn - 1);
-			u = std::clamp(u, 0.0, last);
-			v = std::clamp(v, 0.0, last);
-			auto i = std::min(static_cast<std::uint32_t>(u), world.samplesPerColumn - 2);
-			auto j = std::min(static_cast<std::uint32_t>(v), world.samplesPerColumn - 2);
+			const auto& points = chunk.view.levels[0];
+			const auto last = level.ChunkSide(chunk) - 1;
+			u = std::clamp(u, 0.0, static_cast<double>(last));
+			v = std::clamp(v, 0.0, static_cast<double>(last));
+			auto i = std::min(static_cast<std::uint32_t>(u), last - 1);
+			auto j = std::min(static_cast<std::uint32_t>(v), last - 1);
 			double fu = u - i, fv = v - j;
-			std::array<float, 3> weights{};
-			for (int k = 0; k < 3; ++k)
-			{
-				auto at = [&](std::uint32_t a, std::uint32_t b) {
-					return column.blend[(static_cast<std::size_t>(b) * world.samplesPerColumn + a) * 3 + static_cast<std::size_t>(k)] / 255.0;
-				};
-				double value = (at(i, j) * (1.0 - fu) + at(i + 1, j) * fu) * (1.0 - fv) + (at(i, j + 1) * (1.0 - fu) + at(i + 1, j + 1) * fu) * fv;
-				weights[static_cast<std::size_t>(k)] =
-					Smoothstep(ground.blendStart[static_cast<std::size_t>(k)], ground.blendEnd[static_cast<std::size_t>(k)], static_cast<float>(value));
-			}
-			std::array<float, 4> shown{1.0f, 0.0f, 0.0f, 0.0f};
-			if (column.blend.empty())
-				return shown;
-			for (int k = 0; k < 3; ++k)
-			{
-				float w = weights[static_cast<std::size_t>(k)];
-				for (int below = 0; below <= k; ++below)
-					shown[static_cast<std::size_t>(below)] *= 1.0f - w;
-				shown[static_cast<std::size_t>(k + 1)] = w;
-			}
-			return shown;
+			auto at = [&](std::uint32_t a, std::uint32_t b) { return points.Amount(k, a, b) / 255.0; };
+			return static_cast<float>((at(i, j) * (1.0 - fu) + at(i + 1, j) * fu) * (1.0 - fv) + (at(i, j + 1) * (1.0 - fu) + at(i + 1, j + 1) * fu) * fv);
 		}
 
 		bool UnderSea(const level::Level& level, double x, double y, double z)
@@ -384,31 +351,41 @@ namespace gmx::client
 			cell->bounds = {{x0, y0, 1e300}, {x0 + CellSize, y0 + CellSize, -1e300}};
 			Random random{static_cast<std::uint64_t>(cx) * 0x9E3779B97F4A7C15ull ^ static_cast<std::uint64_t>(cy) * 0xC2B2AE3D27D4EB4Full ^ 0x5bd1e995u};
 			auto spots = static_cast<int>(std::min<double>(MostSpots, mostDensity * CellSize * CellSize * 0.000001));
-			double step = level->world.heightSpacing * 0.5;
+			double step = 0.0;
 			for (int s = 0; s < spots; ++s)
 			{
 				double x = x0 + random.Unit() * CellSize, y = y0 + random.Unit() * CellSize;
 				double pick = random.Unit(), keep = random.Unit(), rank = random.Unit(), yaw = random.Unit() * 2.0 * std::numbers::pi;
-				// a sprite on each ground there
-				for (const auto* column : level->ColumnsAt(level->TileIndexOf(x), level->TileIndexOf(y)))
+				// a sprite on each heightmap there
+				for (const auto* chunk : level->ChunksAt(x, y))
 				{
-					auto found = grounds.find(column->record.material);
-					if (found == grounds.end())
-						continue;
-					auto height = level->ColumnHeight(*column, x, y);
+					auto height = level->ChunkHeight(*chunk, x, y);
 					if (!height)
 						continue;
-					auto shown = Coverage(*level, *column, x, y, found->second);
-					int layer = 0;
-					for (float sum = shown[0]; layer < 3 && pick > sum; sum += shown[static_cast<std::size_t>(layer + 1)])
-						++layer;
-					int typeIndex = found->second.types[static_cast<std::size_t>(layer)];
-					if (typeIndex < 0)
+					const auto& heightmap = level->HeightmapOf(*chunk);
+					const double cells = heightmap.record.chunkCells;
+					auto local = heightmap.Local({x, y, *height});
+					double u = local.x - chunk->record.x * cells, v = local.y - chunk->record.y * cells;
+					step = std::min(heightmap.record.spacing[0], heightmap.record.spacing[1]) * 0.5;
+					// the slot picked by how much of each there is
+					int slot = 0;
+					float shown = 0.0f;
+					for (float sum = 0.0f; slot < chunk->view.slotCount; ++slot)
+					{
+						shown = SlotAmount(*level, *chunk, slot, u, v);
+						sum += shown;
+						if (pick <= sum)
+							break;
+					}
+					if (slot >= chunk->view.slotCount)
 						continue;
-					const auto& type = types[static_cast<std::size_t>(typeIndex)];
+					auto found = grounds.find(heightmap.slots[chunk->view.slots[slot]]);
+					if (found == grounds.end() || found->second.type < 0)
+						continue;
+					const auto& type = types[static_cast<std::size_t>(found->second.type)];
 					if (keep * mostDensity > type.density)
 						continue;
-					const auto* group = SelectGroup(type, layer == 0 ? 1.0f : shown[static_cast<std::size_t>(layer)], random);
+					const auto* group = SelectGroup(type, shown, random);
 					if (!group || group->sprites.empty())
 						continue;
 					double choice = random.Unit();
@@ -439,7 +416,7 @@ namespace gmx::client
 					if (cover.fraction < 1.0 || cover.startSolid)
 						continue;
 					float scale = sprite->scaleDeviation != 0.0f ? static_cast<float>(std::abs(random.Gaussian(1.0, sprite->scaleDeviation))) : 1.0f;
-					auto light = GroundLight(*level, *column, x, y);
+					auto light = GroundLight(*level, *chunk, u, v);
 					Instance instance{};
 					instance.place[0] = static_cast<float>(x - x0);
 					instance.place[1] = static_cast<float>(y - y0);
@@ -498,7 +475,7 @@ namespace gmx::client
 			state.sheet.reset();
 			state.level = level.get();
 			state.held = level;
-			if (!level || level->columns.empty())
+			if (!level || level->chunks.empty())
 				return;
 
 			auto file = WorldspawnKey(*level, "detailvbsp").value_or("detail.vbsp");
@@ -546,29 +523,20 @@ namespace gmx::client
 				return index;
 			};
 
-			for (const auto& column : level->columns)
+			for (const auto& heightmap : level->heightmaps)
 			{
-				auto material = column.record.material;
-				if (state.grounds.contains(material))
-					continue;
-				GroundDetails ground;
-				if (auto vmt = LoadVmt("materials/" + level->MaterialName(material) + ".vmt"))
+				for (auto material : heightmap.slots)
 				{
-					constexpr const char* Keys[4] = {"%detailtype", "%detailtype2", "%detailtype3", "%detailtype4"};
-					for (int k = 0; k < 4; ++k)
+					if (state.grounds.contains(material))
+						continue;
+					GroundDetails ground;
+					if (auto vmt = LoadVmt("materials/" + level->MaterialName(material) + ".vmt"))
 					{
-						if (auto name = vmt->Get(Keys[k]))
-							ground.types[static_cast<std::size_t>(k)] = typeNamed(*name);
+						if (auto name = vmt->Get("%detailtype"))
+							ground.type = typeNamed(*name);
 					}
-					for (int k = 0; k < 3; ++k)
-					{
-						auto number = std::to_string(k + 2);
-						ground.blendStart[static_cast<std::size_t>(k)] =
-							static_cast<float>(vmt->Number("$texture" + number + "_blendstart").value_or(0.0));
-						ground.blendEnd[static_cast<std::size_t>(k)] = static_cast<float>(vmt->Number("$texture" + number + "_blendend").value_or(1.0));
-					}
+					state.grounds.emplace(material, ground);
 				}
-				state.grounds.emplace(material, ground);
 			}
 			if (state.types.empty())
 				return;

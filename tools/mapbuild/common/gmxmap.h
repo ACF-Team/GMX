@@ -39,7 +39,7 @@ namespace gmxmap
 		WorldLump = 0,
 		StringsLump = 1,
 		TilesLump = 2,
-		ColumnsLump = 3,
+		HeightmapChunksLump = 3,
 		VerticesLump = 4,
 		IndicesLump = 5,
 		MeshesLump = 6,
@@ -65,7 +65,7 @@ namespace gmxmap
 		AmbientHdrLump = 25,
 		WorldLightsLump = 26,
 		WorldLightsHdrLump = 27,
-		GroundsLump = 28,
+		HeightmapsLump = 28,
 	};
 
 	/// The stock lump_t of version 20
@@ -144,33 +144,22 @@ namespace gmxmap
 	struct World
 	{
 		double tileSize;
-		/// Units between heightfield samples: a power of two that divides tileSize
-		double heightSpacing;
-		/// The first ground's: units a stored height step is
-		double heightScale;
-		/// The first ground's: the height a stored 0 is
-		double heightOffset;
 		/// The lowest and highest tile index on x, y and z that holds anything
 		std::int32_t tileMin[3];
 		std::int32_t tileMax[3];
 		std::uint32_t tileCount;
-		/// Samples on a column's side: tileSize / heightSpacing + 1, the edge shared with the next column
-		std::uint32_t samplesPerColumn;
-		std::uint32_t columnCount;
+		std::uint32_t heightmapCount;
+		std::uint32_t chunkCount;
 		std::uint32_t seaCount;
-		/// World units per texel of the ground's material
-		float groundTexelSize;
 		/// LightingMode
 		std::uint32_t lighting;
 		/// WorldGeneration
 		std::uint32_t worldGeneration;
-		/// World units between the ground's luxels: a power of two that divides tileSize. 0 for DefaultGroundLuxelSize
-		float groundLuxelSize;
 		/// LightCompression
 		std::uint32_t lightCompression;
 		std::uint32_t reserved;
 	};
-	static_assert(sizeof(World) == 96);
+	static_assert(sizeof(World) == 64);
 
 	enum LightingMode : std::uint32_t
 	{
@@ -189,8 +178,6 @@ namespace gmxmap
 		/// The lighting lumps LZMA compressed, exact
 		LzmaLight = 0,
 	};
-
-	inline constexpr double DefaultGroundLuxelSize = 32.0;
 
 	/// TILES, sorted by z, then y, then x
 	struct Tile
@@ -213,37 +200,76 @@ namespace gmxmap
 	/// Tile::flags
 	inline constexpr std::uint32_t TileSolid = 1u << 0;
 
-	/// COLUMNS: the records, then their data
-	struct Column
+	/// HEIGHTMAPS: the records, then their material slots. A heightmap is a grid of heights over a rectangle that can sit
+	/// anywhere and turn any way, cut into square chunks. Where heightmaps overlapped in the editor the compiler has
+	/// already cut the hidden ground out as holes and blended the borders, so each one is drawn and collided as it is
+	struct Heightmap
 	{
-		/// x and y, those of the tiles above it
-		std::int32_t index[2];
-		/// MATERIALS: a Lightmapped_4WayBlend material, or any other with one texture
-		std::uint32_t material;
-		/// In stored steps
-		std::int16_t heightMin, heightMax;
-		/// From the start of the lump: i16 heights[n * n], u8 blend[n * n][3], u8 holes[(n * n + 7) / 8], n being
-		/// samplesPerColumn. Rows south to north, each west to east. A hole bit is the cell from its sample up and east
-		std::uint64_t dataOffset;
-		/// GROUNDS
-		std::uint32_t ground;
-		std::uint32_t reserved;
-	};
-	static_assert(sizeof(Column) == 32);
-
-	/// GROUNDS: the heightfields columns belong to. Columns of different grounds can be at the same x and y, one over the
-	/// other. A map without the lump has one ground, with World's heightScale and heightOffset
-	struct Ground
-	{
+		/// Point (0, 0) in the world
+		double origin[3];
+		/// Its x, y and up, unit length. Point (i, j) at height h is origin + x * i * spacing[0] + y * j * spacing[1] + up * h
+		double axes[3][3];
+		/// Units between points along x and along y
+		double spacing[2];
 		/// Units a stored height step is
-		double heightScale;
-		/// The height a stored 0 is
-		double heightOffset;
+		double heightStep;
 		/// How far under its surface it's solid to traces, 0 for as far as the game's default
 		double depth;
-		std::uint32_t reserved[2];
+		/// World units per texel of its materials
+		double texelSize;
+		std::uint32_t pointsX, pointsY;
+		/// Cells on a chunk's side, a power of two. A chunk has chunkCells + 1 points a side, the last row and column
+		/// shared with the next chunk's
+		std::uint32_t chunkCells;
+		std::uint32_t chunksX, chunksY;
+		/// HEIGHTMAP_CHUNKS: chunksX * chunksY of them, rows from y 0
+		std::uint32_t chunkFirst;
+		/// From the start of the lump: slotCount u32 MATERIALS, the materials its chunks' slots name
+		std::uint32_t slotOffset, slotCount;
+		/// Coarser copies each chunk has after its own: chunkCells / 2 cells a side, then / 4, ...
+		std::uint32_t lodCount;
+		std::uint32_t flags;
 	};
-	static_assert(sizeof(Ground) == 32);
+	static_assert(sizeof(Heightmap) == 176);
+
+	/// Heightmap::flags
+	/// Holes cut collision too, not only drawing
+	inline constexpr std::uint32_t HeightmapHolesCollide = 1u << 0;
+
+	/// The step a compiler stores heights in unless told otherwise
+	inline constexpr double DefaultHeightStep = 1.0 / 16.0;
+
+	/// HEIGHTMAP_CHUNKS: the records, then their data
+	struct HeightmapChunk
+	{
+		/// The height a stored 0 is, along its heightmap's up
+		double base;
+		/// Its lowest and highest height, from base
+		float heightMin, heightMax;
+		/// HEIGHTMAPS
+		std::uint32_t heightmap;
+		/// Its place in its heightmap's chunks
+		std::uint16_t x, y;
+		/// Bits a stored height has, 0 to 32. 0 is flat at base
+		std::uint8_t bits;
+		/// Material slots it uses
+		std::uint8_t slotCount;
+		std::uint16_t flags;
+		std::uint32_t reserved;
+		/// From the start of the lump. slotCount u8 slots of its heightmap's, the first having what the others leave,
+		/// then each level, its own points then each coarser copy's, n points a side: n * n heights of bits bits from
+		/// the lowest bit up, then (slotCount - 1) * n * n u8 amounts of the slots after the first, a slot after
+		/// another, then with ChunkHoles a bit each of the (n - 1) * (n - 1) cells, a cell being from its point on to
+		/// the next on x and y. Points and cells go in rows from y 0, and each part starts on 4 bytes
+		std::uint64_t dataOffset;
+		std::uint64_t dataLength;
+	};
+	static_assert(sizeof(HeightmapChunk) == 48);
+
+	/// HeightmapChunk::flags
+	inline constexpr std::uint16_t ChunkHoles = 1u << 0;
+	/// Every cell is a hole: nothing to draw or collide with
+	inline constexpr std::uint16_t ChunkEmpty = 1u << 1;
 
 	struct Vertex
 	{
@@ -440,12 +466,13 @@ namespace gmxmap
 	/// A light style that isn't there
 	inline constexpr std::uint8_t NoStyle = 255;
 
-	/// LIGHTMAPS and LIGHTMAPS_HDR: this, then an entry per column (COLUMNS' order), then one per MESHES record and one per
-	/// LOD_MESHES record after them, then the luxels. A column's lightmap is a luxel every groundLuxelSize units with one on each edge, rows south to north, each
-	/// west to east, its edges the same luxels as its neighbours'. A mesh's is its chart
+	/// LIGHTMAPS and LIGHTMAPS_HDR: this, then an entry per heightmap chunk (HEIGHTMAP_CHUNKS' order), then one per MESHES
+	/// record and one per LOD_MESHES record after them, then the luxels. A chunk's lightmap is width luxels a side
+	/// spread evenly over it, one on each edge, in rows from its y 0, its edges the same luxels as its neighbours'. vrad
+	/// picks each chunk's luxel count: coarse on bare ground, fine where something shades it. A mesh's is its chart
 	struct LightmapsHeader
 	{
-		std::uint32_t columnCount;
+		std::uint32_t chunkCount;
 		std::uint32_t meshCount;
 	};
 	static_assert(sizeof(LightmapsHeader) == 8);
@@ -501,18 +528,10 @@ namespace gmxmap
 	};
 	static_assert(sizeof(AmbientSample) == 32);
 
-	/// vrad's ambient samples over the ground: a lattice GroundAmbientStep apart, the first half a step in from a column's
-	/// corner, at each of these heights above the ground
+	/// vrad's ambient samples over the ground: GroundAmbientSide x GroundAmbientSide over each heightmap chunk, evenly
+	/// spaced and half a step in from its edges, at each of these heights along its up
 	inline constexpr double GroundAmbientHeights[2] = {48.0, 256.0};
-
-	/// 16 ground luxels, 512 units at least, made to divide the tile size
-	inline double GroundAmbientStep(const World& world)
-	{
-		double luxel = world.groundLuxelSize > 0.0f ? world.groundLuxelSize : DefaultGroundLuxelSize;
-		double spacing = 16.0 * luxel > 512.0 ? 16.0 * luxel : 512.0;
-		double steps = std::floor(world.tileSize / spacing);
-		return world.tileSize / (steps > 1.0 ? steps : 1.0);
-	}
+	inline constexpr int GroundAmbientSide = 2;
 
 	/// WORLD_LIGHTS and WORLD_LIGHTS_HDR: the lights the engine lights models with, as stock dworldlight_t
 	struct WorldLight

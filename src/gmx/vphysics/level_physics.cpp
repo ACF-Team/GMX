@@ -46,7 +46,7 @@ namespace gmx::vphysics
 	{
 		/// vphysics drops a triangle smaller than 7.75e-4 square inches with a warning
 		constexpr double SmallestTriangle = 1e-3;
-		/// How far under a sea a column's top is when its physics is coarse
+		/// How far under a sea a heightmap chunk's top is when its physics is coarse
 		constexpr double DeepSeaFloor = 512.0;
 		/// fluid_t: index, surfaceprop[512], then fluidparams_t from its surface plane on, 8-byte aligned
 		constexpr std::size_t FluidSize = 0x400;
@@ -399,26 +399,27 @@ namespace gmx::vphysics
 				static_cast<int>(convexes.size()));
 		}
 
-		void* ColumnCollide(void* collision, const level::Level& level, const level::Column& column, const math::Vector3d& corner,
+		void* ChunkCollide(void* collision, const level::Level& level, const level::Chunk& chunk, const math::Vector3d& corner,
 			std::size_t& cost)
 		{
 			const auto& slots = *KnownSlots();
 			auto* soup = Virtual<void* (*)(void*)>(collision, slots.polysoupCreate)(collision);
 			if (!soup)
 				return nullptr;
-			auto last = level.world.samplesPerColumn - 1;
-			// deep under a sea, every few samples: a soup costs vphysics about 150 bytes a triangle
-			std::uint32_t step = level::Submerged(level, column, DeepSeaFloor) ? std::max(last / 2, 1u) : 1u;
+			auto last = level.ChunkSide(chunk) - 1;
+			const bool holes = (level.HeightmapOf(chunk).record.flags & gmxmap::HeightmapHolesCollide) != 0;
+			// deep under a sea, every few points: a soup costs vphysics about 150 bytes a triangle
+			std::uint32_t step = level::Submerged(level, chunk, DeepSeaFloor) ? std::max(last / 2, 1u) : 1u;
 			int triangles = 0;
 			auto local = [&](std::uint32_t i, std::uint32_t j) {
-				auto p = level.SamplePoint(column, i, j) - corner;
+				auto p = level.PointWorld(chunk, i, j) - corner;
 				return Vector3f{static_cast<float>(p.x), static_cast<float>(p.y), static_cast<float>(p.z)};
 			};
 			for (std::uint32_t j = 0; j < last; j += step)
 			{
 				for (std::uint32_t i = 0; i < last; i += step)
 				{
-					if (level.IsHole(column, i, j))
+					if (holes && level.IsHole(chunk, i, j))
 						continue;
 					auto i1 = std::min(i + step, last), j1 = std::min(j + step, last);
 					auto p00 = local(i, j), p10 = local(i1, j), p11 = local(i1, j1), p01 = local(i, j1);
@@ -689,23 +690,14 @@ namespace gmx::vphysics
 			auto* collision = interfaces.collision;
 			int water = interfaces.surfaceProps ? Virtual<GetSurfaceIndexFn>(interfaces.surfaceProps, PhysicsSlots().getSurfaceIndex)(interfaces.surfaceProps, "water") : 0;
 			int made = 0;
-			// whether water's over the ground anywhere in a square: a column there dips under the surface, or there's none
+			// whether water's over the ground anywhere in a square: a chunk there dips under the surface, or there's none
 			auto wet = [&](const gmxmap::Sea& sea, double x0, double y0, double x1, double y1) {
-				for (auto cy = level.TileIndexOf(y0); cy <= level.TileIndexOf(std::nextafter(y1, y0)); ++cy)
-				{
-					for (auto cx = level.TileIndexOf(x0); cx <= level.TileIndexOf(std::nextafter(x1, x0)); ++cx)
-					{
-						auto columns = level.ColumnsAt(cx, cy);
-						if (columns.empty())
-							return true;
-						for (const auto* column : columns)
-						{
-							if (level.HeightOf(*column, column->record.heightMin) < sea.surface)
-								return true;
-						}
-					}
-				}
-				return false;
+				bool any = false, under = false;
+				level.ForEachChunkTouching(partition::Bounds{{x0, y0, -1e300}, {x1, y1, 1e300}}, [&](const level::Chunk& chunk) {
+					any = true;
+					under = under || chunk.bounds.min.z < sea.surface;
+				});
+				return !any || under;
 			};
 			// a sea can reach far past the map, and is only made around what the map has, a box further at most
 			double extentMin[2] = {1e300, 1e300}, extentMax[2] = {-1e300, -1e300};
@@ -715,10 +707,10 @@ namespace gmx::vphysics
 				extentMax[0] = std::max(extentMax[0], x1);
 				extentMax[1] = std::max(extentMax[1], y1);
 			};
-			for (const auto& column : level.columns)
+			for (const auto& chunk : level.chunks)
 			{
-				double x = column.record.index[0] * level.world.tileSize, y = column.record.index[1] * level.world.tileSize;
-				grow(x, y, x + level.world.tileSize, y + level.world.tileSize);
+				if (!(chunk.record.flags & gmxmap::ChunkEmpty))
+					grow(chunk.bounds.min.x, chunk.bounds.min.y, chunk.bounds.max.x, chunk.bounds.max.y);
 			}
 			for (const auto& tile : level.tiles)
 			{
@@ -823,15 +815,19 @@ namespace gmx::vphysics
 					meshCount += static_cast<int>(group.meshes.size());
 				}
 			}
-			int columns = 0;
-			for (const auto& column : level.columns)
+			int chunks = 0;
+			for (const auto& chunk : level.chunks)
 			{
-				math::Vector3d corner{column.record.index[0] * level.world.tileSize, column.record.index[1] * level.world.tileSize, 0.0};
+				if (chunk.record.flags & gmxmap::ChunkEmpty)
+					continue;
+				const auto& b = chunk.bounds;
+				math::Vector3d corner{b.min.x, b.min.y, 0.0};
+				const auto& heightmap = level.HeightmapOf(chunk);
 				AddLater(state,
-					[&level, &column, corner](std::size_t& cost) { return ColumnCollide(PhysicsInterfaces().collision, level, column, corner, cost); },
-					SurfaceOf(level, column.record.material), gmxmap::ContentsSolid, corner, corner.x, corner.y, corner.x + level.world.tileSize,
-					corner.y + level.world.tileSize, "gmx ground");
-				++columns;
+					[&level, &chunk, corner](std::size_t& cost) { return ChunkCollide(PhysicsInterfaces().collision, level, chunk, corner, cost); },
+					SurfaceOf(level, heightmap.slots[chunk.view.slots[0]]), gmxmap::ContentsSolid, corner, b.min.x, b.min.y, b.max.x, b.max.y,
+					"gmx ground");
+				++chunks;
 			}
 			int instances = 0;
 			if (state.shapes)
@@ -851,8 +847,8 @@ namespace gmx::vphysics
 				}
 			}
 			int seas = MakeSeas(state, level);
-			Log::Info("map {}: {} hulls, {} meshes, {} ground columns, {} instances and {} sea boxes in {} static objects, in {:.0f} ms", level.name,
-				hullCount, meshCount, columns, instances, seas, state.placements.size(),
+			Log::Info("map {}: {} hulls, {} meshes, {} ground chunks, {} instances and {} sea boxes in {} static objects, in {:.0f} ms", level.name,
+				hullCount, meshCount, chunks, instances, seas, state.placements.size(),
 				std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count());
 		}
 

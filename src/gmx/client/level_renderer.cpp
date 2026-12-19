@@ -392,25 +392,31 @@ namespace gmx::client
 			bool underside = false;
 		};
 
-		/// A node of the heightfield's quadtree: at level L it covers 2^L columns a side, reading every 2^L-th sample, with as
-		/// many cells as a column
+		/// A node of a heightmap's quadtree: at level L it covers 2^L chunks a side, from their level L copies, with as many
+		/// cells as a chunk
 		struct GroundNode
 		{
 			int level = 0;
+			/// In 2^level chunks
 			std::int32_t x = 0;
 			std::int32_t y = 0;
-			/// GROUNDS: the ground whose columns it's made of
-			std::uint32_t ground = 0;
+			/// HEIGHTMAPS
+			std::uint32_t heightmap = 0;
 			/// In the world
 			partition::Bounds bounds;
-			/// MATERIALS: its first column's
-			std::uint32_t material = 0;
+			/// Its first point at height 0, in the world: its meshes are drawn from there
+			math::Vector3d corner;
+			/// How far across it is
+			double size = 0.0;
+			/// The heightmap's slots it draws, from the lowest up
+			std::array<int, gmxmap::BlendSlots> slots{};
+			int slotCount = 1;
 			std::array<std::int32_t, 4> children{-1, -1, -1, -1};
-			/// Its light block's page and place on it, the world units between its luxels, and a bumped block's map width
+			/// Its light block's page and place on it, its luxels a cell, and a bumped block's map width
 			int lightPage = NoPage;
 			double lightX = 0.0;
 			double lightY = 0.0;
-			double lightSpacing = 1.0;
+			double lightPerCell = 1.0;
 			int mapWidth = 0;
 			void* mesh = nullptr;
 			void* drawnMaterial = nullptr;
@@ -1294,10 +1300,10 @@ namespace gmx::client
 		constexpr auto DrawnMeshTime = std::chrono::milliseconds(3);
 		constexpr std::size_t DrawnVerticesKept = 12'000'000;
 
-		/// A ground node mesh's vertices: its samples, then two for each edge cell of its skirts
-		std::size_t GroundVertices(std::uint32_t samplesPerColumn)
+		/// A ground node mesh's vertices: its points, then two for each edge cell of its skirts
+		std::size_t GroundVertices(std::uint32_t cells)
 		{
-			std::size_t n = samplesPerColumn;
+			std::size_t n = static_cast<std::size_t>(cells) + 1;
 			return n * n + 8 * (n - 1);
 		}
 
@@ -1307,34 +1313,33 @@ namespace gmx::client
 				(static_cast<std::uint64_t>(static_cast<std::uint32_t>(y)) & 0x1FFFFFFF);
 		}
 
-		/// A sample of the whole heightfield, counted from the origin: its column and its place in it. A sample on a column's
-		/// edge is in either column there
-		struct GroundSample
+		/// A heightmap's chunk at chunk x and y with ground in it, or null
+		const level::Chunk* ChunkOf(const level::Level& level, const level::Heightmap& heightmap, std::int64_t x, std::int64_t y)
 		{
-			const level::Column* column = nullptr;
+			const auto& r = heightmap.record;
+			if (x < 0 || y < 0 || x >= r.chunksX || y >= r.chunksY)
+				return nullptr;
+			const auto& chunk = level.chunks[r.chunkFirst + static_cast<std::size_t>(y) * r.chunksX + static_cast<std::size_t>(x)];
+			return (chunk.record.flags & gmxmap::ChunkEmpty) ? nullptr : &chunk;
+		}
+
+		/// A heightmap's point, counted from its point (0, 0), in a chunk's copy at a level: that chunk and its place in it. A
+		/// point on a chunk's edge is in either chunk there, the one it's the first corner of first
+		struct GroundPoint
+		{
+			const level::Chunk* chunk = nullptr;
 			std::uint32_t i = 0;
 			std::uint32_t j = 0;
 		};
-
-		/// A ground's column at a tile's x and y, or null
-		const level::Column* GroundColumn(const level::Level& level, std::uint32_t ground, std::int32_t x, std::int32_t y)
-		{
-			for (const auto* column : level.ColumnsAt(x, y))
-			{
-				if (column->record.ground == ground)
-					return column;
-			}
-			return nullptr;
-		}
 
 		std::int64_t FloorDivide(std::int64_t a, std::int64_t b)
 		{
 			return a >= 0 ? a / b : -((-a + b - 1) / b);
 		}
 
-		GroundSample SampleAt(const level::Level& level, std::uint32_t ground, std::int64_t gx, std::int64_t gy)
+		GroundPoint PointAt(const level::Level& level, const level::Heightmap& heightmap, int lod, std::int64_t gx, std::int64_t gy)
 		{
-			std::int64_t cells = level.world.samplesPerColumn - 1;
+			std::int64_t cells = heightmap.record.chunkCells;
 			auto cx = FloorDivide(gx, cells), cy = FloorDivide(gy, cells);
 			auto i = gx - cx * cells, j = gy - cy * cells;
 			for (int k = 0; k < 4; ++k)
@@ -1342,281 +1347,302 @@ namespace gmx::client
 				bool left = k & 1, down = k & 2;
 				if ((left && i != 0) || (down && j != 0))
 					continue;
-				if (const auto* column = GroundColumn(level, ground, static_cast<std::int32_t>(cx - left), static_cast<std::int32_t>(cy - down)))
-					return {column, static_cast<std::uint32_t>(left ? cells : i), static_cast<std::uint32_t>(down ? cells : j)};
+				if (const auto* chunk = ChunkOf(level, heightmap, cx - left, cy - down))
+					return {chunk, static_cast<std::uint32_t>((left ? cells : i) >> lod), static_cast<std::uint32_t>((down ? cells : j) >> lod)};
 			}
 			return {};
 		}
 
-		/// World units between the ground's luxels
-		double GroundLuxelSize(const level::Level& level)
+		double HeightAt(const level::Level& level, const GroundPoint& point, int lod)
 		{
-			return level.world.groundLuxelSize > 0.0f ? level.world.groundLuxelSize : gmxmap::DefaultGroundLuxelSize;
+			const auto& chunk = *point.chunk;
+			return chunk.record.base + chunk.view.levels[static_cast<std::size_t>(lod)].Steps(point.i, point.j) * level.HeightmapOf(chunk).record.heightStep;
 		}
 
-		/// A column's baked light at a point in the world, between its luxels, in one of its maps
-		math::Vector3f ColumnLightAt(const level::Level& level, std::uint32_t ground, const std::vector<Page>& columnLight, double x, double y, int map)
+		/// A node's light block, with its luxels a heightmap point
+		struct NodeLight
 		{
-			const auto* column = GroundColumn(level, ground, level.TileIndexOf(x), level.TileIndexOf(y));
-			if (!column)
-				column = GroundColumn(level, ground, level.TileIndexOf(x - 1.0), level.TileIndexOf(y - 1.0));
-			if (!column)
-				return {};
-			const auto& lightmap = level.light.lightmaps.columns[static_cast<std::size_t>(column - level.columns.data())];
-			const auto& block = columnLight[static_cast<std::size_t>(column - level.columns.data())];
-			if (block.texels.empty())
-				return {};
-			int width = lightmap.width;
-			double spacing = GroundLuxelSize(level);
-			double u = std::clamp((x - column->record.index[0] * level.TileSize()) / spacing, 0.0, width - 1.0);
-			double v = std::clamp((y - column->record.index[1] * level.TileSize()) / spacing, 0.0, lightmap.height - 1.0);
-			int i = std::max(std::min(static_cast<int>(u), width - 2), 0), j = std::max(std::min(static_cast<int>(v), lightmap.height - 2), 0);
+			Page block;
+			double perPoint = 0.0;
+		};
+
+		/// A node's light at a heightmap point, between its luxels. Its origin is the node's first point
+		bool NodeLightAt(const NodeLight& light, double gx0, double gy0, double gx, double gy, math::Vector3d& out)
+		{
+			if (light.block.texels.empty())
+				return false;
+			double u = (gx - gx0) * light.perPoint, v = (gy - gy0) * light.perPoint;
+			// a bumped block's flat map is its first
+			int width = light.block.width, height = light.block.height;
+			if (u < -1e-6 || v < -1e-6 || v > height - 1 + 1e-6)
+				return false;
+			int last = height - 1;
+			u = std::clamp(u, 0.0, static_cast<double>(last));
+			v = std::clamp(v, 0.0, static_cast<double>(last));
+			int i = std::min(static_cast<int>(u), std::max(last - 1, 0)), j = std::min(static_cast<int>(v), std::max(last - 1, 0));
 			double fu = std::clamp(u - i, 0.0, 1.0), fv = std::clamp(v - j, 0.0, 1.0);
-			map = std::min(map, lightmap.MapCount() - 1);
 			auto at = [&](int a, int b) {
-				return math::Vector3d(block.texels[static_cast<std::size_t>(std::min(b, lightmap.height - 1)) * block.width +
-					static_cast<std::size_t>(map * width + std::min(a, width - 1))]);
+				return math::Vector3d(light.block.texels[static_cast<std::size_t>(std::min(b, last)) * width + static_cast<std::size_t>(std::min(a, last))]);
 			};
-			auto bottom = at(i, j) * (1.0 - fu) + at(i + 1, j) * fu;
-			auto top = at(i, j + 1) * (1.0 - fu) + at(i + 1, j + 1) * fu;
-			return (bottom * (1.0 - fv) + top * fv).ToFloat();
+			out = (at(i, j) * (1.0 - fu) + at(i + 1, j) * fu) * (1.0 - fv) + (at(i, j + 1) * (1.0 - fu) + at(i + 1, j + 1) * fu) * fv;
+			return true;
 		}
 
-		void BuildGroundLevels(const level::Level& level, Pages& packed, Ground& ground, std::uint32_t g, const std::vector<Page>& columnLight);
+		/// The slots a node draws: the gmxmap::BlendSlots of its heightmap's with the most of them, from the lowest slot up. All
+		/// of them when it has no more
+		void PickSlots(GroundNode& node, const std::vector<double>& totals)
+		{
+			std::vector<int> order(totals.size());
+			std::iota(order.begin(), order.end(), 0);
+			std::stable_sort(order.begin(), order.end(), [&](int a, int b) { return totals[static_cast<std::size_t>(a)] > totals[static_cast<std::size_t>(b)]; });
+			node.slotCount = std::min(static_cast<int>(order.size()), gmxmap::BlendSlots);
+			std::sort(order.begin(), order.begin() + node.slotCount);
+			for (int k = 0; k < node.slotCount; ++k)
+				node.slots[static_cast<std::size_t>(k)] = order[static_cast<std::size_t>(k)];
+		}
 
-		/// The columns as the quadtree's leaves, in COLUMNS' order, and the nodes above them up to one root a ground. With baked
-		/// light, each node gets a light block on a page: a column its own lightmap, a coarser node a luxel per vertex taken
-		/// from the columns' light
+		/// Each heightmap's chunks as the quadtree's leaves, and the nodes above them, a level each of the chunks' coarser
+		/// copies, up to the roots. With baked light, each node gets a light block on a page: a chunk its own lightmap, a
+		/// coarser node a luxel per vertex taken from its children's light
 		void BuildGround(const level::Level& level, Pages& packed, Ground& ground)
 		{
-			const auto& world = level.world;
-			if (level.columns.empty())
+			if (level.chunks.empty())
 				return;
 			bool baked = level.light.Baked();
-			std::vector<Page> columnLight(level.columns.size());
-			if (baked)
+			for (std::uint32_t h = 0; h < level.heightmaps.size(); ++h)
 			{
-				std::vector<std::size_t> order(level.columns.size());
-				std::iota(order.begin(), order.end(), std::size_t{0});
-				std::for_each(std::execution::par, order.begin(), order.end(), [&](std::size_t c) {
-					if (!level.light.lightmaps.columns[c].luxels.empty())
-						columnLight[c] = BlockOf(level.light.lightmaps.columns[c]);
-				});
-			}
-			for (std::size_t c = 0; c < level.columns.size(); ++c)
-			{
-				const auto& column = level.columns[c];
-				GroundNode node;
-				if (!columnLight[c].texels.empty())
+				const auto& heightmap = level.heightmaps[h];
+				const auto& r = heightmap.record;
+				const int cells = static_cast<int>(r.chunkCells);
+				const double spacing = std::max(r.spacing[0], r.spacing[1]);
+				std::unordered_map<std::uint64_t, std::int32_t> index;
+				std::vector<std::int32_t> current;
+				std::unordered_map<std::int32_t, NodeLight> lights;
+				std::unordered_map<std::int32_t, std::vector<double>> totals;
+				auto place = [&](GroundNode& node, double gx0, double gy0) {
+					node.corner = heightmap.Point(gx0, gy0, 0.0);
+					node.size = static_cast<double>(cells) * spacing * static_cast<double>(1ll << node.level);
+					// up to the surfaces of the seas over it, which show where the seabed is out of view
+					for (const auto& sea : level.seas)
+					{
+						if (SeaOver(sea, node.bounds.min.x, node.bounds.min.y, node.bounds.max.x, node.bounds.max.y, node.bounds.min.z))
+							node.bounds.max.z = std::max(node.bounds.max.z, sea.surface);
+					}
+				};
+				// the leaves
+				for (std::uint32_t c = r.chunkFirst; c < r.chunkFirst + r.chunksX * r.chunksY; ++c)
 				{
-					auto place = packed.Add(columnLight[c], level.light.lightmaps.columns[c].MapCount());
-					node.lightPage = static_cast<int>(place.page);
-					node.lightX = place.x;
-					node.lightY = place.y;
-					node.lightSpacing = GroundLuxelSize(level);
-					node.mapWidth = level.light.lightmaps.columns[c].bumped ? place.mapWidth : 0;
+					const auto& chunk = level.chunks[c];
+					if (chunk.record.flags & gmxmap::ChunkEmpty)
+						continue;
+					GroundNode node;
+					node.heightmap = h;
+					node.x = chunk.record.x;
+					node.y = chunk.record.y;
+					node.bounds = chunk.bounds;
+					place(node, static_cast<double>(node.x) * cells, static_cast<double>(node.y) * cells);
+					std::vector<double> sums(heightmap.slots.size(), 0.0);
+					const auto& points = chunk.view.levels[0];
+					for (std::uint32_t j = 0; j < points.side; ++j)
+						for (std::uint32_t i = 0; i < points.side; ++i)
+							for (int k = 0; k < chunk.view.slotCount; ++k)
+								sums[chunk.view.slots[k]] += points.Amount(k, i, j);
+					PickSlots(node, sums);
+					auto n = static_cast<std::int32_t>(ground.nodes.size());
+					const auto& lightmap = c < level.light.lightmaps.chunks.size() ? level.light.lightmaps.chunks[c] : gmxmap::Lightmap{};
+					if (baked && !lightmap.luxels.empty() && lightmap.width > 1)
+					{
+						Page full = BlockOf(lightmap);
+						auto at = packed.Add(full, lightmap.MapCount());
+						node.lightPage = static_cast<int>(at.page);
+						node.lightX = at.x;
+						node.lightY = at.y;
+						node.lightPerCell = (lightmap.width - 1.0) / cells;
+						node.mapWidth = lightmap.bumped ? at.mapWidth : 0;
+						// the flat map is all a coarser node reads
+						NodeLight light{Page{lightmap.width, lightmap.height, {}}, node.lightPerCell};
+						light.block.texels.reserve(static_cast<std::size_t>(lightmap.width) * lightmap.height);
+						for (int y = 0; y < lightmap.height; ++y)
+							for (int x = 0; x < lightmap.width; ++x)
+								light.block.texels.push_back(full.texels[static_cast<std::size_t>(y) * full.width + static_cast<std::size_t>(x)]);
+						lights.emplace(n, std::move(light));
+					}
+					totals.emplace(n, std::move(sums));
+					ground.nodes.push_back(node);
+					index.emplace(NodeKey(0, node.x, node.y), n);
+					current.push_back(n);
 				}
-				node.x = column.record.index[0];
-				node.y = column.record.index[1];
-				node.ground = column.record.ground;
-				node.material = column.record.material;
-				node.bounds = {{node.x * world.tileSize, node.y * world.tileSize, level.HeightOf(column, column.record.heightMin)},
-					{(node.x + 1) * world.tileSize, (node.y + 1) * world.tileSize, level.HeightOf(column, column.record.heightMax)}};
-				// up to the surfaces of the seas over it, which show where the seabed is out of view
-				for (const auto& sea : level.seas)
-				{
-					if (SeaOver(sea, node.bounds.min.x, node.bounds.min.y, node.bounds.max.x, node.bounds.max.y, node.bounds.min.z))
-						node.bounds.max.z = std::max(node.bounds.max.z, sea.surface);
-				}
-				ground.nodes.push_back(node);
-			}
-			for (std::uint32_t g = 0; g < level.grounds.size(); ++g)
-				BuildGroundLevels(level, packed, ground, g, columnLight);
-		}
-
-		/// The nodes over one ground's columns
-		void BuildGroundLevels(const level::Level& level, Pages& packed, Ground& ground, std::uint32_t g, const std::vector<Page>& columnLight)
-		{
-			const auto& world = level.world;
-			bool baked = level.light.Baked();
-			std::unordered_map<std::uint64_t, std::int32_t> index;
-			// the level's nodes
-			std::vector<std::int32_t> current;
-			for (std::size_t c = 0; c < level.columns.size(); ++c)
-			{
-				if (ground.nodes[c].ground != g)
+				if (current.empty())
 					continue;
-				index.emplace(NodeKey(0, ground.nodes[c].x, ground.nodes[c].y), static_cast<std::int32_t>(c));
-				current.push_back(static_cast<std::int32_t>(c));
-			}
-			if (current.empty())
-				return;
-			// the level below's light blocks, by node: the columns' lightmaps under the first
-			std::vector<Page> below;
-			std::unordered_map<std::int32_t, std::size_t> belowAt;
-			for (int levelIndex = 1;; ++levelIndex)
-			{
-				auto levelEnd = ground.nodes.size();
-				// up to where nothing merges any more: one root, or one each side of 0, where halving keeps -1 at -1
-				std::unordered_map<std::uint64_t, int> parents;
-				for (auto n : current)
-					++parents[NodeKey(levelIndex, ground.nodes[static_cast<std::size_t>(n)].x >> 1, ground.nodes[static_cast<std::size_t>(n)].y >> 1)];
-				if (current.size() <= 1 || parents.size() == current.size())
+
+				for (int levelIndex = 1;; ++levelIndex)
 				{
-					ground.roots.insert(ground.roots.end(), current.begin(), current.end());
-					break;
-				}
-				for (auto n : current)
-				{
-					auto child = ground.nodes[static_cast<std::size_t>(n)];
-					std::int32_t px = child.x >> 1, py = child.y >> 1;
-					auto key = NodeKey(levelIndex, px, py);
-					auto [found, added] = index.try_emplace(key, static_cast<std::int32_t>(ground.nodes.size()));
-					if (added)
+					auto levelEnd = ground.nodes.size();
+					std::unordered_map<std::uint64_t, int> parents;
+					for (auto n : current)
+						++parents[NodeKey(levelIndex, ground.nodes[static_cast<std::size_t>(n)].x >> 1, ground.nodes[static_cast<std::size_t>(n)].y >> 1)];
+					// up to the chunks' coarsest copies, or where nothing merges any more
+					if (levelIndex > static_cast<int>(r.lodCount) || current.size() <= 1 || parents.size() == current.size())
 					{
-						GroundNode parent;
-						parent.level = levelIndex;
-						parent.x = px;
-						parent.y = py;
-						parent.ground = g;
-						parent.material = child.material;
-						parent.bounds = child.bounds;
-						ground.nodes.push_back(parent);
+						ground.roots.insert(ground.roots.end(), current.begin(), current.end());
+						break;
 					}
-					auto& parent = ground.nodes[static_cast<std::size_t>(found->second)];
-					parent.children[static_cast<std::size_t>((child.x & 1) | ((child.y & 1) << 1))] = static_cast<std::int32_t>(n);
-					for (std::size_t axis = 0; axis < 3; ++axis)
+					for (auto n : current)
 					{
-						parent.bounds.min[axis] = std::min(parent.bounds.min[axis], child.bounds.min[axis]);
-						parent.bounds.max[axis] = std::max(parent.bounds.max[axis], child.bounds.max[axis]);
+						auto child = ground.nodes[static_cast<std::size_t>(n)];
+						std::int32_t px = child.x >> 1, py = child.y >> 1;
+						auto [found, added] = index.try_emplace(NodeKey(levelIndex, px, py), static_cast<std::int32_t>(ground.nodes.size()));
+						if (added)
+						{
+							GroundNode parent;
+							parent.level = levelIndex;
+							parent.x = px;
+							parent.y = py;
+							parent.heightmap = h;
+							parent.bounds = child.bounds;
+							ground.nodes.push_back(parent);
+							totals.emplace(found->second, std::vector<double>(heightmap.slots.size(), 0.0));
+						}
+						auto& parent = ground.nodes[static_cast<std::size_t>(found->second)];
+						parent.children[static_cast<std::size_t>((child.x & 1) | ((child.y & 1) << 1))] = n;
+						for (std::size_t axis = 0; axis < 3; ++axis)
+						{
+							parent.bounds.min[axis] = std::min(parent.bounds.min[axis], child.bounds.min[axis]);
+							parent.bounds.max[axis] = std::max(parent.bounds.max[axis], child.bounds.max[axis]);
+						}
+						auto& sums = totals[found->second];
+						const auto& childSums = totals[n];
+						for (std::size_t s = 0; s < sums.size(); ++s)
+							sums[s] += childSums[s];
 					}
-				}
-				// a coarser node's light without its bump maps: a bumped material reads the one map for each of them, as
-				// the map width is 0, which lights it as flat.
-				// Each vertex the level below's light around it, weighted 1 2 1 each way, as a mip is made: point samples of
-				// the ground under a road, in its shadow, would spread it over the coarse cells
-				if (baked)
-				{
-					auto cells = static_cast<int>(world.samplesPerColumn - 1);
-					int lower = levelIndex - 1;
-					double lowerSize = world.tileSize * static_cast<double>(1ll << lower);
-					double lowerCell = lowerSize / cells;
-					auto lightBelow = [&](double x, double y, math::Vector3d& out) {
-						if (lower == 0)
-						{
-							if (!GroundColumn(level, g, level.TileIndexOf(x), level.TileIndexOf(y)) &&
-								!GroundColumn(level, g, level.TileIndexOf(x - 1.0), level.TileIndexOf(y - 1.0)))
-								return false;
-							out = math::Vector3d(ColumnLightAt(level, g, columnLight, x, y, 0));
-							return true;
-						}
-						auto baseX = static_cast<std::int64_t>(std::floor(x / lowerSize)), baseY = static_cast<std::int64_t>(std::floor(y / lowerSize));
-						// a point on a node's edge is in either
-						for (int k = 0; k < 4; ++k)
-						{
-							auto nx = baseX - (k & 1), ny = baseY - (k >> 1);
-							double u = (x - static_cast<double>(nx) * lowerSize) / lowerCell, v = (y - static_cast<double>(ny) * lowerSize) / lowerCell;
-							if (u < 0.0 || v < 0.0 || u > cells || v > cells)
-								continue;
-							auto found = index.find(NodeKey(lower, static_cast<std::int32_t>(nx), static_cast<std::int32_t>(ny)));
-							if (found == index.end())
-								continue;
-							auto stored = belowAt.find(found->second);
-							if (stored == belowAt.end())
-								continue;
-							const auto& block = below[stored->second];
-							if (block.texels.empty())
-								continue;
-							int i = std::min(static_cast<int>(u), cells - 1), j = std::min(static_cast<int>(v), cells - 1);
-							double fu = u - i, fv = v - j;
-							auto at = [&](int a, int b) { return math::Vector3d(block.texels[static_cast<std::size_t>(b) * block.width + static_cast<std::size_t>(a)]); };
-							out = (at(i, j) * (1.0 - fu) + at(i + 1, j) * fu) * (1.0 - fv) + (at(i, j + 1) * (1.0 - fu) + at(i + 1, j + 1) * fu) * fv;
-							return true;
-						}
-						return false;
-					};
-					std::vector<Page> blocks(ground.nodes.size() - levelEnd);
-					std::vector<std::size_t> order(blocks.size());
-					std::iota(order.begin(), order.end(), std::size_t{0});
-					std::for_each(std::execution::par, order.begin(), order.end(), [&](std::size_t k) {
-						const auto& node = ground.nodes[levelEnd + k];
-						double size = world.tileSize * static_cast<double>(1ll << node.level);
-						double cell = size / cells;
-						Page block{cells + 1, cells + 1, {}};
-						block.texels.resize(static_cast<std::size_t>(block.width) * block.height);
-						constexpr double Weights[3] = {1.0, 2.0, 1.0};
-						for (int j = 0; j <= cells; ++j)
-						{
-							for (int i = 0; i <= cells; ++i)
+					const double points = static_cast<double>(cells) * static_cast<double>(1ll << levelIndex);
+					for (auto n = levelEnd; n < ground.nodes.size(); ++n)
+					{
+						auto& node = ground.nodes[n];
+						place(node, node.x * points, node.y * points);
+						PickSlots(node, totals[static_cast<std::int32_t>(n)]);
+					}
+					// a coarser node's light without its bump maps: each vertex the light below around it, weighted 1 2 1 each
+					// way, as a mip is made: point samples of the ground under a road, in its shadow, would spread it over the
+					// coarse cells
+					if (baked)
+					{
+						const double lowerStep = static_cast<double>(1ll << (levelIndex - 1));
+						const double lowerPoints = points * 0.5;
+						auto lightBelow = [&](double gx, double gy, math::Vector3d& out) {
+							auto bx = static_cast<std::int64_t>(std::floor(gx / lowerPoints)), by = static_cast<std::int64_t>(std::floor(gy / lowerPoints));
+							// a point on a node's edge is in either
+							for (int k = 0; k < 4; ++k)
 							{
-								math::Vector3d sum{}, value{};
-								double weight = 0.0;
-								for (int dy = -1; dy <= 1; ++dy)
-								{
-									for (int dx = -1; dx <= 1; ++dx)
-									{
-										if (!lightBelow(node.x * size + i * cell + dx * lowerCell, node.y * size + j * cell + dy * lowerCell, value))
-											continue;
-										double w = Weights[dx + 1] * Weights[dy + 1];
-										sum += value * w;
-										weight += w;
-									}
-								}
-								if (weight > 0.0)
-									block.texels[static_cast<std::size_t>(j) * block.width + static_cast<std::size_t>(i)] = (sum / weight).ToFloat();
+								auto nx = bx - (k & 1), ny = by - (k >> 1);
+								auto found = index.find(NodeKey(levelIndex - 1, static_cast<std::int32_t>(nx), static_cast<std::int32_t>(ny)));
+								if (found == index.end())
+									continue;
+								auto light = lights.find(found->second);
+								if (light == lights.end())
+									continue;
+								if (NodeLightAt(light->second, nx * lowerPoints, ny * lowerPoints, gx, gy, out))
+									return true;
 							}
+							return false;
+						};
+						std::vector<NodeLight> blocks(ground.nodes.size() - levelEnd);
+						std::vector<std::size_t> order(blocks.size());
+						std::iota(order.begin(), order.end(), std::size_t{0});
+						std::for_each(std::execution::par, order.begin(), order.end(), [&](std::size_t k) {
+							const auto& node = ground.nodes[levelEnd + k];
+							const double step = lowerStep * 2.0;
+							Page block{cells + 1, cells + 1, {}};
+							block.texels.resize(static_cast<std::size_t>(block.width) * block.height);
+							constexpr double Weights[3] = {1.0, 2.0, 1.0};
+							for (int j = 0; j <= cells; ++j)
+							{
+								for (int i = 0; i <= cells; ++i)
+								{
+									math::Vector3d sum{}, value{};
+									double weight = 0.0;
+									for (int dy = -1; dy <= 1; ++dy)
+									{
+										for (int dx = -1; dx <= 1; ++dx)
+										{
+											if (!lightBelow(node.x * points + i * step + dx * lowerStep, node.y * points + j * step + dy * lowerStep, value))
+												continue;
+											double w = Weights[dx + 1] * Weights[dy + 1];
+											sum += value * w;
+											weight += w;
+										}
+									}
+									if (weight > 0.0)
+										block.texels[static_cast<std::size_t>(j) * block.width + static_cast<std::size_t>(i)] = (sum / weight).ToFloat();
+								}
+							}
+							blocks[k] = NodeLight{std::move(block), 1.0 / step};
+						});
+						for (std::size_t k = 0; k < blocks.size(); ++k)
+						{
+							auto& node = ground.nodes[levelEnd + k];
+							auto at = packed.Add(blocks[k].block);
+							node.lightPage = static_cast<int>(at.page);
+							node.lightX = at.x;
+							node.lightY = at.y;
+							node.lightPerCell = 1.0;
+							node.mapWidth = 0;
+							lights.emplace(static_cast<std::int32_t>(levelEnd + k), std::move(blocks[k]));
 						}
-						blocks[k] = std::move(block);
-					});
-					for (std::size_t k = 0; k < blocks.size(); ++k)
-					{
-						auto& node = ground.nodes[levelEnd + k];
-						auto place = packed.Add(blocks[k]);
-						node.lightPage = static_cast<int>(place.page);
-						node.lightX = place.x;
-						node.lightY = place.y;
-						node.lightSpacing = world.tileSize * static_cast<double>(1ll << node.level) / cells;
-						node.mapWidth = 0;
 					}
-					below = std::move(blocks);
-					belowAt.clear();
-					for (std::size_t k = 0; k < below.size(); ++k)
-						belowAt.emplace(static_cast<std::int32_t>(levelEnd + k), k);
+					current.clear();
+					for (auto n = levelEnd; n < ground.nodes.size(); ++n)
+						current.push_back(static_cast<std::int32_t>(n));
 				}
-				current.clear();
-				for (auto n = levelEnd; n < ground.nodes.size(); ++n)
-					current.push_back(static_cast<std::int32_t>(n));
 			}
 		}
 
-		/// A node's mesh: its cells from every 2^level-th sample, and skirts hanging from its edges that hide the cracks against
-		/// coarser neighbours
+		/// A node's mesh: its cells from its chunks' copies at its level, and skirts hanging from its edges that hide the cracks
+		/// against coarser neighbours
 		void MakeGroundMesh(State& state, void* context, const level::Level& level, const Graphics& graphics, GroundNode& node)
 		{
-			const auto& world = level.world;
-			auto cells = static_cast<std::int64_t>(world.samplesPerColumn - 1);
-			std::int64_t step = 1ll << node.level;
-			double size = world.tileSize * static_cast<double>(step);
-			double cell = world.heightSpacing * static_cast<double>(step);
-			math::Vector3d corner{node.x * size, node.y * size, 0.0};
-			auto* material = WorldMaterial(state, level.MaterialName(node.material));
+			const auto& heightmap = level.heightmaps[node.heightmap];
+			const auto& r = heightmap.record;
+			const auto cells = static_cast<std::int64_t>(r.chunkCells);
+			const int lod = node.level;
+			std::int64_t step = 1ll << lod;
+			auto* material = WorldMaterial(state, gmxmap::BlendMaterialName(level.name, node.heightmap, node.slots.data(), node.slotCount));
 			if (!material)
 				return;
-			double texelSize = world.groundTexelSize > 0.0f ? world.groundTexelSize : 1.0;
+			if (GroundVertices(r.chunkCells) > MeshVertexLimit)
+				return;
+			double texelSize = r.texelSize > 0.0 ? r.texelSize : 1.0;
 			double textureWidth = std::max(1, Virtual<int (*)(void*)>(material, layout.mappingWidthSlot)(material));
 			double textureHeight = std::max(1, Virtual<int (*)(void*)>(material, layout.mappingHeightSlot)(material));
-			double originU = std::floor(corner.x / texelSize / textureWidth) * textureWidth;
-			double originV = std::floor(-corner.y / texelSize / textureHeight) * textureHeight;
-
 			std::int64_t baseX = node.x * cells * step, baseY = node.y * cells * step;
-			auto sample = [&](std::int64_t i, std::int64_t j) { return SampleAt(level, node.ground, baseX + i * step, baseY + j * step); };
+			double originU = std::floor(baseX * r.spacing[0] / texelSize / textureWidth) * textureWidth;
+			double originV = std::floor(-baseY * r.spacing[1] / texelSize / textureHeight) * textureHeight;
+			auto point = [&](std::int64_t i, std::int64_t j) { return PointAt(level, heightmap, lod, baseX + i * step, baseY + j * step); };
 			auto height = [&](std::int64_t i, std::int64_t j, double fallback) {
-				auto at = sample(i, j);
-				return at.column ? level.SampleHeight(*at.column, at.i, at.j) : fallback;
+				auto at = point(i, j);
+				return at.chunk ? HeightAt(level, at, lod) : fallback;
 			};
-			if (GroundVertices(world.samplesPerColumn) > MeshVertexLimit)
-				return;
+			// a chunk's own slot for each slot the node draws
+			auto amounts = [&](const GroundPoint& at, std::array<double, 4>& out) {
+				double sum = 0.0;
+				for (int k = 0; k < node.slotCount; ++k)
+				{
+					out[static_cast<std::size_t>(k)] = 0.0;
+					for (int s = 0; s < at.chunk->view.slotCount; ++s)
+					{
+						if (at.chunk->view.slots[s] == node.slots[static_cast<std::size_t>(k)])
+							out[static_cast<std::size_t>(k)] = at.chunk->view.levels[static_cast<std::size_t>(lod)].Amount(s, at.i, at.j);
+					}
+					sum += out[static_cast<std::size_t>(k)];
+				}
+				if (sum <= 0.0)
+					out = {1.0, 0.0, 0.0, 0.0};
+				else
+					for (auto& a : out)
+						a /= sum;
+			};
 			auto n = static_cast<int>(cells + 1);
+			const double cellX = r.spacing[0] * static_cast<double>(step), cellY = r.spacing[1] * static_cast<double>(step);
 			std::vector<Vertex> vertices;
 			std::vector<std::uint16_t> indices;
 			std::vector<bool> present(static_cast<std::size_t>(n) * n);
@@ -1624,29 +1650,39 @@ namespace gmx::client
 			{
 				for (int i = 0; i < n; ++i)
 				{
-					auto at = sample(i, j);
-					present[static_cast<std::size_t>(j) * n + i] = at.column != nullptr;
-					double h = at.column ? level.SampleHeight(*at.column, at.i, at.j) : node.bounds.min.z;
+					auto at = point(i, j);
+					present[static_cast<std::size_t>(j) * n + i] = at.chunk != nullptr;
+					double h = at.chunk ? HeightAt(level, at, lod) : node.bounds.min.z;
 					Vertex out;
-					math::Vector3d p{i * cell, j * cell, h};
-					out.position = p.ToFloat();
-					double dx = (height(i + 1, j, h) - height(i - 1, j, h)) / (2.0 * cell);
-					double dy = (height(i, j + 1, h) - height(i, j - 1, h)) / (2.0 * cell);
-					out.normal = math::Normalized(math::Vector3d{-dx, -dy, 1.0}).ToFloat();
-					out.base[0] = static_cast<float>((corner.x + p.x) / texelSize - originU);
-					out.base[1] = static_cast<float>(-(corner.y + p.y) / texelSize - originV);
+					auto world = heightmap.Point(static_cast<double>(baseX + i * step), static_cast<double>(baseY + j * step), h);
+					out.position = (world - node.corner).ToFloat();
+					double dx = (height(i + 1, j, h) - height(i - 1, j, h)) / (2.0 * cellX);
+					double dy = (height(i, j + 1, h) - height(i, j - 1, h)) / (2.0 * cellY);
+					auto up = math::Normalized(math::Vector3d{-dx, -dy, 1.0});
+					out.normal = (heightmap.axes[0] * up.x + heightmap.axes[1] * up.y + heightmap.axes[2] * up.z).ToFloat();
+					out.base[0] = static_cast<float>((baseX + i * step) * r.spacing[0] / texelSize - originU);
+					out.base[1] = static_cast<float>(-(baseY + j * step) * r.spacing[1] / texelSize - originV);
 					if (node.lightPage != NoPage)
 					{
 						auto [pageWidth, pageHeight] = graphics.pageSizes[static_cast<std::size_t>(node.lightPage)];
-						out.lightmap[0] = static_cast<float>((node.lightX + p.x / node.lightSpacing + 0.5) / pageWidth);
-						out.lightmap[1] = static_cast<float>((node.lightY + p.y / node.lightSpacing + 0.5) / pageHeight);
+						out.lightmap[0] = static_cast<float>((node.lightX + i * node.lightPerCell + 0.5) / pageWidth);
+						out.lightmap[1] = static_cast<float>((node.lightY + j * node.lightPerCell + 0.5) / pageHeight);
 						out.lightmapOffset = static_cast<float>(node.mapWidth) / static_cast<float>(pageWidth);
 					}
-					if (at.column)
+					if (at.chunk && node.slotCount > 1)
 					{
-						auto b = (static_cast<std::size_t>(at.j) * world.samplesPerColumn + at.i) * 3;
-						out.specular = (static_cast<std::uint32_t>(at.column->blend[b + 2]) << 24) |
-							(static_cast<std::uint32_t>(at.column->blend[b]) << 8) | at.column->blend[b + 1];
+						// as Lightmapped_4WayBlend lays its textures: each over those before it by its weight
+						std::array<double, 4> f{};
+						amounts(at, f);
+						std::array<double, 4> w{};
+						double left = 1.0;
+						for (int k = node.slotCount - 1; k >= 1; --k)
+						{
+							w[static_cast<std::size_t>(k)] = left > 1e-6 ? std::clamp(f[static_cast<std::size_t>(k)] / left, 0.0, 1.0) : 0.0;
+							left *= 1.0 - w[static_cast<std::size_t>(k)];
+						}
+						auto byte = [](double v) { return static_cast<std::uint32_t>(std::lround(std::clamp(v, 0.0, 1.0) * 255.0)); };
+						out.specular = (byte(w[3]) << 24) | (byte(w[1]) << 8) | byte(w[2]);
 					}
 					vertices.push_back(out);
 				}
@@ -1659,9 +1695,8 @@ namespace gmx::client
 					auto at = [&](int a, int b) { return present[static_cast<std::size_t>(b) * n + a]; };
 					if (!at(i, j) || !at(i + 1, j) || !at(i, j + 1) || !at(i + 1, j + 1))
 						continue;
-					auto corner00 = sample(i, j);
-					if (level.IsHole(*corner00.column, std::min(corner00.i, static_cast<std::uint32_t>(cells - 1)),
-							std::min(corner00.j, static_cast<std::uint32_t>(cells - 1))))
+					auto corner00 = point(i, j);
+					if (corner00.chunk->view.levels[static_cast<std::size_t>(lod)].Hole(corner00.i, corner00.j))
 						continue;
 					// clockwise seen from above
 					indices.insert(indices.end(), {vertex(i, j), vertex(i + 1, j + 1), vertex(i + 1, j), vertex(i, j), vertex(i, j + 1),
@@ -1669,7 +1704,7 @@ namespace gmx::client
 				}
 			}
 			// skirts: each edge's vertices again lower, faces both ways. As deep as the node's ground rises, at most a cell
-			double skirtDepth = std::min(cell, node.bounds.max.z - node.bounds.min.z + 64.0);
+			double skirtDepth = std::min(std::max(cellX, cellY), node.bounds.max.z - node.bounds.min.z + 64.0);
 			auto skirt = [&](int i0, int j0, int di, int dj) {
 				for (int k = 0; k + 1 < n; ++k)
 				{
@@ -1704,20 +1739,20 @@ namespace gmx::client
 			}
 		}
 
-		/// The surfaces of the seas over a node's ground: a quad over the part of the node each covers, and one facing down
-		/// with its underside material
+		/// The surfaces of the seas over a node's ground: a quad over the part of its box each covers, and one facing down with
+		/// its underside material
 		void MakeSeaMeshes(State& state, void* context, const level::Level& level, GroundNode& node)
 		{
 			if (!node.waters.empty())
 				return;
-			double size = level.world.tileSize * static_cast<double>(1ll << node.level);
-			math::Vector3d corner{node.x * size, node.y * size, 0.0};
+			math::Vector3d corner{node.bounds.min.x, node.bounds.min.y, 0.0};
+			const double sizeX = node.bounds.max.x - node.bounds.min.x, sizeY = node.bounds.max.y - node.bounds.min.y;
 			for (const auto& sea : level.seas)
 			{
-				if (!SeaOver(sea, corner.x, corner.y, corner.x + size, corner.y + size, node.bounds.min.z))
+				if (!SeaOver(sea, corner.x, corner.y, corner.x + sizeX, corner.y + sizeY, node.bounds.min.z))
 					continue;
-				double x0 = std::max(corner.x, sea.areaMin[0]) - corner.x, x1 = std::min(corner.x + size, sea.areaMax[0]) - corner.x;
-				double y0 = std::max(corner.y, sea.areaMin[1]) - corner.y, y1 = std::min(corner.y + size, sea.areaMax[1]) - corner.y;
+				double x0 = std::max(corner.x, sea.areaMin[0]) - corner.x, x1 = std::min(corner.x + sizeX, sea.areaMax[0]) - corner.x;
+				double y0 = std::max(corner.y, sea.areaMin[1]) - corner.y, y1 = std::min(corner.y + sizeY, sea.areaMax[1]) - corner.y;
 				for (bool underside : {false, true})
 				{
 					auto materialIndex = underside ? sea.undersideMaterial : sea.surfaceMaterial;
@@ -1734,7 +1769,7 @@ namespace gmx::client
 					for (auto [x, y] : {std::pair{x0, y0}, {x1, y0}, {x1, y1}, {x0, y1}})
 					{
 						Vertex vertex;
-						vertex.position = math::Vector3d{x, y, sea.surface}.ToFloat();
+						vertex.position = (math::Vector3d{corner.x + x, corner.y + y, sea.surface} - node.corner).ToFloat();
 						vertex.normal = {0.0f, 0.0f, underside ? -1.0f : 1.0f};
 						vertex.base[0] = static_cast<float>((corner.x + x) / SeaTexelSize - originU);
 						vertex.base[1] = static_cast<float>(-(corner.y + y) / SeaTexelSize - originV);
@@ -1757,12 +1792,10 @@ namespace gmx::client
 		void DrawWaters(State& state, void* c, const math::Vector3d& frame, const math::Vector3d& eye)
 		{
 			auto& ground = state.graphics->ground;
-			const auto& world = state.level->world;
 			for (auto n : ground.watered)
 			{
 				const auto& node = ground.nodes[static_cast<std::size_t>(n)];
-				double size = world.tileSize * static_cast<double>(1ll << node.level);
-				auto offset = math::Vector3d{node.x * size, node.y * size, 0.0} - frame;
+				auto offset = node.corner - frame;
 				for (const auto& water : node.waters)
 				{
 					if (water.underside != (eye.z < water.surface))
@@ -2093,17 +2126,23 @@ namespace gmx::client
 				}
 			}
 
-			// the ground's quadtree over the columns
-			if (!level.columns.empty() && GroundVertices(level.world.samplesPerColumn) > MeshVertexLimit)
-				Log::Error("map {}: its ground columns have {} samples a side, more than a mesh holds, so the ground isn't drawn", level.name,
-					level.world.samplesPerColumn);
-			BuildGround(level, packed, graphics->ground);
-			// the columns are the ground's first nodes
-			graphics->light.groundSpacing = GroundLuxelSize(level);
-			for (std::size_t c = 0; c < level.columns.size() && c < graphics->ground.nodes.size(); ++c)
+			// each heightmap's quadtree over its chunks
+			for (const auto& heightmap : level.heightmaps)
 			{
-				const auto& node = graphics->ground.nodes[c];
-				graphics->light.columns.push_back({node.lightPage, node.lightX, node.lightY, node.mapWidth});
+				if (GroundVertices(heightmap.record.chunkCells) > MeshVertexLimit)
+					Log::Error("map {}: a heightmap's chunks have {} cells a side, more than a mesh holds, so it isn't drawn", level.name,
+						heightmap.record.chunkCells);
+			}
+			BuildGround(level, packed, graphics->ground);
+			// the chunks are the leaves
+			graphics->light.chunks.assign(level.chunks.size(), {});
+			for (const auto& node : graphics->ground.nodes)
+			{
+				if (node.level != 0)
+					continue;
+				const auto& r = level.heightmaps[node.heightmap].record;
+				auto c = r.chunkFirst + static_cast<std::size_t>(node.y) * r.chunksX + static_cast<std::size_t>(node.x);
+				graphics->light.chunks[c] = {node.lightPage, node.lightX, node.lightY, node.mapWidth, node.lightPerCell};
 			}
 
 			packed.Finish();
@@ -2310,7 +2349,6 @@ namespace gmx::client
 			const std::function<bool(const partition::Bounds&)>& visible)
 		{
 			auto& ground = state.graphics->ground;
-			const auto& world = state.level->world;
 			auto ask = [&](std::int32_t n) {
 				auto& node = ground.nodes[static_cast<std::size_t>(n)];
 				if (!node.mesh && node.wanted != ground.frame)
@@ -2330,8 +2368,7 @@ namespace gmx::client
 					continue;
 				math::Vector3d nearest{std::clamp(eye.x, node.bounds.min.x, node.bounds.max.x), std::clamp(eye.y, node.bounds.min.y, node.bounds.max.y),
 					std::clamp(eye.z, node.bounds.min.z, node.bounds.max.z)};
-				double size = world.tileSize * static_cast<double>(1ll << node.level);
-				bool split = node.level > 0 && math::Length(nearest - eye) < GroundSplit * size;
+				bool split = node.level > 0 && math::Length(nearest - eye) < GroundSplit * node.size;
 				if (split)
 				{
 					bool ready = true;
@@ -2363,7 +2400,7 @@ namespace gmx::client
 					ground.watered.push_back(n);
 				Virtual<void (*)(void*, void*, void*)>(c, layout.bindSlot)(c, node.drawnMaterial, nullptr);
 				BindLight(state, c, node.drawnMaterial, node.lightPage);
-				auto offset = math::Vector3d{node.x * size, node.y * size, 0.0} - frame;
+				auto offset = node.corner - frame;
 				Virtual<void (*)(void*)>(c, layout.pushMatrixSlot)(c);
 				Virtual<void (*)(void*, float, float, float)>(c, layout.translateSlot)(c, static_cast<float>(offset.x), static_cast<float>(offset.y),
 					static_cast<float>(offset.z));
@@ -2400,18 +2437,16 @@ namespace gmx::client
 			{
 				const auto& node = ground.nodes[static_cast<std::size_t>(stack.back())];
 				stack.pop_back();
-				double size = level.world.tileSize * static_cast<double>(1ll << node.level);
-				math::Vector3d corner{node.x * size, node.y * size, 0.0};
-				math::Vector3d nearest{std::clamp(eye.x, node.bounds.min.x, node.bounds.max.x), std::clamp(eye.y, node.bounds.min.y, node.bounds.max.y),
-					std::clamp(eye.z, node.bounds.min.z, node.bounds.max.z)};
-				bool split = node.level > 0 && math::Length(nearest - eye) < GroundSplit * size;
+				const auto& box = node.bounds;
+				math::Vector3d nearest{std::clamp(eye.x, box.min.x, box.max.x), std::clamp(eye.y, box.min.y, box.max.y), std::clamp(eye.z, box.min.z, box.max.z)};
+				bool split = node.level > 0 && math::Length(nearest - eye) < GroundSplit * node.size;
 				bool seen = false;
 				for (const auto& sea : level.seas)
 				{
-					if (!SeaOver(sea, corner.x, corner.y, corner.x + size, corner.y + size, node.bounds.min.z))
+					if (!SeaOver(sea, box.min.x, box.min.y, box.max.x, box.max.y, box.min.z))
 						continue;
-					SeaArea area{std::max(corner.x, sea.areaMin[0]), std::max(corner.y, sea.areaMin[1]), std::min(corner.x + size, sea.areaMax[0]),
-						std::min(corner.y + size, sea.areaMax[1]), sea.surface};
+					SeaArea area{std::max(box.min.x, sea.areaMin[0]), std::max(box.min.y, sea.areaMin[1]), std::min(box.max.x, sea.areaMax[0]),
+						std::min(box.max.y, sea.areaMax[1]), sea.surface};
 					if (!inView({area.x0, area.y0, area.surface}, {area.x1, area.y1, area.surface}))
 						continue;
 					seen = true;

@@ -1,0 +1,37 @@
+#pragma once
+
+// gmxc: Hammer's heightmap objects compiled into HEIGHTMAPS and HEIGHTMAP_CHUNKS
+
+#include "gmxmaplib.h"
+
+#include <cstdint>
+#include <functional>
+#include <string>
+#include <utility>
+#include <vector>
+
+using GmxcKeys = std::vector<std::pair<std::string, std::string>>;
+
+struct GmxcHeightmaps
+{
+	std::vector<gmxmap::Heightmap> heightmaps;
+	/// MATERIALS, each heightmap's
+	std::vector<std::vector<std::uint32_t>> slots;
+	std::vector<gmxmap::HeightmapChunk> chunks;
+	gmxmap::Bytes heightmapLump;
+	gmxmap::Bytes chunkLump;
+};
+
+/// A heightmap object from the VMF: its keys, and each of its layers'
+void GmxcAddHeightmap( const GmxcKeys &keys, const std::vector<GmxcKeys> &layers );
+
+/// A slot material's look, for the blend materials: its $basetexture, size and $surfaceprop. False when it isn't there
+using GmxcMaterialLook = std::function<bool( const std::string &material, std::string &baseTexture, int &width, int &height, std::string &surfaceProp )>;
+
+/// A Lightmapped_4WayBlend material for each way of drawing up to gmxmap::BlendSlots of a heightmap's slots together
+/// (gmxmap::BlendMaterialName), handed to pack as its path in the game and its text
+void GmxcHeightmapMaterials( const char *pszMap, const GmxcMaterialLook &look, const std::function<void( const std::string &path, const std::string &text )> &pack );
+
+/// The heightmaps the VMF had, with their heights from <source>.meshes. materialIndex gives MATERIALS' index of a name
+void GmxcCompileHeightmaps( const char *pszSource, double tileSize, const std::function<std::uint32_t( const std::string & )> &materialIndex,
+	GmxcHeightmaps &out );

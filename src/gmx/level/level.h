@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstdint>
 #include <expected>
 #include <functional>
@@ -19,20 +20,44 @@
 #include <vector>
 
 // A GMX map (gmxmap.h) loaded: its lumps as records, its meshes packed (MeshGeometry), and lookups over its tiles and
-// heightfield columns.
-// The heightfield's cells are split from their south west corner to their north east one: a cell is the triangle on
-// the east side of that diagonal and the one on the north side
+// heightmap chunks.
+// A heightmap's cells are split from their point (0, 0) to (1, 1): a cell is the triangle on the x side of that
+// diagonal and the one on the y side
 
 namespace gmx::level
 {
-	struct Column
+	/// A heightmap: where it is, and the materials its chunks' slots name
+	struct Heightmap
 	{
-		gmxmap::Column record;
-		std::vector<std::int16_t> heights;
-		/// Three a sample: the weights of a four-way blend material's second, third and fourth textures
-		std::vector<std::uint8_t> blend;
-		/// A bit a sample: the cell from that sample up and east has no ground
-		std::vector<std::uint8_t> holes;
+		gmxmap::Heightmap record;
+		/// MATERIALS, by slot
+		std::vector<std::uint32_t> slots;
+		math::Vector3d origin;
+		/// Its x, y and up
+		std::array<math::Vector3d, 3> axes;
+		/// Up close to the world's: its ground is met straight down
+		bool upright = false;
+
+		/// Point (i, j) at height h along its up, in the world. i and j can be between points
+		math::Vector3d Point(double i, double j, double h) const
+		{
+			return origin + axes[0] * (i * record.spacing[0]) + axes[1] * (j * record.spacing[1]) + axes[2] * h;
+		}
+		/// A world point as (i, j, h)
+		math::Vector3d Local(const math::Vector3d& world) const
+		{
+			auto d = world - origin;
+			return {math::Dot(d, axes[0]) / record.spacing[0], math::Dot(d, axes[1]) / record.spacing[1], math::Dot(d, axes[2])};
+		}
+	};
+
+	/// A heightmap chunk, its data read where it lies in the level's chunk bytes
+	struct Chunk
+	{
+		gmxmap::HeightmapChunk record;
+		gmxmap::ChunkView view;
+		/// What it reaches in the world
+		partition::Bounds bounds;
 	};
 
 	/// Which of a map's two lights a load reads: none, or vrad's LDR or HDR one
@@ -68,7 +93,7 @@ namespace gmx::level
 	struct Light
 	{
 		LightRange range = LightRange::None;
-		/// The columns', and the meshes' until the renderer takes them (TakeMeshLightmaps)
+		/// The heightmap chunks', and the meshes' until the renderer takes them (TakeMeshLightmaps)
 		mutable gmxmap::Lightmaps lightmaps;
 		gmxmap::InstanceLight instances;
 		/// Empty once loaded: the level keeps the samples by AmbientAt's grid
@@ -78,7 +103,7 @@ namespace gmx::level
 		/// again by reread, from where entry says
 		gmxmap::StoredLump stored;
 		std::function<bool(gmxmap::StoredLump& stored)> reread;
-		/// Whether the map has any: lightmaps for its columns and meshes
+		/// Whether the map has any: lightmaps for its heightmap chunks and meshes
 		bool baked = false;
 
 		bool Baked() const { return baked; }
@@ -108,9 +133,10 @@ namespace gmx::level
 		std::vector<std::string> strings;
 		std::vector<gmxmap::Material> materials;
 		std::vector<gmxmap::Tile> tiles;
-		/// GROUNDS, or the one World gives a map without the lump
-		std::vector<gmxmap::Ground> grounds;
-		std::vector<Column> columns;
+		std::vector<Heightmap> heightmaps;
+		std::vector<Chunk> chunks;
+		/// HEIGHTMAP_CHUNKS as read, which the chunks' views point into
+		gmxmap::Bytes chunkBytes;
 		/// The shapes of MESHES' and MODEL_MESHES' vertices, by their place in VERTICES. The rest of them, and LOD_MESHES'
 		/// vertices, come from MeshGeometry
 		std::vector<ShapeVertex> shapeVertices;
@@ -144,7 +170,7 @@ namespace gmx::level
 		/// By MESHES record, its first run in triangleRuns. Only colliding meshes have any
 		std::vector<std::uint32_t> meshRuns;
 		std::vector<TriangleRun> triangleRuns;
-		/// What its tiles and its ground's columns from their lowest height up reach, in the world. Min past max for none.
+		/// What its tiles and its heightmap chunks reach, in the world. Min past max for none.
 		/// Seas aren't in it: a map's sea can reach far past its land
 		partition::Bounds extent{{1e300, 1e300, 1e300}, {-1e300, -1e300, -1e300}};
 
@@ -203,25 +229,67 @@ namespace gmx::level
 
 		std::int32_t TileIndexOf(double coordinate) const;
 
-		/// The columns at a tile's x and y, a ground's each, in COLUMNS' order
-		std::span<const Column* const> ColumnsAt(std::int32_t x, std::int32_t y) const;
-		/// A height in a column's stored steps, in the world
-		double HeightOf(const Column& column, double steps) const
+		/// World units a cell of the chunk lookup is across
+		static constexpr double ChunkGrid = 65536.0;
+		/// The chunks whose bounds reach into the lookup cell over x and y, in HEIGHTMAP_CHUNKS' order
+		std::span<const Chunk* const> ChunksAt(double x, double y) const;
+		/// The chunks whose bounds reach into the box, each once
+		template <class Fn>
+		void ForEachChunkTouching(const partition::Bounds& box, Fn&& fn) const
 		{
-			const auto& ground = grounds[column.record.ground];
-			return steps * ground.heightScale + ground.heightOffset;
+			auto x0 = static_cast<std::int64_t>(std::floor(box.min.x / ChunkGrid)), x1 = static_cast<std::int64_t>(std::floor(box.max.x / ChunkGrid));
+			auto y0 = static_cast<std::int64_t>(std::floor(box.min.y / ChunkGrid)), y1 = static_cast<std::int64_t>(std::floor(box.max.y / ChunkGrid));
+			if (static_cast<double>(x1 - x0 + 1) * static_cast<double>(y1 - y0 + 1) > static_cast<double>(chunkIndex_.size()))
+			{
+				for (const auto& chunk : chunks)
+				{
+					if (partition::Overlaps(chunk.bounds, box))
+						fn(chunk);
+				}
+				return;
+			}
+			for (auto y = y0; y <= y1; ++y)
+				for (auto x = x0; x <= x1; ++x)
+				{
+					auto found = chunkIndex_.find(Key{static_cast<std::int32_t>(x), static_cast<std::int32_t>(y), 0});
+					if (found == chunkIndex_.end())
+						continue;
+					for (auto i = found->second.first; i < found->second.first + found->second.second; ++i)
+					{
+						const auto& chunk = *chunksAt_[i];
+						if (!partition::Overlaps(chunk.bounds, box))
+							continue;
+						// a chunk in several cells comes from the cell where its overlap with box starts
+						if (std::floor(std::max(chunk.bounds.min.x, box.min.x) / ChunkGrid) != static_cast<double>(x) ||
+							std::floor(std::max(chunk.bounds.min.y, box.min.y) / ChunkGrid) != static_cast<double>(y))
+							continue;
+						fn(chunk);
+					}
+				}
 		}
-		/// The heightfield's height at a sample, in the world
-		double SampleHeight(const Column& column, std::uint32_t i, std::uint32_t j) const;
-		math::Vector3d SamplePoint(const Column& column, std::uint32_t i, std::uint32_t j) const;
-		bool IsHole(const Column& column, std::uint32_t i, std::uint32_t j) const;
-		/// A column's ground height at a point over it. Nullopt in its holes
-		std::optional<double> ColumnHeight(const Column& column, double x, double y) const;
-		/// The highest ground at x and y that's no higher than below. Nullopt off the heightfield and in its holes
+		const Heightmap& HeightmapOf(const Chunk& chunk) const { return heightmaps[chunk.record.heightmap]; }
+		/// Points on a chunk's side
+		std::uint32_t ChunkSide(const Chunk& chunk) const { return HeightmapOf(chunk).record.chunkCells + 1; }
+		/// A chunk's point's height along its heightmap's up
+		double PointHeight(const Chunk& chunk, std::uint32_t i, std::uint32_t j) const
+		{
+			return chunk.record.base + chunk.view.levels[0].Steps(i, j) * HeightmapOf(chunk).record.heightStep;
+		}
+		/// A chunk's point in the world
+		math::Vector3d PointWorld(const Chunk& chunk, std::uint32_t i, std::uint32_t j) const;
+		/// The cell from a chunk's point (i, j) on
+		bool IsHole(const Chunk& chunk, std::uint32_t i, std::uint32_t j) const { return chunk.view.levels[0].Hole(i, j); }
+		/// A chunk's ground height along its heightmap's up at (u, v) cells from its point (0, 0). Nullopt off it and in
+		/// its holes
+		std::optional<double> CellHeight(const Chunk& chunk, double u, double v) const;
+		/// A chunk's ground height at world x and y, met straight down. Nullopt off it, in its holes, and for a heightmap
+		/// that isn't upright
+		std::optional<double> ChunkHeight(const Chunk& chunk, double x, double y) const;
+		/// The highest ground at x and y that's no higher than below. Nullopt off every heightmap and in their holes
 		std::optional<double> GroundHeight(double x, double y, double below = 1e300) const;
-		/// The ground at x and y nearest in height to z. Nullopt off the heightfield and in its holes
+		/// The ground at x and y nearest in height to z. Nullopt off every heightmap and in their holes
 		std::optional<double> GroundHeightNear(double x, double y, double z) const;
-		/// Whether a point is under a ground that has no bottom, or inside one that has
+		/// Whether a point is under a heightmap that has no bottom, or inside one that has
 		bool UnderGround(const math::Vector3d& point) const;
 
 		/// Its name, or "" for none
@@ -248,9 +316,9 @@ namespace gmx::level
 		/// Light arriving from +x, -x, +y, -y, +z and -z, linear
 		using Cube = std::array<math::Vector3f, 6>;
 
-		/// The baked ambient light at a point, as the engine takes a leaf's ambient samples: those near it, and the ground
-		/// lattice's around it (gmxmap::GroundAmbientStep), weighed by the inverse square of their distance. Nullopt with
-		/// none near
+		/// The baked ambient light at a point, as the engine takes a leaf's ambient samples: those near it, and those of the
+		/// ground lattice (gmxmap::GroundAmbientSide) over the chunks under it, weighed by the inverse square of their
+		/// distance. Nullopt with none near
 		std::optional<Cube> AmbientAt(const math::Vector3d& point) const;
 
 	private:
@@ -271,9 +339,10 @@ namespace gmx::level
 		};
 
 		std::unordered_map<Key, std::uint32_t, KeyHash> tileIndex_;
-		/// Where each x and y's columns are in columnsAt_, and how many
-		std::unordered_map<Key, std::pair<std::uint32_t, std::uint32_t>, KeyHash> columnIndex_;
-		std::vector<const Column*> columnsAt_;
+		/// Where each ChunkGrid cell's chunks are in chunksAt_, and how many
+		std::unordered_map<Key, std::pair<std::uint32_t, std::uint32_t>, KeyHash> chunkIndex_;
+		std::vector<const Chunk*> chunksAt_;
+		void IndexChunks();
 		/// World units an ambient lookup's grid cells are across: a lookup sees the samples in the 27 around its point
 		static constexpr double AmbientGrid = 512.0;
 		static Key AmbientKey(const math::Vector3d& point);
@@ -331,8 +400,8 @@ namespace gmx::level
 	/// How far from its origin an instance reaches, however it's turned
 	double InstanceRadius(const Level& level, const gmxmap::Instance& instance);
 
-	/// Whether a column is all under a sea, deeper than depth
-	bool Submerged(const Level& level, const Column& column, double depth);
+	/// Whether a chunk is all under a sea, deeper than depth
+	bool Submerged(const Level& level, const Chunk& chunk, double depth);
 
 	/// The GMX map loaded now, or null
 	std::shared_ptr<const Level> CurrentLevel();

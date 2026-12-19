@@ -591,14 +591,14 @@ namespace gmxmap
 	Bytes WriteLightmaps(const Lightmaps& lightmaps)
 	{
 		Bytes out;
-		LightmapsHeader header{static_cast<std::uint32_t>(lightmaps.columns.size()), static_cast<std::uint32_t>(lightmaps.meshes.size())};
+		LightmapsHeader header{static_cast<std::uint32_t>(lightmaps.chunks.size()), static_cast<std::uint32_t>(lightmaps.meshes.size())};
 		Append(out, header);
 		auto entriesAt = out.size();
-		std::size_t count = lightmaps.columns.size() + lightmaps.meshes.size();
+		std::size_t count = lightmaps.chunks.size() + lightmaps.meshes.size();
 		out.resize(entriesAt + count * sizeof(LightmapEntry));
 		for (std::size_t i = 0; i < count; ++i)
 		{
-			const auto& lightmap = i < lightmaps.columns.size() ? lightmaps.columns[i] : lightmaps.meshes[i - lightmaps.columns.size()];
+			const auto& lightmap = i < lightmaps.chunks.size() ? lightmaps.chunks[i] : lightmaps.meshes[i - lightmaps.chunks.size()];
 			LightmapEntry entry{};
 			entry.dataOffset = NoOffset;
 			std::memcpy(entry.styles, lightmap.styles.data(), 4);
@@ -622,14 +622,14 @@ namespace gmxmap
 
 	bool ReadLightmaps(const Bytes& lump, Lightmaps& lightmaps, std::string* error)
 	{
-		lightmaps.columns.clear();
+		lightmaps.chunks.clear();
 		lightmaps.meshes.clear();
 		if (lump.empty())
 			return true;
 		LightmapsHeader header{};
 		if (!ReadAt(lump.data(), lump.size(), 0, header))
 			return Fail(error, "LIGHTMAPS: its header is cut short");
-		std::size_t count = static_cast<std::size_t>(header.columnCount) + header.meshCount;
+		std::size_t count = static_cast<std::size_t>(header.chunkCount) + header.meshCount;
 		if (count > (lump.size() - sizeof(header)) / sizeof(LightmapEntry))
 			return Fail(error, "LIGHTMAPS: its entries are cut short");
 		for (std::size_t i = 0; i < count; ++i)
@@ -650,7 +650,7 @@ namespace gmxmap
 				if (luxels)
 					std::memcpy(lightmap.luxels.data(), lump.data() + entry.dataOffset, luxels * sizeof(ColorRGBExp32));
 			}
-			(i < header.columnCount ? lightmaps.columns : lightmaps.meshes).push_back(std::move(lightmap));
+			(i < header.chunkCount ? lightmaps.chunks : lightmaps.meshes).push_back(std::move(lightmap));
 		}
 		return true;
 	}
@@ -738,35 +738,148 @@ namespace gmxmap
 		return true;
 	}
 
-	std::size_t ColumnDataSize(std::uint32_t samplesPerColumn)
+	namespace
 	{
-		std::size_t samples = static_cast<std::size_t>(samplesPerColumn) * samplesPerColumn;
-		return samples * 2 + samples * 3 + (samples + 7) / 8;
+		std::size_t Pad4(std::size_t n)
+		{
+			return (n + 3) & ~static_cast<std::size_t>(3);
+		}
+
+		std::size_t HeightBytes(std::uint32_t side, int bits)
+		{
+			return Pad4((static_cast<std::size_t>(side) * side * static_cast<std::size_t>(bits) + 7) / 8);
+		}
+
+		std::size_t HoleBytes(std::uint32_t side)
+		{
+			std::size_t cells = side > 1 ? static_cast<std::size_t>(side - 1) * (side - 1) : 0;
+			return Pad4((cells + 7) / 8);
+		}
 	}
 
-	void WriteColumnSamples(const ColumnSamples& samples, Bytes& lump)
+	std::string BlendMaterialName(std::string_view map, std::uint32_t heightmap, const int* slots, int count)
 	{
-		auto at = lump.size();
-		lump.resize(at + samples.heights.size() * 2);
-		if (!samples.heights.empty())
-			std::memcpy(lump.data() + at, samples.heights.data(), samples.heights.size() * 2);
-		lump.insert(lump.end(), samples.blend.begin(), samples.blend.end());
-		lump.insert(lump.end(), samples.holes.begin(), samples.holes.end());
+		std::string name = "maps/" + std::string(map) + "/heightmap" + std::to_string(heightmap);
+		for (int k = 0; k < count; ++k)
+			name += "_" + std::to_string(slots[k]);
+		return name;
 	}
 
-	bool ReadColumnSamples(const Bytes& lump, std::uint64_t offset, std::uint32_t samplesPerColumn, ColumnSamples& samples,
-		std::string* error)
+	int BitsFor(std::uint32_t highest)
 	{
-		std::size_t count = static_cast<std::size_t>(samplesPerColumn) * samplesPerColumn;
-		if (offset > lump.size() || lump.size() - offset < ColumnDataSize(samplesPerColumn))
-			return Fail(error, "COLUMNS: a column's samples are cut short");
-		const auto* at = lump.data() + offset;
-		samples.heights.resize(count);
-		std::memcpy(samples.heights.data(), at, count * 2);
-		at += count * 2;
-		samples.blend.assign(at, at + count * 3);
-		at += count * 3;
-		samples.holes.assign(at, at + (count + 7) / 8);
+		int bits = 0;
+		while (bits < 32 && (highest >> bits) != 0)
+			++bits;
+		return bits;
+	}
+
+	Bytes EncodeChunk(const std::vector<std::uint8_t>& slots, int bits, const std::vector<ChunkLevel>& levels)
+	{
+		Bytes out(slots.begin(), slots.end());
+		out.resize(Pad4(out.size()));
+		for (const auto& level : levels)
+		{
+			const std::size_t points = static_cast<std::size_t>(level.side) * level.side;
+			auto at = out.size();
+			out.resize(at + HeightBytes(level.side, bits));
+			for (std::size_t k = 0; k < points && bits > 0; ++k)
+			{
+				const std::uint64_t value = level.steps[k];
+				const std::size_t bit = k * static_cast<std::size_t>(bits);
+				for (int b = 0; b < bits; ++b)
+				{
+					if ((value >> b) & 1u)
+						out[at + (bit + b) / 8] |= static_cast<std::uint8_t>(1u << ((bit + b) % 8));
+				}
+			}
+			out.insert(out.end(), level.amounts.begin(), level.amounts.end());
+			out.resize(Pad4(out.size()));
+			if (!level.holes.empty())
+			{
+				at = out.size();
+				out.resize(at + HoleBytes(level.side));
+				for (std::size_t c = 0; c < level.holes.size(); ++c)
+				{
+					if (level.holes[c])
+						out[at + c / 8] |= static_cast<std::uint8_t>(1u << (c % 8));
+				}
+			}
+		}
+		return out;
+	}
+
+	bool ViewChunk(const Bytes& lump, const Heightmap& heightmap, const HeightmapChunk& chunk, ChunkView& view, std::string* error)
+	{
+		view = {};
+		if (chunk.dataOffset > lump.size() || lump.size() - chunk.dataOffset < chunk.dataLength)
+			return Fail(error, "HEIGHTMAP_CHUNKS: a chunk's data is past the end");
+		if (chunk.bits > 32 || chunk.slotCount == 0)
+			return Fail(error, "HEIGHTMAP_CHUNKS: a chunk has %d bits and %d slots", chunk.bits, chunk.slotCount);
+		const std::uint8_t* at = lump.data() + chunk.dataOffset;
+		const std::uint8_t* end = at + chunk.dataLength;
+		view.slots = at;
+		view.slotCount = chunk.slotCount;
+		at += Pad4(chunk.slotCount);
+		for (std::uint32_t l = 0; l <= heightmap.lodCount; ++l)
+		{
+			ChunkLevelView level;
+			level.side = (heightmap.chunkCells >> l) + 1;
+			level.bits = chunk.bits;
+			level.slotCount = chunk.slotCount;
+			const std::size_t points = static_cast<std::size_t>(level.side) * level.side;
+			const std::size_t need = HeightBytes(level.side, chunk.bits) + Pad4(points * (chunk.slotCount - 1)) +
+				((chunk.flags & ChunkHoles) ? HoleBytes(level.side) : 0);
+			if (at > end || static_cast<std::size_t>(end - at) < need)
+				return Fail(error, "HEIGHTMAP_CHUNKS: a chunk's data is cut short");
+			level.heights = at;
+			at += HeightBytes(level.side, chunk.bits);
+			level.amounts = at;
+			at += Pad4(points * (chunk.slotCount - 1));
+			if (chunk.flags & ChunkHoles)
+			{
+				level.holes = at;
+				at += HoleBytes(level.side);
+			}
+			level.end = at;
+			view.levels.push_back(level);
+		}
 		return true;
+	}
+
+	std::uint32_t ChunkLevelView::Steps(std::uint32_t i, std::uint32_t j) const
+	{
+		if (bits == 0)
+			return 0;
+		const std::size_t bit = (static_cast<std::size_t>(j) * side + i) * static_cast<std::size_t>(bits);
+		const std::uint8_t* p = heights + bit / 8;
+		std::uint64_t window = 0;
+		const std::size_t n = static_cast<std::size_t>(end - p) < 8 ? static_cast<std::size_t>(end - p) : 8;
+		std::memcpy(&window, p, n);
+		window >>= bit % 8;
+		return static_cast<std::uint32_t>(bits == 32 ? window : window & ((1ull << bits) - 1));
+	}
+
+	std::uint8_t ChunkLevelView::Amount(int k, std::uint32_t i, std::uint32_t j) const
+	{
+		const std::size_t points = static_cast<std::size_t>(side) * side;
+		if (k < 0 || k >= slotCount)
+			return 0;
+		if (k == 0)
+		{
+			// the first slot has what the others leave
+			int left = 255;
+			for (int s = 1; s < slotCount; ++s)
+				left -= Amount(s, i, j);
+			return static_cast<std::uint8_t>(left > 0 ? left : 0);
+		}
+		return amounts[static_cast<std::size_t>(k - 1) * points + static_cast<std::size_t>(j) * side + i];
+	}
+
+	bool ChunkLevelView::Hole(std::uint32_t i, std::uint32_t j) const
+	{
+		if (!holes || i + 1 >= side || j + 1 >= side)
+			return false;
+		const std::size_t c = static_cast<std::size_t>(j) * (side - 1) + i;
+		return (holes[c / 8] >> (c % 8)) & 1u;
 	}
 }

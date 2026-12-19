@@ -11,6 +11,7 @@
 #include "gmxmaplib.h"
 #include "gmxbsplib.h"
 #include "gmxc_triangles.h"
+#include "gmxc_heightmaps.h"
 #include "hammer/hammermesh.h"
 #include "gamebspfile.h"
 #include "zip_utils.h"
@@ -2109,6 +2110,25 @@ void GmxcWorldBounds( DVector &mins, DVector &maxs )
 void GmxcCollect()
 {
 	AddBufferToPak( GetPakFile(), ( std::string( "materials/" ) + LodFlatMaterial + ".vmt" ).c_str(), (void *)LodFlatVmt, (int)strlen( LodFlatVmt ), true );
+	char mapName[MAX_PATH];
+	V_FileBase( source, mapName, sizeof( mapName ) );
+	GmxcHeightmapMaterials(
+		mapName,
+		[]( const std::string &material, std::string &baseTexture, int &width, int &height, std::string &surfaceProp ) {
+			bool exists = false;
+			MaterialSystemMaterial_t handle = FindMaterial( NormalizedPath( material.c_str() ).c_str(), &exists, false );
+			if ( !exists )
+				return false;
+			const char *base = GetMaterialVar( handle, "$basetexture" );
+			const char *prop = GetMaterialVar( handle, "$surfaceprop" );
+			baseTexture = base ? base : "";
+			surfaceProp = prop ? prop : "";
+			GetMaterialDimensions( handle, &width, &height );
+			width = std::max( width, 1 );
+			height = std::max( height, 1 );
+			return true;
+		},
+		[]( const std::string &path, const std::string &text ) { AddBufferToPak( GetPakFile(), path.c_str(), (void *)text.data(), (int)text.size(), true ); } );
 	g_Builder = new Builder();
 	auto &builder = *g_Builder;
 
@@ -2771,16 +2791,9 @@ void GmxcWrite()
 	world.tileSize = builder.tileSize;
 	world.lighting = builder.lighting;
 	world.worldGeneration = builder.worldGeneration;
-	world.groundLuxelSize = (float)gmxmap::DefaultGroundLuxelSize;
 	world.lightCompression = builder.lightCompression;
-	std::vector<gmxmap::Ground> grounds;
-	std::vector<gmxmap::Column> columns;
-	gmxmap::Bytes columnData;
-	// no heightfield: the columns and grounds lumps stay empty
-	world.heightSpacing = 512.0;
-	world.heightScale = 1.0;
-	world.samplesPerColumn = (std::uint32_t)( builder.tileSize / world.heightSpacing ) + 1;
-	world.groundTexelSize = 1.0f;
+	GmxcHeightmaps heightmaps;
+	GmxcCompileHeightmaps( source, builder.tileSize, []( const std::string &name ) { return MaterialOf( name ).index; }, heightmaps );
 
 	std::vector<gmxmap::Tile> tiles;
 	std::vector<gmxmap::Mesh> meshes;
@@ -2832,7 +2845,8 @@ void GmxcWrite()
 	std::vector<gmxmap::Mesh> lodMeshes;
 	WriteLod( tiles, lodNodes, lodMeshes, vertices, indices );
 	world.tileCount = (std::uint32_t)tiles.size();
-	world.columnCount = (std::uint32_t)columns.size();
+	world.heightmapCount = (std::uint32_t)heightmaps.heightmaps.size();
+	world.chunkCount = (std::uint32_t)heightmaps.chunks.size();
 
 	std::vector<gmxmap::Sea> seas;
 	if ( builder.sea.on )
@@ -2850,16 +2864,10 @@ void GmxcWrite()
 	}
 	world.seaCount = (std::uint32_t)seas.size();
 
-	gmxmap::Bytes columnLump = gmxmap::BytesOf( columns );
-	for ( auto &column : columns )
-		column.dataOffset += columnLump.size();
-	columnLump = gmxmap::BytesOf( columns );
-	columnLump.insert( columnLump.end(), columnData.begin(), columnData.end() );
-
 	lumps[gmxmap::WorldLump].data = gmxmap::BytesOf( std::vector<gmxmap::World>{ world } );
 	lumps[gmxmap::TilesLump].data = gmxmap::BytesOf( tiles );
-	lumps[gmxmap::ColumnsLump].data = columnLump;
-	lumps[gmxmap::GroundsLump].data = gmxmap::BytesOf( grounds );
+	lumps[gmxmap::HeightmapsLump].data = std::move( heightmaps.heightmapLump );
+	lumps[gmxmap::HeightmapChunksLump].data = std::move( heightmaps.chunkLump );
 	lumps[gmxmap::VerticesLump].data = gmxmap::BytesOf( vertices );
 	lumps[gmxmap::IndicesLump].data = gmxmap::BytesOf( indices );
 	lumps[gmxmap::MeshesLump].data = gmxmap::BytesOf( meshes );
@@ -2898,8 +2906,8 @@ void GmxcWrite()
 		luxels += (double)mesh.chartWidth * mesh.chartHeight;
 	for ( const auto &mesh : lodMeshes )
 		lodLuxels += (double)mesh.chartWidth * mesh.chartHeight;
-	Msg( "gmxbsp: wrote %s, %d tiles, %d meshes, %d vertices, %.1fM luxels in mesh charts and %.1fM in LOD ones, %d instances, %d columns, %.1f MB\n",
-		fileName, (int)tiles.size(), (int)meshes.size(), (int)vertices.size(), luxels / 1e6, lodLuxels / 1e6, (int)instances.size(), (int)columns.size(),
+	Msg( "gmxbsp: wrote %s, %d tiles, %d meshes, %d vertices, %.1fM luxels in mesh charts and %.1fM in LOD ones, %d instances, %d heightmap chunks, %.1f MB\n",
+		fileName, (int)tiles.size(), (int)meshes.size(), (int)vertices.size(), luxels / 1e6, lodLuxels / 1e6, (int)instances.size(), (int)heightmaps.chunks.size(),
 		out.size() / 1048576.0 );
 	delete g_Builder;
 	g_Builder = nullptr;

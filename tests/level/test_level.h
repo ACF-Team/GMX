@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cstring>
 #include <memory>
 #include <vector>
 
@@ -13,9 +14,9 @@
 
 namespace gmx::level::test
 {
-	/// A cube from (0, 0, 0) to (64, 64, 64) in tile (0, 0, 0), flat ground at height -100 over the columns from -1 to 0 on
-	/// x and y, and a sea up to -50. With ramp, a colliding mesh too: a square from x and y 1000 to 1200, rising from 0 at
-	/// y 1000 to 100 at y 1200. With stacked, a second ground over column (0, 0): flat at 2000, solid 300 down, its cells
+	/// A cube from (0, 0, 0) to (64, 64, 64) in tile (0, 0, 0), a flat heightmap at height -100 over the tiles from -1 to 0
+	/// on x and y, and a sea up to -50. With ramp, a colliding mesh too: a square from x and y 1000 to 1200, rising from 0 at
+	/// y 1000 to 100 at y 1200. With stacked, a second heightmap over tile (0, 0): flat at 2000, solid 300 down, its cells
 	/// from x 4096 on holes
 	inline gmxmap::Map MakeMap(bool ramp = false, bool stacked = false)
 	{
@@ -62,56 +63,86 @@ namespace gmx::level::test
 
 		gmxmap::World world{};
 		world.tileSize = 8192.0;
-		world.heightSpacing = 512.0;
-		world.heightScale = 1.0;
-		world.heightOffset = -100.0;
-		world.samplesPerColumn = 17;
 		world.tileCount = 1;
-		const std::uint32_t columnCount = stacked ? 5 : 4;
-		world.columnCount = columnCount;
+		world.heightmapCount = stacked ? 2 : 1;
+		world.chunkCount = stacked ? 5 : 4;
 		world.seaCount = 1;
 		map.lumps[gmxmap::WorldLump].data = gmxmap::BytesOf(std::vector<gmxmap::World>{world});
 
-		std::vector<gmxmap::Column> columns;
-		gmxmap::Bytes samples;
-		gmxmap::ColumnSamples flat;
-		flat.heights.assign(17 * 17, 0);
-		flat.blend.assign(17 * 17 * 3, 0);
-		flat.holes.assign((17 * 17 + 7) / 8, 0);
-		for (int y = -1; y <= 0; ++y)
+		// a heightmap a tile a chunk, a point every 512 units
+		auto heightmapAt = [](double x, double y, std::uint32_t chunks, std::uint32_t chunkFirst) {
+			gmxmap::Heightmap h{};
+			h.origin[0] = x;
+			h.origin[1] = y;
+			h.axes[0][0] = h.axes[1][1] = h.axes[2][2] = 1.0;
+			h.spacing[0] = h.spacing[1] = 512.0;
+			h.heightStep = 1.0;
+			h.texelSize = 0.25;
+			h.pointsX = h.pointsY = chunks * 16 + 1;
+			h.chunkCells = 16;
+			h.chunksX = h.chunksY = chunks;
+			h.chunkFirst = chunkFirst;
+			h.slotCount = 1;
+			return h;
+		};
+		std::vector<gmxmap::Heightmap> heightmaps{heightmapAt(-8192.0, -8192.0, 2, 0)};
+		if (stacked)
 		{
-			for (int x = -1; x <= 0; ++x)
+			heightmaps.push_back(heightmapAt(0.0, 0.0, 1, 4));
+			heightmaps.back().depth = 300.0;
+		}
+		std::vector<gmxmap::HeightmapChunk> chunks;
+		std::vector<gmxmap::Bytes> chunkData;
+		gmxmap::ChunkLevel flat;
+		flat.side = 17;
+		flat.steps.assign(17 * 17, 0);
+		for (std::uint16_t y = 0; y < 2; ++y)
+		{
+			for (std::uint16_t x = 0; x < 2; ++x)
 			{
-				gmxmap::Column column{};
-				column.index[0] = x;
-				column.index[1] = y;
-				column.dataOffset = columnCount * sizeof(gmxmap::Column) + samples.size();
-				columns.push_back(column);
-				gmxmap::WriteColumnSamples(flat, samples);
+				gmxmap::HeightmapChunk chunk{};
+				chunk.base = -100.0;
+				chunk.x = x;
+				chunk.y = y;
+				chunk.slotCount = 1;
+				chunks.push_back(chunk);
+				chunkData.push_back(gmxmap::EncodeChunk({0}, 0, {flat}));
 			}
 		}
 		if (stacked)
 		{
-			gmxmap::Column column{};
-			column.dataOffset = columnCount * sizeof(gmxmap::Column) + samples.size();
-			column.ground = 1;
-			columns.push_back(column);
+			gmxmap::HeightmapChunk chunk{};
+			chunk.base = 2000.0;
+			chunk.heightmap = 1;
+			chunk.slotCount = 1;
+			chunk.flags = gmxmap::ChunkHoles;
+			chunks.push_back(chunk);
 			auto holed = flat;
-			for (std::size_t j = 0; j < 17; ++j)
-			{
-				for (std::size_t i = 8; i < 17; ++i)
-				{
-					auto at = j * 17 + i;
-					holed.holes[at / 8] |= static_cast<std::uint8_t>(1u << (at % 8));
-				}
-			}
-			gmxmap::WriteColumnSamples(holed, samples);
-			std::vector<gmxmap::Ground> grounds{{1.0, -100.0, 0.0, {}}, {1.0, 2000.0, 300.0, {}}};
-			map.lumps[gmxmap::GroundsLump].data = gmxmap::BytesOf(grounds);
+			holed.holes.assign(16 * 16, 0);
+			for (std::size_t j = 0; j < 16; ++j)
+				for (std::size_t i = 8; i < 16; ++i)
+					holed.holes[j * 16 + i] = 1;
+			chunkData.push_back(gmxmap::EncodeChunk({0}, 0, {holed}));
 		}
-		auto columnLump = gmxmap::BytesOf(columns);
-		columnLump.insert(columnLump.end(), samples.begin(), samples.end());
-		map.lumps[gmxmap::ColumnsLump].data = columnLump;
+		auto heightmapLump = gmxmap::BytesOf(heightmaps);
+		for (auto& h : heightmaps)
+		{
+			h.slotOffset = static_cast<std::uint32_t>(heightmapLump.size());
+			heightmapLump.insert(heightmapLump.end(), 4, 0);
+		}
+		std::memcpy(heightmapLump.data(), heightmaps.data(), heightmaps.size() * sizeof(gmxmap::Heightmap));
+		map.lumps[gmxmap::HeightmapsLump].data = heightmapLump;
+		std::size_t at = chunks.size() * sizeof(gmxmap::HeightmapChunk);
+		for (std::size_t c = 0; c < chunks.size(); ++c)
+		{
+			chunks[c].dataOffset = at;
+			chunks[c].dataLength = chunkData[c].size();
+			at += chunkData[c].size();
+		}
+		auto chunkLump = gmxmap::BytesOf(chunks);
+		for (const auto& bytes : chunkData)
+			chunkLump.insert(chunkLump.end(), bytes.begin(), bytes.end());
+		map.lumps[gmxmap::HeightmapChunksLump].data = chunkLump;
 
 		gmxmap::Sea sea{};
 		sea.surface = -50.0;

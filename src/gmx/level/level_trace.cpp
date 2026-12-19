@@ -354,32 +354,33 @@ namespace gmx::level
 			});
 		}
 
-		/// The cells of a row the sweep's box can touch, from first to last
-		bool RowSpan(const Sweep& sweep, double rowLow, double rowHigh, double columnX, double spacing, std::uint32_t lastCell,
-			std::uint32_t& first, std::uint32_t& last)
+		/// The cells of a row the box from start by delta to end, extents half its size, can touch, from first to last.
+		/// In a heightmap's own axes from a chunk's corner
+		bool RowSpan(const math::Vector3d& start, const math::Vector3d& end, const math::Vector3d& extents, double rowLow, double rowHigh,
+			double spacing, std::uint32_t lastCell, std::uint32_t& first, std::uint32_t& last)
 		{
-			double low = rowLow - sweep.extents.y;
-			double high = rowHigh + sweep.extents.y;
+			double low = rowLow - extents.y;
+			double high = rowHigh + extents.y;
 			double t0 = 0.0, t1 = 1.0;
-			double dy = sweep.end.y - sweep.start.y;
+			double dy = end.y - start.y;
 			if (std::abs(dy) < 1e-12)
 			{
-				if (sweep.start.y < low || sweep.start.y > high)
+				if (start.y < low || start.y > high)
 					return false;
 			}
 			else
 			{
-				double a = (low - sweep.start.y) / dy;
-				double b = (high - sweep.start.y) / dy;
+				double a = (low - start.y) / dy;
+				double b = (high - start.y) / dy;
 				t0 = std::max(t0, std::min(a, b));
 				t1 = std::min(t1, std::max(a, b));
 				if (t0 > t1)
 					return false;
 			}
-			double x0 = sweep.start.x + (sweep.end.x - sweep.start.x) * t0;
-			double x1 = sweep.start.x + (sweep.end.x - sweep.start.x) * t1;
-			double from = (std::min(x0, x1) - sweep.extents.x - columnX) / spacing;
-			double to = (std::max(x0, x1) + sweep.extents.x - columnX) / spacing;
+			double x0 = start.x + (end.x - start.x) * t0;
+			double x1 = start.x + (end.x - start.x) * t1;
+			double from = (std::min(x0, x1) - extents.x) / spacing;
+			double to = (std::max(x0, x1) + extents.x) / spacing;
 			if (to < 0.0 || from > lastCell + 1.0)
 				return false;
 			first = static_cast<std::uint32_t>(std::clamp(std::floor(from), 0.0, static_cast<double>(lastCell)));
@@ -389,73 +390,60 @@ namespace gmx::level
 
 		void TraceGround(const Level& level, const Sweep& sweep, const partition::Bounds& region, std::uint32_t mask, TraceResult& trace)
 		{
-			if (level.columns.empty() || !(mask & gmxmap::ContentsSolid))
+			if (level.chunks.empty() || !(mask & gmxmap::ContentsSolid))
 				return;
-			const auto& world = level.world;
-			double spacing = world.heightSpacing;
-			auto lastCell = world.samplesPerColumn - 2;
 			std::array<Plane, 20> planes;
-			auto traceColumn = [&](const Column& column) {
-				double low = level.HeightOf(column, column.record.heightMin);
-				double high = level.HeightOf(column, column.record.heightMax);
-				double depth = DepthOf(level, column);
-				if (region.max.z < low - depth || region.min.z > high)
+			// a chunk's prisms reach under it
+			partition::Bounds reach = region;
+			reach.max.z += DeepestGround(level);
+			level.ForEachChunkTouching(reach, [&](const Chunk& chunk) {
+				if (trace.allSolid)
 					return;
-				double columnX = column.record.index[0] * world.tileSize;
-				double columnY = column.record.index[1] * world.tileSize;
-				for (std::uint32_t j = 0; j <= lastCell && !trace.allSolid; ++j)
+				const auto& heightmap = level.HeightmapOf(chunk);
+				double depth = DepthOf(heightmap);
+				if (region.max.z < chunk.bounds.min.z - depth || region.min.z > chunk.bounds.max.z)
+					return;
+				const bool holes = (heightmap.record.flags & gmxmap::HeightmapHolesCollide) != 0;
+				const std::uint32_t cells = heightmap.record.chunkCells;
+				// the sweep in the heightmap's axes from the chunk's corner, its box as wide as it reaches along them
+				auto corner = heightmap.Point(chunk.record.x * double(cells), chunk.record.y * double(cells), 0.0);
+				auto toLocal = [&](const math::Vector3d& p) {
+					auto d = p - corner;
+					return math::Vector3d{math::Dot(d, heightmap.axes[0]), math::Dot(d, heightmap.axes[1]), math::Dot(d, heightmap.axes[2])};
+				};
+				auto start = toLocal(sweep.start), end = toLocal(sweep.end);
+				math::Vector3d extents;
+				for (std::size_t a = 0; a < 3; ++a)
+					extents[a] = std::abs(heightmap.axes[a].x) * sweep.extents.x + std::abs(heightmap.axes[a].y) * sweep.extents.y +
+						std::abs(heightmap.axes[a].z) * sweep.extents.z;
+				const double sx = heightmap.record.spacing[0], sy = heightmap.record.spacing[1];
+				for (std::uint32_t j = 0; j < cells && !trace.allSolid; ++j)
 				{
 					std::uint32_t first = 0, last = 0;
-					if (!RowSpan(sweep, columnY + j * spacing, columnY + (j + 1) * spacing, columnX, spacing, lastCell, first, last))
+					if (!RowSpan(start, end, extents, j * sy, (j + 1) * sy, sx, cells - 1, first, last))
 						continue;
 					for (auto i = first; i <= last && !trace.allSolid; ++i)
 					{
-						if (level.IsHole(column, i, j))
+						if (holes && level.IsHole(chunk, i, j))
 							continue;
-						auto p00 = level.SamplePoint(column, i, j);
-						auto p10 = level.SamplePoint(column, i + 1, j);
-						auto p11 = level.SamplePoint(column, i + 1, j + 1);
-						auto p01 = level.SamplePoint(column, i, j + 1);
+						auto p00 = level.PointWorld(chunk, i, j);
+						auto p10 = level.PointWorld(chunk, i + 1, j);
+						auto p11 = level.PointWorld(chunk, i + 1, j + 1);
+						auto p01 = level.PointWorld(chunk, i, j + 1);
 						double cellLow = std::min({p00.z, p10.z, p11.z, p01.z});
 						double cellHigh = std::max({p00.z, p10.z, p11.z, p01.z});
 						if (region.max.z < cellLow - depth || region.min.z > cellHigh)
 							continue;
+						auto material = CellMaterial(level, chunk, i, j);
 						for (const auto& triangle : {std::array{p00, p10, p11}, std::array{p00, p11, p01}})
 						{
-							auto count = PrismPlanes(triangle, cellLow - depth, column.record.material, !sweep.ray, planes);
+							auto count = PrismPlanes(triangle, cellLow - depth, material, !sweep.ray, planes);
 							if (count)
 								ClipToBrush(sweep, planes.data(), count, gmxmap::ContentsSolid, trace);
 						}
 					}
 				}
-			};
-
-			const auto& extent = level.extent;
-			auto x0 = level.TileIndexOf(std::max(region.min.x, extent.min.x)), x1 = level.TileIndexOf(std::min(region.max.x, extent.max.x));
-			auto y0 = level.TileIndexOf(std::max(region.min.y, extent.min.y)), y1 = level.TileIndexOf(std::min(region.max.y, extent.max.y));
-			if (x0 > x1 || y0 > y1)
-				return;
-			// past this many cells, walking the columns is quicker than looking up cells
-			if (static_cast<double>(x1 - x0 + 1) * (y1 - y0 + 1) > static_cast<double>(level.columns.size()))
-			{
-				for (const auto& column : level.columns)
-				{
-					if (trace.allSolid)
-						return;
-					auto cx = column.record.index[0], cy = column.record.index[1];
-					if (cx >= x0 && cx <= x1 && cy >= y0 && cy <= y1)
-						traceColumn(column);
-				}
-				return;
-			}
-			for (auto cy = y0; cy <= y1 && !trace.allSolid; ++cy)
-			{
-				for (auto cx = x0; cx <= x1 && !trace.allSolid; ++cx)
-				{
-					for (const auto* column : level.ColumnsAt(cx, cy))
-						traceColumn(*column);
-				}
-			}
+			});
 		}
 
 		void TraceSeas(const Level& level, const Sweep& sweep, std::uint32_t mask, TraceResult& trace)
@@ -498,8 +486,8 @@ namespace gmx::level
 		leave = 1.0;
 		for (std::size_t axis = 0; axis < 3; ++axis)
 		{
-			// the ground's prisms reach GroundDepth below its columns
-			double low = level.extent.min[axis] - (axis == 2 ? GroundDepth : 0.0) - extents[axis] - 1.0;
+			// the ground's prisms reach under its chunks
+			double low = level.extent.min[axis] - (axis == 2 ? DeepestGround(level) : 0.0) - extents[axis] - 1.0;
 			double high = level.extent.max[axis] + extents[axis] + 1.0;
 			if (delta[axis] == 0.0)
 			{
@@ -590,9 +578,10 @@ namespace gmx::level
 					contents |= hull.contents;
 			}
 		});
-		for (const auto* column : level.ColumnsAt(level.TileIndexOf(point.x), level.TileIndexOf(point.y)))
+		for (const auto* chunk : level.ChunksAt(point.x, point.y))
 		{
-			if (auto ground = level.ColumnHeight(*column, point.x, point.y); ground && point.z < *ground && point.z > *ground - DepthOf(level, *column))
+			if (auto ground = level.ChunkHeight(*chunk, point.x, point.y);
+				ground && point.z < *ground && point.z > *ground - DepthOf(level.HeightmapOf(*chunk)))
 				contents |= gmxmap::ContentsSolid;
 		}
 		if (!(contents & gmxmap::ContentsSolid))
@@ -605,5 +594,29 @@ namespace gmx::level
 			}
 		}
 		return contents;
+	}
+
+	std::uint32_t CellMaterial(const Level& level, const Chunk& chunk, std::uint32_t i, std::uint32_t j)
+	{
+		const auto& level0 = chunk.view.levels[0];
+		int best = 0, most = -1;
+		for (int k = 0; k < chunk.view.slotCount; ++k)
+		{
+			int amount = level0.Amount(k, i, j);
+			if (amount > most)
+			{
+				most = amount;
+				best = k;
+			}
+		}
+		return level.HeightmapOf(chunk).slots[chunk.view.slots[best]];
+	}
+
+	double DeepestGround(const Level& level)
+	{
+		double deepest = GroundDepth;
+		for (const auto& heightmap : level.heightmaps)
+			deepest = std::max(deepest, DepthOf(heightmap));
+		return deepest;
 	}
 }

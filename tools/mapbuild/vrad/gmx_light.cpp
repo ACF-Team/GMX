@@ -21,6 +21,7 @@
 #include <cmath>
 #include <map>
 #include <memory>
+#include <stdexcept>
 #include <string>
 #include <tuple>
 #include <unordered_map>
@@ -60,8 +61,16 @@ namespace
 	const unsigned MaxBounces = 8;
 	// bouncing stops once a bounce changes the bounced light by less than this share of it
 	const double BounceSettled = 0.005;
-	// ambient samples through a tile's content. Those over the ground are gmxmap::GroundAmbientStep apart
+	// ambient samples through a tile's content. Those over the ground are gmxmap::GroundAmbientSide a chunk
 	const double TileAmbientSpacing = 256.0;
+	// a chunk gets a luxel a cell, or in one that something can shade, luxels about this far apart
+	const double ShadedLuxelSize = 32.0;
+	// how far past a chunk something can shade it
+	const double ShadowReach = 2048.0;
+	// luxels on a chunk lightmap's side at most
+	const int MostChunkLuxels = 4097;
+	// the squares chunks are found by, seen from above
+	const double ChunkSquare = 65536.0;
 	// surfaces are placed, lit and written in batches of about this many samples, and ambient samples are lit this many at a time
 	const std::size_t BatchSamples = 1 << 22;
 
@@ -69,18 +78,20 @@ namespace
 	{
 		// in World::surfaces, None for a surface without light
 		std::uint32_t surface;
-		// a mesh triangle's vertices in World::vertices, None for the ground's
+		// a mesh triangle's vertices in World::vertices, None for a heightmap chunk's
 		std::uint32_t vertex[3];
 	};
 
-	// A column's lightmap or a mesh's chart, and a sample for each of its luxels that a triangle covers
+	// A heightmap chunk's lightmap or a mesh's chart, and a sample for each of its luxels that a triangle covers
 	struct Surface
 	{
-		bool column = false;
-		// in COLUMNS or MESHES
+		bool chunk = false;
+		// in HEIGHTMAP_CHUNKS or MESHES
 		std::uint32_t index = 0;
 		int width = 0;
 		int height = 0;
+		// a chunk's cells between its luxels
+		double cellsPerLuxel = 1.0;
 		bool bumped = false;
 		Vector reflectivity;
 		// the corner its mesh's positions are from
@@ -99,7 +110,7 @@ namespace
 		// a MeshColourInLight mesh's: its vertices' colours there, which its lightmap takes on
 		bool colourInLight = false;
 		std::vector<Vector> colours;
-		// a column's luxels under a mesh lying on the ground (MarkBuried)
+		// a chunk's luxels under a mesh lying on the ground (MarkBuried)
 		std::vector<char> buried;
 		// by style: per map, a light per sample. Only while it's lit for writing
 		std::map<int, std::vector<Vector>> direct;
@@ -131,9 +142,16 @@ namespace
 		gmxmap::World world{};
 		std::vector<std::string> strings;
 		std::vector<gmxmap::Tile> tiles;
-		std::vector<gmxmap::Ground> grounds;
-		std::vector<gmxmap::Column> columns;
-		std::vector<gmxmap::ColumnSamples> samples;
+		std::vector<gmxmap::Heightmap> heightmaps;
+		// by heightmap, the MATERIALS its slots name
+		std::vector<std::vector<std::uint32_t>> slotMaterials;
+		std::vector<gmxmap::HeightmapChunk> chunks;
+		// by chunk, its data in HEIGHTMAP_CHUNKS, with no levels for an empty one
+		std::vector<gmxmap::ChunkView> chunkViews;
+		// by chunk, its box
+		std::vector<std::pair<DVector, DVector>> chunkBounds;
+		// the chunks whose boxes reach into each ChunkSquare, seen from above (SquareKey)
+		std::unordered_map<std::uint64_t, std::vector<std::uint32_t>> chunksAt;
 		std::vector<gmxmap::Vertex> vertices;
 		std::vector<std::uint32_t> indices;
 		std::vector<gmxmap::Mesh> meshes;
@@ -146,12 +164,12 @@ namespace
 		std::vector<DVector> meshCorner;
 		// by mesh, how far its samples sit out from its surface: a LOD mesh's error, as it can be that far inside what it stands for
 		std::vector<float> meshLift;
-		// the columns at each x and y, a ground's each
-		std::map<std::pair<int, int>, std::vector<std::uint32_t>> columnAt;
-		double groundLuxelSize = gmxmap::DefaultGroundLuxelSize;
 
 		std::vector<Surface> surfaces;
-		std::vector<std::uint32_t> columnSurface;
+		std::vector<std::uint32_t> chunkSurface;
+		// by chunk, its place in triangles, which every ray that lands on it reads. They come first
+		std::vector<std::uint32_t> chunkTriangle;
+		std::uint32_t chunkTriangles = 0;
 		std::vector<std::uint32_t> meshSurface;
 		std::vector<Triangle> triangles;
 		std::map<std::string, std::unique_ptr<InstanceModel>> instanceModels;
@@ -218,91 +236,144 @@ namespace
 		return n;
 	}
 
-	// ---- the heightfield
+	// ---- the heightmaps
 
-	double SampleHeight( std::uint32_t column, std::uint32_t i, std::uint32_t j )
+	std::uint64_t SquareKey( int x, int y )
 	{
-		const auto &world = g_pWorld->world;
-		const auto &ground = g_pWorld->grounds[g_pWorld->columns[column].ground];
-		return g_pWorld->samples[column].heights[(std::size_t)j * world.samplesPerColumn + i] * ground.heightScale + ground.heightOffset;
+		return ( std::uint64_t( std::uint32_t( x ) ) << 32 ) | std::uint32_t( y );
 	}
 
-	bool IsHole( std::uint32_t column, std::uint32_t i, std::uint32_t j )
+	const gmxmap::Heightmap &HeightmapOf( std::uint32_t c )
 	{
-		std::size_t bit = (std::size_t)j * g_pWorld->world.samplesPerColumn + i;
-		return ( g_pWorld->samples[column].holes[bit / 8] >> ( bit % 8 ) ) & 1;
+		return g_pWorld->heightmaps[g_pWorld->chunks[c].heightmap];
 	}
 
-	// In the column's cells, cut south-west to north-east: an east triangle (0,0)(1,0)(1,1), a north one (0,0)(1,1)(0,1)
-	double HeightIn( std::uint32_t column, double x, double y )
+	DVector Axis( const gmxmap::Heightmap &h, int k )
 	{
-		const auto &world = g_pWorld->world;
-		const auto &record = g_pWorld->columns[column];
-		int cells = (int)world.samplesPerColumn - 1;
-		double u = ( x - record.index[0] * world.tileSize ) / world.heightSpacing;
-		double v = ( y - record.index[1] * world.tileSize ) / world.heightSpacing;
-		int i = std::clamp( (int)floor( u ), 0, cells - 1 );
-		int j = std::clamp( (int)floor( v ), 0, cells - 1 );
-		double fx = std::clamp( u - i, 0.0, 1.0 ), fy = std::clamp( v - j, 0.0, 1.0 );
-		double h00 = SampleHeight( column, i, j ), h10 = SampleHeight( column, i + 1, j );
-		double h01 = SampleHeight( column, i, j + 1 ), h11 = SampleHeight( column, i + 1, j + 1 );
-		if ( fx >= fy )
-			return h00 + fx * ( h10 - h00 ) + fy * ( h11 - h10 );
-		return h00 + fy * ( h01 - h00 ) + fx * ( h11 - h01 );
+		return DVector( h.axes[k][0], h.axes[k][1], h.axes[k][2] );
 	}
 
-	const std::vector<std::uint32_t> &ColumnsAt( int x, int y )
+	// A heightmap's point (i, j) at height
+	DVector PointWorld( const gmxmap::Heightmap &h, double i, double j, double height )
+	{
+		return DVector( h.origin[0], h.origin[1], h.origin[2] ) + Axis( h, 0 ) * ( i * h.spacing[0] ) + Axis( h, 1 ) * ( j * h.spacing[1] ) +
+			Axis( h, 2 ) * height;
+	}
+
+	// A point as a heightmap's i, j and height
+	DVector LocalOf( const gmxmap::Heightmap &h, const DVector &point )
+	{
+		DVector from = point - DVector( h.origin[0], h.origin[1], h.origin[2] );
+		return DVector( from.Dot( Axis( h, 0 ) ) / h.spacing[0], from.Dot( Axis( h, 1 ) ) / h.spacing[1], from.Dot( Axis( h, 2 ) ) );
+	}
+
+	double PointHeight( std::uint32_t c, std::uint32_t i, std::uint32_t j )
+	{
+		const auto &view = g_pWorld->chunkViews[c];
+		const auto &chunk = g_pWorld->chunks[c];
+		if ( view.levels.empty() )
+			return chunk.base;
+		return chunk.base + view.levels[0].Steps( i, j ) * HeightmapOf( c ).heightStep;
+	}
+
+	bool IsHole( std::uint32_t c, std::uint32_t i, std::uint32_t j )
+	{
+		const auto &view = g_pWorld->chunkViews[c];
+		if ( view.levels.empty() )
+			return true;
+		return view.levels[0].holes && view.levels[0].Hole( i, j );
+	}
+
+	// The height in a chunk at u, v in its cells, holes or not. A cell is cut from (0, 0) to (1, 1) as the game cuts it
+	double SurfaceHeight( std::uint32_t c, double u, double v )
+	{
+		int cells = (int)HeightmapOf( c ).chunkCells;
+		int i = std::clamp( (int)floor( u ), 0, cells - 1 ), j = std::clamp( (int)floor( v ), 0, cells - 1 );
+		double fu = std::clamp( u - i, 0.0, 1.0 ), fv = std::clamp( v - j, 0.0, 1.0 );
+		double h00 = PointHeight( c, i, j ), h10 = PointHeight( c, i + 1, j );
+		double h01 = PointHeight( c, i, j + 1 ), h11 = PointHeight( c, i + 1, j + 1 );
+		if ( fu >= fv )
+			return h00 + ( h10 - h00 ) * fu + ( h11 - h10 ) * fv;
+		return h00 + ( h11 - h01 ) * fu + ( h01 - h00 ) * fv;
+	}
+
+	// The same, false outside it or in a hole
+	bool CellHeight( std::uint32_t c, double u, double v, double &height )
+	{
+		double cells = HeightmapOf( c ).chunkCells;
+		if ( !( u >= 0.0 && v >= 0.0 && u <= cells && v <= cells ) )
+			return false;
+		auto i = (std::uint32_t)std::clamp( floor( u ), 0.0, cells - 1.0 ), j = (std::uint32_t)std::clamp( floor( v ), 0.0, cells - 1.0 );
+		if ( IsHole( c, i, j ) )
+			return false;
+		height = SurfaceHeight( c, u, v );
+		return true;
+	}
+
+	// The height of heightmap h at its point (i, j), holes or not, held at its edges
+	double HeightmapHeight( std::uint32_t h, double i, double j )
+	{
+		const auto &record = g_pWorld->heightmaps[h];
+		double cells = record.chunkCells;
+		i = std::clamp( i, 0.0, record.pointsX - 1.0 );
+		j = std::clamp( j, 0.0, record.pointsY - 1.0 );
+		int cx = std::clamp( (int)floor( i / cells ), 0, (int)record.chunksX - 1 );
+		int cy = std::clamp( (int)floor( j / cells ), 0, (int)record.chunksY - 1 );
+		return SurfaceHeight( record.chunkFirst + cy * record.chunksX + cx, i - cx * cells, j - cy * cells );
+	}
+
+	// The way heightmap h faces at its point (i, j), from its heights a point to each side
+	Vector GroundNormal( std::uint32_t h, double i, double j )
+	{
+		const auto &record = g_pWorld->heightmaps[h];
+		double east = (std::min)( i + 1.0, record.pointsX - 1.0 ), west = (std::max)( i - 1.0, 0.0 );
+		double north = (std::min)( j + 1.0, record.pointsY - 1.0 ), south = (std::max)( j - 1.0, 0.0 );
+		double dx = east > west ? ( HeightmapHeight( h, east, j ) - HeightmapHeight( h, west, j ) ) / ( ( east - west ) * record.spacing[0] ) : 0.0;
+		double dy = north > south ? ( HeightmapHeight( h, i, north ) - HeightmapHeight( h, i, south ) ) / ( ( north - south ) * record.spacing[1] ) : 0.0;
+		Vector n = ToVector( Axis( record, 0 ) * -dx + Axis( record, 1 ) * -dy + Axis( record, 2 ) );
+		VectorNormalize( n );
+		return n;
+	}
+
+	const std::vector<std::uint32_t> &ChunksAt( double x, double y )
 	{
 		static const std::vector<std::uint32_t> none;
-		auto found = g_pWorld->columnAt.find( { x, y } );
-		return found == g_pWorld->columnAt.end() ? none : found->second;
+		auto found = g_pWorld->chunksAt.find( SquareKey( (int)floor( x / ChunkSquare ), (int)floor( y / ChunkSquare ) ) );
+		return found == g_pWorld->chunksAt.end() ? none : found->second;
 	}
 
-	// The height of the ground at a point that's nearest to nearHeight, from the columns it's in
-	bool GroundHeightNear( double x, double y, double nearHeight, double &height )
+	// Calls f(chunk) for each chunk filed in a square a box reaches, seen from above. A chunk can come more than once
+	template <class F>
+	void ForEachChunkNear( const DVector &low, const DVector &high, F f )
 	{
-		double size = g_pWorld->world.tileSize;
-		bool found = false;
-		for ( auto c : ColumnsAt( (int)floor( x / size ), (int)floor( y / size ) ) )
+		for ( int y = (int)floor( low.y / ChunkSquare ); y <= (int)floor( high.y / ChunkSquare ); y++ )
 		{
-			double h = HeightIn( c, x, y );
-			if ( !found || fabs( h - nearHeight ) < fabs( height - nearHeight ) )
-				height = h;
-			found = true;
+			for ( int x = (int)floor( low.x / ChunkSquare ); x <= (int)floor( high.x / ChunkSquare ); x++ )
+			{
+				auto found = g_pWorld->chunksAt.find( SquareKey( x, y ) );
+				if ( found == g_pWorld->chunksAt.end() )
+					continue;
+				for ( auto c : found->second )
+					f( c );
+			}
 		}
-		return found;
 	}
 
-	// Under a ground without a bottom, or inside one with
+	// Under a heightmap without a bottom, or inside one with
 	bool UnderGround( const DVector &point )
 	{
-		double size = g_pWorld->world.tileSize;
-		for ( auto c : ColumnsAt( (int)floor( point.x / size ), (int)floor( point.y / size ) ) )
+		for ( auto c : ChunksAt( point.x, point.y ) )
 		{
-			double ground = HeightIn( c, point.x, point.y );
-			double depth = g_pWorld->grounds[g_pWorld->columns[c].ground].depth;
-			if ( point.z < ground && ( depth <= 0.0 || point.z > ground - depth ) )
+			const auto &h = HeightmapOf( c );
+			const auto &chunk = g_pWorld->chunks[c];
+			DVector local = LocalOf( h, point );
+			double ground;
+			if ( !CellHeight( c, local.x - chunk.x * (double)h.chunkCells, local.y - chunk.y * (double)h.chunkCells, ground ) )
+				continue;
+			if ( local.z < ground && ( h.depth <= 0.0 || local.z > ground - h.depth ) )
 				return true;
 		}
 		return false;
-	}
-
-	Vector GroundNormal( std::uint32_t column, double x, double y )
-	{
-		double d = g_pWorld->world.heightSpacing;
-		double h = HeightIn( column, x, y );
-		double east = h, west = h, north = h, south = h;
-		if ( !GroundHeightNear( x + d, y, h, east ) )
-			east = h;
-		if ( !GroundHeightNear( x - d, y, h, west ) )
-			west = h;
-		if ( !GroundHeightNear( x, y + d, h, north ) )
-			north = h;
-		if ( !GroundHeightNear( x, y - d, h, south ) )
-			south = h;
-		Vector n( (float)( ( west - east ) / ( 2.0 * d ) ), (float)( ( south - north ) / ( 2.0 * d ) ), 1.0f );
-		VectorNormalize( n );
-		return n;
 	}
 
 	// ---- surfaces
@@ -355,38 +426,88 @@ namespace
 		return Vector( ( ( colour >> 16 ) & 255 ) / 255.0f, ( ( colour >> 8 ) & 255 ) / 255.0f, ( colour & 255 ) / 255.0f );
 	}
 
-	Surface ColumnSurface( std::uint32_t c )
+	// Its slots' materials' reflectivity, by how much of each it has
+	Vector ChunkReflectivity( std::uint32_t c )
 	{
-		const auto &world = g_pWorld->world;
-		const auto &record = g_pWorld->columns[c];
+		const auto &view = g_pWorld->chunkViews[c];
+		const auto &materials = g_pWorld->slotMaterials[g_pWorld->chunks[c].heightmap];
+		if ( view.levels.empty() )
+			return ReflectivityOf( None );
+		// its coarsest copy is enough for a mean
+		const auto &level = view.levels.back();
+		Vector sum( 0, 0, 0 );
+		double total = 0.0;
+		for ( int k = 0; k < view.slotCount; k++ )
+		{
+			double amount = 0.0;
+			for ( std::uint32_t j = 0; j < level.side; j++ )
+			{
+				for ( std::uint32_t i = 0; i < level.side; i++ )
+					amount += level.Amount( k, i, j );
+			}
+			std::uint32_t slot = view.slots[k];
+			sum += ReflectivityOf( slot < materials.size() ? materials[slot] : None ) * (float)amount;
+			total += amount;
+		}
+		return total > 0.0 ? sum * (float)( 1.0 / total ) : ReflectivityOf( None );
+	}
+
+	// A luxel a cell, or about ShadedLuxelSize apart when shaded. A luxel with only holes around it gets no sample
+	Surface ChunkSurface( std::uint32_t c, bool shaded )
+	{
+		const auto &h = HeightmapOf( c );
 		Surface surface;
-		surface.column = true;
+		surface.chunk = true;
 		surface.index = c;
-		surface.width = surface.height = (int)( world.tileSize / g_pWorld->groundLuxelSize ) + 1;
-		surface.bumped = Bumped( record.material );
-		surface.reflectivity = ReflectivityOf( record.material );
-		surface.corner = DVector( record.index[0] * world.tileSize, record.index[1] * world.tileSize, 0.0 );
-		surface.samples = surface.Luxels();
+		int cells = (int)h.chunkCells, perCell = 1;
+		while ( shaded && (std::max)( h.spacing[0], h.spacing[1] ) / perCell > ShadedLuxelSize * 1.5 && cells * perCell * 2 + 1 <= MostChunkLuxels )
+			perCell *= 2;
+		surface.width = surface.height = cells * perCell + 1;
+		surface.cellsPerLuxel = 1.0 / perCell;
+		surface.reflectivity = ChunkReflectivity( c );
+		const auto &view = g_pWorld->chunkViews[c];
+		if ( !view.levels.empty() && view.levels[0].holes )
+		{
+			surface.slots.assign( surface.Luxels(), -1 );
+			for ( int luxel = 0; luxel < surface.Luxels(); luxel++ )
+			{
+				double u = ( luxel % surface.width ) * surface.cellsPerLuxel, v = ( luxel / surface.width ) * surface.cellsPerLuxel;
+				// the cells the luxel touches: four on a corner, two on an edge
+				int i0 = std::clamp( (int)ceil( u ) - 1, 0, cells - 1 ), i1 = std::clamp( (int)floor( u ), 0, cells - 1 );
+				int j0 = std::clamp( (int)ceil( v ) - 1, 0, cells - 1 ), j1 = std::clamp( (int)floor( v ), 0, cells - 1 );
+				bool open = false;
+				for ( int j = j0; j <= j1 && !open; j++ )
+				{
+					for ( int i = i0; i <= i1 && !open; i++ )
+						open = !IsHole( c, i, j );
+				}
+				if ( open )
+				{
+					surface.slots[luxel] = (std::int32_t)surface.luxels.size();
+					surface.luxels.push_back( luxel );
+				}
+			}
+			surface.samples = (int)surface.luxels.size();
+		}
+		else
+			surface.samples = surface.Luxels();
 		return surface;
 	}
 
-	void PlaceColumn( Surface &surface )
+	void PlaceChunk( Surface &surface )
 	{
 		std::uint32_t c = surface.index;
-		Allocate( surface, surface.Luxels() );
-		for ( int j = 0; j < surface.height; j++ )
+		const auto &chunk = g_pWorld->chunks[c];
+		const auto &h = HeightmapOf( c );
+		double cells = h.chunkCells;
+		Allocate( surface, surface.samples );
+		for ( int sample = 0; sample < surface.samples; sample++ )
 		{
-			for ( int i = 0; i < surface.width; i++ )
-			{
-				int luxel = j * surface.width + i;
-				double x = surface.corner.x + i * g_pWorld->groundLuxelSize;
-				double y = surface.corner.y + j * g_pWorld->groundLuxelSize;
-				surface.positions[luxel] = DVector( x, y, HeightIn( c, x, y ) );
-				surface.normals[luxel] = GroundNormal( c, x, y );
-				// the ground's texture runs along +x and -y
-				if ( surface.bumped )
-					SetBumpNormals( surface, luxel, Vector( 1, 0, 0 ), Vector( 0, -1, 0 ) );
-			}
+			int luxel = surface.LuxelOf( sample );
+			double u = ( luxel % surface.width ) * surface.cellsPerLuxel, v = ( luxel / surface.width ) * surface.cellsPerLuxel;
+			double i = chunk.x * cells + u, j = chunk.y * cells + v;
+			surface.positions[sample] = PointWorld( h, i, j, SurfaceHeight( c, u, v ) );
+			surface.normals[sample] = GroundNormal( chunk.heightmap, i, j );
 		}
 	}
 
@@ -738,8 +859,8 @@ namespace
 	// A surface's samples' positions and normals, for as long as it's lit
 	void Place( Surface &surface )
 	{
-		if ( surface.column )
-			PlaceColumn( surface );
+		if ( surface.chunk )
+			PlaceChunk( surface );
 		else
 			PlaceMesh( surface );
 	}
@@ -887,12 +1008,13 @@ namespace
 		if ( triangle.surface == None )
 			return false;
 		const Surface &surface = g_pWorld->surfaces[triangle.surface];
-		if ( surface.column )
+		if ( surface.chunk )
 		{
-			double u = ( point.x - surface.corner.x ) / g_pWorld->groundLuxelSize;
-			double v = ( point.y - surface.corner.y ) / g_pWorld->groundLuxelSize;
-			light = LightAtLuxel( surface, u, v );
-			normal = GroundNormal( surface.index, point.x, point.y );
+			const auto &chunk = g_pWorld->chunks[surface.index];
+			double cells = HeightmapOf( surface.index ).chunkCells;
+			DVector local = LocalOf( HeightmapOf( surface.index ), point );
+			light = LightAtLuxel( surface, ( local.x - chunk.x * cells ) / surface.cellsPerLuxel, ( local.y - chunk.y * cells ) / surface.cellsPerLuxel );
+			normal = GroundNormal( chunk.heightmap, local.x, local.y );
 			return true;
 		}
 		const gmxmap::Vertex *v[3];
@@ -1234,6 +1356,62 @@ namespace
 			Release( surfaces[s] );
 	}
 
+	// The heightmap chunks that have surfaces, for the GPU to walk. Throws where the GPU fails
+	void GpuGround( gmxgpu::Tracer &tracer )
+	{
+		const auto &world = *g_pWorld;
+		std::vector<gmxgpu::GroundChunk> chunks;
+		std::vector<float> heights;
+		std::vector<std::uint32_t> holes;
+		for ( std::uint32_t c = 0; c < world.chunks.size(); c++ )
+		{
+			if ( world.chunkTriangle[c] == None )
+				continue;
+			const auto &chunk = world.chunks[c];
+			const auto &h = HeightmapOf( c );
+			const auto &level = world.chunkViews[c].levels[0];
+			std::uint32_t cells = h.chunkCells;
+			gmxgpu::GroundChunk out{};
+			DVector origin = PointWorld( h, chunk.x * (double)cells, chunk.y * (double)cells, chunk.base );
+			for ( int k = 0; k < 3; k++ )
+			{
+				out.origin[k] = origin[k];
+				out.x[k] = h.axes[0][k] * h.spacing[0];
+				out.y[k] = h.axes[1][k] * h.spacing[1];
+				out.up[k] = h.axes[2][k];
+			}
+			out.cells = cells;
+			out.heightMin = chunk.heightMin;
+			out.heightMax = chunk.heightMax;
+			out.lookup = world.chunkTriangle[c];
+			out.heightFirst = (std::uint32_t)heights.size();
+			for ( std::uint32_t j = 0; j <= cells; j++ )
+			{
+				for ( std::uint32_t i = 0; i <= cells; i++ )
+					heights.push_back( (float)( level.Steps( i, j ) * h.heightStep ) );
+			}
+			out.holeFirst = gmxgpu::None;
+			if ( level.holes )
+			{
+				out.holeFirst = (std::uint32_t)holes.size();
+				holes.resize( holes.size() + ( (std::size_t)cells * cells + 31 ) / 32 );
+				for ( std::uint32_t j = 0; j < cells; j++ )
+				{
+					for ( std::uint32_t i = 0; i < cells; i++ )
+					{
+						std::uint32_t bit = j * cells + i;
+						if ( level.Hole( i, j ) )
+							holes[out.holeFirst + bit / 32] |= 1u << ( bit % 32 );
+					}
+				}
+			}
+			if ( heights.size() > 0xFFFFFFFFull )
+				throw std::runtime_error( "too many heights for the GPU" );
+			chunks.push_back( out );
+		}
+		tracer.SetGround( chunks, heights, holes );
+	}
+
 	std::unique_ptr<Gpu> MakeGpu()
 	{
 		auto &world = *g_pWorld;
@@ -1279,13 +1457,8 @@ namespace
 			out.slotOffset = (std::uint32_t)slots.size();
 			out.width = surface.width;
 			out.height = surface.height;
-			out.column = surface.column;
 			for ( int k = 0; k < 3; k++ )
-			{
-				out.corner[k] = surface.corner[k];
 				out.reflectivity[k] = surface.reflectivity[k];
-			}
-			out.luxelSize = (float)world.groundLuxelSize;
 			for ( int luxel = 0; luxel < surface.Luxels(); luxel++ )
 			{
 				int sample = surface.SlotOf( luxel );
@@ -1317,6 +1490,8 @@ namespace
 			gpu->tracer->SetScene( world.traced, lookupTriangles, surfaces, vertices, slots );
 			// the GPU holds them from here
 			Drop( world.traced );
+			Drop( slots );
+			GpuGround( *gpu->tracer );
 			if ( world.bounces > 0 )
 			{
 				const Gpu *at = gpu.get();
@@ -1715,26 +1890,24 @@ namespace
 	{
 		const auto &world = g_pWorld->world;
 		std::vector<DVector> points;
-		// over the ground
-		for ( std::uint32_t c = 0; c < g_pWorld->columns.size(); c++ )
+		// over the ground, where the game looks for them
+		for ( std::uint32_t c = 0; c < g_pWorld->chunks.size(); c++ )
 		{
-			const auto &record = g_pWorld->columns[c];
-			double step = gmxmap::GroundAmbientStep( world );
-			int steps = (int)std::lround( world.tileSize / step );
-			for ( int j = 0; j < steps; j++ )
+			if ( g_pWorld->chunkSurface[c] == None )
+				continue;
+			const auto &chunk = g_pWorld->chunks[c];
+			const auto &h = HeightmapOf( c );
+			double cells = h.chunkCells;
+			for ( int j = 0; j < gmxmap::GroundAmbientSide; j++ )
 			{
-				for ( int i = 0; i < steps; i++ )
+				for ( int i = 0; i < gmxmap::GroundAmbientSide; i++ )
 				{
-					double x = record.index[0] * world.tileSize + ( i + 0.5 ) * step;
-					double y = record.index[1] * world.tileSize + ( j + 0.5 ) * step;
-					int cells = (int)world.samplesPerColumn - 1;
-					int ci = std::clamp( (int)floor( ( x - record.index[0] * world.tileSize ) / world.heightSpacing ), 0, cells - 1 );
-					int cj = std::clamp( (int)floor( ( y - record.index[1] * world.tileSize ) / world.heightSpacing ), 0, cells - 1 );
-					if ( IsHole( c, ci, cj ) )
+					double u = ( i + 0.5 ) * cells / gmxmap::GroundAmbientSide, v = ( j + 0.5 ) * cells / gmxmap::GroundAmbientSide;
+					double ground;
+					if ( !CellHeight( c, u, v, ground ) )
 						continue;
-					double ground = HeightIn( c, x, y );
 					for ( double above : gmxmap::GroundAmbientHeights )
-						points.push_back( DVector( x, y, ground + above ) );
+						points.push_back( PointWorld( h, chunk.x * cells + u, chunk.y * cells + v, ground + above ) );
 				}
 			}
 		}
@@ -1970,17 +2143,58 @@ namespace
 		}
 	}
 
-	// The columns' luxels under such faces. The ground there is in their shade, and filtering spreads it past their edges,
+	// By chunk, whether something can shade it: a tile's mesh or an instance that blocks light within ShadowReach of it,
+	// seen from above, and not under it
+	std::vector<char> ShadedChunks()
+	{
+		auto &world = *g_pWorld;
+		std::vector<char> shaded( world.chunks.size(), 0 );
+		auto mark = [&]( DVector low, DVector high ) {
+			low.x -= ShadowReach;
+			low.y -= ShadowReach;
+			high.x += ShadowReach;
+			high.y += ShadowReach;
+			ForEachChunkNear( low, high, [&]( std::uint32_t c ) {
+				const auto &[chunkLow, chunkHigh] = world.chunkBounds[c];
+				if ( chunkLow.x <= high.x && chunkHigh.x >= low.x && chunkLow.y <= high.y && chunkHigh.y >= low.y && high.z >= chunkLow.z )
+					shaded[c] = 1;
+			} );
+		};
+		for ( std::uint32_t m = 0; m < world.tileMeshes; m++ )
+		{
+			const auto &mesh = world.meshes[m];
+			if ( !BlocksLight( mesh ) )
+				continue;
+			DVector low( 1e300, 1e300, 1e300 ), high( -1e300, -1e300, -1e300 );
+			for ( std::uint32_t k = 0; k < mesh.indexCount; k++ )
+			{
+				const float *p = world.vertices[mesh.vertexFirst + world.indices[mesh.indexFirst + k]].position;
+				AddPointToBounds( world.meshCorner[m] + DVector( p[0], p[1], p[2] ), low, high );
+			}
+			if ( mesh.indexCount )
+				mark( low, high );
+		}
+		for ( const auto &instance : world.instances )
+		{
+			if ( !( instance.flags & gmxmap::InstanceCastsShadows ) || instance.model >= world.models.size() )
+				continue;
+			const auto &model = world.models[instance.model];
+			// its model's box, turned any way
+			double reach = 0.0;
+			for ( int k = 0; k < 3; k++ )
+				reach = (std::max)( { reach, fabs( (double)model.boundsMin[k] ), fabs( (double)model.boundsMax[k] ) } );
+			reach *= sqrt( 3.0 ) * instance.scale;
+			DVector origin( instance.origin[0], instance.origin[1], instance.origin[2] );
+			mark( origin - DVector( reach, reach, reach ), origin + DVector( reach, reach, reach ) );
+		}
+		return shaded;
+	}
+
+	// The chunks' luxels under such faces. The ground there is in their shade, and filtering spreads it past their edges,
 	// so these take their light from the nearest ones not under one (FillBuried)
 	void MarkBuried()
 	{
 		auto &world = *g_pWorld;
-		const double size = world.world.tileSize, step = world.groundLuxelSize;
-		for ( auto &surface : world.surfaces )
-		{
-			if ( surface.column )
-				surface.buried.assign( surface.Luxels(), 0 );
-		}
 		for ( std::uint32_t m = 0; m < world.tileMeshes; m++ )
 		{
 			const auto &mesh = world.meshes[m];
@@ -1997,43 +2211,55 @@ namespace
 				DVector e1 = p[1] - p[0], e2 = p[2] - p[0];
 				DVector normal( e1.y * e2.z - e1.z * e2.y, e1.z * e2.x - e1.x * e2.z, e1.x * e2.y - e1.y * e2.x );
 				double length = normal.Length();
-				if ( !( length > 0.0 ) || -normal.z / length < 0.5 )
+				if ( !( length > 0.0 ) )
 					continue;
-				double denominator = ( p[1].y - p[2].y ) * ( p[0].x - p[2].x ) + ( p[2].x - p[1].x ) * ( p[0].y - p[2].y );
-				double minX = (std::min)( { p[0].x, p[1].x, p[2].x } ), maxX = (std::max)( { p[0].x, p[1].x, p[2].x } );
-				double minY = (std::min)( { p[0].y, p[1].y, p[2].y } ), maxY = (std::max)( { p[0].y, p[1].y, p[2].y } );
-				for ( int cy = (int)floor( minY / size ); cy <= (int)floor( maxY / size ); cy++ )
-				{
-					for ( int cx = (int)floor( minX / size ); cx <= (int)floor( maxX / size ); cx++ )
+				DVector low = p[0].Min( p[1] ).Min( p[2] ), high = p[0].Max( p[1] ).Max( p[2] );
+				std::uint32_t last = None;
+				ForEachChunkNear( low, high, [&]( std::uint32_t c ) {
+					if ( c == last || world.chunkSurface[c] == None )
+						return;
+					last = c;
+					const auto &h = HeightmapOf( c );
+					// facing up from the chunk's ground
+					if ( -normal.Dot( Axis( h, 2 ) ) / length < 0.5 )
+						return;
+					auto &surface = world.surfaces[world.chunkSurface[c]];
+					const auto &chunk = world.chunks[c];
+					double cells = h.chunkCells, step = surface.cellsPerLuxel;
+					// the triangle in the chunk's cells
+					DVector q[3];
+					for ( int n = 0; n < 3; n++ )
 					{
-						for ( auto c : ColumnsAt( cx, cy ) )
+						q[n] = LocalOf( h, p[n] );
+						q[n].x -= chunk.x * cells;
+						q[n].y -= chunk.y * cells;
+					}
+					double denominator = ( q[1].y - q[2].y ) * ( q[0].x - q[2].x ) + ( q[2].x - q[1].x ) * ( q[0].y - q[2].y );
+					if ( fabs( denominator ) < 1e-12 )
+						return;
+					int i0 = (std::max)( (int)ceil( (std::min)( { q[0].x, q[1].x, q[2].x } ) / step ), 0 );
+					int i1 = (std::min)( (int)floor( (std::max)( { q[0].x, q[1].x, q[2].x } ) / step ), surface.width - 1 );
+					int j0 = (std::max)( (int)ceil( (std::min)( { q[0].y, q[1].y, q[2].y } ) / step ), 0 );
+					int j1 = (std::min)( (int)floor( (std::max)( { q[0].y, q[1].y, q[2].y } ) / step ), surface.height - 1 );
+					for ( int j = j0; j <= j1; j++ )
+					{
+						for ( int i = i0; i <= i1; i++ )
 						{
-							if ( world.columnSurface[c] == None )
+							double u = i * step, v = j * step;
+							double w0 = ( ( q[1].y - q[2].y ) * ( u - q[2].x ) + ( q[2].x - q[1].x ) * ( v - q[2].y ) ) / denominator;
+							double w1 = ( ( q[2].y - q[0].y ) * ( u - q[2].x ) + ( q[0].x - q[2].x ) * ( v - q[2].y ) ) / denominator;
+							double w2 = 1.0 - w0 - w1;
+							if ( w0 < -1e-9 || w1 < -1e-9 || w2 < -1e-9 )
 								continue;
-							auto &surface = world.surfaces[world.columnSurface[c]];
-							int i0 = (std::max)( (int)ceil( ( minX - surface.corner.x ) / step ), 0 );
-							int i1 = (std::min)( (int)floor( ( maxX - surface.corner.x ) / step ), surface.width - 1 );
-							int j0 = (std::max)( (int)ceil( ( minY - surface.corner.y ) / step ), 0 );
-							int j1 = (std::min)( (int)floor( ( maxY - surface.corner.y ) / step ), surface.height - 1 );
-							for ( int j = j0; j <= j1; j++ )
-							{
-								for ( int i = i0; i <= i1; i++ )
-								{
-									double x = surface.corner.x + i * step, y = surface.corner.y + j * step;
-									double w0 = ( ( p[1].y - p[2].y ) * ( x - p[2].x ) + ( p[2].x - p[1].x ) * ( y - p[2].y ) ) / denominator;
-									double w1 = ( ( p[2].y - p[0].y ) * ( x - p[2].x ) + ( p[0].x - p[2].x ) * ( y - p[2].y ) ) / denominator;
-									double w2 = 1.0 - w0 - w1;
-									if ( w0 < -1e-9 || w1 < -1e-9 || w2 < -1e-9 )
-										continue;
-									int luxel = j * surface.width + i;
-									double over = w0 * p[0].z + w1 * p[1].z + w2 * p[2].z - HeightIn( surface.index, x, y );
-									if ( over >= -1.0 && over <= BuriedHeight )
-										surface.buried[luxel] = 1;
-								}
-						}
+							double over = w0 * q[0].z + w1 * q[1].z + w2 * q[2].z - SurfaceHeight( c, u, v );
+							if ( over < -1.0 || over > BuriedHeight )
+								continue;
+							if ( surface.buried.empty() )
+								surface.buried.assign( surface.Luxels(), 0 );
+							surface.buried[j * surface.width + i] = 1;
 						}
 					}
-				}
+				} );
 			}
 		}
 	}
@@ -2103,37 +2329,15 @@ namespace
 		}
 	}
 
-	// Hands add each triangle that blocks light, with its id and colour for the ray tracer: the ground's and the tiles'
-	// meshes', each with its Triangle, then the instances', without
+	// Hands add each triangle that blocks light, with its id and colour for the ray tracer: the tiles' meshes', each with
+	// its Triangle, then the instances', without. The heightmap chunks' come first in triangles, and are walked on the GPU
+	// (ForEachGroundTriangle)
 	template <class F>
 	void ForEachBlocker( F add )
 	{
 		auto &world = *g_pWorld;
 		const Vector color( 1, 1, 1 ), fullCoverage( 1, 0, 0 );
-		int32 id = 0;
-
-		// the ground, its holes left out
-		const auto &w = world.world;
-		for ( std::uint32_t c = 0; c < world.columns.size(); c++ )
-		{
-			const auto &record = world.columns[c];
-			int cells = (int)w.samplesPerColumn - 1;
-			Triangle triangle{ world.columnSurface[c], { None, None, None } };
-			auto at = [&]( int i, int j ) {
-				return DVector( record.index[0] * w.tileSize + i * w.heightSpacing, record.index[1] * w.tileSize + j * w.heightSpacing,
-					SampleHeight( c, i, j ) );
-			};
-			for ( int j = 0; j < cells; j++ )
-			{
-				for ( int i = 0; i < cells; i++ )
-				{
-					if ( IsHole( c, i, j ) )
-						continue;
-					add( &triangle, id++, at( i, j ), at( i + 1, j ), at( i + 1, j + 1 ), color );
-					add( &triangle, id++, at( i, j ), at( i + 1, j + 1 ), at( i, j + 1 ), color );
-				}
-			}
-		}
+		int32 id = (int32)world.chunkTriangles;
 
 		// the tiles' meshes that block light
 		for ( std::uint32_t t = 0; t < world.tiles.size(); t++ )
@@ -2169,6 +2373,35 @@ namespace
 		}
 	}
 
+	// Hands add each heightmap chunk's triangles for the CPU's ray tracer, its holes left out, each with the chunk's place
+	// in triangles
+	template <class F>
+	void ForEachGroundTriangle( F add )
+	{
+		auto &world = *g_pWorld;
+		for ( std::uint32_t c = 0; c < world.chunks.size(); c++ )
+		{
+			if ( world.chunkTriangle[c] == None )
+				continue;
+			const auto &chunk = world.chunks[c];
+			const auto &h = HeightmapOf( c );
+			std::uint32_t cells = h.chunkCells;
+			auto at = [&]( std::uint32_t i, std::uint32_t j ) {
+				return PointWorld( h, chunk.x * (double)cells + i, chunk.y * (double)cells + j, PointHeight( c, i, j ) );
+			};
+			for ( std::uint32_t j = 0; j < cells; j++ )
+			{
+				for ( std::uint32_t i = 0; i < cells; i++ )
+				{
+					if ( IsHole( c, i, j ) )
+						continue;
+					add( world.chunkTriangle[c], at( i, j ), at( i + 1, j ), at( i + 1, j + 1 ) );
+					add( world.chunkTriangle[c], at( i, j ), at( i + 1, j + 1 ), at( i, j + 1 ) );
+				}
+			}
+		}
+	}
+
 	bool g_bCpuTracer = false;
 
 	// The CPU's ray tracer, built the first time anything traces on the CPU
@@ -2177,6 +2410,9 @@ namespace
 		if ( g_bCpuTracer )
 			return;
 		g_bCpuTracer = true;
+		ForEachGroundTriangle( []( std::uint32_t id, const DVector &a, const DVector &b, const DVector &c ) {
+			g_TraceWorld.AddTriangle( RayIdOf( id ), a, b, c, Vector( 1, 1, 1 ) );
+		} );
 		ForEachBlocker( []( const Triangle *triangle, int32 id, const DVector &a, const DVector &b, const DVector &c, const Vector &color ) {
 			g_TraceWorld.AddTriangle( triangle ? RayIdOf( (std::uint32_t)id ) : id, a, b, c, color );
 		} );
@@ -2293,7 +2529,7 @@ namespace
 		Drop( world.triangles );
 		Drop( world.vertices );
 		Drop( world.indices );
-		Drop( world.samples );
+		Drop( world.chunkViews );
 		Drop( world.instanceModel );
 		world.instanceModels.clear();
 
@@ -2336,7 +2572,6 @@ bool GmxLoadMap( const char *pFilename )
 	world.world = worlds[0];
 	if ( world.world.lighting != gmxmap::Lightmapped )
 		Error( "GMX: %s isn't lightmapped (lighting %u)\n", pFilename, world.world.lighting );
-	world.groundLuxelSize = world.world.groundLuxelSize > 0.0f ? world.world.groundLuxelSize : gmxmap::DefaultGroundLuxelSize;
 	if ( !gmxmap::ReadStrings( world.map.lumps[gmxmap::StringsLump].data, world.strings, &error ) )
 		Error( "GMX: %s: %s\n", pFilename, error.c_str() );
 	world.tiles = Records<gmxmap::Tile>( gmxmap::TilesLump );
@@ -2347,23 +2582,52 @@ bool GmxLoadMap( const char *pFilename )
 	world.instances = Records<gmxmap::Instance>( gmxmap::InstancesLump );
 	world.materials = Records<gmxmap::Material>( gmxmap::MaterialsLump );
 
-	world.grounds = Records<gmxmap::Ground>( gmxmap::GroundsLump );
-	if ( world.grounds.empty() )
-		world.grounds.push_back( { world.world.heightScale, world.world.heightOffset, 0.0, {} } );
-	const auto &columnLump = world.map.lumps[gmxmap::ColumnsLump].data;
-	world.columns.resize( world.world.columnCount );
-	if ( world.world.columnCount && columnLump.size() < world.world.columnCount * sizeof( gmxmap::Column ) )
-		Error( "GMX: %s: COLUMNS is cut short\n", pFilename );
-	if ( world.world.columnCount )
-		memcpy( world.columns.data(), columnLump.data(), world.world.columnCount * sizeof( gmxmap::Column ) );
-	world.samples.resize( world.columns.size() );
-	for ( std::uint32_t c = 0; c < world.columns.size(); c++ )
+	const auto &heightmapLump = world.map.lumps[gmxmap::HeightmapsLump].data;
+	if ( heightmapLump.size() < (std::size_t)world.world.heightmapCount * sizeof( gmxmap::Heightmap ) )
+		Error( "GMX: %s: HEIGHTMAPS is cut short\n", pFilename );
+	world.heightmaps.resize( world.world.heightmapCount );
+	if ( world.world.heightmapCount )
+		memcpy( world.heightmaps.data(), heightmapLump.data(), world.world.heightmapCount * sizeof( gmxmap::Heightmap ) );
+	for ( const auto &h : world.heightmaps )
 	{
-		if ( !gmxmap::ReadColumnSamples( columnLump, world.columns[c].dataOffset, world.world.samplesPerColumn, world.samples[c], &error ) )
+		if ( (std::uint64_t)h.slotOffset + (std::uint64_t)h.slotCount * 4 > heightmapLump.size() )
+			Error( "GMX: %s: a heightmap's slots are past HEIGHTMAPS\n", pFilename );
+		auto &slots = world.slotMaterials.emplace_back( h.slotCount );
+		if ( h.slotCount )
+			memcpy( slots.data(), heightmapLump.data() + h.slotOffset, h.slotCount * 4 );
+	}
+	const auto &chunkLump = world.map.lumps[gmxmap::HeightmapChunksLump].data;
+	if ( chunkLump.size() < (std::size_t)world.world.chunkCount * sizeof( gmxmap::HeightmapChunk ) )
+		Error( "GMX: %s: HEIGHTMAP_CHUNKS is cut short\n", pFilename );
+	world.chunks.resize( world.world.chunkCount );
+	if ( world.world.chunkCount )
+		memcpy( world.chunks.data(), chunkLump.data(), world.world.chunkCount * sizeof( gmxmap::HeightmapChunk ) );
+	world.chunkViews.resize( world.chunks.size() );
+	world.chunkBounds.resize( world.chunks.size() );
+	for ( std::uint32_t c = 0; c < world.chunks.size(); c++ )
+	{
+		const auto &chunk = world.chunks[c];
+		if ( chunk.heightmap >= world.heightmaps.size() )
+			Error( "GMX: %s: a chunk's heightmap is past HEIGHTMAPS\n", pFilename );
+		if ( chunk.flags & gmxmap::ChunkEmpty )
+			continue;
+		const auto &h = world.heightmaps[chunk.heightmap];
+		if ( !gmxmap::ViewChunk( chunkLump, h, chunk, world.chunkViews[c], &error ) )
 			Error( "GMX: %s: %s\n", pFilename, error.c_str() );
-		if ( world.columns[c].ground >= world.grounds.size() )
-			Error( "GMX: %s: a column's ground is past GROUNDS\n", pFilename );
-		world.columnAt[{ world.columns[c].index[0], world.columns[c].index[1] }].push_back( c );
+		DVector low( 1e300, 1e300, 1e300 ), high( -1e300, -1e300, -1e300 );
+		double cells = h.chunkCells;
+		for ( int corner = 0; corner < 8; corner++ )
+		{
+			AddPointToBounds( PointWorld( h, ( chunk.x + ( corner & 1 ) ) * cells, ( chunk.y + ( ( corner >> 1 ) & 1 ) ) * cells,
+								  chunk.base + ( corner & 4 ? chunk.heightMax : chunk.heightMin ) ),
+				low, high );
+		}
+		world.chunkBounds[c] = { low, high };
+		for ( int y = (int)floor( low.y / ChunkSquare ); y <= (int)floor( high.y / ChunkSquare ); y++ )
+		{
+			for ( int x = (int)floor( low.x / ChunkSquare ); x <= (int)floor( high.x / ChunkSquare ); x++ )
+				world.chunksAt[SquareKey( x, y )].push_back( c );
+		}
 	}
 
 	world.tileMeshes = (std::uint32_t)world.meshes.size();
@@ -2390,8 +2654,8 @@ bool GmxLoadMap( const char *pFilename )
 	world.bounces = (int)(std::min)( numbounce, MaxBounces );
 	world.bounceRays = (std::max)( 4, (int)( ( do_fast ? BounceRays / 4 : BounceRays ) * g_flSkySampleScale ) );
 	world.hemisphere = HemisphereSamples( world.bounceRays );
-	Msg( "GMX map: %d tiles, %d columns, %d meshes, %d instances, ground luxels every %g units\n", (int)world.tiles.size(),
-		(int)world.columns.size(), (int)world.meshes.size(), (int)world.instances.size(), world.groundLuxelSize );
+	Msg( "GMX map: %d tiles, %d heightmaps in %d chunks, %d meshes, %d instances\n", (int)world.tiles.size(), (int)world.heightmaps.size(),
+		(int)world.chunks.size(), (int)world.meshes.size(), (int)world.instances.size() );
 	return true;
 }
 
@@ -2403,12 +2667,16 @@ bool GmxIsMap()
 void GmxAddRayTraceGeometry()
 {
 	auto &world = *g_pWorld;
-	world.columnSurface.assign( world.columns.size(), None );
+	world.chunkSurface.assign( world.chunks.size(), None );
+	world.chunkTriangle.assign( world.chunks.size(), None );
 	world.meshSurface.assign( world.meshes.size(), None );
-	for ( std::uint32_t c = 0; c < world.columns.size(); c++ )
+	auto shaded = ShadedChunks();
+	for ( std::uint32_t c = 0; c < world.chunks.size(); c++ )
 	{
-		world.columnSurface[c] = (std::uint32_t)world.surfaces.size();
-		world.surfaces.push_back( ColumnSurface( c ) );
+		if ( world.chunkViews[c].levels.empty() )
+			continue;
+		world.chunkSurface[c] = (std::uint32_t)world.surfaces.size();
+		world.surfaces.push_back( ChunkSurface( c, shaded[c] != 0 ) );
 	}
 	for ( std::uint32_t m = 0; m < world.meshes.size(); m++ )
 	{
@@ -2426,6 +2694,14 @@ void GmxAddRayTraceGeometry()
 	world.instanceLight.assign( world.instances.size(), {} );
 	for ( std::uint32_t i = 0; i < world.instances.size(); i++ )
 		world.instanceModel[i] = ModelOf( world.instances[i].model );
+	for ( std::uint32_t c = 0; c < world.chunks.size(); c++ )
+	{
+		if ( world.chunkSurface[c] == None )
+			continue;
+		world.chunkTriangle[c] = (std::uint32_t)world.triangles.size();
+		world.triangles.push_back( { world.chunkSurface[c], { None, None, None } } );
+	}
+	world.chunkTriangles = (std::uint32_t)world.triangles.size();
 	ForEachBlocker( [&world]( const Triangle *triangle, int32 id, const DVector &a, const DVector &b, const DVector &c, const Vector & ) {
 		if ( !triangle )
 		{
@@ -2438,7 +2714,11 @@ void GmxAddRayTraceGeometry()
 		world.triangles.push_back( *triangle );
 	} );
 
-	Msg( "GMX: %d surfaces, %d triangles to trace\n", (int)world.surfaces.size(), (int)world.triangles.size() );
+	std::size_t luxels = 0;
+	for ( const auto &surface : world.surfaces )
+		luxels += surface.chunk ? surface.samples : 0;
+	Msg( "GMX: %d surfaces, %d heightmap chunks with %zu luxels, %d triangles to trace\n", (int)world.surfaces.size(), (int)world.chunkTriangles,
+		luxels, (int)( world.triangles.size() - world.chunkTriangles ) );
 }
 
 void GmxLightAndWrite()
@@ -2575,14 +2855,14 @@ void GmxLightAndWrite()
 	// the lightmaps, each surface's direct light lit again with its bump maps and styles, and let go as it's written
 	start = Plat_FloatTime();
 	gmxmap::Lightmaps lightmaps;
-	lightmaps.columns.resize( world.columns.size() );
+	lightmaps.chunks.resize( world.chunks.size() );
 	lightmaps.meshes.resize( world.meshes.size() );
 	InBatches( "Lightmaps:", [&gpu, &lightmaps]( std::size_t first, std::size_t last ) {
 		DirectBatch( first, last, gpu );
 		for ( std::size_t s = first; s < last; s++ )
 		{
 			auto &surface = g_pWorld->surfaces[s];
-			( surface.column ? lightmaps.columns : lightmaps.meshes )[surface.index] = LightmapOf( surface );
+			( surface.chunk ? lightmaps.chunks : lightmaps.meshes )[surface.index] = LightmapOf( surface );
 			surface.direct.clear();
 			Drop( surface.lit );
 			Drop( surface.bounced );

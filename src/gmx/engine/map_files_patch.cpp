@@ -392,8 +392,8 @@ namespace gmx::engine
 				}
 				const char* light = range == level::LightRange::None ? "no light read" : !loaded->light.Baked() ? "no light baked"
 					: range == level::LightRange::Hdr ? "HDR light" : "LDR light";
-				Log::Info("map {}: GMX map, {} tiles, {} columns, {} instances, {}, {:.1f} MB, read in {:.2f} s", name, loaded->tiles.size(),
-					loaded->columns.size(), loaded->instances.size(), light, loaded->Bytes() / 1048576.0,
+				Log::Info("map {}: GMX map, {} tiles, {} heightmap chunks, {} instances, {}, {:.1f} MB, read in {:.2f} s", name, loaded->tiles.size(),
+					loaded->chunks.size(), loaded->instances.size(), light, loaded->Bytes() / 1048576.0,
 					std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count());
 				std::string parts;
 				for (const auto& [part, bytes] : loaded->BytesByPart())

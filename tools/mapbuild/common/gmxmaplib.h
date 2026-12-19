@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <cstring>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <vector>
 
@@ -107,16 +108,62 @@ namespace gmxmap
 	Bytes WriteHullData(const HullData& data);
 	bool ReadHullData(const Bytes& lump, HullData& data, std::string* error);
 
-	/// A column's samples in its data
-	struct ColumnSamples
+	/// One level of a heightmap chunk's data, to write
+	struct ChunkLevel
 	{
-		std::vector<std::int16_t> heights;
-		/// Three per sample
-		std::vector<std::uint8_t> blend;
+		/// Points a side
+		std::uint32_t side = 0;
+		/// side * side stored steps
+		std::vector<std::uint32_t> steps;
+		/// side * side per slot after the first
+		std::vector<std::uint8_t> amounts;
+		/// (side - 1) * (side - 1) cells, non-zero a hole. Empty for none
 		std::vector<std::uint8_t> holes;
 	};
 
-	/// One column's or mesh's light in LIGHTMAPS
+	/// The bytes of a chunk's data: its slots, then its levels. Every level has the same holes or none
+	Bytes EncodeChunk(const std::vector<std::uint8_t>& slots, int bits, const std::vector<ChunkLevel>& levels);
+
+	/// One level of a heightmap chunk's data, read where it lies
+	struct ChunkLevelView
+	{
+		std::uint32_t side = 0;
+		int bits = 0;
+		int slotCount = 0;
+		const std::uint8_t* heights = nullptr;
+		/// The slots after the first, side * side each
+		const std::uint8_t* amounts = nullptr;
+		/// Null for none
+		const std::uint8_t* holes = nullptr;
+		const std::uint8_t* end = nullptr;
+
+		std::uint32_t Steps(std::uint32_t i, std::uint32_t j) const;
+		/// How much of slot k at a point, 0 to 255
+		std::uint8_t Amount(int k, std::uint32_t i, std::uint32_t j) const;
+		/// The cell from point (i, j) on
+		bool Hole(std::uint32_t i, std::uint32_t j) const;
+	};
+
+	struct ChunkView
+	{
+		const std::uint8_t* slots = nullptr;
+		int slotCount = 0;
+		/// Its own points, then its coarser copies
+		std::vector<ChunkLevelView> levels;
+	};
+
+	/// A chunk's data in lump, which has to outlive the view
+	bool ViewChunk(const Bytes& lump, const Heightmap& heightmap, const HeightmapChunk& chunk, ChunkView& view, std::string* error);
+	/// The fewest bits that hold steps from 0 to highest
+	int BitsFor(std::uint32_t highest);
+
+	/// How many slots a heightmap draws blended at once, as Lightmapped_4WayBlend has textures
+	inline constexpr int BlendSlots = 4;
+	/// The Lightmapped_4WayBlend material the compiler makes for drawing some of a heightmap's slots, each after the one
+	/// before: maps/<map>/heightmap<h>_<slot>_<slot>... from the lowest slot up
+	std::string BlendMaterialName(std::string_view map, std::uint32_t heightmap, const int* slots, int count);
+
+	/// One chunk's or mesh's light in LIGHTMAPS
 	struct Lightmap
 	{
 		std::uint16_t width = 0;
@@ -132,7 +179,7 @@ namespace gmxmap
 
 	struct Lightmaps
 	{
-		std::vector<Lightmap> columns;
+		std::vector<Lightmap> chunks;
 		std::vector<Lightmap> meshes;
 	};
 
@@ -154,9 +201,4 @@ namespace gmxmap
 	Bytes WriteAmbient(const Ambient& ambient);
 	bool ReadAmbient(const Bytes& lump, Ambient& ambient, std::string* error);
 
-	std::size_t ColumnDataSize(std::uint32_t samplesPerColumn);
-	/// Appends one column's data to lump
-	void WriteColumnSamples(const ColumnSamples& samples, Bytes& lump);
-	bool ReadColumnSamples(const Bytes& lump, std::uint64_t offset, std::uint32_t samplesPerColumn, ColumnSamples& samples,
-		std::string* error);
 }

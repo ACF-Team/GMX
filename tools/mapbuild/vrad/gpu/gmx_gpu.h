@@ -1,5 +1,7 @@
 // GMX lighting on the GPU, through Vulkan. vulkan-1.dll is loaded at run time, so vrad runs where there's none and
-// lights on the CPU instead. The scene's triangles go into a BVH built here and traced in compute shaders.
+// lights on the CPU instead. The scene's triangles go into a BVH built here and traced in compute shaders. Heightmap
+// chunks aren't triangles here: a ray finds them through a BVH of their boxes, then walks their cells, skipping 8x8
+// blocks of cells it passes over or under.
 // Positions come in as doubles. On the GPU they're a cell, CellSize on a side, and a float from its corner, and a
 // ray meets a triangle in the cells' difference plus the floats' difference. Points near each other compare exactly
 // anywhere in the world, as in vrad's frames (frames.h) on the CPU.
@@ -28,18 +30,32 @@ namespace gmxgpu
 		std::uint32_t id;
 	};
 
-	/// A surface whose light rays read where they land: a ground column's lightmap or a mesh's chart
+	/// A surface whose light rays read where they land: a heightmap chunk's lightmap, its luxels spread evenly from its
+	/// first point to its last, or a mesh's chart, read through its triangles' luxel coordinates
 	struct LookupSurface
 	{
 		/// Its first luxel in the slots, width * height of them
 		std::uint32_t slotOffset;
 		std::uint32_t width, height;
-		/// A column's, read by position, or a mesh's, read through its triangles' luxel coordinates
-		bool column;
-		/// A column's first luxel and the units between its luxels
-		double corner[3];
-		float luxelSize;
 		float reflectivity[3];
+	};
+
+	/// A heightmap chunk: its point (i, j) at height h is origin + x * i + y * j + up * h
+	struct GroundChunk
+	{
+		double origin[3];
+		/// A cell's step along its heightmap's x and y, and its up, unit length
+		double x[3], y[3], up[3];
+		/// Cells a side, a power of two
+		std::uint32_t cells;
+		/// Its lowest and highest height
+		float heightMin, heightMax;
+		/// Its lookup triangle
+		std::uint32_t lookup;
+		/// Its (cells + 1)^2 heights in the heights, rows from j 0
+		std::uint32_t heightFirst;
+		/// Its cells' hole bits in the hole words, rows from j 0, or None for no holes
+		std::uint32_t holeFirst;
 	};
 
 	struct LookupVertex
@@ -112,6 +128,11 @@ namespace gmxgpu
 		/// Triangle ids at or past lookupTriangles.size() read nothing
 		virtual void SetScene( const std::vector<Triangle> &triangles, const std::vector<LookupTriangle> &lookupTriangles,
 			const std::vector<LookupSurface> &surfaces, const std::vector<LookupVertex> &vertices, const std::vector<std::uint32_t> &slots ) = 0;
+
+		/// The heightmap chunks in the scene, with their heights from their origins and their hole bits. Each cell is cut
+		/// from point (i, j) to (i + 1, j + 1), as the game cuts it. A ray that lands on one reads its lookup triangle's
+		/// surface where it lands
+		virtual void SetGround( const std::vector<GroundChunk> &chunks, const std::vector<float> &heights, const std::vector<std::uint32_t> &holes ) = 0;
 
 		/// The points Gather gathers at: count of them, asked for a run at a time as they're sent up, as
 		/// samplesAt(first, count, out)

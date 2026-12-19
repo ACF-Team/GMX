@@ -81,57 +81,52 @@ namespace gmx::level
 				}
 			});
 
-			if (level.columns.empty())
-				return;
-			const auto& world = level.world;
-			double spacing = world.heightSpacing;
-			auto cells = static_cast<std::int64_t>(world.samplesPerColumn) - 1;
-			for (auto cy = level.TileIndexOf(box.min.y); cy <= level.TileIndexOf(box.max.y); ++cy)
-			{
-				for (auto cx = level.TileIndexOf(box.min.x); cx <= level.TileIndexOf(box.max.x); ++cx)
+			level.ForEachChunkTouching(box, [&](const Chunk& chunk) {
+				const auto& heightmap = level.HeightmapOf(chunk);
+				const double cells = heightmap.record.chunkCells;
+				auto chunkIndex = static_cast<std::size_t>(&chunk - level.chunks.data());
+				LightPlace place;
+				if (light && chunkIndex < light->chunks.size())
+					place = light->chunks[chunkIndex];
+				auto [width, height] = pageSize(place.page);
+				double perCell = place.luxelsPerCell > 0.0 ? place.luxelsPerCell : 1.0;
+				// the box's cells, from its corners in the heightmap's axes
+				double u0 = 1e300, u1 = -1e300, v0 = 1e300, v1 = -1e300;
+				for (int c = 0; c < 8; ++c)
 				{
-					for (const auto* column : level.ColumnsAt(cx, cy))
+					auto local = heightmap.Local({(c & 1) ? box.max.x : box.min.x, (c & 2) ? box.max.y : box.min.y, (c & 4) ? box.max.z : box.min.z});
+					u0 = std::min(u0, local.x), u1 = std::max(u1, local.x), v0 = std::min(v0, local.y), v1 = std::max(v1, local.y);
+				}
+				u0 -= chunk.record.x * cells, u1 -= chunk.record.x * cells, v0 -= chunk.record.y * cells, v1 -= chunk.record.y * cells;
+				if (u1 < 0.0 || v1 < 0.0 || u0 > cells || v0 > cells)
+					return;
+				auto i0 = static_cast<std::uint32_t>(std::clamp(std::floor(u0), 0.0, cells - 1.0));
+				auto i1 = static_cast<std::uint32_t>(std::clamp(std::floor(u1), 0.0, cells - 1.0));
+				auto j0 = static_cast<std::uint32_t>(std::clamp(std::floor(v0), 0.0, cells - 1.0));
+				auto j1 = static_cast<std::uint32_t>(std::clamp(std::floor(v1), 0.0, cells - 1.0));
+				auto point = [&](std::uint32_t i, std::uint32_t j) {
+					Corner out;
+					out.position = level.PointWorld(chunk, i, j);
+					out.lightmap[0] = static_cast<float>((place.x + i * perCell + 0.5) / width);
+					out.lightmap[1] = static_cast<float>((place.y + j * perCell + 0.5) / height);
+					return out;
+				};
+				for (auto j = j0; j <= j1; ++j)
+				{
+					for (auto i = i0; i <= i1; ++i)
 					{
-						double low = level.HeightOf(*column, column->record.heightMin);
-						double high = level.HeightOf(*column, column->record.heightMax);
-						if (high < box.min.z || low > box.max.z)
+						if (level.IsHole(chunk, i, j))
 							continue;
-						auto columnIndex = static_cast<std::size_t>(column - level.columns.data());
-						LightPlace place;
-						if (light && columnIndex < light->columns.size())
-							place = light->columns[columnIndex];
-						auto [width, height] = pageSize(place.page);
-						double groundSpacing = light && light->groundSpacing > 0.0 ? light->groundSpacing : 1.0;
-						double x0 = cx * world.tileSize, y0 = cy * world.tileSize;
-						auto i0 = static_cast<std::int64_t>(std::clamp(std::floor((box.min.x - x0) / spacing), 0.0, static_cast<double>(cells - 1)));
-						auto i1 = static_cast<std::int64_t>(std::clamp(std::floor((box.max.x - x0) / spacing), 0.0, static_cast<double>(cells - 1)));
-						auto j0 = static_cast<std::int64_t>(std::clamp(std::floor((box.min.y - y0) / spacing), 0.0, static_cast<double>(cells - 1)));
-						auto j1 = static_cast<std::int64_t>(std::clamp(std::floor((box.max.y - y0) / spacing), 0.0, static_cast<double>(cells - 1)));
-						auto sample = [&](std::int64_t i, std::int64_t j) {
-							Corner out;
-							out.position = level.SamplePoint(*column, static_cast<std::uint32_t>(i), static_cast<std::uint32_t>(j));
-							out.lightmap[0] = static_cast<float>((place.x + (out.position.x - x0) / groundSpacing + 0.5) / width);
-							out.lightmap[1] = static_cast<float>((place.y + (out.position.y - y0) / groundSpacing + 0.5) / height);
-							return out;
-						};
-						for (auto j = j0; j <= j1; ++j)
+						auto s00 = point(i, j), s10 = point(i + 1, j), s11 = point(i + 1, j + 1), s01 = point(i, j + 1);
+						// clockwise seen from above: the x side of the diagonal, then the y side
+						for (const auto& [a, b, c] : {std::tuple{s00, s11, s10}, std::tuple{s00, s01, s11}})
 						{
-							for (auto i = i0; i <= i1; ++i)
-							{
-								if (level.IsHole(*column, static_cast<std::uint32_t>(i), static_cast<std::uint32_t>(j)))
-									continue;
-								auto s00 = sample(i, j), s10 = sample(i + 1, j), s11 = sample(i + 1, j + 1), s01 = sample(i, j + 1);
-								// clockwise seen from above: east of the diagonal, then north of it
-								for (const auto& [a, b, c] : {std::tuple{s00, s11, s10}, std::tuple{s00, s01, s11}})
-								{
-									if (Overlaps(box, a.position, b.position, c.position))
-										fn(a, b, c, FrontOf(a.position, b.position, c.position), place.page, place.mapWidth, width);
-								}
-							}
+							if (Overlaps(box, a.position, b.position, c.position))
+								fn(a, b, c, FrontOf(a.position, b.position, c.position), place.page, place.mapWidth, width);
 						}
 					}
 				}
-			}
+			});
 		}
 
 		Corner Between(const Corner& a, const Corner& b, double t)

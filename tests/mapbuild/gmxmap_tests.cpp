@@ -303,14 +303,14 @@ TEST(GmxMap, PackedLumpsRoundTrip)
 TEST(GmxMap, LightmapsRoundTrip)
 {
 	gmxmap::Lightmaps lightmaps;
-	gmxmap::Lightmap column;
-	column.width = 3;
-	column.height = 2;
-	column.styles = {0, 5, gmxmap::NoStyle, gmxmap::NoStyle};
+	gmxmap::Lightmap chunk;
+	chunk.width = 3;
+	chunk.height = 2;
+	chunk.styles = {0, 5, gmxmap::NoStyle, gmxmap::NoStyle};
 	for (int i = 0; i < 2 * 3 * 2; ++i)
-		column.luxels.push_back({static_cast<std::uint8_t>(i), 1, 2, -3});
-	lightmaps.columns.push_back(column);
-	lightmaps.columns.emplace_back();
+		chunk.luxels.push_back({static_cast<std::uint8_t>(i), 1, 2, -3});
+	lightmaps.chunks.push_back(chunk);
+	lightmaps.chunks.emplace_back();
 	gmxmap::Lightmap mesh;
 	mesh.width = 2;
 	mesh.height = 2;
@@ -319,20 +319,20 @@ TEST(GmxMap, LightmapsRoundTrip)
 	mesh.luxels.assign(4 * 4, {10, 20, 30, 1});
 	lightmaps.meshes.push_back(mesh);
 
-	EXPECT_EQ(column.StyleCount(), 2);
+	EXPECT_EQ(chunk.StyleCount(), 2);
 	EXPECT_EQ(mesh.MapCount(), 4);
 	auto lump = gmxmap::WriteLightmaps(lightmaps);
 	gmxmap::Lightmaps back;
 	std::string error;
 	ASSERT_TRUE(gmxmap::ReadLightmaps(lump, back, &error)) << error;
-	ASSERT_EQ(back.columns.size(), 2u);
+	ASSERT_EQ(back.chunks.size(), 2u);
 	ASSERT_EQ(back.meshes.size(), 1u);
-	EXPECT_EQ(back.columns[0].styles, column.styles);
-	ASSERT_EQ(back.columns[0].luxels.size(), column.luxels.size());
-	EXPECT_EQ(back.columns[0].luxels[7].r, 7);
-	EXPECT_EQ(back.columns[0].luxels[7].exponent, -3);
-	EXPECT_TRUE(back.columns[1].luxels.empty());
-	EXPECT_EQ(back.columns[1].StyleCount(), 0);
+	EXPECT_EQ(back.chunks[0].styles, chunk.styles);
+	ASSERT_EQ(back.chunks[0].luxels.size(), chunk.luxels.size());
+	EXPECT_EQ(back.chunks[0].luxels[7].r, 7);
+	EXPECT_EQ(back.chunks[0].luxels[7].exponent, -3);
+	EXPECT_TRUE(back.chunks[1].luxels.empty());
+	EXPECT_EQ(back.chunks[1].StyleCount(), 0);
 	EXPECT_TRUE(back.meshes[0].bumped);
 	EXPECT_EQ(back.meshes[0].luxels.size(), 16u);
 

@@ -6,18 +6,18 @@ namespace
 {
 	using gmx::level::LightRange;
 
-	/// MakeMap's four columns lit flat in LDR, one ambient sample at (100, 100, 0) and one world light
-	gmxmap::Map LitMap(std::size_t columns = 4)
+	/// MakeMap's four heightmap chunks lit flat in LDR, one ambient sample at (100, 100, 0) and one world light
+	gmxmap::Map LitMap(std::size_t chunks = 4)
 	{
 		auto map = gmx::level::test::MakeMap();
 		gmxmap::Lightmaps lightmaps;
-		for (std::size_t c = 0; c < columns; ++c)
+		for (std::size_t c = 0; c < chunks; ++c)
 		{
 			gmxmap::Lightmap lightmap;
 			lightmap.width = lightmap.height = 8192 / 32 + 1;
 			lightmap.styles[0] = 0;
 			lightmap.luxels.assign(static_cast<std::size_t>(lightmap.width) * lightmap.height, {255, 0, 0, 0});
-			lightmaps.columns.push_back(lightmap);
+			lightmaps.chunks.push_back(lightmap);
 		}
 		map.lumps[gmxmap::LightmapsLump].data = gmxmap::WriteLightmaps(lightmaps);
 
@@ -45,7 +45,7 @@ TEST(LevelLight, LoadsTheRangeAskedFor)
 	auto ldr = gmx::level::Level::Load("test", LitMap(), LightRange::Ldr);
 	ASSERT_TRUE(ldr) << ldr.error();
 	EXPECT_TRUE((*ldr)->light.Baked());
-	EXPECT_EQ((*ldr)->light.lightmaps.columns.size(), 4u);
+	EXPECT_EQ((*ldr)->light.lightmaps.chunks.size(), 4u);
 	EXPECT_EQ((*ldr)->light.worldLights.size(), 1u);
 
 	// the map has no HDR light, and nothing reads light by default
@@ -87,7 +87,7 @@ TEST(LevelLight, MeshLightmapsComeBackFromTheStoredLump)
 	}
 }
 
-TEST(LevelLight, LightmapsMustMatchTheColumns)
+TEST(LevelLight, LightmapsMustMatchTheChunks)
 {
 	EXPECT_FALSE(gmx::level::Level::Load("test", LitMap(3), LightRange::Ldr));
 }
@@ -106,12 +106,9 @@ TEST(LevelLight, AmbientNearASampleIsItsCube)
 
 TEST(LevelLight, AmbientReadsTheGroundLattice)
 {
-	// ground luxels every 256 units: lattice points 4096 apart, at 2048 and 6144 into a column. The ground is at -100
+	// two lattice points a side over each chunk: 4096 apart, at 2048 and 6144 into it. The ground is at -100
 	auto map = gmx::level::test::MakeMap();
-	auto worlds = gmxmap::RecordsOf<gmxmap::World>(map.lumps[gmxmap::WorldLump].data);
-	worlds[0].groundLuxelSize = 256.0f;
-	map.lumps[gmxmap::WorldLump].data = gmxmap::BytesOf(worlds);
-	EXPECT_EQ(gmxmap::GroundAmbientStep(worlds[0]), 4096.0);
+	EXPECT_EQ(gmxmap::GroundAmbientSide, 2);
 
 	gmxmap::Ambient ambient;
 	ambient.cells.push_back({{-1, -1, -1}, 0, 1});

@@ -13,6 +13,7 @@
 #include <unordered_map>
 #include <vector>
 
+#include "tier1/convar.h"
 #include "tier1/interface.h"
 #include "tier1/strtools.h"
 
@@ -734,6 +735,10 @@ void GmxTextureMade( CVkTexture *pTexture )
 //-----------------------------------------------------------------------------
 // IGmxShaderApi
 //-----------------------------------------------------------------------------
+static ConVar gmx_sun_quality( "gmx_sun_quality", "2", FCVAR_ARCHIVE,
+	"The sun's shadows on GMX maps with realtime lighting: 0 none, 1 low (1024, near cascades, 4 taps), 2 medium (2048, 12 taps, far ground shadows), 3 high (4096)",
+	true, 0.0f, true, 3.0f );
+
 class CGmxShaderApi : public IGmxShaderApi
 {
 public:
@@ -779,6 +784,11 @@ public:
 		for ( int i = 0; i < GMX_SUN_CASCADES && cascades; i++ )
 			pCascades[i] = VkTexture( static_cast<IDirect3DBaseTexture9 *>( cascades[i] ) );
 		s_pDevice->SetGmxSun( constants, cascades ? pCascades : nullptr );
+	}
+
+	int SunQuality() override
+	{
+		return gmx_sun_quality.GetInt();
 	}
 
 	bool VideoMemory( long long *used, long long *budget ) override

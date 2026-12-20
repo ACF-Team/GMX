@@ -24,6 +24,7 @@
 #include <filesystem>
 #include <fstream>
 #include <format>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <numbers>
@@ -85,6 +86,8 @@ namespace gmx::client
 			std::array<std::vector<float>, SunCascades> depth;
 			/// A point the check also looks up in each cascade, from the request
 			std::optional<math::Vector3d> probe;
+			/// The cascades drawn, the first ones
+			int drawn = SunCascades;
 			bool done = false;
 		};
 
@@ -96,6 +99,8 @@ namespace gmx::client
 			int width = 0;
 			int height = 0;
 			std::vector<std::uint8_t> red;
+			/// The cascades drawn, the first ones
+			int drawn = SunCascades;
 			bool done = false;
 		};
 
@@ -112,6 +117,17 @@ namespace gmx::client
 			std::array<IDirect3DTexture9*, SunCascades> deviceDepth{};
 			bool made = false;
 			bool failed = false;
+			/// The resolution those are, and the others made, kept for going back to
+			int resolution = 0;
+			struct Targets
+			{
+				void* dummy = nullptr;
+				std::array<void*, SunCascades> depth{};
+				std::array<IDirect3DTexture9*, SunCascades> deviceDepth{};
+				bool made = false;
+				bool failed = false;
+			};
+			std::map<int, Targets> otherTargets;
 			bool noSunLogged = false;
 			std::optional<math::Vector3d> passEye;
 			std::optional<std::array<SunCascade, SunCascades>> cascades;
@@ -135,6 +151,8 @@ namespace gmx::client
 			/// The level the keys were read for
 			const level::Level* keysLevel = nullptr;
 			SunKeys keys;
+			/// The cascades the quality draws
+			int drawn = SunCascades;
 			/// This frame's sun, the way its light goes, and how much of its light is left above the horizon
 			std::optional<math::Vector3d> sun;
 			double sunScale = 1.0;
@@ -288,8 +306,21 @@ namespace gmx::client
 			return create ? create(MaterialSystemVersion, nullptr) : nullptr;
 		}
 
-		bool MakeTextures(State& state)
+		bool MakeTextures(State& state, int resolution)
 		{
+			if (resolution != state.resolution)
+			{
+				if (state.resolution)
+					state.otherTargets[state.resolution] = {state.dummy, state.depth, state.deviceDepth, state.made, state.failed};
+				auto kept = state.otherTargets[resolution];
+				state.dummy = kept.dummy;
+				state.depth = kept.depth;
+				state.deviceDepth = kept.deviceDepth;
+				state.made = kept.made;
+				state.failed = kept.failed;
+				state.resolution = resolution;
+				state.farCascade.reset();
+			}
 			if (state.made || state.failed)
 				return state.made;
 			state.failed = true;
@@ -297,15 +328,14 @@ namespace gmx::client
 			if (!state.materials)
 				return false;
 			auto create = Virtual<void* (*)(void*, const char*, int, int, int, int, int, unsigned, unsigned)>(state.materials, CreateRenderTargetSlot);
-			state.dummy = create(state.materials, "_rt_gmx_sun_dummy", SunCascadeResolution, SunCascadeResolution, SizeAsGiven, NullFormat, NoDepth,
-				TextureFlags, 0);
+			state.dummy = create(state.materials, std::format("_rt_gmx_sun_dummy_{}", resolution).c_str(), resolution, resolution, SizeAsGiven, NullFormat,
+				NoDepth, TextureFlags, 0);
 			for (int c = 0; c < SunCascades; ++c)
 			{
-				auto name = std::format("_rt_gmx_sun_{}", c);
+				auto name = std::format("_rt_gmx_sun_{}_{}", resolution, c);
 				platform::WatchTexturesMade(
 					[&] {
-						state.depth[c] = create(state.materials, name.c_str(), SunCascadeResolution, SunCascadeResolution, SizeAsGiven, DepthFormat, NoDepth,
-							TextureFlags, 0);
+						state.depth[c] = create(state.materials, name.c_str(), resolution, resolution, SizeAsGiven, DepthFormat, NoDepth, TextureFlags, 0);
 					},
 					[&](void* seen) {
 						auto* texture = static_cast<IDirect3DTexture9*>(seen);
@@ -323,7 +353,7 @@ namespace gmx::client
 				return false;
 			state.failed = false;
 			state.made = true;
-			Log::Info("sun shadows: {} cascades of {}x{}{}", SunCascades, SunCascadeResolution, SunCascadeResolution,
+			Log::Info("sun shadows: {} cascades of {}x{}{}", SunCascades, resolution, resolution,
 				state.deviceDepth[0] ? "" : ", their device textures weren't seen, so they can't be checked");
 			return true;
 		}
@@ -356,7 +386,7 @@ namespace gmx::client
 			return {across, across / aspect};
 		}
 
-		std::array<SunCascade, SunCascades> FitCascades(const ViewSetupFields& view, const math::Vector3d& frame, const math::Vector3d& sun)
+		std::array<SunCascade, SunCascades> FitCascades(const ViewSetupFields& view, const math::Vector3d& frame, const math::Vector3d& sun, int resolution)
 		{
 			std::array<SunCascade, SunCascades> cascades;
 			math::Vector3d eye = math::Vector3d{view.origin[0], view.origin[1], view.origin[2]} + frame;
@@ -384,7 +414,7 @@ namespace gmx::client
 				// whole units, so the texel stays the same size
 				radius = std::ceil(radius);
 				auto middle = eye + forward * centre;
-				double texel = 2.0 * radius / SunCascadeResolution;
+				double texel = 2.0 * radius / resolution;
 				double across = math::Dot(middle, right), along = math::Dot(middle, up);
 				middle += right * (std::floor(across / texel) * texel - across) + up * (std::floor(along / texel) * texel - along);
 				auto& cascade = cascades[static_cast<std::size_t>(c)];
@@ -397,6 +427,8 @@ namespace gmx::client
 				cascade.origin = middle - sun * (CasterReach + radius);
 				cascade.sliceNear = sliceNear;
 				cascade.sliceFar = sliceFar;
+				cascade.resolution = resolution;
+				cascade.texel = texel;
 				sliceNear = sliceFar;
 			}
 			return cascades;
@@ -440,7 +472,7 @@ namespace gmx::client
 				row(0, cascade.right, 1.0 / side, (cascade.extent - math::Dot(origin, cascade.right)) / side);
 				row(1, cascade.up, -1.0 / side, (cascade.extent + math::Dot(origin, cascade.up)) / side);
 				row(2, cascade.forward, 1.0 / range, (-math::Dot(origin, cascade.forward) - cascade.zNear) / range);
-				constants.texel[c] = static_cast<float>(side / SunCascadeResolution);
+				constants.texel[c] = static_cast<float>(cascade.texel);
 			}
 			// the shader gets the lightmap times the material's tint and GetLightMapScaleFactor: LDR's is 2^2.2, HDR
 			// integer's 16, HDR float's 1
@@ -480,6 +512,29 @@ namespace gmx::client
 			QueueOnRenderThread([api] { api->SetSun(GmxSunConstants{}, nullptr); });
 		}
 
+		struct SunQuality
+		{
+			int resolution;
+			int cascades;
+			int taps;
+		};
+
+		/// gmx_sun_quality's levels: none, low, medium, high
+		SunQuality Quality(int level)
+		{
+			switch (level)
+			{
+			case 0:
+				return {2048, 0, 12};
+			case 1:
+				return {1024, SunCascades - 1, 4};
+			case 3:
+				return {4096, SunCascades, 12};
+			default:
+				return {2048, SunCascades, 12};
+			}
+		}
+
 		void Render(State& state, const void* mainView)
 		{
 			auto level = level::CurrentLevel();
@@ -496,16 +551,17 @@ namespace gmx::client
 				state.noSunLogged = true;
 				return;
 			}
-			if (!state.view || !MakeTextures(state))
+			auto* api = platform::ShaderApi();
+			auto quality = Quality(api->SunQuality());
+			if (!state.view || !MakeTextures(state, quality.resolution))
 				return;
 			ViewSetupFields fields;
 			std::memcpy(&fields, mainView, sizeof(fields));
-			auto cascades = FitCascades(fields, *frame, *sun);
+			auto cascades = FitCascades(fields, *frame, *sun, quality.resolution);
 			// the last one stays as it was drawn until the sun turns a tenth of a degree or the eye moves a sixteenth of its
 			// reach
 			auto eye = math::Vector3d{fields.origin[0], fields.origin[1], fields.origin[2]} + *frame;
 			auto& outer = cascades[SunCascades - 1];
-			auto* api = platform::ShaderApi();
 			int resets = api->DeviceResets();
 			bool drawFar = !state.farCascade || resets != state.farResets || math::Dot(state.farCascade->forward, outer.forward) < std::cos(0.1 * std::numbers::pi / 180.0) ||
 				math::Distance(eye, state.farEye) > outer.extent / 16.0;
@@ -513,24 +569,30 @@ namespace gmx::client
 				outer = *state.farCascade;
 			// nothing reads the cascades while they're drawn
 			auto constants = Constants(state, cascades, *frame, *sun, *level);
+			constants.quality[0] = static_cast<float>(1.0 / quality.resolution);
+			constants.quality[1] = static_cast<float>(quality.taps);
+			constants.quality[2] = static_cast<float>(quality.cascades);
+			state.drawn = quality.cascades;
 			QueueOnRenderThread([api, constants] { api->SetSun(constants, nullptr); });
 			// under the horizon there's no light to shadow. Debug view -1 draws the sun without shadows
-			if (state.sunScale <= 0.0 || state.debugMode < 0.0f)
+			if (state.sunScale <= 0.0 || state.debugMode < 0.0f || quality.cascades == 0)
 			{
 				state.bound = true;
 				state.cascades.reset();
 				state.farCascade.reset();
 				return;
 			}
-			if (drawFar)
+			if (quality.cascades < SunCascades)
+				state.farCascade.reset();
+			else if (drawFar)
 			{
 				state.farCascade = outer;
 				state.farEye = eye;
 				state.farResets = resets;
 			}
 			alignas(16) std::byte setup[ViewSetupCopy];
-			ProfileTimer timer(ProfilePart::SunCascades, drawFar ? SunCascades : SunCascades - 1);
-			for (int c = 0; c < SunCascades; ++c)
+			ProfileTimer timer(ProfilePart::SunCascades, drawFar ? quality.cascades : std::min(quality.cascades, SunCascades - 1));
+			for (int c = 0; c < quality.cascades; ++c)
 			{
 				if (c == SunCascades - 1 && !drawFar)
 					continue;
@@ -538,7 +600,7 @@ namespace gmx::client
 				std::memcpy(setup, mainView, sizeof(setup));
 				ViewSetupFields shadow = fields;
 				shadow.x = shadow.unscaledX = shadow.y = shadow.unscaledY = 0;
-				shadow.width = shadow.unscaledWidth = shadow.height = shadow.unscaledHeight = SunCascadeResolution;
+				shadow.width = shadow.unscaledWidth = shadow.height = shadow.unscaledHeight = cascade.resolution;
 				shadow.stereoEye = 0;
 				shadow.ortho = true;
 				shadow.orthoLeft = static_cast<float>(-cascade.extent);
@@ -580,7 +642,7 @@ namespace gmx::client
 		void Check(const std::shared_ptr<const level::Level>& level, const Readback& readback)
 		{
 			auto started = std::chrono::steady_clock::now();
-			for (int c = 0; c < SunCascades; ++c)
+			for (int c = 0; c < readback.drawn; ++c)
 			{
 				const auto& cascade = readback.cascades[static_cast<std::size_t>(c)];
 				const auto& depth = readback.depth[static_cast<std::size_t>(c)];
@@ -589,7 +651,8 @@ namespace gmx::client
 					Log::Error("sun shadows: check: cascade {} wasn't read back", c);
 					continue;
 				}
-				double texel = 2.0 * cascade.extent / SunCascadeResolution;
+				double texel = cascade.texel;
+				int side = cascade.resolution;
 				double range = cascade.zFar - cascade.zNear;
 				// the map's rows and columns against the cascade's axes: each way round, the one that agrees is how the view lays it out
 				for (int flip = 0; flip < 4; ++flip)
@@ -601,8 +664,8 @@ namespace gmx::client
 					{
 						for (int gx = 0; gx < CheckGrid; ++gx)
 						{
-							int px = (gx * SunCascadeResolution + SunCascadeResolution / 2) / CheckGrid;
-							int py = (gy * SunCascadeResolution + SunCascadeResolution / 2) / CheckGrid;
+							int px = (gx * side + side / 2) / CheckGrid;
+							int py = (gy * side + side / 2) / CheckGrid;
 							double u = -cascade.extent + (px + 0.5) * texel;
 							double v = cascade.extent - (py + 0.5) * texel;
 							if (flip & 1)
@@ -611,7 +674,7 @@ namespace gmx::client
 								v = -v;
 							auto start = cascade.origin + cascade.right * u + cascade.up * v + cascade.forward * cascade.zNear;
 							auto trace = level::Trace(*level, start, cascade.forward * range, {}, Solid);
-							double stored = depth[static_cast<std::size_t>(py) * SunCascadeResolution + static_cast<std::size_t>(px)];
+							double stored = depth[static_cast<std::size_t>(py) * side + static_cast<std::size_t>(px)];
 							bool storedHit = stored < 1.0;
 							bool traced = trace.fraction < 1.0 && !trace.startSolid;
 							if (!storedHit && !traced)
@@ -653,13 +716,14 @@ namespace gmx::client
 			}
 			if (readback.probe)
 			{
-				for (int c = 0; c < SunCascades; ++c)
+				for (int c = 0; c < readback.drawn; ++c)
 				{
 					const auto& cascade = readback.cascades[static_cast<std::size_t>(c)];
 					const auto& depth = readback.depth[static_cast<std::size_t>(c)];
 					if (depth.empty())
 						continue;
-					double texel = 2.0 * cascade.extent / SunCascadeResolution;
+					double texel = cascade.texel;
+					int side = cascade.resolution;
 					double range = cascade.zFar - cascade.zNear;
 					Log::Info("sun shadows: check: cascade {} origin {:.3f} {:.3f} {:.3f} right {:.6f} {:.6f} {:.6f} up {:.6f} {:.6f} {:.6f} forward {:.6f} {:.6f} {:.6f} extent {:.3f} near {:.3f} far {:.3f}",
 						c, cascade.origin.x, cascade.origin.y, cascade.origin.z, cascade.right.x, cascade.right.y, cascade.right.z, cascade.up.x, cascade.up.y,
@@ -669,9 +733,9 @@ namespace gmx::client
 					double expected = math::Dot(offset, cascade.forward) - cascade.zNear;
 					int px = static_cast<int>(std::floor((u + cascade.extent) / texel));
 					int py = static_cast<int>(std::floor((cascade.extent - v) / texel));
-					if (px < 0 || py < 0 || px >= SunCascadeResolution || py >= SunCascadeResolution)
+					if (px < 0 || py < 0 || px >= side || py >= side)
 						continue;
-					double stored = depth[static_cast<std::size_t>(py) * SunCascadeResolution + static_cast<std::size_t>(px)] * range;
+					double stored = depth[static_cast<std::size_t>(py) * side + static_cast<std::size_t>(px)] * range;
 					auto start = cascade.origin + cascade.right * u + cascade.up * v + cascade.forward * cascade.zNear;
 					auto trace = level::Trace(*level, start, cascade.forward * range, {}, Solid);
 					Log::Info("sun shadows: check: probe in cascade {}: texel {} {}, stored {:.2f}, the point {:.2f}, the level {:.2f}", c, px, py, stored,
@@ -700,6 +764,7 @@ namespace gmx::client
 			auto readback = std::make_shared<Readback>();
 			readback->cascades = *state.cascades;
 			readback->probe = probe;
+			readback->drawn = state.drawn;
 			readback->frame = engine::ClientFrame().value_or(math::Vector3d{});
 			auto textures = state.deviceDepth;
 			if (state.sun)
@@ -710,22 +775,23 @@ namespace gmx::client
 			OnRenderThread([readback, textures](IDirect3DDevice9& device) {
 				for (int c = 0; c < SunCascades; ++c)
 				{
+					int side = readback->cascades[static_cast<std::size_t>(c)].resolution;
 					IDirect3DSurface9* source = nullptr;
 					IDirect3DSurface9* memory = nullptr;
 					if (SUCCEEDED(textures[static_cast<std::size_t>(c)]->GetSurfaceLevel(0, &source)) &&
-						SUCCEEDED(device.CreateOffscreenPlainSurface(SunCascadeResolution, SunCascadeResolution, D3DFMT_D24S8, D3DPOOL_SYSTEMMEM, &memory, nullptr)) &&
+						SUCCEEDED(device.CreateOffscreenPlainSurface(side, side, D3DFMT_D24S8, D3DPOOL_SYSTEMMEM, &memory, nullptr)) &&
 						SUCCEEDED(device.GetRenderTargetData(source, memory)))
 					{
 						D3DLOCKED_RECT locked{};
 						if (SUCCEEDED(memory->LockRect(&locked, nullptr, D3DLOCK_READONLY)))
 						{
 							auto& out = readback->depth[static_cast<std::size_t>(c)];
-							out.resize(static_cast<std::size_t>(SunCascadeResolution) * SunCascadeResolution);
-							for (int y = 0; y < SunCascadeResolution; ++y)
+							out.resize(static_cast<std::size_t>(side) * side);
+							for (int y = 0; y < side; ++y)
 							{
 								const auto* row = reinterpret_cast<const std::uint32_t*>(static_cast<const std::byte*>(locked.pBits) + static_cast<std::size_t>(y) * locked.Pitch);
-								for (int x = 0; x < SunCascadeResolution; ++x)
-									out[static_cast<std::size_t>(y) * SunCascadeResolution + static_cast<std::size_t>(x)] = static_cast<float>((row[x] & 0xFFFFFF) / 16777215.0);
+								for (int x = 0; x < side; ++x)
+									out[static_cast<std::size_t>(y) * side + static_cast<std::size_t>(x)] = static_cast<float>((row[x] & 0xFFFFFF) / 16777215.0);
 							}
 							memory->UnlockRect();
 						}
@@ -791,7 +857,7 @@ namespace gmx::client
 					}
 					auto point = eye + ray * (Reach * hit.fraction);
 					// only what a cascade covers
-					if (math::Dot(point - eye, forward) > cascades.back().sliceFar)
+					if (math::Dot(point - eye, forward) > cascades[static_cast<std::size_t>(readback.drawn - 1)].sliceFar)
 					{
 						++beyond;
 						continue;
@@ -803,9 +869,9 @@ namespace gmx::client
 					auto towards = level::Trace(*level, point + hit.normal * 0.5, toSun * Reach, {}, Solid);
 					bool blocked = towards.fraction < 1.0 && !towards.startSolid;
 					int at = 0;
-					while (at + 1 < SunCascades && math::Dot(point - eye, forward) > cascades[static_cast<std::size_t>(at)].sliceFar)
+					while (at + 1 < readback.drawn && math::Dot(point - eye, forward) > cascades[static_cast<std::size_t>(at)].sliceFar)
 						++at;
-					double texel = 2.0 * cascades[static_cast<std::size_t>(at)].extent / SunCascadeResolution;
+					double texel = cascades[static_cast<std::size_t>(at)].texel;
 					// a face turned from the sun gets none of it by its angle, whatever its shadow
 					if (math::Dot(hit.normal, toSun) < 0.05)
 					{
@@ -892,6 +958,7 @@ namespace gmx::client
 			auto readback = std::make_shared<ViewReadback>();
 			std::memcpy(&readback->view, mainView, sizeof(readback->view));
 			readback->frame = engine::ClientFrame().value_or(math::Vector3d{});
+			readback->drawn = state.drawn;
 			Log::Info("sun shadows: view check requested");
 			OnRenderThread([readback](IDirect3DDevice9& device) {
 				IDirect3DSurface9* back = nullptr;

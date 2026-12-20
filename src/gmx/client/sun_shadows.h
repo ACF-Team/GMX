@@ -17,12 +17,13 @@
 // gmx.log. gmx_sundebug.request holds a debug view for the world's shaders: 1 the sun's visibility only, 2 that tinted
 // by cascade, 0 off. gmx_sunview.request checks the next view drawn in the visibility view: a grid of its pixels is
 // traced from the eye and then towards the sun. gmx_sundir.request puts the sun at its elevation and azimuth in
-// degrees, and an empty one gives it back to the map
+// degrees, and an empty one gives it back to the map.
+// gmx_sun_quality (the shader API's console variable) picks the cascades' resolution, how many are drawn and the taps a
+// lookup takes, or no shadows
 
 namespace gmx::client
 {
 	inline constexpr int SunCascades = 4;
-	inline constexpr int SunCascadeResolution = 2048;
 
 	struct SunCascade
 	{
@@ -38,6 +39,9 @@ namespace gmx::client
 		/// The slice of the main view it covers, along its forward axis
 		double sliceNear = 0.0;
 		double sliceFar = 0.0;
+		/// Its texels a side, and one's size in units
+		int resolution = 0;
+		double texel = 0.0;
 	};
 
 	class SunShadowsPatch final : public Patch

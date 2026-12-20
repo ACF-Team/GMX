@@ -14,6 +14,7 @@ struct GmxSunConstants
 	float texel[4];				// each cascade's texel, in units
 	float mode[4];				// x: 0 lit, 1 the sun's visibility only, 2 that tinted by cascade; y: 1 while the shaders draw the sun
 	float engineSun[4];			// xyz the way the engine's own sun light goes, which the shaders draw in its place
+	float quality[4];			// x 1 / the cascades' resolution, y the taps each lookup takes, z the cascades drawn
 };
 
 class IGmxShaderApi
@@ -36,4 +37,7 @@ public:
 	// Render thread, in order with the drawing: the sun the draws after it get, with its four cascades' depth textures
 	// (IDirect3DTexture9s), or null while they aren't to be read
 	virtual void SetSun( const GmxSunConstants &sun, void *const *cascades ) = 0;
+
+	// gmx_sun_quality, the player's choice for the sun's shadows: 0 none, 1 low, 2 medium, 3 high
+	virtual int SunQuality() = 0;
 };

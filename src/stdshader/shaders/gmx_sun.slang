@@ -11,6 +11,8 @@
 	float4 gmx_sunCascades[12];		// three rows a cascade: u, v and depth
 	float4 gmx_sunTexel;			// each cascade's texel, in units
 	float4 gmx_sunMode;				// x: 0 lit, 1 visibility only, 2 visibility tinted by cascade; y: 1 when the lightmaps leave the sun out
+	float4 gmx_sunEngineSun;		// the engine's own sun, for the shader API
+	float4 gmx_sunQuality;			// x 1 / the cascades' resolution, y the taps each lookup takes, z the cascades drawn
 };
 
 [[vk::binding( 24, 0 )]] Sampler2DShadow gmx_sunCascade0;
@@ -19,7 +21,6 @@
 [[vk::binding( 27, 0 )]] Sampler2DShadow gmx_sunCascade3;
 
 #define GMX_SUN_CASCADES 4
-#define GMX_SUN_RESOLUTION 2048.0
 
 // a disc of taps, a texel and a half across, turned per quarter texel of the cascade so its steps become noise that
 // stays put on the ground as the view moves
@@ -27,6 +28,8 @@ static const float2 gmx_sunTaps[12] = {
 	float2( -0.326, -0.406 ), float2( -0.840, -0.074 ), float2( -0.696, 0.457 ), float2( -0.203, 0.621 ),
 	float2( 0.962, -0.195 ), float2( 0.473, -0.480 ), float2( 0.519, 0.767 ), float2( 0.185, -0.893 ),
 	float2( 0.507, 0.064 ), float2( 0.896, 0.412 ), float2( -0.322, -0.933 ), float2( -0.792, -0.598 ) };
+// the low quality's four
+static const float2 gmx_sunTapsLow[4] = { float2( -0.6, -0.2 ), float2( 0.2, -0.6 ), float2( 0.6, 0.2 ), float2( -0.2, 0.6 ) };
 
 float GmxSunCompare( int cascade, float2 uv, float depth )
 {
@@ -53,30 +56,34 @@ float GmxSunVisibility( float3 position, float3 normal, out int cascade )
 	if ( gmx_sunDirection.w == 0.0 )
 		return 1.0;
 	float facing = saturate( dot( normal, gmx_sunDirection.xyz ) );
+	float pitch = gmx_sunQuality.x;
 	for ( int c = 0; c < GMX_SUN_CASCADES; c++ )
 	{
+		if ( c >= int( gmx_sunQuality.z ) )
+			break;
 		float texel = gmx_sunTexel[c];
 		// off the surface by a texel or two, more as it turns from the sun
 		float3 p = position + normal * texel * ( 1.0 + 1.5 * ( 1.0 - facing ) );
 		float4 row0 = gmx_sunCascades[c * 3 + 0], row1 = gmx_sunCascades[c * 3 + 1], row2 = gmx_sunCascades[c * 3 + 2];
 		float3 uvd = float3( dot( row0.xyz, p ) + row0.w, dot( row1.xyz, p ) + row1.w, dot( row2.xyz, p ) + row2.w );
-		float margin = 2.0 / GMX_SUN_RESOLUTION;
+		float margin = 2.0 * pitch;
 		if ( any( uvd.xy < margin ) || any( uvd.xy > 1.0 - margin ) || uvd.z > 1.0 )
 			continue;
 		cascade = c;
 		// a texel's worth of depth, for what the offset doesn't cover
 		float depth = uvd.z - texel * length( row2.xyz );
-		float2 cell = floor( uvd.xy * ( GMX_SUN_RESOLUTION * 4.0 ) );
+		float2 cell = floor( uvd.xy * ( 4.0 / pitch ) );
 		float angle = 6.2831853 * frac( 52.9829189 * frac( dot( cell, float2( 0.06711056, 0.00583715 ) ) ) );
 		float2 turn = float2( cos( angle ), sin( angle ) );
 		float lit = 0.0;
-		for ( int t = 0; t < 12; t++ )
+		int taps = gmx_sunQuality.y < 6.0 ? 4 : 12;
+		for ( int t = 0; t < taps; t++ )
 		{
-			float2 tap = gmx_sunTaps[t];
-			float2 offset = float2( tap.x * turn.x - tap.y * turn.y, tap.x * turn.y + tap.y * turn.x ) * ( 1.5 / GMX_SUN_RESOLUTION );
+			float2 tap = taps == 4 ? gmx_sunTapsLow[t] : gmx_sunTaps[t];
+			float2 offset = float2( tap.x * turn.x - tap.y * turn.y, tap.x * turn.y + tap.y * turn.x ) * ( 1.5 * pitch );
 			lit += GmxSunCompare( c, uvd.xy + offset, depth );
 		}
-		return lit / 12.0;
+		return lit / float( taps );
 	}
 	return 1.0;
 }

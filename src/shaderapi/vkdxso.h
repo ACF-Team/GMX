@@ -66,6 +66,7 @@ struct GmxSun_t
 	float texel[4];				// each cascade's texel, in units
 	float mode[4];				// x: 0 lit, 1 the sun's visibility only, 2 that tinted by cascade; y: 1 while the shaders draw the sun; z: 1 when the engine has the sun reaching the model drawn
 	float engineSun[4];			// xyz the way the engine's own sun light goes, which the shaders draw in its place
+	float quality[4];			// x 1 / the cascades' resolution, y the taps each lookup takes, z the cascades drawn
 };
 
 // Where a VS output / PS input with this semantic lives, so vs 2.0 and 3.0 link the same way

@@ -49,7 +49,7 @@ target_compile_options(gmxc_triangles PRIVATE /permissive- /utf-8 /Zc:__cplusplu
 add_executable(gmxbsp ${VBSP_SOURCES} gmxc.cpp gmxc_heightmaps.cpp gmxc_curves.cpp gmxc_sweeps.cpp ${MB}/common/gmxmaplib.cpp)
 mb_tool(gmxbsp)
 target_compile_definitions(gmxbsp PRIVATE MACRO_MATHLIB EXENAME=gmxbsp GMXC)
-target_link_libraries(gmxbsp PRIVATE mb_fgdlib mb_vtf mb_bitmap odbc32 odbccp32 gmxc_triangles mb_zstd)
+target_link_libraries(gmxbsp PRIVATE mb_fgdlib mb_vtf mb_bitmap odbc32 odbccp32 gmxc_triangles mb_zstd mb_clipper2)
 target_compile_options(gmxbsp PRIVATE /fp:precise)
 # Hammer's .meshes files (hammer/hammermesh.h)
 target_include_directories(gmxbsp PRIVATE ${CMAKE_SOURCE_DIR}/third_party/hammer-retooled/public)

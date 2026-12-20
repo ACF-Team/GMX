@@ -4,8 +4,8 @@
 // (a round bevel, another curve, or a drawn profile, and the extrusion) swept along each spline, twisted, tilted and
 // scaled by its points' radius or a taper curve, and the surfaces where curves with Junctions on meet. Textured by
 // distance in world units, as brush faces are.
-// Header only and C++17, for the compilers as well as Hammer. Needs a DVector (x, y, z doubles with Dot, Cross, Length,
-// Min and Max) from "dvector.h"
+// C++17, for the compilers as well as Hammer. Needs a DVector (x, y, z doubles with Dot, Cross, Length, Min and Max)
+// from "dvector.h", and Clipper2 (curvejoins.h)
 
 #include "hammer/hammermesh.h"
 #include "dvector.h"
@@ -283,7 +283,7 @@ namespace curvegeometry
 		bool bDeformStretch = false;
 		bool bDeformBounds = false;
 
-		// joins other curves with it on where their points meet: a junction's surface between them, its corners rounded
+		// joins other curves with it on where they touch or overlap: one surface for them there, its corners rounded
 		bool bJunctions = false;
 		double flCornerRadius = 197.0;
 
@@ -305,73 +305,13 @@ namespace curvegeometry
 	};
 	inline std::vector<PathPoint> Path( const hammermesh::CurveData &data, const Settings &settings, uint32_t nSpline );
 
-	// A sample of a spline going out along an arm, as the curve's surface is made from it
-	struct ArmRow
-	{
-		// from the arm's point
-		double flAlong;
-		DVector position, tangent, up;
-		double flRadius;
-	};
-
-	// A spline leaving a point where curves meet
-	struct JunctionArm
-	{
-		// level, away from the point
-		DVector direction;
-		// the point, at the cross-section's top
-		DVector origin;
-		// across the top, or the whole cross-section when it has no flat top
-		double flHalfWidth;
-		// how far the cross-section goes under its top
-		double flDepth;
-		// height it gains a unit along
-		double flSlope;
-		// how far it goes before its spline ends
-		double flReach;
-		// -1 towards the point before, 1 towards the one after
-		int nSide;
-		uint32_t nPoint;
-		double flCornerRadius;
-		// how far along it another point of the same junction is, 0 when it leaves the junction
-		double flInside = 0.0;
-		// the spline's samples along it, and where the edges of the cross-section's top are in them, for where it's cut
-		std::vector<ArmRow> rows;
-		double flEdgeMin = 0.0, flEdgeMax = 0.0, flEdgeY = 0.0;
-	};
-
-	// Where curves meet: one point, or points close enough that their junctions would overlap, as one
-	struct Junction
-	{
-		// the middle of its points, at the cross-sections' top
-		DVector center;
-		// the curve's own arms at its points, and the other curves' arms that leave it
-		std::vector<JunctionArm> own, others;
-	};
-
-	// A point's arms: towards the point before and the one after, where it has them, with their rows when asked
-	inline void Arms( const hammermesh::CurveData &data, const Settings &settings, const hammermesh::CurveData *pBevel, uint32_t nPoint,
-		std::vector<JunctionArm> &arms, bool bRows = false );
-	// How many spline ends a point is: 2 in a spline's middle, 1 at an end
-	inline int Ends( const hammermesh::CurveData &data, uint32_t nPoint );
-
-	// A curve with Junctions on that has a point somewhere
-	struct CurveAt
+	// A curve with Junctions on, with the curve its settings name as its cross-section (nullptr for none)
+	struct JoinCurve
 	{
 		const hammermesh::CurveData *pData;
 		const Settings *pSettings;
 		const hammermesh::CurveData *pBevel;
-		uint32_t nPoint;
 	};
-	// The curves with Junctions on that have a point at a position (this one too)
-	using CurvesAt = std::function<void( const double *position, std::vector<CurveAt> &curves )>;
-	// A curve's junctions, from the curves at its points and the points near them
-	inline std::vector<Junction> Junctions( const hammermesh::CurveData &data, const CurvesAt &curvesAt );
-
-	// A junction's surface, the parts a curve makes: for each of its own arms that leaves the junction, anticlockwise
-	// seen from above, the middle, the arm's cut end from right to left, round the corner to the next arm's cut end's
-	// right (empty for arms inside it), and how far each own arm is cut back from its point
-	inline void JunctionPieces( const Junction &junction, std::vector<std::vector<DVector>> &pieces, std::vector<double> &cutBack );
 
 	// Whether these settings make faces at all
 	inline bool MakesGeometry( const Settings &settings );
@@ -380,6 +320,9 @@ namespace curvegeometry
 	// no cross-section
 	inline bool SectionExtent( const Settings &settings, const hammermesh::CurveData *pBevel, double &flAcrossMin, double &flAcrossMax, double &flBottom,
 		double *pTop = nullptr, double *pTopMin = nullptr, double *pTopMax = nullptr );
+	// The cross-section's deck: the top of its sections in the curve's own material (a road's surface, with the
+	// sidewalks' sections in another), across with the offset in and how high. False without one
+	inline bool DeckExtent( const Settings &settings, const hammermesh::CurveData *pBevel, double &flAcrossMin, double &flAcrossMax, double &flHeight );
 	// A cross-section: points in the plane across the curve, x to the right, y up, anticlockwise when closed
 	struct Section
 	{
@@ -407,12 +350,12 @@ namespace curvegeometry
 		bool bMade = false;
 		bool bCyclic = false;
 		bool bSmooth = false;
-		// junctions were looked for on it
+		// joins were looked for on it
 		bool bJunctions = false;
 		std::string material;
 	};
 
-	// A run of a spline's rows, swept with each cross-section: the spline whole, or what's left of it between junctions
+	// A run of a spline's rows, swept with each cross-section: the spline whole, or what's left of it between joins
 	struct SweptPiece
 	{
 		uint32_t nSpline = 0;
@@ -423,14 +366,38 @@ namespace curvegeometry
 		double flAlongEnd = 0.0;
 	};
 
-	// A spline's part of a junction's surface: the middle, then the outline round it, with a skirt so far down from its
-	// edge round the corner
-	struct JunctionSurface
+	// A part of a join's surface: where curves with Junctions on touch or overlap, their surfaces are made as one, by
+	// the widest of them
+	struct JoinSurface
 	{
 		uint32_t nSpline = 0;
-		std::vector<DVector> outline;
-		double flDepth = 0.0;
+		// empty for the spline's own
+		std::string material;
+		// faces up: the ground under it is cut away
+		bool bTop = false;
+		// a point of its join's underside: where that's on the ground the compilers have the game make the join
+		DVector ground;
+		std::vector<DVector> vertices;
+		// each vertex's distances across and along, for its texel
+		std::vector<std::pair<double, double>> coords;
+		// clockwise seen from the front
+		std::vector<uint32_t> triangles;
 	};
+
+	// What joins do to a curve: the stretches cut out of each spline, by its rows' distances, and the surfaces it makes
+	struct CurveJoins
+	{
+		std::vector<std::vector<std::pair<double, double>>> cuts;
+		std::vector<JoinSurface> surfaces;
+	};
+	// Joins as they were made, by what they were made from: those that haven't changed aren't made again
+	struct JoinCache
+	{
+		// which of its stretches makes it, and what
+		std::unordered_map<uint64_t, std::pair<uint32_t, std::vector<JoinSurface>>> joins;
+	};
+	// Each curve's joins with the others. They come out the same when the curves are given in the same order
+	inline std::vector<CurveJoins> JoinsOf( const std::vector<JoinCurve> &curves, JoinCache *pCache = nullptr );
 
 	// A closed 2D spline's rows, filled
 	struct Fill
@@ -439,18 +406,18 @@ namespace curvegeometry
 		std::vector<Row> rows;
 	};
 
-	// surfaces, pieces and fills are in their splines' order
+	// joins, pieces and fills are in their splines' order
 	struct Resolved
 	{
 		std::vector<Section> sections;
 		std::vector<ResolvedSpline> splines;
-		std::vector<JunctionSurface> surfaces;
+		std::vector<JoinSurface> joins;
 		std::vector<SweptPiece> pieces;
 		std::vector<Fill> fills;
 	};
 	// The bevel and taper curves are the objects the settings name, nullptr when there's none
 	inline Resolved Resolve( const hammermesh::CurveData &data, const Settings &settings, const hammermesh::CurveData *pBevel,
-		const hammermesh::CurveData *pTaper, const std::vector<Junction> *pJunctions = nullptr );
+		const hammermesh::CurveData *pTaper, const CurveJoins *pJoins = nullptr );
 
 	// How high over the ground a point can be and still lie on it, and how far into the ground: a road's skirts. The
 	// compilers have a curve's rows that lie on the ground made in the game, and bake the rest
@@ -495,7 +462,7 @@ namespace curvegeometry
 	template <class Sink>
 	void EmitSweep( const SweptPiece &piece, const Section &section, const ResolvedSpline &spline, const Settings &settings, Sink &sink );
 	template <class Sink>
-	void EmitSurface( const JunctionSurface &surface, const ResolvedSpline &spline, const Settings &settings, Sink &sink );
+	void EmitJoin( const JoinSurface &surface, const ResolvedSpline &spline, const Settings &settings, Sink &sink );
 	template <class Sink>
 	void EmitFill( const Fill &fill, const ResolvedSpline &spline, const Settings &settings, Sink &sink );
 	// A cap over a closed section at a piece's first row (facing back) or last (facing forward), as EmitSweep makes with
@@ -522,7 +489,7 @@ namespace curvegeometry
 	inline hammermesh::MeshData Build( const Resolved &resolved, const Settings &settings );
 	// The same from a curve. The bevel and taper curves are the objects the settings name, nullptr when there's none
 	inline hammermesh::MeshData Build( const hammermesh::CurveData &data, const Settings &settings, const hammermesh::CurveData *pBevel,
-		const hammermesh::CurveData *pTaper, const std::vector<Junction> *pJunctions = nullptr );
+		const hammermesh::CurveData *pTaper, const CurveJoins *pJoins = nullptr );
 
 	// VMF keyvalues: each key and value, and back. False for a key that isn't one of these
 	inline void WriteKeys( const Settings &settings, std::vector<std::pair<std::string, std::string>> &keys );
@@ -540,8 +507,8 @@ namespace curvegeometry
 		bool bResolved = false;
 		Resolved resolved;
 	};
-	// Each of a file's curves with its settings read, and those the file has no geometry for resolved, their junctions
-	// found as Hammer finds them
+	// Each of a file's curves with its settings read, and those the file has no geometry for resolved, their joins
+	// made as Hammer makes them
 	inline std::vector<FileCurve> ResolveFile( const std::vector<hammermesh::Curve> &curves );
 	// Whether a mesh is what Hammer made, by its record. False with what differs
 	inline bool MatchesBuilt( const hammermesh::MeshData &mesh, const hammermesh::CurveBuilt &built, std::string *pWhy = nullptr );
@@ -1004,557 +971,6 @@ namespace curvegeometry
 	}
 
 
-	inline int Ends( const CurveData &data, uint32_t nPoint )
-	{
-		for ( const Spline &spline : data.splines )
-		{
-			if ( nPoint < spline.pointFirst || nPoint >= spline.pointFirst + spline.pointCount || spline.pointCount < 2 )
-				continue;
-			if ( curveops::IsCyclic( spline ) )
-				return 2;
-			const uint32_t i = nPoint - spline.pointFirst;
-			return i == 0 || i + 1 == spline.pointCount ? 1 : 2;
-		}
-		return 0;
-	}
-
-
-	inline void Arms( const CurveData &data, const Settings &settings, const CurveData *pBevel, uint32_t nPoint, std::vector<JunctionArm> &arms, bool bRows )
-	{
-		arms.clear();
-		double flMin, flMax, flBottom, flTop, flTopMin, flTopMax;
-		double flSection = 0.0;
-		if ( SectionExtent( settings, pBevel, flMin, flMax, flBottom, &flTop, &flTopMin, &flTopMax ) )
-			flSection = flTopMax > flTopMin ? ( flTopMax - flTopMin ) * 0.5 : ( flMax - flMin ) * 0.5;
-		else
-			flTop = flBottom = 0.0;
-		// a junction is at the top of the sections in the curve's own material: a road's deck, not its kerbs
-		double flDeck = flTop;
-		bool bDeck = false;
-		for ( const Section &section : MakeSections( settings, pBevel ) )
-		{
-			if ( !section.material.empty() )
-				continue;
-			for ( const ProfilePoint &q : section.points )
-			{
-				flDeck = bDeck ? std::max( flDeck, q.y ) : q.y;
-				bDeck = true;
-			}
-		}
-		if ( !bDeck )
-			flDeck = flTop;
-		for ( uint32_t s = 0; s < data.splines.size(); s++ )
-		{
-			const Spline &spline = data.splines[s];
-			if ( nPoint < spline.pointFirst || nPoint >= spline.pointFirst + spline.pointCount || spline.pointCount < 2 )
-				continue;
-			const bool bCyclic = curveops::IsCyclic( spline );
-			const uint32_t n = spline.pointCount, i = nPoint - spline.pointFirst;
-			std::vector<Row> all;
-			if ( bRows )
-				MakeFrames( all, curveops::Evaluate( data, s ), settings, bCyclic );
-			const CurvePoint &point = data.points[nPoint];
-			const DVector p( point.position[0], point.position[1], point.position[2] );
-			auto position = [&]( uint32_t k ) {
-				const CurvePoint &q = data.points[spline.pointFirst + k];
-				return DVector( q.position[0], q.position[1], q.position[2] );
-			};
-			for ( int nSide : { -1, 1 } )
-			{
-				if ( !bCyclic && ( ( nSide < 0 && i == 0 ) || ( nSide > 0 && i + 1 == n ) ) )
-					continue;
-				const uint32_t next = ( i + n + nSide ) % n;
-				const DVector q = position( next );
-				// a Bezier point leaves along its handle
-				DVector towards = q;
-				if ( curveops::IsBezier( spline ) )
-				{
-					const double *h = point.handles[nSide < 0 ? 0 : 1];
-					const DVector handle( h[0], h[1], h[2] );
-					if ( ( handle - p ).Length() > 1e-6 )
-						towards = handle;
-				}
-				JunctionArm arm;
-				DVector level = towards - p;
-				level.z = 0;
-				arm.direction = Normalized( level, DVector( 1, 0, 0 ) );
-				DVector flat = q - p;
-				flat.z = 0;
-				arm.flSlope = flat.Length() > 1e-6 ? ( q.z - p.z ) / flat.Length() : 0.0;
-				arm.flHalfWidth = flSection * point.radius;
-				arm.origin = p + DVector( 0, 0, flDeck * point.radius );
-				arm.flDepth = ( flDeck - flBottom ) * point.radius;
-				arm.nPoint = nPoint;
-				arm.flCornerRadius = settings.flCornerRadius;
-				// along the points to the spline's end, or halfway round a cyclic one
-				double flReach = 0.0;
-				uint32_t at = i;
-				for ( uint32_t k = 0; k + 1 < n; k++ )
-				{
-					if ( !bCyclic && ( ( nSide < 0 && at == 0 ) || ( nSide > 0 && at + 1 == n ) ) )
-						break;
-					const uint32_t to = ( at + n + nSide ) % n;
-					flReach += ( position( to ) - position( at ) ).Length();
-					at = to;
-				}
-				arm.flReach = bCyclic ? flReach * 0.5 : flReach;
-				arm.nSide = nSide;
-				if ( flTopMax > flTopMin )
-					arm.flEdgeMin = flTopMin, arm.flEdgeMax = flTopMax;
-				else
-					arm.flEdgeMin = flMin, arm.flEdgeMax = flMax;
-				arm.flEdgeY = flTop;
-				if ( !all.empty() )
-				{
-					// as far as it can be cut back
-					const int nPerSpan = curveops::IsBezier( spline ) ? std::max( (int)spline.resolution, 1 ) : 1;
-					const size_t nRows = all.size();
-					const size_t nFrom = std::min<size_t>( (size_t)i * nPerSpan, nRows - 1 );
-					const double flFar = std::min( arm.flReach * 0.5, 2.0 * ( arm.flCornerRadius + 4.0 * arm.flHalfWidth ) + 2048.0 );
-					double flAlong = 0.0;
-					for ( size_t k = 0, r = nFrom; k < nRows; k++ )
-					{
-						const Row &row = all[r];
-						arm.rows.push_back( { flAlong, row.position, row.tangent, row.up, row.flRadius } );
-						if ( flAlong > flFar || ( !bCyclic && ( ( nSide < 0 && r == 0 ) || ( nSide > 0 && r + 1 == nRows ) ) ) )
-							break;
-						const size_t next = ( r + nRows + nSide ) % nRows;
-						// the same distances the surface is cut by
-						flAlong += bCyclic ? ( all[next].position - row.position ).Length() : fabs( all[next].flDistance - row.flDistance );
-						r = next;
-					}
-				}
-				arms.push_back( arm );
-			}
-			break;
-		}
-	}
-
-
-	namespace detail
-	{
-		// The shape a junction makes: how far each arm is cut back, and the corners between arms next to each other
-		// going anticlockwise. Every curve at it works the same out from the same arms
-		struct Corner
-		{
-			// a straight edge across, the edges' meeting point, or rounded through it
-			enum { Straight, Sharp, Round } nKind = Straight;
-			// seen from above, where they are
-			DVector point;
-			// on the arm's left edge and the next arm's right edge, and the circle's middle
-			DVector tangentA, tangentB, center;
-		};
-
-		struct Shape
-		{
-			std::vector<const JunctionArm *> arms;
-			// the index in the junction's own arms, -1 for another curve's
-			std::vector<int> own;
-			std::vector<double> pullback;
-			std::vector<Corner> corners;
-		};
-
-		inline DVector Left( const DVector &direction ) { return DVector( -direction.y, direction.x, 0 ); }
-		inline DVector Flat( const DVector &v ) { return DVector( v.x, v.y, 0 ); }
-
-		// The edge of an arm's top where it's cut back so far, on its left or right looking out along it: on its rows as
-		// the surface is, or straight out without them
-		inline DVector EdgeAt( const JunctionArm &arm, double t, bool bLeft )
-		{
-			if ( arm.rows.empty() )
-			{
-				const DVector flat = Flat( arm.origin ) + Left( arm.direction ) * ( bLeft ? arm.flHalfWidth : -arm.flHalfWidth ) + arm.direction * t;
-				return DVector( flat.x, flat.y, arm.origin.z + arm.flSlope * t );
-			}
-			size_t k = std::min<size_t>( 1, arm.rows.size() - 1 );
-			while ( k + 1 < arm.rows.size() && arm.rows[k].flAlong < t )
-				k++;
-			const ArmRow &a = arm.rows[k ? k - 1 : 0], &b = arm.rows[k];
-			const double flSpan = b.flAlong - a.flAlong;
-			const double f = flSpan > 0.0 ? std::clamp( ( t - a.flAlong ) / flSpan, 0.0, 1.0 ) : 0.0;
-			Row ra, rb;
-			ra.position = a.position, ra.tangent = a.tangent, ra.up = a.up, ra.flRadius = a.flRadius, ra.flDistance = ra.flIndex = 0.0;
-			rb.position = b.position, rb.tangent = b.tangent, rb.up = b.up, rb.flRadius = b.flRadius, rb.flDistance = rb.flIndex = 0.0;
-			ra.right = ra.tangent.Cross( ra.up ), rb.right = rb.tangent.Cross( rb.up );
-			const Row row = Blend( ra, rb, f );
-			// the spline runs the other way along an arm towards the point before
-			const double x = ( bLeft == ( arm.nSide > 0 ) ) ? arm.flEdgeMin : arm.flEdgeMax;
-			return row.position + ( row.right * x + row.up * arm.flEdgeY ) * row.flRadius;
-		}
-
-		inline Shape MakeShape( const std::vector<std::pair<const JunctionArm *, int>> &arms, const DVector &middle )
-		{
-			Shape shape;
-			const size_t n = arms.size();
-			if ( !n )
-				return shape;
-			double flRadius = 0.0, flFar = 0.0, flWidest = 0.0;
-			for ( const auto &[pArm, nOwn] : arms )
-			{
-				flRadius = std::max( flRadius, pArm->flCornerRadius );
-				flFar = std::max( flFar, Flat( pArm->origin - middle ).Length() );
-				flWidest = std::max( flWidest, pArm->flHalfWidth );
-			}
-			// round the middle by where each arm goes, a little way out: arms side by side from different points keep
-			// their order across
-			const double flOut = flFar + 2.0 * flWidest + flRadius + 1.0;
-			std::vector<std::pair<double, size_t>> order;
-			for ( size_t i = 0; i < n; i++ )
-			{
-				const DVector p = Flat( arms[i].first->origin - middle ) + arms[i].first->direction * flOut;
-				order.push_back( { atan2( p.y, p.x ), i } );
-			}
-			std::stable_sort( order.begin(), order.end(), [&]( const auto &a, const auto &b ) {
-				if ( a.first != b.first )
-					return a.first < b.first;
-				const JunctionArm &x = *arms[a.second].first, &y = *arms[b.second].first;
-				if ( x.flHalfWidth != y.flHalfWidth )
-					return x.flHalfWidth < y.flHalfWidth;
-				return x.flReach < y.flReach;
-			} );
-			for ( const auto &[flAngle, i] : order )
-			{
-				shape.arms.push_back( arms[i].first );
-				shape.own.push_back( arms[i].second );
-				shape.pullback.push_back( arms[i].first->flHalfWidth );
-			}
-			shape.corners.resize( n );
-			for ( size_t a = 0; n > 1 && a < n; a++ )
-			{
-				const size_t b = ( a + 1 ) % n;
-				const JunctionArm &A = *shape.arms[a], &B = *shape.arms[b];
-				double flAngle = atan2( B.direction.y, B.direction.x ) - atan2( A.direction.y, A.direction.x );
-				while ( flAngle <= 0.0 )
-					flAngle += 2.0 * Pi;
-				if ( flAngle >= Pi - 1e-3 )
-					continue;
-				// A's left edge meets B's right edge: A.d ta - B.d tb = (B.o - A.o) - (left B) wb - (left A) wa
-				const DVector oa = Flat( A.origin ), ob = Flat( B.origin );
-				const DVector la = Left( A.direction ), lb = Left( B.direction );
-				const DVector rhs = ob - oa + la * -A.flHalfWidth + lb * -B.flHalfWidth;
-				const double det = A.direction.x * -B.direction.y + B.direction.x * A.direction.y;
-				if ( fabs( det ) < 1e-9 )
-					continue;
-				const double ta = ( rhs.x * -B.direction.y + B.direction.x * rhs.y ) / det;
-				const double tb = ( A.direction.x * rhs.y - A.direction.y * rhs.x ) / det;
-				const double flCorner = std::max( A.flCornerRadius, B.flCornerRadius );
-				const double e = flCorner / tan( flAngle * 0.5 );
-				// near the middle or not at all: roads meeting at a narrow angle would round far down them
-				const double flLimit = flCorner + 2.0 * ( A.flHalfWidth + B.flHalfWidth );
-				Corner &corner = shape.corners[a];
-				if ( ta < 0.0 || tb < 0.0 || ta > flLimit || tb > flLimit )
-					continue;
-				corner.point = oa + la * A.flHalfWidth + A.direction * ta;
-				if ( ta + e > flLimit || tb + e > flLimit )
-				{
-					corner.nKind = Corner::Sharp;
-					shape.pullback[a] = std::max( shape.pullback[a], ta );
-					shape.pullback[b] = std::max( shape.pullback[b], tb );
-					continue;
-				}
-				corner.nKind = Corner::Round;
-				corner.tangentA = corner.point + A.direction * e;
-				corner.tangentB = ob + lb * -B.flHalfWidth + B.direction * ( tb + e );
-				corner.center = corner.point + Normalized( A.direction + B.direction, la ) * ( flCorner / sin( flAngle * 0.5 ) );
-				shape.pullback[a] = std::max( shape.pullback[a], ta + e );
-				shape.pullback[b] = std::max( shape.pullback[b], tb + e );
-			}
-			// arms side by side going the same way (a divided road's two sides) cut back as far as each other
-			for ( size_t a = 0; n > 1 && a < n; a++ )
-			{
-				const size_t b = ( a + 1 ) % n;
-				const JunctionArm &A = *shape.arms[a], &B = *shape.arms[b];
-				if ( shape.corners[a].nKind != Corner::Straight || A.direction.Dot( B.direction ) < 0.85 )
-					continue;
-				const DVector d = Normalized( A.direction + B.direction, A.direction );
-				const double fa = Flat( A.origin - middle ).Dot( d ), fb = Flat( B.origin - middle ).Dot( d );
-				const double flAcross = std::max( fa + shape.pullback[a] * A.direction.Dot( d ), fb + shape.pullback[b] * B.direction.Dot( d ) );
-				shape.pullback[a] = std::max( shape.pullback[a], ( flAcross - fa ) / std::max( A.direction.Dot( d ), 0.5 ) );
-				shape.pullback[b] = std::max( shape.pullback[b], ( flAcross - fb ) / std::max( B.direction.Dot( d ), 0.5 ) );
-			}
-			for ( size_t a = 0; a < n; a++ )
-				shape.pullback[a] = std::min( shape.pullback[a], shape.arms[a]->flReach * 0.5 );
-			return shape;
-		}
-
-		// How far a point's arms are cut back when it's a junction on its own
-		inline std::vector<double> Pullbacks( const std::vector<JunctionArm> &arms )
-		{
-			std::vector<std::pair<const JunctionArm *, int>> all;
-			for ( size_t i = 0; i < arms.size(); i++ )
-				all.push_back( { &arms[i], (int)i } );
-			const Shape shape = MakeShape( all, arms.empty() ? DVector( 0, 0, 0 ) : arms[0].origin );
-			std::vector<double> pullbacks( arms.size(), 0.0 );
-			for ( size_t a = 0; a < shape.arms.size(); a++ )
-				pullbacks[shape.own[a]] = shape.pullback[a];
-			return pullbacks;
-		}
-
-		// The spline a point is on, -1 for none
-		inline int SplineOf( const CurveData &data, uint32_t nPoint )
-		{
-			for ( uint32_t s = 0; s < data.splines.size(); s++ )
-			{
-				const Spline &spline = data.splines[s];
-				if ( nPoint >= spline.pointFirst && nPoint < spline.pointFirst + spline.pointCount && spline.pointCount >= 2 )
-					return (int)s;
-			}
-			return -1;
-		}
-
-		inline DVector PointAt( const CurveData &data, uint32_t nPoint )
-		{
-			const double *p = data.points[nPoint].position;
-			return DVector( p[0], p[1], p[2] );
-		}
-	}
-
-
-	inline std::vector<Junction> Junctions( const CurveData &data, const CurvesAt &curvesAt )
-	{
-		struct ArmOf
-		{
-			CurveAt curve;
-			JunctionArm arm;
-		};
-		std::vector<CurveAt> found;
-		std::vector<JunctionArm> arms;
-		// a point's arms, and whether curves meet there: two of them, and more than two spline ends
-		auto armsAt = [&]( const double *position, std::vector<ArmOf> &out ) {
-			out.clear();
-			found.clear();
-			curvesAt( position, found );
-			if ( found.size() < 2 )
-				return false;
-			int nEnds = 0;
-			std::vector<const CurveData *> curves;
-			for ( const CurveAt &c : found )
-			{
-				nEnds += Ends( *c.pData, c.nPoint );
-				if ( std::find( curves.begin(), curves.end(), c.pData ) == curves.end() )
-					curves.push_back( c.pData );
-				Arms( *c.pData, *c.pSettings, c.pBevel, c.nPoint, arms );
-				for ( const JunctionArm &arm : arms )
-					out.push_back( { c, arm } );
-			}
-			if ( curves.size() < 2 )
-				return false;
-			// two ends meeting carry on, unless they turn a corner
-			if ( nEnds == 2 && out.size() == 2 )
-				return out[0].arm.direction.Dot( out[1].arm.direction ) > -0.85;
-			return nEnds > 2;
-		};
-		auto pullbacksOf = [&]( const std::vector<ArmOf> &at ) {
-			std::vector<JunctionArm> plain;
-			for ( const ArmOf &a : at )
-				plain.push_back( a.arm );
-			return Pullbacks( plain );
-		};
-
-		// Along an arm to the next point where curves meet, on through ends where only two splines meet: the point, the
-		// arm there back the way it came, and how far along
-		struct Reached
-		{
-			DVector position;
-			const CurveData *pData;
-			uint32_t nPoint;
-			int nSide;
-			double flDistance;
-		};
-		std::vector<ArmOf> scratch;
-		auto walk = [&]( const ArmOf &from, Reached &reached ) {
-			CurveAt curve = from.curve;
-			int nSide = from.arm.nSide;
-			double flDistance = 0.0;
-			for ( int nSteps = 0; nSteps < 100000; nSteps++ )
-			{
-				const int s = SplineOf( *curve.pData, curve.nPoint );
-				if ( s < 0 )
-					return false;
-				const Spline &spline = curve.pData->splines[s];
-				if ( curveops::IsCyclic( spline ) )
-					return false;
-				const uint32_t i = curve.nPoint - spline.pointFirst;
-				if ( ( nSide < 0 && i == 0 ) || ( nSide > 0 && i + 1 == spline.pointCount ) )
-				{
-					// an end: carry on along the one other spline that ends here
-					found.clear();
-					curvesAt( curve.pData->points[curve.nPoint].position, found );
-					const CurveAt *pNext = nullptr;
-					int nOthers = 0;
-					for ( const CurveAt &c : found )
-					{
-						if ( c.pData == curve.pData && c.nPoint == curve.nPoint )
-							continue;
-						nOthers++;
-						pNext = &c;
-					}
-					if ( nOthers != 1 || Ends( *pNext->pData, pNext->nPoint ) != 1 )
-						return false;
-					const int t = SplineOf( *pNext->pData, pNext->nPoint );
-					if ( t < 0 )
-						return false;
-					nSide = pNext->nPoint == pNext->pData->splines[t].pointFirst ? 1 : -1;
-					curve = *pNext;
-					continue;
-				}
-				const uint32_t nNext = curve.nPoint + nSide;
-				flDistance += ( PointAt( *curve.pData, nNext ) - PointAt( *curve.pData, curve.nPoint ) ).Length();
-				curve.nPoint = nNext;
-				if ( armsAt( curve.pData->points[nNext].position, scratch ) )
-				{
-					reached = { PointAt( *curve.pData, nNext ), curve.pData, nNext, -nSide, flDistance };
-					return true;
-				}
-			}
-			return false;
-		};
-
-		std::vector<Junction> junctions;
-		std::vector<DVector> done;
-		auto same = []( const DVector &a, const DVector &b ) { return fabs( a.x - b.x ) < 1.0 / 32 && fabs( a.y - b.y ) < 1.0 / 32 && fabs( a.z - b.z ) < 1.0 / 32; };
-		std::vector<ArmOf> at, there;
-		for ( uint32_t k = 0; k < data.points.size(); k++ )
-		{
-			const DVector start = PointAt( data, k );
-			if ( std::any_of( done.begin(), done.end(), [&]( const DVector &p ) { return same( p, start ); } ) )
-				continue;
-			if ( !armsAt( data.points[k].position, at ) )
-				continue;
-			// the points whose junctions would overlap, each linked to the next along a curve
-			std::vector<DVector> members = { start };
-			std::vector<ArmOf> all;
-			for ( size_t m = 0; m < members.size() && members.size() <= 32; m++ )
-			{
-				const double p[3] = { members[m].x, members[m].y, members[m].z };
-				armsAt( p, at );
-				const std::vector<double> pullbacks = pullbacksOf( at );
-				for ( size_t i = 0; i < at.size(); i++ )
-				{
-					ArmOf arm = at[i];
-					Reached reached;
-					if ( walk( arm, reached ) )
-					{
-						const double q[3] = { reached.position.x, reached.position.y, reached.position.z };
-						armsAt( q, there );
-						const std::vector<double> back = pullbacksOf( there );
-						for ( size_t j = 0; j < there.size(); j++ )
-						{
-							const ArmOf &b = there[j];
-							if ( b.curve.pData != reached.pData || b.curve.nPoint != reached.nPoint || b.arm.nSide != reached.nSide )
-								continue;
-							if ( pullbacks[i] + back[j] > reached.flDistance )
-							{
-								arm.arm.flInside = reached.flDistance;
-								if ( !std::any_of( members.begin(), members.end(), [&]( const DVector &p ) { return same( p, reached.position ); } ) )
-									members.push_back( reached.position );
-							}
-							break;
-						}
-					}
-					all.push_back( arm );
-				}
-			}
-			done.insert( done.end(), members.begin(), members.end() );
-			Junction junction;
-			junction.center = DVector( 0, 0, 0 );
-			for ( const DVector &p : members )
-				junction.center = junction.center + Flat( p ) * ( 1.0 / members.size() );
-			double flHeight = 0.0;
-			for ( const ArmOf &a : all )
-				flHeight += a.arm.origin.z / all.size();
-			junction.center.z = flHeight;
-			// the arms that make the surface, with their rows
-			for ( ArmOf &a : all )
-			{
-				if ( a.curve.pData != &data && a.arm.flInside > 0.0 )
-					continue;
-				Arms( *a.curve.pData, *a.curve.pSettings, a.curve.pBevel, a.curve.nPoint, arms, true );
-				for ( JunctionArm &arm : arms )
-				{
-					if ( arm.nSide == a.arm.nSide )
-						a.arm.rows = std::move( arm.rows );
-				}
-			}
-			bool bLeaves = false;
-			for ( const ArmOf &a : all )
-			{
-				if ( a.curve.pData == &data )
-					junction.own.push_back( a.arm );
-				else if ( a.arm.flInside <= 0.0 )
-					junction.others.push_back( a.arm );
-				bLeaves |= a.arm.flInside <= 0.0;
-			}
-			if ( bLeaves && !junction.own.empty() )
-				junctions.push_back( std::move( junction ) );
-		}
-		return junctions;
-	}
-
-
-	inline void JunctionPieces( const Junction &junction, std::vector<std::vector<DVector>> &pieces, std::vector<double> &cutBack )
-	{
-		pieces.assign( junction.own.size(), {} );
-		cutBack.assign( junction.own.size(), 0.0 );
-		std::vector<std::pair<const JunctionArm *, int>> leaving;
-		for ( size_t i = 0; i < junction.own.size(); i++ )
-		{
-			if ( junction.own[i].flInside > 0.0 )
-				cutBack[i] = junction.own[i].flInside;
-			else
-				leaving.push_back( { &junction.own[i], (int)i } );
-		}
-		for ( const JunctionArm &arm : junction.others )
-			leaving.push_back( { &arm, -1 } );
-		const Shape shape = MakeShape( leaving, junction.center );
-		const size_t n = shape.arms.size();
-		// on an arm's top, so far along it
-		auto at = [&]( const DVector &flat, const JunctionArm &arm ) {
-			return DVector( flat.x, flat.y, arm.origin.z + arm.flSlope * ( flat - Flat( arm.origin ) ).Dot( arm.direction ) );
-		};
-		for ( size_t a = 0; a < n; a++ )
-		{
-			if ( shape.own[a] < 0 )
-				continue;
-			const JunctionArm &arm = *shape.arms[a];
-			const double t = shape.pullback[a];
-			cutBack[shape.own[a]] = t;
-			if ( n < 2 )
-				continue;
-			const size_t b = ( a + 1 ) % n;
-			const JunctionArm &next = *shape.arms[b];
-			std::vector<DVector> &outline = pieces[shape.own[a]];
-			outline.push_back( junction.center );
-			outline.push_back( EdgeAt( arm, t, false ) );
-			outline.push_back( EdgeAt( arm, t, true ) );
-			const Corner &corner = shape.corners[a];
-			if ( corner.nKind == Corner::Sharp )
-				outline.push_back( at( corner.point, arm ) );
-			if ( corner.nKind == Corner::Round )
-			{
-				const DVector ta = at( corner.tangentA, arm ), tb = at( corner.tangentB, next );
-				outline.push_back( ta );
-				const DVector &c = corner.center;
-				double a0 = atan2( ta.y - c.y, ta.x - c.x ), a1 = atan2( tb.y - c.y, tb.x - c.x );
-				while ( a1 - a0 > Pi )
-					a1 -= 2.0 * Pi;
-				while ( a0 - a1 > Pi )
-					a1 += 2.0 * Pi;
-				const double flRadius = sqrt( ( ta.x - c.x ) * ( ta.x - c.x ) + ( ta.y - c.y ) * ( ta.y - c.y ) );
-				const int nSteps = 6;
-				for ( int k = 1; k < nSteps; k++ )
-				{
-					const double f = (double)k / nSteps, angle = a0 + ( a1 - a0 ) * f;
-					outline.push_back( DVector( c.x + cos( angle ) * flRadius, c.y + sin( angle ) * flRadius, ta.z + ( tb.z - ta.z ) * f ) );
-				}
-				outline.push_back( tb );
-			}
-			const double tn = shape.pullback[b];
-			outline.push_back( EdgeAt( next, tn, false ) );
-		}
-	}
-
-
 	namespace detail
 	{
 		// The row at a distance along a spline's rows
@@ -1572,8 +988,38 @@ namespace curvegeometry
 	}
 
 
-	inline Resolved Resolve( const CurveData &data, const Settings &settings, const CurveData *pBevel, const CurveData *pTaper,
-		const std::vector<Junction> *pJunctions )
+	inline bool DeckExtent( const Settings &settings, const CurveData *pBevel, double &flAcrossMin, double &flAcrossMax, double &flHeight )
+	{
+		const std::vector<Section> sections = MakeSections( settings, pBevel );
+		bool bDeck = false;
+		for ( const Section &section : sections )
+		{
+			if ( !section.material.empty() )
+				continue;
+			for ( const ProfilePoint &q : section.points )
+			{
+				flHeight = bDeck ? std::max( flHeight, q.y ) : q.y;
+				bDeck = true;
+			}
+		}
+		if ( !bDeck )
+			return false;
+		flAcrossMin = DBL_MAX, flAcrossMax = -DBL_MAX;
+		for ( const Section &section : sections )
+		{
+			if ( !section.material.empty() )
+				continue;
+			for ( const ProfilePoint &q : section.points )
+			{
+				if ( q.y >= flHeight - 1e-6 )
+					flAcrossMin = std::min( flAcrossMin, q.x + settings.flOffset ), flAcrossMax = std::max( flAcrossMax, q.x + settings.flOffset );
+			}
+		}
+		return flAcrossMax - flAcrossMin > 1e-6;
+	}
+
+
+	inline Resolved Resolve( const CurveData &data, const Settings &settings, const CurveData *pBevel, const CurveData *pTaper, const CurveJoins *pJoins )
 	{
 		Resolved resolved;
 		resolved.sections = MakeSections( settings, pBevel );
@@ -1619,36 +1065,20 @@ namespace curvegeometry
 			made.bMade = true;
 			made.bCyclic = bCyclic;
 			made.bSmooth = ( spline.flags & SplineSmooth ) != 0;
-			made.bJunctions = pJunctions && !bCyclic;
+			made.bJunctions = pJoins && !bCyclic;
 			if ( spline.material < data.materials.size() )
 				made.material = data.materials[spline.material];
 
-			// junctions on it cut it back from their points, and each adds its part of their surfaces
+			// joins cut their stretches out of it, and it makes the surfaces of those that are its own
 			std::vector<std::pair<double, double>> cuts;
-			if ( pJunctions && !bCyclic )
+			if ( pJoins && !bCyclic )
 			{
-				const int nPerSpan = curveops::IsBezier( spline ) ? std::max( (int)spline.resolution, 1 ) : 1;
-				std::vector<std::vector<DVector>> surfaces;
-				std::vector<double> cutBack;
-				for ( const Junction &junction : *pJunctions )
+				if ( s < pJoins->cuts.size() )
+					cuts.insert( cuts.end(), pJoins->cuts[s].begin(), pJoins->cuts[s].end() );
+				for ( const JoinSurface &surface : pJoins->surfaces )
 				{
-					JunctionPieces( junction, surfaces, cutBack );
-					double flDepth = 0.0;
-					for ( const JunctionArm &arm : junction.own )
-						flDepth = std::max( flDepth, arm.flDepth );
-					for ( const JunctionArm &arm : junction.others )
-						flDepth = std::max( flDepth, arm.flDepth );
-					for ( size_t i = 0; i < junction.own.size(); i++ )
-					{
-						const JunctionArm &arm = junction.own[i];
-						if ( arm.nPoint < spline.pointFirst || arm.nPoint >= spline.pointFirst + spline.pointCount )
-							continue;
-						const size_t nSample = std::min<size_t>( (size_t)( arm.nPoint - spline.pointFirst ) * nPerSpan, all.size() - 1 );
-						const double flAt = all[nSample].flDistance, t = cutBack[i];
-						cuts.push_back( arm.nSide < 0 ? std::make_pair( flAt - t, flAt ) : std::make_pair( flAt, flAt + t ) );
-						if ( surfaces[i].size() >= 3 )
-							resolved.surfaces.push_back( { s, surfaces[i], flDepth } );
-					}
+					if ( surface.nSpline == s )
+						resolved.joins.push_back( surface );
 				}
 			}
 			// the pieces left between the cuts
@@ -1776,52 +1206,25 @@ namespace curvegeometry
 
 
 	template <class Sink>
-	void EmitSurface( const JunctionSurface &surface, const ResolvedSpline &spline, const Settings &settings, Sink &sink )
+	void EmitJoin( const JoinSurface &surface, const ResolvedSpline &spline, const Settings &settings, Sink &sink )
 	{
-		const std::vector<DVector> &outline = surface.outline;
-		const uint32_t nMaterial = sink.Material( spline.material );
-		// triangles round the middle, clockwise seen from above: the outline needn't be convex
-		std::vector<FaceCorner> corners;
-		const uint32_t nMiddle = sink.Vertex( outline[0] );
-		uint32_t nLast = UINT32_MAX;
-		DVector last;
-		for ( size_t k = 1; k < outline.size(); k++ )
+		const uint32_t nMaterial = sink.Material( surface.material.empty() ? spline.material : surface.material );
+		uint32_t nFirst = 0;
+		for ( size_t v = 0; v < surface.vertices.size(); v++ )
 		{
-			if ( nLast != UINT32_MAX && ( outline[k] - last ).Length() < 1e-3 )
-				continue;
-			const uint32_t nVertex = sink.Vertex( outline[k] );
-			// where the outline turns back on itself along an edge, the triangle would face down
-			const double flTurn = ( last.x - outline[0].x ) * ( outline[k].y - outline[0].y ) - ( last.y - outline[0].y ) * ( outline[k].x - outline[0].x );
-			if ( nLast != UINT32_MAX && flTurn > 1e-6 )
-			{
-				corners = { { nMiddle, Texel( settings, outline[0].x, -outline[0].y ) }, { nVertex, Texel( settings, outline[k].x, -outline[k].y ) },
-					{ nLast, Texel( settings, last.x, -last.y ) } };
-				sink.Face( corners, nMaterial, false );
-			}
-			nLast = nVertex;
-			last = outline[k];
+			const uint32_t nVertex = sink.Vertex( surface.vertices[v] );
+			if ( !v )
+				nFirst = nVertex;
 		}
-		// a skirt down from its edge round the corner, as deep as the cross-sections go
-		const double flDepth = surface.flDepth;
-		if ( flDepth <= 0.0 )
-			return;
-		double flAlong = 0.0;
-		for ( size_t k = 2; k + 1 < outline.size(); k++ )
+		for ( size_t t = 0; t + 2 < surface.triangles.size(); t += 3 )
 		{
-			const DVector &p = outline[k], &q = outline[k + 1];
-			const double flLength = ( q - p ).Length();
-			if ( flLength < 1e-3 )
-				continue;
-			const DVector down( 0, 0, flDepth );
-			// each corner's vertex before the next's, as their order in the mesh
-			const uint32_t a = sink.Vertex( p );
-			const uint32_t b = sink.Vertex( q );
-			const uint32_t c = sink.Vertex( q - down );
-			const uint32_t d = sink.Vertex( p - down );
-			corners = { { a, Texel( settings, flAlong, -p.z ) }, { b, Texel( settings, flAlong + flLength, -q.z ) },
-				{ c, Texel( settings, flAlong + flLength, -( q.z - flDepth ) ) }, { d, Texel( settings, flAlong, -( p.z - flDepth ) ) } };
+			std::vector<FaceCorner> corners;
+			for ( int k = 0; k < 3; k++ )
+			{
+				const uint32_t v = surface.triangles[t + k];
+				corners.push_back( { nFirst + v, Texel( settings, surface.coords[v].first, surface.coords[v].second ) } );
+			}
 			sink.Face( corners, nMaterial, false );
-			flAlong += flLength;
 		}
 	}
 
@@ -1893,7 +1296,7 @@ namespace curvegeometry
 	inline MeshData Build( const Resolved &resolved, const Settings &settings )
 	{
 		MeshSink sink( settings );
-		size_t nSurface = 0, nPiece = 0, nFill = 0;
+		size_t nJoin = 0, nPiece = 0, nFill = 0;
 		for ( uint32_t s = 0; s < resolved.splines.size(); s++ )
 		{
 			const ResolvedSpline &spline = resolved.splines[s];
@@ -1901,8 +1304,8 @@ namespace curvegeometry
 				continue;
 			if ( spline.bJunctions )
 				sink.Material( spline.material );
-			for ( ; nSurface < resolved.surfaces.size() && resolved.surfaces[nSurface].nSpline == s; nSurface++ )
-				EmitSurface( resolved.surfaces[nSurface], spline, settings, sink );
+			for ( ; nJoin < resolved.joins.size() && resolved.joins[nJoin].nSpline == s; nJoin++ )
+				EmitJoin( resolved.joins[nJoin], spline, settings, sink );
 			for ( ; nPiece < resolved.pieces.size() && resolved.pieces[nPiece].nSpline == s; nPiece++ )
 			{
 				for ( const Section &section : resolved.sections )
@@ -1916,10 +1319,9 @@ namespace curvegeometry
 	}
 
 
-	inline MeshData Build( const CurveData &data, const Settings &settings, const CurveData *pBevel, const CurveData *pTaper,
-		const std::vector<Junction> *pJunctions )
+	inline MeshData Build( const CurveData &data, const Settings &settings, const CurveData *pBevel, const CurveData *pTaper, const CurveJoins *pJoins )
 	{
-		return Build( Resolve( data, settings, pBevel, pTaper, pJunctions ), settings );
+		return Build( Resolve( data, settings, pBevel, pTaper, pJoins ), settings );
 	}
 
 
@@ -2068,33 +1470,6 @@ namespace curvegeometry
 	//-----------------------------------------------------------------------------
 	// A .meshes file's curves
 	//-----------------------------------------------------------------------------
-	namespace detail
-	{
-		// a sixteenth of a unit, as Hammer indexes the points curves meet at
-		struct PointKey
-		{
-			int64_t x, y, z;
-			bool operator==( const PointKey &other ) const { return x == other.x && y == other.y && z == other.z; }
-		};
-
-		struct PointKeyHash
-		{
-			size_t operator()( const PointKey &key ) const
-			{
-				uint64_t h = 14695981039346656037ull;
-				for ( int64_t n : { key.x, key.y, key.z } )
-					h = ( h ^ (uint64_t)n ) * 1099511628211ull;
-				return (size_t)h;
-			}
-		};
-
-		inline PointKey KeyOf( const double *p )
-		{
-			return { std::llround( p[0] * 16.0 ), std::llround( p[1] * 16.0 ), std::llround( p[2] * 16.0 ) };
-		}
-	}
-
-
 	inline std::vector<FileCurve> ResolveFile( const std::vector<hammermesh::Curve> &curves )
 	{
 		std::vector<FileCurve> file( curves.size() );
@@ -2116,8 +1491,9 @@ namespace curvegeometry
 			file[c].pTaper = find( c, file[c].settings.nTaperObject );
 		}
 
-		// the curves with Junctions on at each point, in their ids' order
-		std::unordered_map<PointKey, std::vector<size_t>, PointKeyHash> points;
+		// the joins of the curves with Junctions on, in their ids' order
+		std::vector<JoinCurve> joined;
+		std::vector<size_t> joinedCurve;
 		std::vector<size_t> order( curves.size() );
 		for ( size_t c = 0; c < curves.size(); c++ )
 			order[c] = c;
@@ -2126,29 +1502,13 @@ namespace curvegeometry
 		{
 			if ( !curves[c].hasSettings || !file[c].settings.bJunctions )
 				continue;
-			for ( const CurvePoint &point : curves[c].data.points )
-			{
-				std::vector<size_t> &at = points[KeyOf( point.position )];
-				if ( at.empty() || at.back() != c )
-					at.push_back( c );
-			}
+			joined.push_back( { &curves[c].data, &file[c].settings, file[c].pBevel ? &file[c].pBevel->data : nullptr } );
+			joinedCurve.push_back( c );
 		}
-		const CurvesAt curvesAt = [&]( const double *position, std::vector<CurveAt> &found ) {
-			const PointKey key = KeyOf( position );
-			// one curve alone doesn't meet anything
-			auto it = points.find( key );
-			if ( it == points.end() || it->second.size() < 2 )
-				return;
-			for ( size_t c : it->second )
-			{
-				const CurveData &data = curves[c].data;
-				for ( uint32_t m = 0; m < data.points.size(); m++ )
-				{
-					if ( KeyOf( data.points[m].position ) == key )
-						found.push_back( { &data, &file[c].settings, file[c].pBevel ? &file[c].pBevel->data : nullptr, m } );
-				}
-			}
-		};
+		const std::vector<CurveJoins> made = JoinsOf( joined );
+		std::vector<const CurveJoins *> joins( curves.size(), nullptr );
+		for ( size_t k = 0; k < joinedCurve.size(); k++ )
+			joins[joinedCurve[k]] = &made[k];
 
 		for ( size_t c = 0; c < curves.size(); c++ )
 		{
@@ -2158,11 +1518,8 @@ namespace curvegeometry
 			curve.bResolved = true;
 			if ( !MakesGeometry( curve.settings ) )
 				continue;
-			std::vector<Junction> junctions;
-			if ( curve.settings.bJunctions )
-				junctions = Junctions( curves[c].data, curvesAt );
 			curve.resolved = Resolve( curves[c].data, curve.settings, curve.pBevel ? &curve.pBevel->data : nullptr,
-				curve.pTaper ? &curve.pTaper->data : nullptr, junctions.empty() ? nullptr : &junctions );
+				curve.pTaper ? &curve.pTaper->data : nullptr, joins[c] );
 		}
 		return file;
 	}
@@ -2226,3 +1583,5 @@ namespace curvegeometry
 		return true;
 	}
 }
+
+#include "hammer/curvejoins.h"

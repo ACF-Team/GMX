@@ -97,6 +97,13 @@ set_target_properties(mb_zstd PROPERTIES MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<
 target_compile_definitions(mb_zstd PRIVATE ZSTD_DISABLE_ASM)
 target_include_directories(mb_zstd PUBLIC ${GMX_ZSTD_DIR})
 
+# Clipper2, for the joins of Hammer's curves
+file(GLOB MB_CLIPPER2_SOURCES ${GMX_CLIPPER2_DIR}/src/*.cpp)
+add_library(mb_clipper2 STATIC ${MB_CLIPPER2_SOURCES})
+set_target_properties(mb_clipper2 PROPERTIES MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>" FOLDER mapbuild)
+target_compile_features(mb_clipper2 PUBLIC cxx_std_17)
+target_include_directories(mb_clipper2 PUBLIC ${GMX_CLIPPER2_DIR}/include)
+
 add_library(mb_fgdlib STATIC
 	${MB}/common/fgdlib/gamedata.cpp ${MB}/common/fgdlib/gdclass.cpp ${MB}/common/fgdlib/gdvar.cpp
 	${MB}/common/fgdlib/inputoutput.cpp ${MB}/common/fgdlib/wckeyvalues.cpp

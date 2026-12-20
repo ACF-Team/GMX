@@ -347,10 +347,10 @@ namespace
 		const Resolved &resolved = file.resolved;
 		const Settings &settings = file.settings;
 		const bool collides = curve.collision != hammermesh::CollisionNone;
-		if ( resolved.pieces.empty() && resolved.surfaces.empty() && resolved.fills.empty() )
+		if ( resolved.pieces.empty() && resolved.joins.empty() && resolved.fills.empty() )
 			return;
 		state.curves++;
-		// the game makes sweeps, their caps and junction surfaces: a curve with fills is baked whole
+		// the game makes sweeps, their caps and joins' surfaces: a curve with fills is baked whole
 		if ( bakeAll || curve.lighting == hammermesh::CurveLightingBaked || !resolved.fills.empty() )
 		{
 			const hammermesh::MeshData mesh = Build( resolved, settings );
@@ -366,21 +366,19 @@ namespace
 		// a piece's runs are swept without caps: its own ends get theirs after
 		Settings uncapped = settings;
 		uncapped.bFillCaps = false;
-		for ( const JunctionSurface &surface : resolved.surfaces )
+		for ( const JoinSurface &surface : resolved.joins )
 		{
 			const ResolvedSpline &spline = resolved.splines[surface.nSpline];
-			// by its middle, as far down as the sections go
-			const bool ground = always || hooks.onGround( surface.outline[0] - DVector( 0, 0, surface.flDepth ) );
-			if ( !ground )
+			if ( !always && !hooks.onGround( surface.ground ) )
 			{
 				const double before = MeshArea( baked.mesh );
-				EmitSurface( surface, spline, settings, baked );
+				EmitJoin( surface, spline, settings, baked );
 				state.area[2] += MeshArea( baked.mesh ) - before;
 				continue;
 			}
 			ShapeSink sink;
-			EmitSurface( surface, spline, settings, sink );
-			state.area[0] += AddShape( sink, hooks.material( spline.material ), collides );
+			EmitJoin( surface, spline, settings, sink );
+			state.area[0] += AddShape( sink, hooks.material( surface.material.empty() ? spline.material : surface.material ), collides );
 		}
 		for ( const SweptPiece &piece : resolved.pieces )
 		{

@@ -75,6 +75,13 @@ struct NativeShader_t
 	int nVariants;
 };
 
+// Where a piece of code starts in the blob a stdshader carries its code in, filled in when it loads
+struct NativeCodeFixup_t
+{
+	NativeShaderCode_t *code;
+	size_t offset;
+};
+
 class INativeShaders
 {
 public:

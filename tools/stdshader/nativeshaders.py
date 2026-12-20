@@ -10,16 +10,23 @@ marks those with // VARIANT: "NAME", they stay #defines and get a compile per va
 Varyings link by semantic like d3d9: the generator moves them to DxsoVaryingLocation's spots
 after compiling, so native and translated shaders can pair up.
 
-  nativeshaders.py --shaders <dir> --out <file.cpp> --work <dir> [--targets spirv,glsl330,metal]
+Each compile's result is kept in the work dir under a hash of everything that goes into it (the
+wrapper, the shader and the headers it includes, this script, slangc), so a rebuild only compiles
+what changed. With --blob the code goes into that file, for a resource, and the C++ table only
+points into it; without, it's C++ arrays.
+
+  nativeshaders.py --shaders <dir> --out <file.cpp> --work <dir> [--blob <file.bin>] [--targets spirv,glsl330,metal]
 """
 
 import argparse
+import hashlib
 import itertools
 import json
 import os
 import re
 import subprocess
 import sys
+import threading
 from concurrent.futures import ThreadPoolExecutor
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -246,6 +253,49 @@ def fill_outputs(words, written):
     return missing
 
 
+_closures = {}
+_closures_lock = threading.Lock()
+
+
+def include_closure(path, dirs):
+    """The file and every file its #includes reach, found in its own folder or dirs"""
+    path = os.path.abspath(path)
+    if path in _closures:
+        return _closures[path]
+    _closures[path] = [path]
+    seen = [path]
+    text = open(path, encoding="latin-1").read()
+    for name in re.findall(r'^\s*#\s*include\s*"([^"]+)"', text, re.M):
+        for d in [os.path.dirname(path)] + dirs:
+            candidate = os.path.join(d, name)
+            if os.path.exists(candidate):
+                for f in include_closure(candidate, dirs):
+                    if f not in seen:
+                        seen.append(f)
+                break
+    _closures[path] = seen
+    return seen
+
+
+_tool_hash = None
+
+
+def tool_hash(args):
+    """This script, fxccombos and the compilers: a change in any of them compiles everything again"""
+    global _tool_hash
+    if _tool_hash is None:
+        h = hashlib.sha256()
+        here = os.path.dirname(os.path.abspath(__file__))
+        for f in (os.path.join(here, "nativeshaders.py"), os.path.join(here, "fxccombos.py")):
+            h.update(open(f, "rb").read())
+        for tool in (args.slangc, args.spirv_val, args.spirv_cross):
+            st = os.stat(tool)
+            h.update(("%s %d %d" % (tool, st.st_size, int(st.st_mtime))).encode())
+        h.update(",".join(sorted(args.targets)).encode())
+        _tool_hash = h.hexdigest()
+    return _tool_hash
+
+
 def run(cmd):
     r = subprocess.run(cmd, capture_output=True, text=True)
     if r.returncode != 0:
@@ -262,8 +312,32 @@ def compile_variant(args, src, base, define, stage, combos, fixed):
         if c.name not in fixed:
             wrapper.append("[vk::constant_id(%d)] const int %s = %d;" % (i, c.name, c.lo))
     wrapper.append('#include "%s"' % os.path.abspath(src).replace("\\", "/"))
+    text = "\n".join(wrapper) + "\n"
+
+    key = hashlib.sha256()
+    key.update(tool_hash(args).encode())
+    key.update(text.encode())
+    with _closures_lock:
+        closure = include_closure(src, [args.shaders] + args.include)
+    for f in closure:
+        key.update(f.encode())
+        key.update(open(f, "rb").read())
+    key = key.hexdigest()
+    cache = base + ".result.json"
+    if os.path.exists(cache):
+        try:
+            kept = json.load(open(cache))
+            if kept.get("key") == key:
+                result = kept["result"]
+                # JSON gives back lists where the table wants tuples
+                result["inputs"] = [tuple(i) for i in result["inputs"]]
+                result["samplers"] = [tuple(x) for x in result["samplers"]]
+                return result
+        except (ValueError, KeyError):
+            pass
+
     with open(base + ".gen.slang", "w", newline="\n") as f:
-        f.write("\n".join(wrapper) + "\n")
+        f.write(text)
 
     includes = [x for d in [args.shaders] + args.include for x in ("-I", d)]
     run([args.slangc, base + ".gen.slang", *includes, "-entry", "main", "-stage", stage,
@@ -317,7 +391,10 @@ def compile_variant(args, src, base, define, stage, combos, fixed):
         code["glsl330"] = run([args.spirv_cross, spv, "--version", "330", "--no-es"])
     if "metal" in args.targets:
         code["metal"] = run([args.spirv_cross, spv, "--msl", "--msl-version", "30000"])
-    return {"inputs": inputs, "samplers": sorted(samplers.items()), "varyings": mask, "code": code}
+    result = {"inputs": inputs, "samplers": sorted(samplers.items()), "varyings": mask, "code": code}
+    with open(cache, "w") as f:
+        json.dump({"key": key, "result": result}, f)
+    return result
 
 
 def build(args, src, name, target, define, stage):
@@ -362,21 +439,39 @@ def c_string(text):
     return "\n\t".join(out) or '""'
 
 
-def emit(shaders):
+def emit(shaders, blob=None):
+    """The C++ table. blob: a bytearray the code goes into instead of C++ arrays, each piece 16-byte aligned, for
+    g_NativeCodeFixups to point the table into once it's loaded"""
     o = ["// Generated by tools/nativeshaders.py from stdshader/shaders, don't edit", "",
          '#include "inativeshaders.h"', ""]
+    fixups = []
+
+    def place(data):
+        while len(blob) % 16:
+            blob.append(0)
+        at = len(blob)
+        blob.extend(data)
+        return at
+
     for s in shaders:
         n = s["name"]
         for vi, v in enumerate(s["variants"]):
             vn = "%s_v%d" % (n, vi)
             words = v["code"]["spirv"]
-            o.append("static const uint32_t %s_spirv[] = {" % vn)
-            for i in range(0, len(words), 8):
-                o.append("\t" + ", ".join("0x%08x" % w for w in words[i:i + 8]) + ",")
-            o.append("};")
-            for t in ("glsl330", "metal"):
-                if t in v["code"]:
-                    o.append("static const char %s_%s[] =\n\t%s;" % (vn, t, c_string(v["code"][t])))
+            if blob is not None:
+                spirv = b"".join(w.to_bytes(4, "little") for w in words)
+                fixups.append(("%s_variants[%d].code[NATIVE_TARGET_SPIRV]" % (n, vi), place(spirv)))
+                for t, target in (("glsl330", "NATIVE_TARGET_GLSL330"), ("metal", "NATIVE_TARGET_METAL")):
+                    if t in v["code"]:
+                        fixups.append(("%s_variants[%d].code[%s]" % (n, vi, target), place(v["code"][t].encode() + b"\0")))
+            else:
+                o.append("static const uint32_t %s_spirv[] = {" % vn)
+                for i in range(0, len(words), 8):
+                    o.append("\t" + ", ".join("0x%08x" % w for w in words[i:i + 8]) + ",")
+                o.append("};")
+                for t in ("glsl330", "metal"):
+                    if t in v["code"]:
+                        o.append("static const char %s_%s[] =\n\t%s;" % (vn, t, c_string(v["code"][t])))
             if v["inputs"]:
                 o.append("static const NativeShaderInput_t %s_inputs[] = {" % vn)
                 o += ["\t{ %d, %d, %d }," % i for i in v["inputs"]]
@@ -385,12 +480,17 @@ def emit(shaders):
                 o.append("static const NativeShaderSampler_t %s_samplers[] = {" % vn)
                 o += ["\t{ %d, %d }," % x for x in v["samplers"]]
                 o.append("};")
-        o.append("static const NativeShaderVariant_t %s_variants[] = {" % n)
+        o.append("static %sNativeShaderVariant_t %s_variants[] = {" % ("" if blob is not None else "const ", n))
         for vi, v in enumerate(s["variants"]):
             vn = "%s_v%d" % (n, vi)
-            code = ["{ %s_spirv, sizeof( %s_spirv ) }" % (vn, vn)]
-            for t in ("glsl330", "metal"):
-                code.append("{ %s_%s, sizeof( %s_%s ) - 1 }" % (vn, t, vn, t) if t in v["code"] else "{ nullptr, 0 }")
+            if blob is not None:
+                code = ["{ nullptr, %d }" % (4 * len(v["code"]["spirv"]))]
+                for t in ("glsl330", "metal"):
+                    code.append("{ nullptr, %d }" % len(v["code"][t].encode()) if t in v["code"] else "{ nullptr, 0 }")
+            else:
+                code = ["{ %s_spirv, sizeof( %s_spirv ) }" % (vn, vn)]
+                for t in ("glsl330", "metal"):
+                    code.append("{ %s_%s, sizeof( %s_%s ) - 1 }" % (vn, t, vn, t) if t in v["code"] else "{ nullptr, 0 }")
             arr = lambda key: ("%s_%s, %d" % (vn, key, len(v[key]))) if v[key] else "nullptr, 0"
             o.append("\t{ %s, %s, 0x%08x, { %s } }," % (arr("inputs"), arr("samplers"), v["varyings"], ", ".join(code)))
         o.append("};")
@@ -411,6 +511,13 @@ def emit(shaders):
             n, "true" if s["pixel"] else "false", combos, s["ndyn"], s["total"], vcombos, s["depth"], n, len(s["variants"])))
     o.append("};")
     o.append("extern const int g_nNativeShaders = %d;" % len(shaders))
+    if blob is not None:
+        o.append("")
+        o.append("// where each piece of code starts in the blob")
+        o.append("extern const NativeCodeFixup_t g_NativeCodeFixups[] = {")
+        o += ["\t{ &%s, %d }," % f for f in fixups]
+        o.append("};")
+        o.append("extern const int g_nNativeCodeFixups = %d;" % len(fixups))
     return "\n".join(o) + "\n"
 
 
@@ -420,6 +527,7 @@ def main():
     ap.add_argument("--shaders", required=True)
     ap.add_argument("--out", required=True)
     ap.add_argument("--work", required=True)
+    ap.add_argument("--blob", help="the code goes into this file instead of the C++, for a resource")
     ap.add_argument("--targets", default="spirv")
     ap.add_argument("--slangc", default=os.path.join(sdk_bin, "slangc.exe"))
     ap.add_argument("--spirv-val", default=os.path.join(sdk_bin, "spirv-val.exe"))
@@ -456,11 +564,17 @@ def main():
     if failed:
         sys.exit(1)
 
-    text = emit(shaders)
+    blob = bytearray() if args.blob else None
+    text = emit(shaders, blob)
     old = open(args.out).read() if os.path.exists(args.out) else None
     if text != old:
         with open(args.out, "w", newline="\n") as f:
             f.write(text)
+    if blob is not None:
+        old = open(args.blob, "rb").read() if os.path.exists(args.blob) else None
+        if bytes(blob) != old:
+            with open(args.blob, "wb") as f:
+                f.write(blob)
     print("nativeshaders: %d shaders, %d compiles" % (len(shaders), sum(len(s["variants"]) for s in shaders)))
 
 

@@ -452,6 +452,33 @@ namespace curvegeometry
 	inline Resolved Resolve( const hammermesh::CurveData &data, const Settings &settings, const hammermesh::CurveData *pBevel,
 		const hammermesh::CurveData *pTaper, const std::vector<Junction> *pJunctions = nullptr );
 
+	// How high over the ground a point can be and still lie on it, and how far into the ground: a road's skirts. The
+	// compilers have a curve's rows that lie on the ground made in the game, and bake the rest
+	inline constexpr double OnGroundHeight = 64.0;
+	inline constexpr double UnderGroundDepth = 256.0;
+
+	// The middle of the sections' underside, across with the offset in: the point a row lies on the ground by
+	inline ProfilePoint UndersideMiddle( const std::vector<Section> &sections, double flOffset )
+	{
+		double flLow = 1e300, flHigh = -1e300, flBottom = 1e300;
+		for ( const Section &section : sections )
+		{
+			for ( const ProfilePoint &p : section.points )
+			{
+				flLow = std::min( flLow, p.x + flOffset );
+				flHigh = std::max( flHigh, p.x + flOffset );
+				flBottom = std::min( flBottom, p.y );
+			}
+		}
+		return { ( flLow + flHigh ) * 0.5, flBottom };
+	}
+
+	// A point of a row's cross-section in the world
+	inline DVector RowPoint( const Row &row, double flRadius, const ProfilePoint &point )
+	{
+		return row.position + ( row.right * point.x + row.up * point.y ) * flRadius;
+	}
+
 	// A face's corner: its vertex and its texel
 	using FaceCorner = std::pair<uint32_t, std::pair<double, double>>;
 	// A distance across and along as a texel, at the curve's scale and shift

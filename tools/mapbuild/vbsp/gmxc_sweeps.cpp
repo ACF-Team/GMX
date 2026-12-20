@@ -361,18 +361,7 @@ namespace
 
 		const bool always = curve.lighting == hammermesh::CurveLightingFromGround;
 		const std::uint32_t profile = ProfileOf( resolved.sections, settings.flOffset, hooks );
-		// the middle of the sections' underside
-		double low = 1e300, high = -1e300, bottom = 1e300;
-		for ( const Section &section : resolved.sections )
-		{
-			for ( const ProfilePoint &p : section.points )
-			{
-				low = std::min( low, p.x + settings.flOffset );
-				high = std::max( high, p.x + settings.flOffset );
-				bottom = std::min( bottom, p.y );
-			}
-		}
-		const ProfilePoint under{ ( low + high ) * 0.5, bottom };
+		const ProfilePoint under = UndersideMiddle( resolved.sections, settings.flOffset );
 		MeshSink baked( settings );
 		// a piece's runs are swept without caps: its own ends get theirs after
 		Settings uncapped = settings;
@@ -401,7 +390,7 @@ namespace
 			// clear of ground that slopes across it
 			std::vector<char> ground( rows, 1 );
 			for ( std::size_t r = 0; !always && r < rows; r++ )
-				ground[r] = hooks.onGround( SectionPoint( piece.rows[r], piece.radii[r], under, 0.0 ) );
+				ground[r] = hooks.onGround( RowPoint( piece.rows[r], piece.radii[r], under ) );
 			// its own material, or a section's when they all have one
 			std::uint32_t material = gmxmap::NoIndex;
 			if ( !spline.material.empty() )

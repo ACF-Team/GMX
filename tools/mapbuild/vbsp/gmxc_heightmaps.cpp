@@ -5,6 +5,7 @@
 
 #include "vbsp.h"
 #include "gmxc_heightmaps.h"
+#include "gmxc_curves.h"
 #include "hammer/hammermesh.h"
 
 #include <algorithm>
@@ -1073,15 +1074,11 @@ void GmxcLoadHeightmaps( const char *pszSource )
 		IndexCuts( f );
 }
 
-// How high over the ground a point can be and still lie on it, and how far into the ground: a road's skirts
-static const double OnGroundHeight = 64.0;
-static const double UnderGroundDepth = 256.0;
-
 bool GmxcOnGround( const DVector &point )
 {
 	const V3 up{ 0.0, 0.0, 1.0 };
 	const V3 p{ point.x, point.y, point.z };
-	auto within = [&]( double over ) { return over <= OnGroundHeight && over >= -UnderGroundDepth; };
+	auto within = [&]( double over ) { return over <= curvegeometry::OnGroundHeight && over >= -curvegeometry::UnderGroundDepth; };
 	for ( const Field &f : Fields() )
 	{
 		double along;

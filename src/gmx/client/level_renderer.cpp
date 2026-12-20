@@ -2059,6 +2059,8 @@ namespace gmx::client
 				}
 			}
 			auto vertex = [n](int i, int j) { return static_cast<std::uint16_t>(j * n + i); };
+			// how far down the skirts go: as deep as the node's ground rises, at most a cell
+			double skirtDepth = std::min(std::max(cellX, cellY), node.bounds.max.z - node.bounds.min.z + 64.0);
 			for (int j = 0; j + 1 < n; ++j)
 			{
 				for (int i = 0; i + 1 < n; ++i)
@@ -2073,11 +2075,11 @@ namespace gmx::client
 					if (lod == 0 && corner00.chunk->view.Cut(corner00.i, corner00.j))
 					{
 						const auto& chunk = *corner00.chunk;
-						std::size_t before = vertices.size();
+						std::size_t before = vertices.size(), indicesBefore = indices.size();
 						bool fits = true;
 						level.ForEachCellTriangle(chunk, corner00.i, corner00.j,
 							[&](const level::Level::GroundPoint& a, const level::Level::GroundPoint& b, const level::Level::GroundPoint& c) {
-								if (vertices.size() + 3 + 8 * static_cast<std::size_t>(n - 1) > MeshVertexLimit)
+								if (vertices.size() + 9 + 8 * static_cast<std::size_t>(n - 1) > MeshVertexLimit)
 								{
 									fits = false;
 									return;
@@ -2115,11 +2117,34 @@ namespace gmx::client
 									indices.push_back(static_cast<std::uint16_t>(vertices.size()));
 									vertices.push_back(out);
 								}
+								// a skirt from each of its edges along the node's edge: a cut's points there aren't on the line
+								// between the cell's corners, which is where the node's own skirt hangs
+								const level::Level::GroundPoint* corners[3] = {&a, &b, &c};
+								auto first = static_cast<std::uint16_t>(vertices.size() - 3);
+								for (int k = 0; k < 3; ++k)
+								{
+									const auto &p = *corners[k], &q = *corners[(k + 1) % 3];
+									double pu = p.u - corner00.i, pv = p.v - corner00.j, qu = q.u - corner00.i, qv = q.v - corner00.j;
+									bool outer = (i == 0 && pu <= 0.0 && qu <= 0.0) || (i == n - 2 && pu >= 1.0 && qu >= 1.0) ||
+										(j == 0 && pv <= 0.0 && qv <= 0.0) || (j == n - 2 && pv >= 1.0 && qv >= 1.0);
+									if (!outer)
+										continue;
+									auto top0 = static_cast<std::uint16_t>(first + k), top1 = static_cast<std::uint16_t>(first + (k + 1) % 3);
+									auto low0 = static_cast<std::uint16_t>(vertices.size());
+									for (auto from : {top0, top1})
+									{
+										auto lowered = vertices[from];
+										lowered.position.z -= static_cast<float>(skirtDepth);
+										vertices.push_back(lowered);
+									}
+									auto low1 = static_cast<std::uint16_t>(low0 + 1);
+									indices.insert(indices.end(), {top0, top1, low1, top0, low1, low0, top0, low1, top1, top0, low0, low1});
+								}
 							});
 						if (fits)
 							continue;
 						// too many for the mesh's indices: the cell as it is
-						indices.resize(indices.size() - (vertices.size() - before));
+						indices.resize(indicesBefore);
 						vertices.resize(before);
 					}
 					// clockwise seen from above
@@ -2127,8 +2152,7 @@ namespace gmx::client
 						vertex(i + 1, j + 1)});
 				}
 			}
-			// skirts: each edge's vertices again lower, faces both ways. As deep as the node's ground rises, at most a cell
-			double skirtDepth = std::min(std::max(cellX, cellY), node.bounds.max.z - node.bounds.min.z + 64.0);
+			// skirts: each edge's vertices again lower, faces both ways
 			auto skirt = [&](int i0, int j0, int di, int dj) {
 				for (int k = 0; k + 1 < n; ++k)
 				{

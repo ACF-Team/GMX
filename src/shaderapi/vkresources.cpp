@@ -12,8 +12,21 @@
 
 #include "tier0/memdbgon.h"
 
+std::recursive_mutex &VkDeviceMutex()
+{
+	static std::recursive_mutex s_Mutex;
+	return s_Mutex;
+}
+
+ULONG CVkResource::AddRef()
+{
+	VK_LOCK();
+	return ++m_nRef;
+}
+
 ULONG CVkResource::Release()
 {
+	VK_LOCK();
 	ULONG n = --m_nRef;
 	if ( !n )
 		delete this;
@@ -63,21 +76,25 @@ CVkTexture::~CVkTexture()
 
 UINT CVkTexture::Width( UINT level ) const
 {
+	VK_LOCK();
 	return MAX( 1u, m_nWidth >> level );
 }
 
 UINT CVkTexture::Height( UINT level ) const
 {
+	VK_LOCK();
 	return MAX( 1u, m_nHeight >> level );
 }
 
 UINT CVkTexture::Depth( UINT level ) const
 {
+	VK_LOCK();
 	return MAX( 1u, m_nDepth >> level );
 }
 
 VkImageAspectFlags CVkTexture::Aspect() const
 {
+	VK_LOCK();
 	if ( !m_pInfo->depth )
 		return VK_IMAGE_ASPECT_COLOR_BIT;
 	return VK_IMAGE_ASPECT_DEPTH_BIT | ( m_pInfo->stencil ? VK_IMAGE_ASPECT_STENCIL_BIT : 0 );
@@ -85,6 +102,7 @@ VkImageAspectFlags CVkTexture::Aspect() const
 
 size_t CVkTexture::LevelSize( UINT level, UINT *pPitch, UINT *pSlicePitch ) const
 {
+	VK_LOCK();
 	UINT bs = m_pInfo->blockSize;
 	UINT bw = ( Width( level ) + bs - 1 ) / bs;
 	UINT bh = ( Height( level ) + bs - 1 ) / bs;
@@ -98,6 +116,7 @@ size_t CVkTexture::LevelSize( UINT level, UINT *pPitch, UINT *pSlicePitch ) cons
 
 unsigned char *CVkTexture::HostLevel( UINT layer, UINT level, UINT *pPitch, UINT *pSlicePitch )
 {
+	VK_LOCK();
 	if ( m_pExternalHost )
 	{
 		LevelSize( level, pPitch, pSlicePitch );
@@ -124,6 +143,7 @@ unsigned char *CVkTexture::HostLevel( UINT layer, UINT level, UINT *pPitch, UINT
 
 HRESULT CVkTexture::GetLevelDesc( UINT level, D3DSURFACE_DESC *pDesc )
 {
+	VK_LOCK();
 	if ( level >= m_nLevels )
 		return D3DERR_INVALIDCALL;
 	pDesc->Format = m_Format;
@@ -139,6 +159,7 @@ HRESULT CVkTexture::GetLevelDesc( UINT level, D3DSURFACE_DESC *pDesc )
 
 HRESULT CVkTexture::GetLevelDesc( UINT level, D3DVOLUME_DESC *pDesc )
 {
+	VK_LOCK();
 	if ( level >= m_nLevels )
 		return D3DERR_INVALIDCALL;
 	pDesc->Format = m_Format;
@@ -153,12 +174,14 @@ HRESULT CVkTexture::GetLevelDesc( UINT level, D3DVOLUME_DESC *pDesc )
 
 DWORD CVkTexture::GetLevelCount() const
 {
+	VK_LOCK();
 	// autogen textures look single level to the app
 	return m_bAutoGen ? 1 : m_nLevels;
 }
 
 CVkSurface *CVkTexture::Surface( UINT layer, UINT level )
 {
+	VK_LOCK();
 	if ( !m_Surfaces.Count() )
 	{
 		m_Surfaces.SetCount( Layers() * m_nLevels );
@@ -173,6 +196,7 @@ CVkSurface *CVkTexture::Surface( UINT layer, UINT level )
 
 HRESULT CVkTexture::GetSurfaceLevel( UINT level, CVkSurface **ppSurface )
 {
+	VK_LOCK();
 	if ( level >= m_nLevels || m_Type != D3DRTYPE_TEXTURE )
 		return D3DERR_INVALIDCALL;
 	*ppSurface = Surface( 0, level );
@@ -182,6 +206,7 @@ HRESULT CVkTexture::GetSurfaceLevel( UINT level, CVkSurface **ppSurface )
 
 HRESULT CVkTexture::GetCubeMapSurface( D3DCUBEMAP_FACES face, UINT level, CVkSurface **ppSurface )
 {
+	VK_LOCK();
 	if ( level >= m_nLevels || m_Type != D3DRTYPE_CUBETEXTURE || (UINT)face >= 6 )
 		return D3DERR_INVALIDCALL;
 	*ppSurface = Surface( (UINT)face, level );
@@ -191,6 +216,7 @@ HRESULT CVkTexture::GetCubeMapSurface( D3DCUBEMAP_FACES face, UINT level, CVkSur
 
 HRESULT CVkTexture::Lock( UINT layer, UINT level, const RECT *pRect, const D3DBOX *pBox, DWORD flags, void **ppBits, INT *pPitch, INT *pSlicePitch )
 {
+	VK_LOCK();
 	if ( level >= m_nLevels || layer >= Layers() )
 		return D3DERR_INVALIDCALL;
 	if ( m_LockedMask[layer] & ( 1u << level ) )
@@ -228,6 +254,7 @@ HRESULT CVkTexture::Lock( UINT layer, UINT level, const RECT *pRect, const D3DBO
 
 HRESULT CVkTexture::Unlock( UINT layer, UINT level )
 {
+	VK_LOCK();
 	if ( level >= m_nLevels || layer >= Layers() || !( m_LockedMask[layer] & ( 1u << level ) ) )
 		return D3DERR_INVALIDCALL;
 	m_LockedMask[layer] &= ~( 1u << level );
@@ -238,36 +265,43 @@ HRESULT CVkTexture::Unlock( UINT layer, UINT level )
 
 HRESULT CVkTexture::LockRect( UINT level, D3DLOCKED_RECT *pLocked, const RECT *pRect, DWORD flags )
 {
+	VK_LOCK();
 	return Lock( 0, level, pRect, nullptr, flags, &pLocked->pBits, &pLocked->Pitch, nullptr );
 }
 
 HRESULT CVkTexture::UnlockRect( UINT level )
 {
+	VK_LOCK();
 	return Unlock( 0, level );
 }
 
 HRESULT CVkTexture::LockRect( D3DCUBEMAP_FACES face, UINT level, D3DLOCKED_RECT *pLocked, const RECT *pRect, DWORD flags )
 {
+	VK_LOCK();
 	return Lock( (UINT)face, level, pRect, nullptr, flags, &pLocked->pBits, &pLocked->Pitch, nullptr );
 }
 
 HRESULT CVkTexture::UnlockRect( D3DCUBEMAP_FACES face, UINT level )
 {
+	VK_LOCK();
 	return Unlock( (UINT)face, level );
 }
 
 HRESULT CVkTexture::LockBox( UINT level, D3DLOCKED_BOX *pLocked, const D3DBOX *pBox, DWORD flags )
 {
+	VK_LOCK();
 	return Lock( 0, level, nullptr, pBox, flags, &pLocked->pBits, &pLocked->RowPitch, &pLocked->SlicePitch );
 }
 
 HRESULT CVkTexture::UnlockBox( UINT level )
 {
+	VK_LOCK();
 	return Unlock( 0, level );
 }
 
 VkImageView CVkTexture::View( bool bSRGB )
 {
+	VK_LOCK();
 	if ( bSRGB && m_pInfo->srgb == VK_FORMAT_UNDEFINED )
 		bSRGB = false;
 	VkImageView &view = m_View[bSRGB];
@@ -289,6 +323,7 @@ VkImageView CVkTexture::View( bool bSRGB )
 
 VkImageView CVkTexture::AttachmentView( UINT layer, UINT level, bool bSRGB )
 {
+	VK_LOCK();
 	if ( bSRGB && m_pInfo->srgb == VK_FORMAT_UNDEFINED )
 		bSRGB = false;
 	if ( !m_AttachmentViews.Count() )
@@ -316,6 +351,7 @@ VkImageView CVkTexture::AttachmentView( UINT layer, UINT level, bool bSRGB )
 
 void CVkTexture::GenerateMipSubLevels()
 {
+	VK_LOCK();
 	m_pDevice->GenerateMips( this );
 }
 
@@ -328,16 +364,19 @@ CVkSurface::CVkSurface( CVkTexture *pTexture, UINT layer, UINT level ) : m_pText
 
 HRESULT CVkSurface::GetDesc( D3DSURFACE_DESC *pDesc )
 {
+	VK_LOCK();
 	return m_pTexture->GetLevelDesc( m_nLevel, pDesc );
 }
 
 HRESULT CVkSurface::LockRect( D3DLOCKED_RECT *pLocked, const RECT *pRect, DWORD flags )
 {
+	VK_LOCK();
 	return m_pTexture->Lock( m_nLayer, m_nLevel, pRect, nullptr, flags, &pLocked->pBits, &pLocked->Pitch, nullptr );
 }
 
 HRESULT CVkSurface::UnlockRect()
 {
+	VK_LOCK();
 	return m_pTexture->Unlock( m_nLayer, m_nLevel );
 }
 
@@ -367,6 +406,7 @@ CVkBuffer::~CVkBuffer()
 
 bool CVkBuffer::Allocate()
 {
+	VK_LOCK();
 	VkBufferCreateInfo bi = { VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO };
 	bi.size = m_nSize;
 	bi.usage = ( m_bIndex ? VK_BUFFER_USAGE_INDEX_BUFFER_BIT : VK_BUFFER_USAGE_VERTEX_BUFFER_BIT ) | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
@@ -382,6 +422,7 @@ bool CVkBuffer::Allocate()
 
 HRESULT CVkBuffer::Lock( UINT offset, UINT size, void **ppData, DWORD flags )
 {
+	VK_LOCK();
 	if ( !size )
 		size = m_nSize - offset;
 	if ( offset + size > m_nSize )
@@ -411,6 +452,7 @@ HRESULT CVkBuffer::Lock( UINT offset, UINT size, void **ppData, DWORD flags )
 
 HRESULT CVkBuffer::Unlock()
 {
+	VK_LOCK();
 	if ( !m_nLocks )
 		return D3DERR_INVALIDCALL;
 	m_nLocks--;
@@ -419,6 +461,7 @@ HRESULT CVkBuffer::Unlock()
 
 HRESULT CVkBuffer::GetDesc( D3DVERTEXBUFFER_DESC *pDesc )
 {
+	VK_LOCK();
 	pDesc->Format = D3DFMT_VERTEXDATA;
 	pDesc->Type = D3DRTYPE_VERTEXBUFFER;
 	pDesc->Usage = m_Usage;
@@ -430,6 +473,7 @@ HRESULT CVkBuffer::GetDesc( D3DVERTEXBUFFER_DESC *pDesc )
 
 HRESULT CVkBuffer::GetDesc( D3DINDEXBUFFER_DESC *pDesc )
 {
+	VK_LOCK();
 	pDesc->Format = m_Format;
 	pDesc->Type = D3DRTYPE_INDEXBUFFER;
 	pDesc->Usage = m_Usage;
@@ -536,6 +580,7 @@ CVkShader::~CVkShader()
 
 VkShaderModule CVkShader::Module( const DxsoVariant_t &variant )
 {
+	VK_LOCK();
 	if ( m_pNative )
 		return m_pDevice->NativeModule( m_pNative, NativeVariant( variant.depthSamplers ) );
 	if ( !m_bValid )
@@ -600,6 +645,7 @@ CVkQuery::~CVkQuery()
 
 HRESULT CVkQuery::Issue( DWORD flags )
 {
+	VK_LOCK();
 	if ( m_Type == D3DQUERYTYPE_OCCLUSION )
 	{
 		if ( flags & D3DISSUE_BEGIN )
@@ -631,6 +677,7 @@ HRESULT CVkQuery::Issue( DWORD flags )
 
 HRESULT CVkQuery::GetData( void *pData, DWORD size, DWORD flags )
 {
+	VK_LOCK();
 	if ( !m_bIssued )
 		return D3DERR_INVALIDCALL;
 	if ( !m_pDevice->IsSubmissionDone( m_nSubmission ) )

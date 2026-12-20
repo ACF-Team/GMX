@@ -11,6 +11,7 @@
 
 bool CVkDevice::CreateSwapchain()
 {
+	VK_LOCK();
 	if ( !m_hWnd || !IsWindow( m_hWnd ) )
 		return false;
 
@@ -124,6 +125,7 @@ bool CVkDevice::CreateSwapchain()
 
 void CVkDevice::DestroySwapchain( bool bSurfaceToo )
 {
+	VK_LOCK();
 	if ( m_Swapchain || bSurfaceToo )
 		vkDeviceWaitIdle( m_Device );
 	for ( VkSemaphore s : m_RenderDone )
@@ -151,6 +153,7 @@ void CVkDevice::DestroySwapchain( bool bSurfaceToo )
 
 HRESULT CVkDevice::Present( const RECT *pSourceRect, const RECT *pDestRect, HWND hDestWindowOverride, const RGNDATA *pDirtyRegion )
 {
+	VK_LOCK();
 	GmxBeforePresent( this );
 
 	// like d3d9, don't let the cpu get more than a couple of frames ahead
@@ -268,6 +271,7 @@ HRESULT CVkDevice::Present( const RECT *pSourceRect, const RECT *pDestRect, HWND
 
 bool CVkDevice::PresentGamma( VkCommandBuffer cmd, CVkTexture *pBB, uint32_t index, const RECT &src, const RECT &dst )
 {
+	VK_LOCK();
 	if ( !m_GammaLayout )
 	{
 		VkDescriptorSetLayoutBinding b[2] = {};
@@ -460,6 +464,7 @@ bool CVkDevice::PresentGamma( VkCommandBuffer cmd, CVkTexture *pBB, uint32_t ind
 
 void CVkDevice::DestroyGamma()
 {
+	VK_LOCK();
 	if ( m_GammaPipeline )
 		vkDestroyPipeline( m_Device, m_GammaPipeline, nullptr );
 	if ( m_GammaLayout )

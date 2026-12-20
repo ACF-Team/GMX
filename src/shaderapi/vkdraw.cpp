@@ -74,6 +74,7 @@ static float DwordToFloat( DWORD d )
 //-----------------------------------------------------------------------------
 bool CVkDevice::InitDraw()
 {
+	VK_LOCK();
 	m_pDrawCache = new DrawCache_t;
 	m_nUploadChunk = -1;
 	m_bVSConstsDirty = m_bPSConstsDirty = true;
@@ -176,6 +177,7 @@ bool CVkDevice::InitDraw()
 
 std::string CVkDevice::PipelineCacheName() const
 {
+	VK_LOCK();
 	char name[64];
 	V_snprintf( name, sizeof( name ), "pipelines_%04x_%04x.bin", m_Props.vendorID, m_Props.deviceID );
 	return name;
@@ -183,6 +185,7 @@ std::string CVkDevice::PipelineCacheName() const
 
 void CVkDevice::ShutdownDraw()
 {
+	VK_LOCK();
 	if ( m_PipelineCache )
 	{
 		size_t size = 0;
@@ -242,6 +245,7 @@ void CVkDevice::ShutdownDraw()
 
 CVkTexture *CVkDevice::DummyTexture( DxsoSamplerType_t type )
 {
+	VK_LOCK();
 	return m_pDummyTextures[type == DXSO_SAMPLER_NONE ? DXSO_SAMPLER_2D : type];
 }
 
@@ -250,6 +254,7 @@ CVkTexture *CVkDevice::DummyTexture( DxsoSamplerType_t type )
 //-----------------------------------------------------------------------------
 CVkDevice::UploadSlice_t CVkDevice::Upload( VkDeviceSize size, VkDeviceSize align )
 {
+	VK_LOCK();
 	if ( m_nUploadChunk >= 0 )
 	{
 		UploadChunk_t &c = m_UploadChunks[m_nUploadChunk];
@@ -301,6 +306,7 @@ CVkDevice::UploadSlice_t CVkDevice::Upload( VkDeviceSize size, VkDeviceSize alig
 //-----------------------------------------------------------------------------
 VkSampler CVkDevice::Sampler( int slot, bool bCompare, bool bCube )
 {
+	VK_LOCK();
 	const DWORD *s = m_SamplerStates[slot];
 	DWORD key[10] = { s[D3DSAMP_ADDRESSU], s[D3DSAMP_ADDRESSV], s[D3DSAMP_ADDRESSW], s[D3DSAMP_MAGFILTER], s[D3DSAMP_MINFILTER],
 		s[D3DSAMP_MIPFILTER], s[D3DSAMP_MIPMAPLODBIAS], s[D3DSAMP_MAXMIPLEVEL], s[D3DSAMP_MAXANISOTROPY], s[D3DSAMP_BORDERCOLOR] };
@@ -464,6 +470,7 @@ static VkStencilOpState StencilState( const DWORD *rs, bool bBack )
 
 bool CVkDevice::PrepareDraw( D3DPRIMITIVETYPE type )
 {
+	VK_LOCK();
 	if ( !m_pVertexShader )
 	{
 		VK_TODO();	// fixed function draws
@@ -956,6 +963,7 @@ bool CVkDevice::PrepareDraw( D3DPRIMITIVETYPE type )
 //-----------------------------------------------------------------------------
 HRESULT CVkDevice::DrawPrimitive( D3DPRIMITIVETYPE type, UINT startVertex, UINT primCount )
 {
+	VK_LOCK();
 	if ( !primCount || !PrepareDraw( type ) )
 		return D3D_OK;
 	vkCmdDraw( Cmd(), VertexCount( type, primCount ), 1, startVertex, 0 );
@@ -964,6 +972,7 @@ HRESULT CVkDevice::DrawPrimitive( D3DPRIMITIVETYPE type, UINT startVertex, UINT 
 
 HRESULT CVkDevice::DrawIndexedPrimitive( D3DPRIMITIVETYPE type, INT baseVertex, UINT minIndex, UINT numVertices, UINT startIndex, UINT primCount )
 {
+	VK_LOCK();
 	if ( !primCount || !m_pIndices || !PrepareDraw( type ) )
 		return D3D_OK;
 	VkCommandBuffer cmd = Cmd();
@@ -976,6 +985,7 @@ HRESULT CVkDevice::DrawIndexedPrimitive( D3DPRIMITIVETYPE type, INT baseVertex, 
 
 HRESULT CVkDevice::DrawPrimitiveUP( D3DPRIMITIVETYPE type, UINT primCount, const void *pVertexData, UINT stride )
 {
+	VK_LOCK();
 	UINT nVerts = VertexCount( type, primCount );
 	if ( !nVerts )
 		return D3D_OK;
@@ -994,6 +1004,7 @@ HRESULT CVkDevice::DrawPrimitiveUP( D3DPRIMITIVETYPE type, UINT primCount, const
 
 HRESULT CVkDevice::DrawIndexedPrimitiveUP( D3DPRIMITIVETYPE type, UINT minIndex, UINT numVertices, UINT primCount, const void *pIndexData, D3DFORMAT indexFormat, const void *pVertexData, UINT stride )
 {
+	VK_LOCK();
 	UINT nIndices = VertexCount( type, primCount );
 	if ( !nIndices )
 		return D3D_OK;
@@ -1019,11 +1030,13 @@ HRESULT CVkDevice::DrawIndexedPrimitiveUP( D3DPRIMITIVETYPE type, UINT minIndex,
 
 void CVkDevice::SetGmxSunOnModel( bool bOn )
 {
+	VK_LOCK();
 	m_bGmxSunOnModel = bOn;
 }
 
 bool CVkDevice::IsGmxSunLight( const float *pDirection ) const
 {
+	VK_LOCK();
 	if ( m_GmxSun.mode[1] < 0.5f )
 		return false;
 	const float *pSun = m_GmxSun.engineSun;
@@ -1032,6 +1045,7 @@ bool CVkDevice::IsGmxSunLight( const float *pDirection ) const
 
 bool CVkDevice::IsGmxCascadeTarget() const
 {
+	VK_LOCK();
 	if ( !m_bRenderingDepth )
 		return false;
 	for ( CVkTexture *p : m_pGmxCascadeTargets )
@@ -1044,6 +1058,7 @@ bool CVkDevice::IsGmxCascadeTarget() const
 
 void CVkDevice::SetGmxSun( const GmxSun_t &sun, CVkTexture *const *ppCascades )
 {
+	VK_LOCK();
 	m_GmxSun = sun;
 	for ( int i = 0; i < GMX_SUN_CASCADES; i++ )
 	{

@@ -11,6 +11,7 @@ static const uint32_t OCCLUSION_SLOTS = 4096;
 
 bool CVkDevice::InitQueries()
 {
+	VK_LOCK();
 	m_pActiveOcclusion = nullptr;
 	m_nNextQuerySlot = 0;
 	VkQueryPoolCreateInfo ci = { VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO };
@@ -21,6 +22,7 @@ bool CVkDevice::InitQueries()
 
 void CVkDevice::ShutdownQueries()
 {
+	VK_LOCK();
 	if ( m_OcclusionPool )
 		vkDestroyQueryPool( m_Device, m_OcclusionPool, nullptr );
 	m_OcclusionPool = VK_NULL_HANDLE;
@@ -29,6 +31,7 @@ void CVkDevice::ShutdownQueries()
 
 void CVkDevice::BeginOcclusion( CVkQuery *pQuery )
 {
+	VK_LOCK();
 	// Vulkan has one occlusion query running at a time
 	if ( m_pActiveOcclusion && m_pActiveOcclusion != pQuery )
 		EndOcclusion( m_pActiveOcclusion );
@@ -39,6 +42,7 @@ void CVkDevice::BeginOcclusion( CVkQuery *pQuery )
 
 void CVkDevice::EndOcclusion( CVkQuery *pQuery )
 {
+	VK_LOCK();
 	if ( pQuery->m_bSlotOpen )
 		CloseOcclusionSlot( pQuery );
 	if ( m_pActiveOcclusion == pQuery )
@@ -47,6 +51,7 @@ void CVkDevice::EndOcclusion( CVkQuery *pQuery )
 
 void CVkDevice::OpenOcclusionSlot( CVkQuery *pQuery )
 {
+	VK_LOCK();
 	uint32_t slot = UINT32_MAX;
 	for ( int i = 0; i < m_FreeQuerySlots.Count(); i++ )
 	{
@@ -74,12 +79,14 @@ void CVkDevice::OpenOcclusionSlot( CVkQuery *pQuery )
 
 void CVkDevice::CloseOcclusionSlot( CVkQuery *pQuery )
 {
+	VK_LOCK();
 	vkCmdEndQuery( Cmd(), m_OcclusionPool, pQuery->m_Slots.Tail() );
 	pQuery->m_bSlotOpen = false;
 }
 
 void CVkDevice::ReleaseOcclusionSlots( CVkQuery *pQuery )
 {
+	VK_LOCK();
 	for ( uint32_t slot : pQuery->m_Slots )
 		m_FreeQuerySlots.AddToTail( { slot, m_nSubmission } );
 	pQuery->m_Slots.RemoveAll();
@@ -87,6 +94,7 @@ void CVkDevice::ReleaseOcclusionSlots( CVkQuery *pQuery )
 
 bool CVkDevice::OcclusionResult( CVkQuery *pQuery, uint64_t *pSamples )
 {
+	VK_LOCK();
 	uint64_t total = 0;
 	for ( uint32_t slot : pQuery->m_Slots )
 	{

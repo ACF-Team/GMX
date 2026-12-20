@@ -120,6 +120,7 @@ CVkDevice::~CVkDevice()
 // d3d9's defaults, from the docs for each state
 void CVkDevice::ResetState()
 {
+	VK_LOCK();
 	static const struct
 	{
 		D3DRENDERSTATETYPE state;
@@ -174,6 +175,7 @@ void CVkDevice::ResetState()
 
 bool CVkDevice::Init( CVkAdapters *pAdapters, UINT adapter, HWND hWnd, D3DPRESENT_PARAMETERS *pParams )
 {
+	VK_LOCK();
 	m_pAdapters = pAdapters;
 	m_nAdapter = adapter;
 	m_Physical = pAdapters->PhysicalDevice( adapter );
@@ -300,6 +302,7 @@ bool CVkDevice::Init( CVkAdapters *pAdapters, UINT adapter, HWND hWnd, D3DPRESEN
 
 bool CVkDevice::CreateBackBuffer( D3DPRESENT_PARAMETERS *pParams )
 {
+	VK_LOCK();
 	SafeAssign( m_pRenderTargets[0], (CVkSurface *)nullptr );
 	SafeAssign( m_pDepthStencil, (CVkSurface *)nullptr );
 	if ( m_pBackBuffer )
@@ -351,6 +354,7 @@ bool CVkDevice::CreateBackBuffer( D3DPRESENT_PARAMETERS *pParams )
 
 ULONG CVkDevice::Release()
 {
+	VK_LOCK();
 	GmxDeviceGone( this );
 	if ( m_Device )
 	{
@@ -411,6 +415,7 @@ ULONG CVkDevice::Release()
 
 HRESULT CVkDevice::Reset( D3DPRESENT_PARAMETERS *pParams )
 {
+	VK_LOCK();
 	GmxDeviceReset();
 	EndRendering();
 	return CreateBackBuffer( pParams ) ? D3D_OK : D3DERR_DEVICELOST;
@@ -418,11 +423,13 @@ HRESULT CVkDevice::Reset( D3DPRESENT_PARAMETERS *pParams )
 
 HRESULT CVkDevice::GetDeviceCaps( D3DCAPS9 *pCaps )
 {
+	VK_LOCK();
 	return m_pAdapters->GetDeviceCaps( m_nAdapter, D3DDEVTYPE_HAL, pCaps );
 }
 
 HRESULT CVkDevice::ValidateDevice( DWORD *pNumPasses )
 {
+	VK_LOCK();
 	if ( pNumPasses )
 		*pNumPasses = 1;
 	return D3D_OK;
@@ -430,6 +437,7 @@ HRESULT CVkDevice::ValidateDevice( DWORD *pNumPasses )
 
 void CVkDevice::SetGammaRamp( UINT swapChain, DWORD flags, const D3DGAMMARAMP *pRamp )
 {
+	VK_LOCK();
 	if ( !pRamp || swapChain )
 		return;
 	m_bGammaIdentity = true;
@@ -452,6 +460,7 @@ void CVkDevice::SetGammaRamp( UINT swapChain, DWORD flags, const D3DGAMMARAMP *p
 //-----------------------------------------------------------------------------
 VkCommandBuffer CVkDevice::Cmd()
 {
+	VK_LOCK();
 	if ( m_Cmd )
 		return m_Cmd;
 	if ( m_FreeCmds.Count() )
@@ -475,6 +484,7 @@ VkCommandBuffer CVkDevice::Cmd()
 
 uint64_t CVkDevice::Submit( VkSemaphore wait, VkSemaphore signal )
 {
+	VK_LOCK();
 	uint64_t n = m_nSubmission;
 	EndRendering();
 
@@ -523,6 +533,7 @@ uint64_t CVkDevice::Submit( VkSemaphore wait, VkSemaphore signal )
 
 void CVkDevice::Retire()
 {
+	VK_LOCK();
 	while ( m_InFlight.Count() )
 	{
 		Submission_t &s = m_InFlight[0];
@@ -558,6 +569,7 @@ void CVkDevice::Retire()
 
 void CVkDevice::WaitSubmission( uint64_t n )
 {
+	VK_LOCK();
 	if ( n >= m_nSubmission )
 		Submit();
 	for ( Submission_t &s : m_InFlight )
@@ -570,6 +582,7 @@ void CVkDevice::WaitSubmission( uint64_t n )
 
 bool CVkDevice::IsSubmissionDone( uint64_t n )
 {
+	VK_LOCK();
 	if ( n <= m_nCompleted )
 		return true;
 	Retire();
@@ -579,21 +592,25 @@ bool CVkDevice::IsSubmissionDone( uint64_t n )
 // Anything the recording submission or an earlier one touched has to outlive it
 void CVkDevice::DestroyLater( VkImage image, VmaAllocation alloc )
 {
+	VK_LOCK();
 	m_Garbage.AddToTail( { m_nSubmission, image, VK_NULL_HANDLE, VK_NULL_HANDLE, alloc } );
 }
 
 void CVkDevice::DestroyLater( VkBuffer buffer, VmaAllocation alloc )
 {
+	VK_LOCK();
 	m_Garbage.AddToTail( { m_nSubmission, VK_NULL_HANDLE, buffer, VK_NULL_HANDLE, alloc } );
 }
 
 void CVkDevice::DestroyLater( VkImageView view )
 {
+	VK_LOCK();
 	m_Garbage.AddToTail( { m_nSubmission, VK_NULL_HANDLE, VK_NULL_HANDLE, view, nullptr } );
 }
 
 void CVkDevice::Transition( CVkTexture *pTex, VkImageLayout layout )
 {
+	VK_LOCK();
 	if ( pTex->m_Layout == layout )
 		return;
 	VkImageMemoryBarrier2 b = { VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2 };
@@ -621,6 +638,7 @@ void CVkDevice::Transition( CVkTexture *pTex, VkImageLayout layout )
 HRESULT CVkDevice::CreateTextureInternal( D3DRESOURCETYPE type, UINT w, UINT h, UINT d, UINT levels, DWORD usage, D3DFORMAT fmt, D3DPOOL pool,
 	D3DMULTISAMPLE_TYPE ms, CVkTexture **ppTexture )
 {
+	VK_LOCK();
 	*ppTexture = nullptr;
 	const VkFormatInfo_t *pInfo = VkFormatInfo( fmt );
 	if ( !pInfo || !w || !h || !d )
@@ -696,6 +714,7 @@ HRESULT CVkDevice::CreateTextureInternal( D3DRESOURCETYPE type, UINT w, UINT h, 
 
 HRESULT CVkDevice::CreateTexture( UINT w, UINT h, UINT levels, DWORD usage, D3DFORMAT fmt, D3DPOOL pool, CVkTexture **ppTexture, HANDLE *pShared )
 {
+	VK_LOCK();
 	HRESULT hr = CreateTextureInternal( D3DRTYPE_TEXTURE, w, h, 1, levels, usage, fmt, pool, D3DMULTISAMPLE_NONE, ppTexture );
 
 	// d3d9ex: a systemmem texture with a handle wraps that memory, one level only
@@ -708,16 +727,19 @@ HRESULT CVkDevice::CreateTexture( UINT w, UINT h, UINT levels, DWORD usage, D3DF
 
 HRESULT CVkDevice::CreateCubeTexture( UINT edge, UINT levels, DWORD usage, D3DFORMAT fmt, D3DPOOL pool, CVkTexture **ppTexture, HANDLE *pShared )
 {
+	VK_LOCK();
 	return CreateTextureInternal( D3DRTYPE_CUBETEXTURE, edge, edge, 1, levels, usage, fmt, pool, D3DMULTISAMPLE_NONE, ppTexture );
 }
 
 HRESULT CVkDevice::CreateVolumeTexture( UINT w, UINT h, UINT d, UINT levels, DWORD usage, D3DFORMAT fmt, D3DPOOL pool, CVkTexture **ppTexture, HANDLE *pShared )
 {
+	VK_LOCK();
 	return CreateTextureInternal( D3DRTYPE_VOLUMETEXTURE, w, h, d, levels, usage, fmt, pool, D3DMULTISAMPLE_NONE, ppTexture );
 }
 
 HRESULT CVkDevice::CreateRenderTarget( UINT w, UINT h, D3DFORMAT fmt, D3DMULTISAMPLE_TYPE ms, DWORD quality, BOOL bLockable, CVkSurface **ppSurface, HANDLE *pShared )
 {
+	VK_LOCK();
 	CVkTexture *pTex;
 	HRESULT hr = CreateTextureInternal( D3DRTYPE_TEXTURE, w, h, 1, 1, D3DUSAGE_RENDERTARGET, fmt, D3DPOOL_DEFAULT, ms, &pTex );
 	if ( FAILED( hr ) )
@@ -728,6 +750,7 @@ HRESULT CVkDevice::CreateRenderTarget( UINT w, UINT h, D3DFORMAT fmt, D3DMULTISA
 
 HRESULT CVkDevice::CreateDepthStencilSurface( UINT w, UINT h, D3DFORMAT fmt, D3DMULTISAMPLE_TYPE ms, DWORD quality, BOOL bDiscard, CVkSurface **ppSurface, HANDLE *pShared )
 {
+	VK_LOCK();
 	CVkTexture *pTex;
 	HRESULT hr = CreateTextureInternal( D3DRTYPE_TEXTURE, w, h, 1, 1, D3DUSAGE_DEPTHSTENCIL, fmt, D3DPOOL_DEFAULT, ms, &pTex );
 	if ( FAILED( hr ) )
@@ -738,6 +761,7 @@ HRESULT CVkDevice::CreateDepthStencilSurface( UINT w, UINT h, D3DFORMAT fmt, D3D
 
 HRESULT CVkDevice::CreateOffscreenPlainSurface( UINT w, UINT h, D3DFORMAT fmt, D3DPOOL pool, CVkSurface **ppSurface, HANDLE *pShared )
 {
+	VK_LOCK();
 	CVkTexture *pTex;
 	HRESULT hr = CreateTextureInternal( D3DRTYPE_TEXTURE, w, h, 1, 1, 0, fmt, pool, D3DMULTISAMPLE_NONE, &pTex );
 	if ( FAILED( hr ) )
@@ -748,6 +772,7 @@ HRESULT CVkDevice::CreateOffscreenPlainSurface( UINT w, UINT h, D3DFORMAT fmt, D
 
 HRESULT CVkDevice::CreateVertexBuffer( UINT length, DWORD usage, DWORD fvf, D3DPOOL pool, CVkBuffer **ppBuffer, HANDLE *pShared )
 {
+	VK_LOCK();
 	CVkBuffer *pBuf = new CVkBuffer( this );
 	pBuf->m_nSize = length;
 	pBuf->m_Usage = usage;
@@ -764,6 +789,7 @@ HRESULT CVkDevice::CreateVertexBuffer( UINT length, DWORD usage, DWORD fvf, D3DP
 
 HRESULT CVkDevice::CreateIndexBuffer( UINT length, DWORD usage, D3DFORMAT fmt, D3DPOOL pool, CVkBuffer **ppBuffer, HANDLE *pShared )
 {
+	VK_LOCK();
 	CVkBuffer *pBuf = new CVkBuffer( this );
 	pBuf->m_bIndex = true;
 	pBuf->m_nSize = length;
@@ -781,6 +807,7 @@ HRESULT CVkDevice::CreateIndexBuffer( UINT length, DWORD usage, D3DFORMAT fmt, D
 
 HRESULT CVkDevice::CreateVertexShader( const DWORD *pFunction, CVkShader **ppShader )
 {
+	VK_LOCK();
 	if ( !pFunction )
 		return D3DERR_INVALIDCALL;
 	*ppShader = new CVkShader( this, false, pFunction );
@@ -789,6 +816,7 @@ HRESULT CVkDevice::CreateVertexShader( const DWORD *pFunction, CVkShader **ppSha
 
 HRESULT CVkDevice::CreatePixelShader( const DWORD *pFunction, CVkShader **ppShader )
 {
+	VK_LOCK();
 	if ( !pFunction )
 		return D3DERR_INVALIDCALL;
 	*ppShader = new CVkShader( this, true, pFunction );
@@ -797,12 +825,14 @@ HRESULT CVkDevice::CreatePixelShader( const DWORD *pFunction, CVkShader **ppShad
 
 HRESULT CVkDevice::CreateVertexDeclaration( const D3DVERTEXELEMENT9 *pElements, CVkVertexDecl **ppDecl )
 {
+	VK_LOCK();
 	*ppDecl = new CVkVertexDecl( pElements );
 	return D3D_OK;
 }
 
 HRESULT CVkDevice::CreateQuery( D3DQUERYTYPE type, CVkQuery **ppQuery )
 {
+	VK_LOCK();
 	if ( type != D3DQUERYTYPE_EVENT && type != D3DQUERYTYPE_OCCLUSION )
 		return D3DERR_NOTAVAILABLE;
 	// d3d9 lets you check support with a null out pointer
@@ -826,6 +856,7 @@ static VkImageSubresourceLayers Subresource( CVkSurface *pSurf )
 
 HRESULT CVkDevice::StretchRect( CVkSurface *pSrc, const RECT *pSrcRect, CVkSurface *pDst, const RECT *pDstRect, D3DTEXTUREFILTERTYPE filter )
 {
+	VK_LOCK();
 	if ( !pSrc || !pDst || pSrc->Texture()->IsHostOnly() || pDst->Texture()->IsHostOnly() )
 		return D3DERR_INVALIDCALL;
 	RECT sr = { 0, 0, (LONG)pSrc->Width(), (LONG)pSrc->Height() };
@@ -888,6 +919,7 @@ HRESULT CVkDevice::StretchRect( CVkSurface *pSrc, const RECT *pSrcRect, CVkSurfa
 // A single sample copy of a multisampled surface, for blits and readback
 CVkSurface *CVkDevice::Resolved( CVkSurface *pSrc )
 {
+	VK_LOCK();
 	CVkTexture *pS = pSrc->Texture();
 	CVkTexture *&pTmp = m_pResolveTemp;
 	if ( pTmp && ( pTmp->Format() != pS->Format() || pTmp->Width() != pSrc->Width() || pTmp->Height() != pSrc->Height() ) )
@@ -912,6 +944,7 @@ CVkSurface *CVkDevice::Resolved( CVkSurface *pSrc )
 // gpu image to a host-only surface, waits for it
 void CVkDevice::ReadBack( CVkTexture *pSrc, UINT layer, UINT level, CVkTexture *pDst, UINT dstLayer, UINT dstLevel )
 {
+	VK_LOCK();
 	UINT pitch, slice;
 	unsigned char *pOut = pDst->HostLevel( dstLayer, dstLevel, &pitch, &slice );
 	size_t size = (size_t)slice * pSrc->Depth( level );
@@ -946,6 +979,7 @@ void CVkDevice::ReadBack( CVkTexture *pSrc, UINT layer, UINT level, CVkTexture *
 
 HRESULT CVkDevice::GetRenderTargetData( CVkSurface *pRenderTarget, CVkSurface *pDest )
 {
+	VK_LOCK();
 	if ( !pRenderTarget || !pDest || !pDest->Texture()->IsHostOnly() || pRenderTarget->Texture()->IsHostOnly() )
 		return D3DERR_INVALIDCALL;
 	if ( pRenderTarget->Width() != pDest->Width() || pRenderTarget->Height() != pDest->Height() )
@@ -956,11 +990,13 @@ HRESULT CVkDevice::GetRenderTargetData( CVkSurface *pRenderTarget, CVkSurface *p
 
 HRESULT CVkDevice::GetFrontBufferData( UINT swapChain, CVkSurface *pDest )
 {
+	VK_LOCK();
 	return GetRenderTargetData( m_pBackBuffer, pDest );
 }
 
 void CVkDevice::UploadToTexture( CVkTexture *pTex, UINT layer, UINT level, const D3DBOX &box )
 {
+	VK_LOCK();
 	UINT pitch, slice;
 	unsigned char *pSrc = pTex->HostLevel( layer, level, &pitch, &slice );
 	UINT bs = pTex->Info()->blockSize;
@@ -1017,6 +1053,7 @@ void CVkDevice::UploadToTexture( CVkTexture *pTex, UINT layer, UINT level, const
 
 void CVkDevice::GenerateMips( CVkTexture *pTex )
 {
+	VK_LOCK();
 	if ( pTex->IsHostOnly() || pTex->m_nLevels < 2 )
 		return;
 	EndRendering();
@@ -1044,6 +1081,7 @@ void CVkDevice::GenerateMips( CVkTexture *pTex )
 
 HRESULT CVkDevice::UpdateSurface( CVkSurface *pSrc, const RECT *pSrcRect, CVkSurface *pDst, const POINT *pDstPoint )
 {
+	VK_LOCK();
 	if ( !pSrc || !pDst || !pSrc->Texture()->IsHostOnly() || pDst->Texture()->IsHostOnly() )
 		return D3DERR_INVALIDCALL;
 	RECT sr = { 0, 0, (LONG)pSrc->Width(), (LONG)pSrc->Height() };
@@ -1073,6 +1111,7 @@ HRESULT CVkDevice::UpdateSurface( CVkSurface *pSrc, const RECT *pSrcRect, CVkSur
 
 HRESULT CVkDevice::UpdateTexture( CVkTexture *pSrc, CVkTexture *pDst )
 {
+	VK_LOCK();
 	if ( !pSrc || !pDst || !pSrc->IsHostOnly() || pDst->IsHostOnly() || pSrc->Format() != pDst->Format() || pSrc->GetType() != pDst->GetType() )
 		return D3DERR_INVALIDCALL;
 
@@ -1101,6 +1140,7 @@ HRESULT CVkDevice::UpdateTexture( CVkTexture *pSrc, CVkTexture *pDst )
 //-----------------------------------------------------------------------------
 HRESULT CVkDevice::SetRenderTarget( DWORD index, CVkSurface *pSurface )
 {
+	VK_LOCK();
 	if ( index >= 4 || ( index == 0 && !pSurface ) )
 		return D3DERR_INVALIDCALL;
 	if ( m_pRenderTargets[index] != pSurface )
@@ -1124,6 +1164,7 @@ HRESULT CVkDevice::SetRenderTarget( DWORD index, CVkSurface *pSurface )
 
 HRESULT CVkDevice::GetRenderTarget( DWORD index, CVkSurface **ppSurface )
 {
+	VK_LOCK();
 	if ( index >= 4 || !m_pRenderTargets[index] )
 	{
 		*ppSurface = nullptr;
@@ -1136,6 +1177,7 @@ HRESULT CVkDevice::GetRenderTarget( DWORD index, CVkSurface **ppSurface )
 
 HRESULT CVkDevice::SetDepthStencilSurface( CVkSurface *pSurface )
 {
+	VK_LOCK();
 	if ( m_pDepthStencil != pSurface )
 	{
 		EndRendering();
@@ -1146,6 +1188,7 @@ HRESULT CVkDevice::SetDepthStencilSurface( CVkSurface *pSurface )
 
 HRESULT CVkDevice::GetDepthStencilSurface( CVkSurface **ppSurface )
 {
+	VK_LOCK();
 	*ppSurface = m_pDepthStencil;
 	if ( !m_pDepthStencil )
 		return D3DERR_NOTFOUND;
@@ -1155,6 +1198,7 @@ HRESULT CVkDevice::GetDepthStencilSurface( CVkSurface **ppSurface )
 
 void CVkDevice::BeginRendering()
 {
+	VK_LOCK();
 	bool bSRGB = m_RenderStates[D3DRS_SRGBWRITEENABLE] != 0;
 	if ( m_bRendering && m_bRenderingSRGB == bSRGB )
 		return;
@@ -1211,6 +1255,7 @@ void CVkDevice::BeginRendering()
 
 void CVkDevice::EndRendering()
 {
+	VK_LOCK();
 	if ( !m_bRendering )
 		return;
 	if ( m_pActiveOcclusion && m_pActiveOcclusion->m_bSlotOpen )
@@ -1230,6 +1275,7 @@ static bool IntersectRect( RECT &a, const RECT &b )
 
 HRESULT CVkDevice::Clear( DWORD count, const D3DRECT *pRects, DWORD flags, D3DCOLOR color, float z, DWORD stencil )
 {
+	VK_LOCK();
 	// d3d9 rejects the whole call, color included
 	if ( ( flags & ( D3DCLEAR_ZBUFFER | D3DCLEAR_STENCIL ) ) && !m_pDepthStencil )
 		return D3DERR_INVALIDCALL;
@@ -1304,18 +1350,21 @@ HRESULT CVkDevice::Clear( DWORD count, const D3DRECT *pRects, DWORD flags, D3DCO
 
 HRESULT CVkDevice::SetViewport( const D3DVIEWPORT9 *pViewport )
 {
+	VK_LOCK();
 	m_Viewport = *pViewport;
 	return D3D_OK;
 }
 
 HRESULT CVkDevice::GetViewport( D3DVIEWPORT9 *pViewport )
 {
+	VK_LOCK();
 	*pViewport = m_Viewport;
 	return D3D_OK;
 }
 
 HRESULT CVkDevice::SetScissorRect( const RECT *pRect )
 {
+	VK_LOCK();
 	m_Scissor = *pRect;
 	return D3D_OK;
 }
@@ -1325,6 +1374,7 @@ HRESULT CVkDevice::SetScissorRect( const RECT *pRect )
 //-----------------------------------------------------------------------------
 HRESULT CVkDevice::SetRenderState( D3DRENDERSTATETYPE state, DWORD value )
 {
+	VK_LOCK();
 	if ( (UINT)state >= ARRAYSIZE( m_RenderStates ) )
 		return D3DERR_INVALIDCALL;
 	m_RenderStates[state] = value;
@@ -1341,6 +1391,7 @@ static int SamplerSlot( DWORD sampler )
 
 HRESULT CVkDevice::SetSamplerState( DWORD sampler, D3DSAMPLERSTATETYPE type, DWORD value )
 {
+	VK_LOCK();
 	int slot = SamplerSlot( sampler );
 	if ( slot < 0 || (UINT)type >= 14 )
 		return D3DERR_INVALIDCALL;
@@ -1350,6 +1401,7 @@ HRESULT CVkDevice::SetSamplerState( DWORD sampler, D3DSAMPLERSTATETYPE type, DWO
 
 HRESULT CVkDevice::SetTextureStageState( DWORD stage, D3DTEXTURESTAGESTATETYPE type, DWORD value )
 {
+	VK_LOCK();
 	if ( stage >= 8 || (UINT)type >= 33 )
 		return D3DERR_INVALIDCALL;
 	m_TextureStageStates[stage][type] = value;
@@ -1358,6 +1410,7 @@ HRESULT CVkDevice::SetTextureStageState( DWORD stage, D3DTEXTURESTAGESTATETYPE t
 
 HRESULT CVkDevice::SetTexture( DWORD stage, CVkTexture *pTexture )
 {
+	VK_LOCK();
 	int slot = SamplerSlot( stage );
 	if ( slot < 0 )
 		return D3DERR_INVALIDCALL;
@@ -1367,6 +1420,7 @@ HRESULT CVkDevice::SetTexture( DWORD stage, CVkTexture *pTexture )
 
 HRESULT CVkDevice::GetTexture( DWORD stage, CVkTexture **ppTexture )
 {
+	VK_LOCK();
 	int slot = SamplerSlot( stage );
 	if ( slot < 0 )
 		return D3DERR_INVALIDCALL;
@@ -1378,6 +1432,7 @@ HRESULT CVkDevice::GetTexture( DWORD stage, CVkTexture **ppTexture )
 
 HRESULT CVkDevice::SetTransform( D3DTRANSFORMSTATETYPE state, const D3DMATRIX *pMatrix )
 {
+	VK_LOCK();
 	if ( (UINT)state >= ARRAYSIZE( m_Transforms ) )
 		return D3DERR_INVALIDCALL;
 	m_Transforms[state] = *pMatrix;
@@ -1386,6 +1441,7 @@ HRESULT CVkDevice::SetTransform( D3DTRANSFORMSTATETYPE state, const D3DMATRIX *p
 
 HRESULT CVkDevice::SetLight( DWORD index, const D3DLIGHT9 *pLight )
 {
+	VK_LOCK();
 	if ( index >= 8 )
 		return D3DERR_INVALIDCALL;
 	m_Lights[index] = *pLight;
@@ -1394,6 +1450,7 @@ HRESULT CVkDevice::SetLight( DWORD index, const D3DLIGHT9 *pLight )
 
 HRESULT CVkDevice::LightEnable( DWORD index, BOOL bEnable )
 {
+	VK_LOCK();
 	if ( index >= 8 )
 		return D3DERR_INVALIDCALL;
 	m_LightEnabled[index] = bEnable;
@@ -1402,12 +1459,14 @@ HRESULT CVkDevice::LightEnable( DWORD index, BOOL bEnable )
 
 HRESULT CVkDevice::SetMaterial( const D3DMATERIAL9 *pMaterial )
 {
+	VK_LOCK();
 	m_Material = *pMaterial;
 	return D3D_OK;
 }
 
 HRESULT CVkDevice::SetClipPlane( DWORD index, const float *pPlane )
 {
+	VK_LOCK();
 	if ( index >= 8 )
 		return D3DERR_INVALIDCALL;
 	memcpy( m_ClipPlanes[index], pPlane, sizeof( m_ClipPlanes[index] ) );
@@ -1416,12 +1475,14 @@ HRESULT CVkDevice::SetClipPlane( DWORD index, const float *pPlane )
 
 HRESULT CVkDevice::SetVertexShader( CVkShader *pShader )
 {
+	VK_LOCK();
 	SafeAssign( m_pVertexShader, pShader );
 	return D3D_OK;
 }
 
 HRESULT CVkDevice::SetPixelShader( CVkShader *pShader )
 {
+	VK_LOCK();
 	SafeAssign( m_pPixelShader, pShader );
 	return D3D_OK;
 }
@@ -1436,60 +1497,70 @@ template <class T, size_t N> static HRESULT SetConstants( T ( &dst )[N], UINT st
 
 HRESULT CVkDevice::SetVertexShaderConstantF( UINT start, const float *pData, UINT count )
 {
+	VK_LOCK();
 	m_bVSConstsDirty = true;
 	return SetConstants( m_VSConstF, start, pData, count, sizeof( m_VSConstF[0] ) );
 }
 
 HRESULT CVkDevice::SetVertexShaderConstantI( UINT start, const int *pData, UINT count )
 {
+	VK_LOCK();
 	m_bVSConstsDirty = true;
 	return SetConstants( m_VSConstI, start, pData, count, sizeof( m_VSConstI[0] ) );
 }
 
 HRESULT CVkDevice::SetVertexShaderConstantB( UINT start, const BOOL *pData, UINT count )
 {
+	VK_LOCK();
 	m_bVSConstsDirty = true;
 	return SetConstants( m_VSConstB, start, pData, count, sizeof( m_VSConstB[0] ) );
 }
 
 HRESULT CVkDevice::SetPixelShaderConstantF( UINT start, const float *pData, UINT count )
 {
+	VK_LOCK();
 	m_bPSConstsDirty = true;
 	return SetConstants( m_PSConstF, start, pData, count, sizeof( m_PSConstF[0] ) );
 }
 
 HRESULT CVkDevice::SetPixelShaderConstantI( UINT start, const int *pData, UINT count )
 {
+	VK_LOCK();
 	m_bPSConstsDirty = true;
 	return SetConstants( m_PSConstI, start, pData, count, sizeof( m_PSConstI[0] ) );
 }
 
 HRESULT CVkDevice::SetPixelShaderConstantB( UINT start, const BOOL *pData, UINT count )
 {
+	VK_LOCK();
 	m_bPSConstsDirty = true;
 	return SetConstants( m_PSConstB, start, pData, count, sizeof( m_PSConstB[0] ) );
 }
 
 HRESULT CVkDevice::SetVertexDeclaration( CVkVertexDecl *pDecl )
 {
+	VK_LOCK();
 	SafeAssign( m_pDecl, pDecl );
 	return D3D_OK;
 }
 
 HRESULT CVkDevice::SetFVF( DWORD fvf )
 {
+	VK_LOCK();
 	m_FVF = fvf;
 	return D3D_OK;
 }
 
 HRESULT CVkDevice::GetFVF( DWORD *pFVF )
 {
+	VK_LOCK();
 	*pFVF = m_FVF;
 	return D3D_OK;
 }
 
 HRESULT CVkDevice::SetStreamSource( UINT stream, CVkBuffer *pBuffer, UINT offset, UINT stride )
 {
+	VK_LOCK();
 	if ( stream >= 16 )
 		return D3DERR_INVALIDCALL;
 	SafeAssign( m_Streams[stream].pBuffer, pBuffer );
@@ -1500,6 +1571,7 @@ HRESULT CVkDevice::SetStreamSource( UINT stream, CVkBuffer *pBuffer, UINT offset
 
 HRESULT CVkDevice::GetStreamSource( UINT stream, CVkBuffer **ppBuffer, UINT *pOffset, UINT *pStride )
 {
+	VK_LOCK();
 	if ( stream >= 16 )
 		return D3DERR_INVALIDCALL;
 	*ppBuffer = m_Streams[stream].pBuffer;
@@ -1512,12 +1584,14 @@ HRESULT CVkDevice::GetStreamSource( UINT stream, CVkBuffer **ppBuffer, UINT *pOf
 
 HRESULT CVkDevice::SetIndices( CVkBuffer *pBuffer )
 {
+	VK_LOCK();
 	SafeAssign( m_pIndices, pBuffer );
 	return D3D_OK;
 }
 
 HRESULT CVkDevice::GetIndices( CVkBuffer **ppBuffer )
 {
+	VK_LOCK();
 	*ppBuffer = m_pIndices;
 	if ( *ppBuffer )
 		( *ppBuffer )->AddRef();
@@ -1526,6 +1600,7 @@ HRESULT CVkDevice::GetIndices( CVkBuffer **ppBuffer )
 
 HRESULT CVkDevice::SetStreamSourceFreq( UINT stream, UINT setting )
 {
+	VK_LOCK();
 	if ( stream >= 16 )
 		return D3DERR_INVALIDCALL;
 	m_StreamFreq[stream] = setting;
@@ -1541,6 +1616,7 @@ template <class T> static T *Held( T *p )
 
 void CVkDevice::SaveState( SavedState_t &state )
 {
+	VK_LOCK();
 	memcpy( state.renderStates, m_RenderStates, sizeof( state.renderStates ) );
 	memcpy( state.samplerStates, m_SamplerStates, sizeof( state.samplerStates ) );
 	for ( int i = 0; i < 20; i++ )
@@ -1569,6 +1645,7 @@ void CVkDevice::SaveState( SavedState_t &state )
 
 void CVkDevice::RestoreState( const SavedState_t &state )
 {
+	VK_LOCK();
 	memcpy( m_RenderStates, state.renderStates, sizeof( m_RenderStates ) );
 	memcpy( m_SamplerStates, state.samplerStates, sizeof( m_SamplerStates ) );
 	for ( int i = 0; i < 20; i++ )
@@ -1605,6 +1682,7 @@ template <class T> static void Drop( T *&p )
 
 void CVkDevice::ReleaseState( SavedState_t &state )
 {
+	VK_LOCK();
 	for ( CVkTexture *&p : state.pTextures )
 		Drop( p );
 	Drop( state.pVertexShader );

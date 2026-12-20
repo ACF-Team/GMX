@@ -109,6 +109,7 @@ CVkShader::CVkShader( CVkDevice *pDevice, const NativeShader_t *pNative, int nCo
 
 const VkSpecializationInfo *CVkShader::SpecInfo( SpecData_t &data ) const
 {
+	VK_LOCK();
 	if ( !m_pNative )
 		return nullptr;
 	int n = 0;
@@ -127,22 +128,26 @@ const VkSpecializationInfo *CVkShader::SpecInfo( SpecData_t &data ) const
 // the depth compile when a depth texture sits on the shader's depth sampler
 const NativeShaderVariant_t *CVkShader::NativeVariant( uint32_t depthSamplers ) const
 {
+	VK_LOCK();
 	return m_pNativeVariant + ( ( depthSamplers & m_pNative->depthSamplers ) ? 1 : 0 );
 }
 
 // varyings a native ps can't run without, d3d9 linking would read zeros there
 uint32_t CVkShader::NativeReads() const
 {
+	VK_LOCK();
 	return m_pNative && m_pNative->bPixel ? m_pNativeVariant->varyings : 0;
 }
 
 const char *CVkShader::NativeName() const
 {
+	VK_LOCK();
 	return m_pNative ? m_pNative->name : "";
 }
 
 VkShaderModule CVkDevice::NativeModule( const NativeShader_t *pNative, const NativeShaderVariant_t *pVariant )
 {
+	VK_LOCK();
 	for ( auto &m : m_NativeModules )
 	{
 		if ( m.pVariant == pVariant )
@@ -160,6 +165,7 @@ VkShaderModule CVkDevice::NativeModule( const NativeShader_t *pNative, const Nat
 
 HRESULT CVkDevice::CreateNativeShader( const NativeShader_t *pNative, int nCombo, CVkShader **ppShader )
 {
+	VK_LOCK();
 	*ppShader = new CVkShader( this, pNative, nCombo );
 	return D3D_OK;
 }

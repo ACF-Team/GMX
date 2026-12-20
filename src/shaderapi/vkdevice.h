@@ -12,6 +12,7 @@
 #include <string>
 
 #include "tier1/utlvector.h"
+#include <mutex>
 #include "vkdxso.h"
 
 VK_DEFINE_HANDLE( VmaAllocator )
@@ -101,10 +102,15 @@ const VkFormatInfo_t *VkFormatInfo( D3DFORMAT fmt );
 //-----------------------------------------------------------------------------
 // Refcounted base, D3D9 style lifetime without COM
 //-----------------------------------------------------------------------------
+// The device and its resources are reached from more than one thread: the game loads textures and models on its main
+// thread while the render thread draws, as d3d9 allows a D3DCREATE_MULTITHREADED device. Every entry point takes this
+std::recursive_mutex &VkDeviceMutex();
+#define VK_LOCK() std::lock_guard<std::recursive_mutex> vkLock( VkDeviceMutex() )
+
 class CVkResource
 {
 public:
-	virtual ULONG AddRef() { return ++m_nRef; }
+	virtual ULONG AddRef();
 	virtual ULONG Release();
 
 protected:

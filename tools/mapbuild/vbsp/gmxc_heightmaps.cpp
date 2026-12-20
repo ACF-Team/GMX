@@ -728,8 +728,8 @@ namespace
 		if ( !cut )
 			return false;
 
-		// on a cut's edge, its height there. Anywhere else the ground's, on its half's plane
-		auto height = [&]( int half, const Flat &p ) {
+		// on a cut's edge, its height there
+		auto onCut = [&]( const Flat &p, double &h ) {
 			double sum = 0.0;
 			int count = 0;
 			for ( std::size_t t = 0; t + 2 < c.size(); t += 3 )
@@ -748,7 +748,54 @@ namespace
 				}
 			}
 			if ( count )
-				return sum / count;
+				h = sum / count;
+			return count > 0;
+		};
+		// the cell's four sides and its diagonal: how far along one a point on it is
+		auto along = [&]( const Flat &p, int line, double &t ) {
+			const double du = p.u - i, dv = p.v - j, tiny = 1e-7;
+			t = line < 2 ? du : line < 4 ? dv : du;
+			return line == 0 ? fabs( dv ) < tiny : line == 1 ? fabs( dv - 1.0 ) < tiny : line == 2 ? fabs( du ) < tiny : line == 3 ? fabs( du - 1.0 ) < tiny : fabs( du - dv ) < tiny;
+		};
+		// along those the ground runs straight between the corners and the cuts' edges that cross them, as it does in
+		// the cell on the other side, whatever other points a piece has there
+		std::vector<std::pair<double, double>> fixed[5] = {
+			{ { 0.0, h00 }, { 1.0, h10 } }, { { 0.0, h01 }, { 1.0, h11 } }, { { 0.0, h00 }, { 1.0, h01 } }, { { 0.0, h10 }, { 1.0, h11 } }, { { 0.0, h00 }, { 1.0, h11 } } };
+		for ( const auto &[half, polygon] : pieces )
+		{
+			for ( const Flat &p : polygon )
+			{
+				double h, t;
+				if ( !onCut( p, h ) )
+					continue;
+				for ( int line = 0; line < 5; line++ )
+				{
+					if ( along( p, line, t ) && t > 1e-7 && t < 1.0 - 1e-7 )
+						fixed[line].push_back( { t, h } );
+				}
+			}
+		}
+		for ( auto &line : fixed )
+			std::sort( line.begin(), line.end() );
+		// anywhere else the ground's, on its half's plane
+		auto height = [&]( int half, const Flat &p ) {
+			double h, t;
+			if ( onCut( p, h ) )
+				return h;
+			for ( int line = 0; line < 5; line++ )
+			{
+				if ( !along( p, line, t ) )
+					continue;
+				const auto &points = fixed[line];
+				auto next = std::lower_bound( points.begin(), points.end(), std::make_pair( t, -1e300 ) );
+				if ( next == points.begin() )
+					return next->second;
+				if ( next == points.end() )
+					return points.back().second;
+				const auto before = next - 1;
+				const double span = next->first - before->first;
+				return span > 1e-12 ? before->second + ( next->second - before->second ) * ( t - before->first ) / span : next->second;
+			}
 			const double fu = p.u - i, fv = p.v - j;
 			return half == 0 ? h00 + ( h10 - h00 ) * fu + ( h11 - h10 ) * fv : h00 + ( h01 - h00 ) * fv + ( h11 - h01 ) * fu;
 		};

@@ -41,6 +41,8 @@ namespace gmx::engine
 		/// It has a newer network version than ours
 		ServerNewer,
 		ServerOlder,
+		/// It runs GMX, and the game doesn't draw on Vulkan
+		NoVulkan,
 	};
 
 	struct ServerConnection
@@ -54,6 +56,9 @@ namespace gmx::engine
 
 	/// Client side: what the server we're connecting or connected to is
 	ServerConnection CurrentServer();
+
+	/// The game's own server won't host a GMX level: the game doesn't draw on Vulkan
+	void TurnedAwayNoVulkan();
 
 	/// Client side: the network version of a GMX server that turned us away for being older than it, once, then 0
 	std::uint32_t TakeNewerServerNetwork();

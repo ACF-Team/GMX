@@ -12,6 +12,9 @@
 #include "gmx/memory/signature.h"
 #include "gmx/platform/module.h"
 #include "gmx/platform/process.h"
+#if defined(_WIN32)
+#include "gmx/platform/shader_api_patch.h"
+#endif
 #include "gmx/platform/rtti.h"
 
 #include <algorithm>
@@ -145,6 +148,16 @@ namespace gmx::engine
 			bool on = state.option || gmxMap;
 			std::string why = state.option ? std::string(GmxOption) : gmxMap ? "a GMX map" : "a stock map";
 			Log::Info("level {}: GMX {} ({})", map, on ? "on" : "off", why);
+#if defined(_WIN32)
+			// the game's own server: its client draws the level
+			if (on && !platform::IsDedicatedServer() && !platform::VulkanRenderer() && !platform::HasLaunchOption(platform::TestD3D9MapsOption))
+			{
+				Log::Error("level {}: not started, GMX maps need Vulkan 1.3 and the game draws with Direct3D 9 ({})", map,
+					platform::NoVulkanReason());
+				TurnedAwayNoVulkan();
+				return false;
+			}
+#endif
 			if (on != GmxActive())
 			{
 				int asked = AskToReconnect();

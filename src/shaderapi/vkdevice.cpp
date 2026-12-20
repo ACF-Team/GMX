@@ -62,6 +62,8 @@ CVkDevice::CVkDevice()
 	m_pDecl = nullptr;
 	m_FVF = 0;
 	memset( m_Streams, 0, sizeof( m_Streams ) );
+	for ( UINT &f : m_StreamFreq )
+		f = 1;
 	m_pIndices = nullptr;
 	memset( m_VSConstF, 0, sizeof( m_VSConstF ) );
 	memset( m_VSConstI, 0, sizeof( m_VSConstI ) );
@@ -346,6 +348,7 @@ bool CVkDevice::CreateBackBuffer( D3DPRESENT_PARAMETERS *pParams )
 
 ULONG CVkDevice::Release()
 {
+	GmxDeviceGone( this );
 	if ( m_Device )
 	{
 		EndRendering();
@@ -405,6 +408,7 @@ ULONG CVkDevice::Release()
 
 HRESULT CVkDevice::Reset( D3DPRESENT_PARAMETERS *pParams )
 {
+	GmxDeviceReset();
 	EndRendering();
 	return CreateBackBuffer( pParams ) ? D3D_OK : D3DERR_DEVICELOST;
 }
@@ -694,6 +698,8 @@ HRESULT CVkDevice::CreateTexture( UINT w, UINT h, UINT levels, DWORD usage, D3DF
 	// d3d9ex: a systemmem texture with a handle wraps that memory, one level only
 	if ( SUCCEEDED( hr ) && pShared && *pShared && pool == D3DPOOL_SYSTEMMEM && ( *ppTexture )->m_nLevels == 1 )
 		( *ppTexture )->m_pExternalHost = (unsigned char *)*pShared;
+	if ( SUCCEEDED( hr ) )
+		GmxTextureMade( *ppTexture );
 	return hr;
 }
 
@@ -1513,4 +1519,95 @@ HRESULT CVkDevice::GetIndices( CVkBuffer **ppBuffer )
 	if ( *ppBuffer )
 		( *ppBuffer )->AddRef();
 	return D3D_OK;
+}
+
+HRESULT CVkDevice::SetStreamSourceFreq( UINT stream, UINT setting )
+{
+	if ( stream >= 16 )
+		return D3DERR_INVALIDCALL;
+	m_StreamFreq[stream] = setting;
+	return D3D_OK;
+}
+
+template <class T> static T *Held( T *p )
+{
+	if ( p )
+		p->AddRef();
+	return p;
+}
+
+void CVkDevice::SaveState( SavedState_t &state )
+{
+	memcpy( state.renderStates, m_RenderStates, sizeof( state.renderStates ) );
+	memcpy( state.samplerStates, m_SamplerStates, sizeof( state.samplerStates ) );
+	for ( int i = 0; i < 20; i++ )
+		state.pTextures[i] = Held( m_pTextures[i] );
+	state.pVertexShader = Held( m_pVertexShader );
+	state.pPixelShader = Held( m_pPixelShader );
+	state.pDecl = Held( m_pDecl );
+	for ( int i = 0; i < 16; i++ )
+	{
+		state.streams[i].pBuffer = Held( m_Streams[i].pBuffer );
+		state.streams[i].offset = m_Streams[i].offset;
+		state.streams[i].stride = m_Streams[i].stride;
+		state.streams[i].freq = m_StreamFreq[i];
+	}
+	state.pIndices = Held( m_pIndices );
+	memcpy( state.vsConstF, m_VSConstF, sizeof( state.vsConstF ) );
+	memcpy( state.vsConstI, m_VSConstI, sizeof( state.vsConstI ) );
+	memcpy( state.vsConstB, m_VSConstB, sizeof( state.vsConstB ) );
+	memcpy( state.psConstF, m_PSConstF, sizeof( state.psConstF ) );
+	memcpy( state.psConstI, m_PSConstI, sizeof( state.psConstI ) );
+	memcpy( state.psConstB, m_PSConstB, sizeof( state.psConstB ) );
+	memcpy( state.clipPlanes, m_ClipPlanes, sizeof( state.clipPlanes ) );
+	state.viewport = m_Viewport;
+	state.scissor = m_Scissor;
+}
+
+void CVkDevice::RestoreState( const SavedState_t &state )
+{
+	memcpy( m_RenderStates, state.renderStates, sizeof( m_RenderStates ) );
+	memcpy( m_SamplerStates, state.samplerStates, sizeof( m_SamplerStates ) );
+	for ( int i = 0; i < 20; i++ )
+		SafeAssign( m_pTextures[i], state.pTextures[i] );
+	SafeAssign( m_pVertexShader, state.pVertexShader );
+	SafeAssign( m_pPixelShader, state.pPixelShader );
+	SafeAssign( m_pDecl, state.pDecl );
+	for ( int i = 0; i < 16; i++ )
+	{
+		SafeAssign( m_Streams[i].pBuffer, state.streams[i].pBuffer );
+		m_Streams[i].offset = state.streams[i].offset;
+		m_Streams[i].stride = state.streams[i].stride;
+		m_StreamFreq[i] = state.streams[i].freq;
+	}
+	SafeAssign( m_pIndices, state.pIndices );
+	memcpy( m_VSConstF, state.vsConstF, sizeof( m_VSConstF ) );
+	memcpy( m_VSConstI, state.vsConstI, sizeof( m_VSConstI ) );
+	memcpy( m_VSConstB, state.vsConstB, sizeof( m_VSConstB ) );
+	memcpy( m_PSConstF, state.psConstF, sizeof( m_PSConstF ) );
+	memcpy( m_PSConstI, state.psConstI, sizeof( m_PSConstI ) );
+	memcpy( m_PSConstB, state.psConstB, sizeof( m_PSConstB ) );
+	m_bVSConstsDirty = m_bPSConstsDirty = true;
+	memcpy( m_ClipPlanes, state.clipPlanes, sizeof( m_ClipPlanes ) );
+	m_Viewport = state.viewport;
+	m_Scissor = state.scissor;
+}
+
+template <class T> static void Drop( T *&p )
+{
+	if ( p )
+		p->Release();
+	p = nullptr;
+}
+
+void CVkDevice::ReleaseState( SavedState_t &state )
+{
+	for ( CVkTexture *&p : state.pTextures )
+		Drop( p );
+	Drop( state.pVertexShader );
+	Drop( state.pPixelShader );
+	Drop( state.pDecl );
+	for ( auto &stream : state.streams )
+		Drop( stream.pBuffer );
+	Drop( state.pIndices );
 }

@@ -4,6 +4,7 @@
 #include "gmx/log.h"
 #include "gmx/platform/module.h"
 #include "gmx/platform/process.h"
+#include "shaderapi/gmx_shaderapi.h"
 
 #include <algorithm>
 #include <atomic>
@@ -83,6 +84,8 @@ namespace gmx::platform
 			std::atomic<IDirect3DDevice9*> device = nullptr;
 			bool capture = false;
 			std::atomic<int> resets = 0;
+			/// gmx_shaderapi, when the game draws with it
+			std::atomic<IGmxShaderApi*> shaderApi = nullptr;
 		};
 
 		/// What WatchTexturesMade passes the textures made on this thread to
@@ -584,7 +587,9 @@ namespace gmx::platform
 		void WatchDevice(IDirect3DDevice9* device, bool ex)
 		{
 			Current().device = device;
-			HookOnce(device, ResetSlot, reinterpret_cast<void*>(&ResetHook));
+			// gmx_shaderapi's resets and presents are its own, it counts and calls back for them
+			if (!Current().shaderApi)
+				HookOnce(device, ResetSlot, reinterpret_cast<void*>(&ResetHook));
 			HookOnce(device, CreateTextureSlot, reinterpret_cast<void*>(&CreateTextureHook));
 			HookOnce(device, CreateVolumeTextureSlot, reinterpret_cast<void*>(&CreateVolumeTextureHook));
 			HookOnce(device, CreateCubeTextureSlot, reinterpret_cast<void*>(&CreateCubeTextureHook));
@@ -595,7 +600,7 @@ namespace gmx::platform
 			HookOnce(device, CreateOffscreenPlainSurfaceSlot, reinterpret_cast<void*>(&CreateOffscreenPlainSurfaceHook));
 			if (ex)
 				HookOnce(device, ResetExSlot, reinterpret_cast<void*>(&ResetExHook));
-			if (!Current().capture)
+			if (!Current().capture || Current().shaderApi)
 				return;
 			HookOnce(device, PresentSlot, reinterpret_cast<void*>(&PresentHook));
 			if (ex)
@@ -640,13 +645,31 @@ namespace gmx::platform
 		}
 	}
 
+	void UseShaderApiDevice(IGmxShaderApi& api, bool capture)
+	{
+		auto& state = Current();
+		state.shaderApi = &api;
+		state.capture = capture;
+		if (capture)
+			api.SetPresentCallback([](void* device) { MaybeCapture(static_cast<IDirect3DDevice9*>(device)); });
+	}
+
 	void* GameDevice()
 	{
-		return Current().device.load();
+		auto& state = Current();
+		auto* api = state.shaderApi.load();
+		if (!api)
+			return state.device.load();
+		auto* device = static_cast<IDirect3DDevice9*>(api->D3D9Device());
+		if (device && state.device.exchange(device) != device)
+			WatchDevice(device, false);
+		return device;
 	}
 
 	int DeviceResets()
 	{
+		if (auto* api = Current().shaderApi.load())
+			return api->DeviceResets();
 		return Current().resets.load();
 	}
 
@@ -654,7 +677,13 @@ namespace gmx::platform
 	{
 		auto* outer = textureWatch;
 		textureWatch = &seen;
+		auto* api = Current().shaderApi.load();
+		auto forward = [](void*, void* texture) { (*textureWatch)(texture); };
+		if (api)
+			api->WatchTexturesMade(forward, nullptr);
 		make();
+		if (api)
+			api->WatchTexturesMade(outer ? +forward : nullptr, nullptr);
 		textureWatch = outer;
 	}
 
@@ -694,6 +723,10 @@ namespace gmx::platform
 		}
 		Log::Info("memory: the device's {} resources take {} MB of video memory, {} MB of system memory", total.count, Mebibytes(total.video),
 			Mebibytes(total.system));
+		long long used = 0;
+		long long budget = 0;
+		if (auto* api = Current().shaderApi.load(); api && api->VideoMemory(&used, &budget))
+			Log::Info("memory: Vulkan has {} MB of video memory in use, of {} MB", Mebibytes(used), Mebibytes(budget));
 		for (const auto& [tag, usage] : tags)
 		{
 			if (usage.count > 0)

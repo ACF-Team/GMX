@@ -151,6 +151,8 @@ void CVkDevice::DestroySwapchain( bool bSurfaceToo )
 
 HRESULT CVkDevice::Present( const RECT *pSourceRect, const RECT *pDestRect, HWND hDestWindowOverride, const RGNDATA *pDirtyRegion )
 {
+	GmxBeforePresent( this );
+
 	// like d3d9, don't let the cpu get more than a couple of frames ahead
 	if ( m_PresentSubmissions[0] )
 		WaitSubmission( m_PresentSubmissions[0] );

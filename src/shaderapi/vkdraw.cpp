@@ -58,6 +58,7 @@ struct PipelineKey_t
 		uint8_t enable, src, dst, op, srcA, dstA, opA, mask;
 	} blend[4];
 	uint8_t topologyClass, fillMode;
+	uint16_t instanceMask;		// streams stepped per instance
 };
 #pragma pack( pop )
 
@@ -546,6 +547,14 @@ bool CVkDevice::PrepareDraw( D3DPRIMITIVETYPE type )
 	key.samples = m_pRenderTargets[0]->Texture()->m_MultiSample >= D3DMULTISAMPLE_2_SAMPLES ? m_pRenderTargets[0]->Texture()->m_MultiSample : 1;
 	key.topologyClass = type == D3DPT_POINTLIST ? 0 : ( type == D3DPT_LINELIST || type == D3DPT_LINESTRIP ) ? 1 : 2;
 	key.fillMode = (uint8_t)rs[D3DRS_FILLMODE];
+	if ( m_StreamFreq[0] & D3DSTREAMSOURCE_INDEXEDDATA )
+	{
+		for ( uint32_t s = 1; s < 16; s++ )
+		{
+			if ( ( key.bindingMask & ( 1u << s ) ) && ( m_StreamFreq[s] & D3DSTREAMSOURCE_INSTANCEDATA ) )
+				key.instanceMask |= 1u << s;
+		}
+	}
 
 	std::string k( (const char *)&key, sizeof( key ) );
 	VkPipeline pipeline;
@@ -572,7 +581,7 @@ bool CVkDevice::PrepareDraw( D3DPRIMITIVETYPE type )
 		for ( uint32_t s = 0; s < 16; s++ )
 		{
 			if ( key.bindingMask & ( 1u << s ) )
-				bindings[nBindings++] = { s, 0, VK_VERTEX_INPUT_RATE_VERTEX };
+				bindings[nBindings++] = { s, 0, ( key.instanceMask & ( 1u << s ) ) ? VK_VERTEX_INPUT_RATE_INSTANCE : VK_VERTEX_INPUT_RATE_VERTEX };
 		}
 		VkVertexInputAttributeDescription attribs[16];
 		for ( uint32_t a = 0; a < key.nAttribs; a++ )
@@ -875,7 +884,8 @@ HRESULT CVkDevice::DrawIndexedPrimitive( D3DPRIMITIVETYPE type, INT baseVertex, 
 	VkCommandBuffer cmd = Cmd();
 	vkCmdBindIndexBuffer( cmd, m_pIndices->Buffer(), 0, m_pIndices->IndexFormat() == D3DFMT_INDEX32 ? VK_INDEX_TYPE_UINT32 : VK_INDEX_TYPE_UINT16 );
 	m_pIndices->m_nLastUse = m_nSubmission;
-	vkCmdDrawIndexed( cmd, VertexCount( type, primCount ), 1, startIndex, baseVertex, 0 );
+	UINT instances = ( m_StreamFreq[0] & D3DSTREAMSOURCE_INDEXEDDATA ) ? ( m_StreamFreq[0] & 0x3fffffff ) : 1;
+	vkCmdDrawIndexed( cmd, VertexCount( type, primCount ), instances ? instances : 1, startIndex, baseVertex, 0 );
 	return D3D_OK;
 }
 

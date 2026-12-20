@@ -19,6 +19,8 @@ namespace gmx::client
 				return gmxVguiNewer;
 			if (server.rejection == engine::Rejection::ServerOlder)
 				return gmxVguiOlder;
+			if (server.rejection == engine::Rejection::NoVulkan)
+				return gmxVguiNoVulkan;
 			switch (server.kind)
 			{
 			case engine::ServerKind::Checking:

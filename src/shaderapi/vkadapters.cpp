@@ -551,6 +551,7 @@ HRESULT CVkAdapters::CreateDevice( UINT adapter, D3DDEVTYPE type, HWND hFocusWin
 		return D3DERR_NOTAVAILABLE;
 	}
 	*ppDevice = pDevice;
+	GmxDeviceMade( pDevice );
 	return D3D_OK;
 }
 

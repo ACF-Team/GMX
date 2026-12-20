@@ -4,12 +4,15 @@
 
 #include <functional>
 
+class IGmxShaderApi;
+
 // The game's D3D9 device, the one shaderapidx9 makes, from when it's made. Its resets are counted, and the textures it
 // makes on a thread can be watched.
 // With capture, for test runs of the game client in the background (-gmx_background): the window is off screen, so
 // nothing outside the game can see what it draws. When gmx_capture.request appears next to gmx.dll, the next frame's back
 // buffer is written as a BMP, to the path the request holds or gmx_capture.bmp beside it, and the request is deleted.
-// No screenshot command, so no sound and nothing in Steam
+// No screenshot command, so no sound and nothing in Steam.
+// On Vulkan the device is gmx_shaderapi's, which it hands out as an IDirect3DDevice9 (shader_api_patch.h)
 
 namespace gmx::platform
 {
@@ -25,6 +28,9 @@ namespace gmx::platform
 	private:
 		bool capture_;
 	};
+
+	/// The game draws with gmx_shaderapi: its device is the game's device. Once, as the material system loads it
+	void UseShaderApiDevice(IGmxShaderApi& api, bool capture);
 
 	/// The game's IDirect3DDevice9, null until it's made. Any thread
 	void* GameDevice();

@@ -2,6 +2,8 @@
 
 #include "gmx/hooking/detour.h"
 #include "gmx/log.h"
+#include "gmx/platform/background_window.h"
+#include "gmx/platform/d3d9_device_patch.h"
 #include "gmx/platform/process.h"
 #include "shaderapi/gmx_shaderapi.h"
 
@@ -67,7 +69,7 @@ namespace gmx::platform
 		}
 
 		/// gmx_shaderapi, loaded, if it can draw here. Null otherwise, with why
-		HMODULE LoadOurs(LoadLibraryExAFn load, std::string& why)
+		HMODULE LoadOurs(LoadLibraryExAFn load, std::string& why, IGmxShaderApi*& api)
 		{
 			auto path = ThisModulePath().replace_filename(OurName).string();
 			auto* module = load(path.c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
@@ -77,7 +79,7 @@ namespace gmx::platform
 				return nullptr;
 			}
 			auto create = reinterpret_cast<CreateInterfaceFn>(GetProcAddress(module, "CreateInterface"));
-			auto* api = create ? static_cast<IGmxShaderApi*>(create(GMX_SHADERAPI_INTERFACE_VERSION, nullptr)) : nullptr;
+			api = create ? static_cast<IGmxShaderApi*>(create(GMX_SHADERAPI_INTERFACE_VERSION, nullptr)) : nullptr;
 			if (!api)
 			{
 				why = std::format("{} has no {}", OurName, GMX_SHADERAPI_INTERFACE_VERSION);
@@ -108,9 +110,11 @@ namespace gmx::platform
 				return state.original(name, file, flags);
 			}
 			std::string why;
-			if (auto* ours = LoadOurs(state.original, why))
+			IGmxShaderApi* api = nullptr;
+			if (auto* ours = LoadOurs(state.original, why, api))
 			{
 				Log::Info("shader api: the game draws on Vulkan with {}", OurName);
+				UseShaderApiDevice(*api, HasLaunchOption(BackgroundOption));
 				Decide(true, {});
 				return ours;
 			}

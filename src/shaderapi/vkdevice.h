@@ -457,6 +457,8 @@ public:
 	HRESULT SetViewport( const D3DVIEWPORT9 *pViewport );
 	HRESULT GetViewport( D3DVIEWPORT9 *pViewport );
 	HRESULT SetScissorRect( const RECT *pRect );
+	HRESULT GetScissorRect( RECT *pRect ) { *pRect = m_Scissor; return D3D_OK; }
+	DWORD GetRenderState( D3DRENDERSTATETYPE state ) const { return (UINT)state < ARRAYSIZE( m_RenderStates ) ? m_RenderStates[state] : 0; }
 
 	// state
 	HRESULT SetRenderState( D3DRENDERSTATETYPE state, DWORD value );
@@ -486,6 +488,40 @@ public:
 	HRESULT GetStreamSource( UINT stream, CVkBuffer **ppBuffer, UINT *pOffset, UINT *pStride );
 	HRESULT SetIndices( CVkBuffer *pBuffer );
 	HRESULT GetIndices( CVkBuffer **ppBuffer );
+	// d3d9 instancing: stream 0 D3DSTREAMSOURCE_INDEXEDDATA | count, the instance streams D3DSTREAMSOURCE_INSTANCEDATA | 1
+	HRESULT SetStreamSourceFreq( UINT stream, UINT setting );
+
+	// what a D3DSBT_ALL state block keeps, everything but the targets. Saved states hold references
+	struct SavedState_t
+	{
+		DWORD renderStates[256];
+		DWORD samplerStates[20][14];
+		CVkTexture *pTextures[20];
+		CVkShader *pVertexShader, *pPixelShader;
+		CVkVertexDecl *pDecl;
+		struct
+		{
+			CVkBuffer *pBuffer;
+			UINT offset, stride, freq;
+		} streams[16];
+		CVkBuffer *pIndices;
+		float vsConstF[256][4];
+		int vsConstI[16][4];
+		BOOL vsConstB[16];
+		float psConstF[224][4];
+		int psConstI[16][4];
+		BOOL psConstB[16];
+		float clipPlanes[8][4];
+		D3DVIEWPORT9 viewport;
+		RECT scissor;
+	};
+	void SaveState( SavedState_t &state );
+	void RestoreState( const SavedState_t &state );
+	static void ReleaseState( SavedState_t &state );
+
+	CVkSurface *BackBuffer() const { return m_pBackBuffer; }
+	UINT AdapterIndex() const { return m_nAdapter; }
+	const D3DPRESENT_PARAMETERS &PresentParams() const { return m_Params; }
 
 	HRESULT DrawPrimitive( D3DPRIMITIVETYPE type, UINT startVertex, UINT primCount );
 	HRESULT DrawIndexedPrimitive( D3DPRIMITIVETYPE type, INT baseVertex, UINT minIndex, UINT numVertices, UINT startIndex, UINT primCount );
@@ -588,6 +624,7 @@ private:
 		CVkBuffer *pBuffer;
 		UINT offset, stride;
 	} m_Streams[16];
+	UINT m_StreamFreq[16];
 	CVkBuffer *m_pIndices;
 	float m_VSConstF[256][4];
 	int m_VSConstI[16][4];
@@ -717,6 +754,13 @@ inline DWORD D3DXGetShaderVersion( const DWORD *pFunction )
 }
 
 const struct NativeShader_t *VkFindNativeShader( const char *pName );
+
+// what gmx.dll hears about the device, in gmx_shaderapi.cpp
+void GmxDeviceMade( CVkDevice *pDevice );
+void GmxDeviceGone( CVkDevice *pDevice );
+void GmxBeforePresent( CVkDevice *pDevice );
+void GmxDeviceReset();
+void GmxTextureMade( CVkTexture *pTexture );
 
 // logs the first time each unimplemented call gets hit
 #define VK_TODO() VkTodo( __FUNCTION__ )

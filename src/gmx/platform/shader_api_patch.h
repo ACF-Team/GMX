@@ -12,6 +12,8 @@ namespace gmx::platform
 {
 	/// The game keeps its own D3D9 renderer
 	inline constexpr std::string_view D3D9Option = "-gmx_d3d9";
+	/// Test aid: GMX maps load on Direct3D 9 too, to compare the two
+	inline constexpr std::string_view TestD3D9MapsOption = "-gmx_test_d3d9_maps";
 
 	class ShaderApiPatch final : public Patch
 	{

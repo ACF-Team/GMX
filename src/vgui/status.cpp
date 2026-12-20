@@ -170,6 +170,10 @@ namespace
 				m_icon->SetGlyph('r', bad);
 				m_text->SetText("The server runs an older GMX");
 				break;
+			case gmxVguiNoVulkan:
+				m_icon->SetGlyph('r', bad);
+				m_text->SetText("GMX maps need Vulkan 1.3");
+				break;
 			default:
 				m_icon->SetSpinner(m_text);
 				m_text->SetText("Checking the server for GMX...");

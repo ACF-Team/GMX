@@ -7,6 +7,9 @@
 #include "gmx/hooking/detour.h"
 #include "gmx/log.h"
 #include "gmx/platform/process.h"
+#if defined(_WIN32)
+#include "gmx/platform/shader_api_patch.h"
+#endif
 #include "gmx/platform/sockets.h"
 #include "gmx/version.h"
 
@@ -53,11 +56,12 @@ namespace gmx::engine
 		using platform::SocketResult;
 		using Clock = std::chrono::steady_clock;
 
-		/// A client's probe: when, and its network version
+		/// A client's probe: when, its network version, and what it can do
 		struct ProbeRecord
 		{
 			Clock::time_point when;
 			std::uint32_t network = 0;
+			std::uint32_t capabilities = 0;
 		};
 
 		struct State
@@ -104,6 +108,15 @@ namespace gmx::engine
 			return (static_cast<std::uint64_t>(in->sin_addr.s_addr) << 16) | in->sin_port;
 		}
 
+		std::uint32_t ClientCapabilities()
+		{
+#if defined(_WIN32)
+			return platform::VulkanRenderer() || platform::HasLaunchOption(platform::TestD3D9MapsOption) ? DrawsGmxMaps : 0;
+#else
+			return 0;
+#endif
+		}
+
 		void SendProbe(Socket socket, const sockaddr* to, AddressLength toLength)
 		{
 			if (Current().probesToLose > 0)
@@ -114,7 +127,7 @@ namespace gmx::engine
 			char packet[5 + sizeof(Tag)];
 			std::memcpy(packet, &Connectionless, 4);
 			packet[4] = Probe;
-			auto tag = OurTag();
+			auto tag = MakeTag(NetworkVersion, Reason::None, ClientCapabilities());
 			std::memcpy(packet + 5, &tag, sizeof(tag));
 			Current().sendTo(socket, packet, sizeof(packet), 0, to, toLength);
 		}
@@ -148,16 +161,19 @@ namespace gmx::engine
 			std::erase_if(state.rejected, [&](const auto& entry) { return now - entry.second >= RejectInterval; });
 		}
 
-		/// The network version a client probed with lately
-		std::optional<std::uint32_t> Probed(const sockaddr* from)
+		/// What a client probed with lately
+		std::optional<ProbeRecord> Probed(const sockaddr* from)
 		{
 			auto& state = Current();
 			std::scoped_lock lock(state.mutex);
 			auto found = state.probed.find(AddressKey(from));
 			if (found == state.probed.end() || Clock::now() - found->second.when >= ProbeLifetime)
 				return std::nullopt;
-			return found->second.network;
+			return found->second;
 		}
+
+		constexpr std::string_view NoVulkanMessage =
+			"GMX maps need Vulkan 1.3, and your game draws with Direct3D 9.\nUpdate your graphics driver, and start the game without -gmx_d3d9.";
 
 		std::string MismatchMessage(std::uint32_t client)
 		{
@@ -255,21 +271,27 @@ namespace gmx::engine
 					Prune(state, now);
 					auto key = AddressKey(from);
 					if (state.probed.size() < MaxTracked || state.probed.contains(key))
-						state.probed[key] = {now, tag.network};
+						state.probed[key] = {now, tag.network, tag.capabilities};
 				}
 				return Swallow();
 			}
 
 			if (IsConnectionless(buffer, got, Connect) && GmxActive())
 			{
-				auto network = Probed(from);
-				if (network && *network != NetworkVersion)
+				auto probe = Probed(from);
+				if (probe && probe->network != NetworkVersion)
 				{
-					NoteTurnedAway(std::format("a GMX client of network {}", *network));
-					SendReject(socket, buffer, got, from, fromLength ? *fromLength : 0, MismatchMessage(*network), Reason::Mismatch);
+					NoteTurnedAway(std::format("a GMX client of network {}", probe->network));
+					SendReject(socket, buffer, got, from, fromLength ? *fromLength : 0, MismatchMessage(probe->network), Reason::Mismatch);
 					return Swallow();
 				}
-				if (!network && !state.allowStock)
+				if (probe && !(probe->capabilities & DrawsGmxMaps))
+				{
+					NoteTurnedAway("a GMX client that doesn't draw on Vulkan");
+					SendReject(socket, buffer, got, from, fromLength ? *fromLength : 0, NoVulkanMessage, Reason::NoVulkan);
+					return Swallow();
+				}
+				if (!probe && !state.allowStock)
 				{
 					NoteTurnedAway("a client without GMX");
 					SendReject(socket, buffer, got, from, fromLength ? *fromLength : 0, StockMessage, Reason::NotProbed);
@@ -291,6 +313,13 @@ namespace gmx::engine
 					state.network = tag.network;
 					state.rejection = tag.network > NetworkVersion ? Rejection::ServerNewer : Rejection::ServerOlder;
 					// turned away for good: back to the menu
+					state.kind = ServerKind::Local;
+					return *stripped;
+				}
+				if (tag.reason == Reason::NoVulkan)
+				{
+					Log::Info("handshake: the server runs GMX, and the game doesn't draw on Vulkan");
+					state.rejection = Rejection::NoVulkan;
 					state.kind = ServerKind::Local;
 					return *stripped;
 				}
@@ -319,6 +348,13 @@ namespace gmx::engine
 	{
 		const auto& state = Current();
 		return {.kind = state.kind.load(), .network = state.network.load(), .rejection = state.rejection.load()};
+	}
+
+	void TurnedAwayNoVulkan()
+	{
+		auto& state = Current();
+		state.kind = ServerKind::Local;
+		state.rejection = Rejection::NoVulkan;
 	}
 
 	std::uint32_t TakeNewerServerNetwork()

@@ -21,6 +21,8 @@ enum GmxVguiServer
 	gmxVguiNewer,
 	/* turned away: older */
 	gmxVguiOlder,
+	/* turned away: GMX maps need Vulkan, and the game draws with Direct3D 9 */
+	gmxVguiNoVulkan,
 };
 
 struct GmxVguiHost

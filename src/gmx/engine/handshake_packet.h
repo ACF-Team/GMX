@@ -24,6 +24,15 @@ namespace gmx::engine::handshake
 		NotProbed,
 		/// Their network versions differ
 		Mismatch,
+		/// The client can't draw GMX maps: it doesn't draw on Vulkan
+		NoVulkan,
+	};
+
+	/// What a client's probe says it can do
+	enum Capability : std::uint32_t
+	{
+		/// It draws on Vulkan, which GMX maps need
+		DrawsGmxMaps = 1,
 	};
 
 #pragma pack(push, 1)
@@ -47,12 +56,13 @@ namespace gmx::engine::handshake
 		return header == Connectionless && buffer[4] == type;
 	}
 
-	inline Tag MakeTag(std::uint32_t network, Reason reason = Reason::None)
+	inline Tag MakeTag(std::uint32_t network, Reason reason = Reason::None, std::uint32_t capabilities = 0)
 	{
 		Tag tag{};
 		std::memcpy(tag.magic, "GMX!", 4);
 		tag.network = network;
 		tag.reason = reason;
+		tag.capabilities = capabilities;
 		std::memcpy(tag.magicEnd, "!XMG", 4);
 		return tag;
 	}

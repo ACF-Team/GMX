@@ -19,7 +19,7 @@ namespace gmx::client
 	{
 		/// What the stock default works out to, in the same float maths: r_mapextents' 16,384 x sqrt(3)
 		constexpr float StockFar = 16384.0f * 1.73205080757f;
-		constexpr float WorldFar = 1048576.0f;
+		constexpr float WorldFar = 8388608.0f;
 		/// The near plane is this share of the way to the nearest thing, at most
 		constexpr double NearShare = 1.0 / 8.0;
 		/// How far up an entity's parents are followed

@@ -1,0 +1,14 @@
+// common_hlsl_cpp_consts.h
+
+#ifndef COMMON_HLSL_CONSTS_SLANG
+#define COMMON_HLSL_CONSTS_SLANG
+
+#define PSHADER_VECT_SCALE 1.0
+#define VSHADER_VECT_SCALE 1.0
+
+#define MAX_HDR_OVERBRIGHT 16.0f
+
+#define LINEAR_FOG_COLOR 29
+#define TONE_MAPPING_SCALE_PSH_CONSTANT 30
+
+#endif

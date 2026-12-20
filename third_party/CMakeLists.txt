@@ -114,3 +114,35 @@ if(GMX_BUILD_TESTS OR WIN32)
 	add_subdirectory(sourcesdk)
 	set(GMX_SOURCESDK_DIR ${GMX_SOURCESDK_DIR} PARENT_SCOPE)
 endif()
+
+if(WIN32)
+	# Video memory for the Vulkan shader API
+	FetchContent_Declare(
+		vma
+		GIT_REPOSITORY https://github.com/GPUOpen-LibrariesAndSDKs/VulkanMemoryAllocator.git
+		GIT_TAG 009ecd192c1289c7529bff248a16cfe896254816
+		SOURCE_SUBDIR do-not-use-upstream-cmake
+	)
+	FetchContent_MakeAvailable(vma)
+	set(GMX_VMA_DIR ${vma_SOURCE_DIR}/include PARENT_SCOPE)
+
+	# The shader API reads bzip2-packed shader files
+	FetchContent_Declare(
+		bzip2
+		GIT_REPOSITORY https://github.com/Source-Authors/bzip2.git
+		GIT_TAG 7192ccca7e72096cad232c323efdd9b3c357151f
+		SOURCE_SUBDIR do-not-use-upstream-cmake
+	)
+	FetchContent_MakeAvailable(bzip2)
+	add_library(bz2 STATIC
+		${bzip2_SOURCE_DIR}/blocksort.c
+		${bzip2_SOURCE_DIR}/bzlib.c
+		${bzip2_SOURCE_DIR}/compress.c
+		${bzip2_SOURCE_DIR}/crctable.c
+		${bzip2_SOURCE_DIR}/decompress.c
+		${bzip2_SOURCE_DIR}/huffman.c
+		${bzip2_SOURCE_DIR}/randtable.c
+	)
+	target_include_directories(bz2 PUBLIC ${bzip2_SOURCE_DIR})
+	target_compile_options(bz2 PRIVATE /w)
+endif()

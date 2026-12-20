@@ -1,0 +1,723 @@
+// The Vulkan side of shaderapivk13. CVkAdapters stands in for IDirect3D9 and CVkDevice for
+// IDirect3DDevice9, but only with the calls the shaderapi makes. Same method names as D3D9
+// so the forked code reads the same, D3D enums are kept as the state values.
+
+#pragma once
+
+#include <windows.h>
+#include <d3d9types.h>
+#include <d3d9caps.h>
+#include <dxgi.h>
+#include <vulkan/vulkan.h>
+#include <string>
+
+#include "tier1/utlvector.h"
+#include "vkdxso.h"
+
+VK_DEFINE_HANDLE( VmaAllocator )
+VK_DEFINE_HANDLE( VmaAllocation )
+
+class CVkDevice;
+class CVkTexture;
+
+// d3d9.h's error codes, without d3d9.h
+#ifndef D3DERR_INVALIDCALL
+#define _FACD3D 0x876
+#define MAKE_D3DHRESULT( code ) MAKE_HRESULT( 1, _FACD3D, code )
+#define MAKE_D3DSTATUS( code ) MAKE_HRESULT( 0, _FACD3D, code )
+#define D3D_OK S_OK
+#define D3DERR_WRONGTEXTUREFORMAT MAKE_D3DHRESULT(2072)
+#define D3DERR_UNSUPPORTEDCOLOROPERATION MAKE_D3DHRESULT(2073)
+#define D3DERR_UNSUPPORTEDCOLORARG MAKE_D3DHRESULT(2074)
+#define D3DERR_UNSUPPORTEDALPHAOPERATION MAKE_D3DHRESULT(2075)
+#define D3DERR_UNSUPPORTEDALPHAARG MAKE_D3DHRESULT(2076)
+#define D3DERR_TOOMANYOPERATIONS MAKE_D3DHRESULT(2077)
+#define D3DERR_CONFLICTINGTEXTUREFILTER MAKE_D3DHRESULT(2078)
+#define D3DERR_UNSUPPORTEDFACTORVALUE MAKE_D3DHRESULT(2079)
+#define D3DERR_CONFLICTINGRENDERSTATE MAKE_D3DHRESULT(2081)
+#define D3DERR_UNSUPPORTEDTEXTUREFILTER MAKE_D3DHRESULT(2082)
+#define D3DERR_CONFLICTINGTEXTUREPALETTE MAKE_D3DHRESULT(2086)
+#define D3DERR_DRIVERINTERNALERROR MAKE_D3DHRESULT(2087)
+#define D3DERR_NOTFOUND MAKE_D3DHRESULT(2150)
+#define D3DERR_MOREDATA MAKE_D3DHRESULT(2151)
+#define D3DERR_DEVICELOST MAKE_D3DHRESULT(2152)
+#define D3DERR_DEVICENOTRESET MAKE_D3DHRESULT(2153)
+#define D3DERR_NOTAVAILABLE MAKE_D3DHRESULT(2154)
+#define D3DERR_OUTOFVIDEOMEMORY MAKE_D3DHRESULT(380)
+#define D3DERR_INVALIDDEVICE MAKE_D3DHRESULT(2155)
+#define D3DERR_INVALIDCALL MAKE_D3DHRESULT(2156)
+#define D3DERR_DRIVERINVALIDCALL MAKE_D3DHRESULT(2157)
+#define D3DERR_WASSTILLDRAWING MAKE_D3DHRESULT(540)
+#define D3DOK_NOAUTOGEN MAKE_D3DSTATUS(2159)
+#define D3DERR_DEVICEREMOVED MAKE_D3DHRESULT(2160)
+#define S_NOT_RESIDENT MAKE_D3DSTATUS(2165)
+#define S_RESIDENT_IN_SHARED_MEMORY MAKE_D3DSTATUS(2166)
+#define S_PRESENT_MODE_CHANGED MAKE_D3DSTATUS(2167)
+#define S_PRESENT_OCCLUDED MAKE_D3DSTATUS(2168)
+#define D3DERR_DEVICEHUNG MAKE_D3DHRESULT(2164)
+#define D3DERR_UNSUPPORTEDOVERLAY MAKE_D3DHRESULT(2171)
+#define D3DERR_UNSUPPORTEDOVERLAYFORMAT MAKE_D3DHRESULT(2172)
+#define D3DERR_CANNOTPROTECTCONTENT MAKE_D3DHRESULT(2173)
+#define D3DERR_UNSUPPORTEDCRYPTO MAKE_D3DHRESULT(2174)
+#define D3DERR_PRESENT_STATISTICS_DISJOINT MAKE_D3DHRESULT(2180)
+#define D3DADAPTER_DEFAULT 0
+#define D3DENUM_WHQL_LEVEL 0x00000002L
+#define D3DCREATE_FPU_PRESERVE 0x00000002L
+#define D3DCREATE_MULTITHREADED 0x00000004L
+#define D3DCREATE_PUREDEVICE 0x00000010L
+#define D3DCREATE_SOFTWARE_VERTEXPROCESSING 0x00000020L
+#define D3DCREATE_HARDWARE_VERTEXPROCESSING 0x00000040L
+#define D3DCREATE_MIXED_VERTEXPROCESSING 0x00000080L
+#define D3DSGR_NO_CALIBRATION 0x00000000L
+#define D3DSGR_CALIBRATE 0x00000001L
+#define D3DCURSOR_IMMEDIATE_UPDATE 0x00000001L
+#endif
+
+// NVIDIA/ATI fourcc formats d3d9 drivers answer for
+#define VKFMT_NULL ( (D3DFORMAT)MAKEFOURCC( 'N', 'U', 'L', 'L' ) )
+#define VKFMT_INTZ ( (D3DFORMAT)MAKEFOURCC( 'I', 'N', 'T', 'Z' ) )
+#define VKFMT_RAWZ ( (D3DFORMAT)MAKEFOURCC( 'R', 'A', 'W', 'Z' ) )
+#define VKFMT_DF16 ( (D3DFORMAT)MAKEFOURCC( 'D', 'F', '1', '6' ) )
+#define VKFMT_DF24 ( (D3DFORMAT)MAKEFOURCC( 'D', 'F', '2', '4' ) )
+#define VKFMT_ATI1N ( (D3DFORMAT)MAKEFOURCC( 'A', 'T', 'I', '1' ) )
+#define VKFMT_ATI2N ( (D3DFORMAT)MAKEFOURCC( 'A', 'T', 'I', '2' ) )
+
+//-----------------------------------------------------------------------------
+// Formats
+//-----------------------------------------------------------------------------
+struct VkFormatInfo_t
+{
+	D3DFORMAT d3d;
+	VkFormat format;
+	VkFormat srgb;			// VK_FORMAT_UNDEFINED if there's no srgb twin
+	VkComponentMapping swizzle;
+	int bytesPerBlock;
+	int blockSize;			// 1 for uncompressed, 4 for BC
+	bool depth, stencil;
+};
+
+const VkFormatInfo_t *VkFormatInfo( D3DFORMAT fmt );
+
+//-----------------------------------------------------------------------------
+// Refcounted base, D3D9 style lifetime without COM
+//-----------------------------------------------------------------------------
+class CVkResource
+{
+public:
+	virtual ULONG AddRef() { return ++m_nRef; }
+	virtual ULONG Release();
+
+protected:
+	CVkResource() : m_nRef( 1 ) {}
+	virtual ~CVkResource() {}
+
+private:
+	ULONG m_nRef;
+};
+
+//-----------------------------------------------------------------------------
+// One VkImage, 2D, cube or volume. Systemmem/scratch ones only live in host memory.
+//-----------------------------------------------------------------------------
+class CVkSurface;
+
+class CVkTexture : public CVkResource
+{
+public:
+	D3DRESOURCETYPE GetType() const { return m_Type; }
+	DWORD GetLevelCount() const;
+	HRESULT GetLevelDesc( UINT level, D3DSURFACE_DESC *pDesc );
+	HRESULT GetLevelDesc( UINT level, D3DVOLUME_DESC *pDesc );
+
+	HRESULT GetSurfaceLevel( UINT level, CVkSurface **ppSurface );
+	HRESULT GetCubeMapSurface( D3DCUBEMAP_FACES face, UINT level, CVkSurface **ppSurface );
+
+	HRESULT LockRect( UINT level, D3DLOCKED_RECT *pLocked, const RECT *pRect, DWORD flags );
+	HRESULT UnlockRect( UINT level );
+	HRESULT LockRect( D3DCUBEMAP_FACES face, UINT level, D3DLOCKED_RECT *pLocked, const RECT *pRect, DWORD flags );
+	HRESULT UnlockRect( D3DCUBEMAP_FACES face, UINT level );
+	HRESULT LockBox( UINT level, D3DLOCKED_BOX *pLocked, const D3DBOX *pBox, DWORD flags );
+	HRESULT UnlockBox( UINT level );
+
+	void GenerateMipSubLevels();
+	DWORD SetPriority( DWORD priority ) { return 0; }
+
+	// Vulkan side
+	D3DFORMAT Format() const { return m_Format; }
+	const VkFormatInfo_t *Info() const { return m_pInfo; }
+	UINT Width( UINT level = 0 ) const;
+	UINT Height( UINT level = 0 ) const;
+	UINT Depth( UINT level = 0 ) const;
+	UINT Layers() const { return m_Type == D3DRTYPE_CUBETEXTURE ? 6 : 1; }
+	bool IsHostOnly() const { return m_Image == VK_NULL_HANDLE; }
+	VkImage Image() const { return m_Image; }
+	VkImageView View( bool bSRGB );
+	VkImageView AttachmentView( UINT layer, UINT level, bool bSRGB );
+	VkImageAspectFlags Aspect() const;
+	CVkSurface *Surface( UINT layer, UINT level );
+
+	// whole image layout, every barrier moves all subresources
+	VkImageLayout m_Layout;
+
+	// host copy for systemmem surfaces, also what Lock writes into before upload
+	unsigned char *HostLevel( UINT layer, UINT level, UINT *pPitch, UINT *pSlicePitch );
+
+private:
+	friend class CVkDevice;
+	friend class CVkSurface;
+	CVkTexture( CVkDevice *pDevice );
+	~CVkTexture();
+
+	HRESULT Lock( UINT layer, UINT level, const RECT *pRect, const D3DBOX *pBox, DWORD flags, void **ppBits, INT *pPitch, INT *pSlicePitch );
+	HRESULT Unlock( UINT layer, UINT level );
+	size_t LevelSize( UINT level, UINT *pPitch, UINT *pSlicePitch ) const;
+
+	CVkDevice *m_pDevice;
+	D3DRESOURCETYPE m_Type;
+	D3DFORMAT m_Format;
+	const VkFormatInfo_t *m_pInfo;
+	D3DPOOL m_Pool;
+	DWORD m_Usage;
+	UINT m_nWidth, m_nHeight, m_nDepth, m_nLevels;
+	D3DMULTISAMPLE_TYPE m_MultiSample;
+	bool m_bAutoGen;
+
+	VkImage m_Image;
+	VmaAllocation m_Allocation;
+	VkImageView m_View[2];
+	CUtlVector<VkImageView> m_AttachmentViews;	// layer * levels * 2 (srgb)
+	CUtlVector<CVkSurface *> m_Surfaces;		// layer * levels, made on first ask
+
+	// systemmem copy, or the staging data of a lock in flight
+	CUtlVector<unsigned char> m_Host;
+	unsigned char *m_pExternalHost;			// d3d9ex systemmem textures can wrap the caller's memory
+	CUtlVector<size_t> m_HostOffsets;			// per layer * level
+	unsigned int m_LockedMask[6];				// levels locked per layer
+	DWORD m_LockFlags[6][16];
+	D3DBOX m_LockRegion[6][16];
+};
+
+//-----------------------------------------------------------------------------
+// A mip/face of a texture. Standalone render targets and depth buffers own their texture.
+//-----------------------------------------------------------------------------
+// d3d9 hands out the same surface object every time and its refcount is the texture's,
+// the shaderapi compares surfaces by pointer
+class CVkSurface : public CVkResource
+{
+public:
+	ULONG AddRef() override { return m_pTexture->AddRef(); }
+	ULONG Release() override { return m_pTexture->Release(); }
+
+	HRESULT GetDesc( D3DSURFACE_DESC *pDesc );
+	HRESULT LockRect( D3DLOCKED_RECT *pLocked, const RECT *pRect, DWORD flags );
+	HRESULT UnlockRect();
+
+	CVkTexture *Texture() const { return m_pTexture; }
+	UINT Layer() const { return m_nLayer; }
+	UINT Level() const { return m_nLevel; }
+	UINT Width() const { return m_pTexture->Width( m_nLevel ); }
+	UINT Height() const { return m_pTexture->Height( m_nLevel ); }
+
+private:
+	friend class CVkDevice;
+	friend class CVkTexture;
+	CVkSurface( CVkTexture *pTexture, UINT layer, UINT level );
+	~CVkSurface() {}
+
+	CVkTexture *m_pTexture;
+	UINT m_nLayer, m_nLevel;
+};
+
+//-----------------------------------------------------------------------------
+// Vertex or index buffer
+//-----------------------------------------------------------------------------
+class CVkBuffer : public CVkResource
+{
+public:
+	HRESULT Lock( UINT offset, UINT size, void **ppData, DWORD flags );
+	HRESULT Unlock();
+	HRESULT GetDesc( D3DVERTEXBUFFER_DESC *pDesc );
+	HRESULT GetDesc( D3DINDEXBUFFER_DESC *pDesc );
+
+	VkBuffer Buffer() const { return m_Buffer; }
+	D3DFORMAT IndexFormat() const { return m_Format; }
+	UINT Size() const { return m_nSize; }
+
+private:
+	friend class CVkDevice;
+	CVkBuffer( CVkDevice *pDevice );
+	~CVkBuffer();
+
+	bool Allocate();
+
+	CVkDevice *m_pDevice;
+	bool m_bIndex;
+	D3DFORMAT m_Format;
+	DWORD m_Usage, m_FVF;
+	D3DPOOL m_Pool;
+	UINT m_nSize;
+	VkBuffer m_Buffer;
+	VmaAllocation m_Allocation;
+	unsigned char *m_pMapped;
+	int m_nLocks;
+
+public:
+	// last submission that read it, set when a draw binds it
+	uint64_t m_nLastUse;
+};
+
+//-----------------------------------------------------------------------------
+// DX9 shader bytecode, translated when it gets used
+//-----------------------------------------------------------------------------
+class CVkShader : public CVkResource
+{
+public:
+	bool IsPixelShader() const { return m_bPixel; }
+	const DWORD *Bytecode() const { return m_Code.Base(); }
+	int BytecodeDwords() const { return m_Code.Count(); }
+	const DxsoShaderInfo_t &Info() const { return m_Info; }
+	uint64_t Id() const { return m_nId; }
+
+	// translated + compiled on first use of each variant, null if that failed
+	VkShaderModule Module( const DxsoVariant_t &variant );
+
+	// native ones come from stdshader, their combo is in the specialization constants
+	bool IsNative() const { return m_pNative != nullptr; }
+	// combo values plus what's decided per draw, null for translated shaders
+	struct SpecData_t
+	{
+		VkSpecializationMapEntry entries[64];
+		int32_t values[64];
+		VkSpecializationInfo info;
+	};
+	const VkSpecializationInfo *SpecInfo( SpecData_t &data ) const;
+	uint32_t NativeReads() const;
+	const struct NativeShaderVariant_t *NativeVariant( uint32_t depthSamplers ) const;
+	const char *NativeName() const;
+
+private:
+	friend class CVkDevice;
+	CVkShader( CVkDevice *pDevice, bool bPixel, const DWORD *pFunction );
+	CVkShader( CVkDevice *pDevice, const struct NativeShader_t *pNative, int nCombo );
+	~CVkShader();
+
+	struct Variant_t
+	{
+		DxsoVariant_t key;
+		VkShaderModule module;
+	};
+
+	CVkDevice *m_pDevice;
+	bool m_bPixel;
+	uint64_t m_nId;
+	CUtlVector<DWORD> m_Code;
+	DxsoShaderInfo_t m_Info;
+	bool m_bValid;
+	CUtlVector<Variant_t> m_Variants;
+
+	const struct NativeShader_t *m_pNative = nullptr;
+	const struct NativeShaderVariant_t *m_pNativeVariant = nullptr;
+	CUtlVector<int32_t> m_SpecValues;
+};
+
+class CVkVertexDecl : public CVkResource
+{
+public:
+	const D3DVERTEXELEMENT9 *Elements() const { return m_Elements.Base(); }
+	int ElementCount() const { return m_Elements.Count(); }
+
+private:
+	friend class CVkDevice;
+	CVkVertexDecl( const D3DVERTEXELEMENT9 *pElements );
+	~CVkVertexDecl() {}
+
+	CUtlVector<D3DVERTEXELEMENT9> m_Elements;
+};
+
+class CVkQuery : public CVkResource
+{
+public:
+	HRESULT Issue( DWORD flags );
+	HRESULT GetData( void *pData, DWORD size, DWORD flags );
+	D3DQUERYTYPE GetType() const { return m_Type; }
+
+private:
+	friend class CVkDevice;
+	CVkQuery( CVkDevice *pDevice, D3DQUERYTYPE type );
+	~CVkQuery();
+
+	CVkDevice *m_pDevice;
+	D3DQUERYTYPE m_Type;
+	uint64_t m_nSubmission;		// event and occlusion queries finish when this submission does
+	bool m_bIssued, m_bBegun;
+
+	// a d3d9 occlusion query can span render target changes, Vulkan's can't leave a
+	// rendering scope, so it gets a pool slot per scope and the counts add up
+	CUtlVector<uint32_t> m_Slots;
+	bool m_bSlotOpen;
+};
+
+//-----------------------------------------------------------------------------
+// IDirect3D9's job: adapters, caps, format support
+//-----------------------------------------------------------------------------
+class CVkAdapters
+{
+public:
+	bool Init();
+	void Shutdown();
+
+	VkInstance Instance() const { return m_Instance; }
+	VkPhysicalDevice PhysicalDevice( UINT adapter ) const { return m_Adapters[adapter].physical; }
+	uint32_t QueueFamily( UINT adapter ) const { return m_Adapters[adapter].queueFamily; }
+	const VkPhysicalDeviceProperties &Props( UINT adapter ) const { return m_Adapters[adapter].props; }
+	VkDeviceSize DeviceLocalBytes( UINT adapter ) const;
+	bool ValidationEnabled() const { return m_bValidation; }
+
+	UINT GetAdapterCount() const { return m_Adapters.Count(); }
+	HRESULT GetAdapterIdentifier( UINT adapter, DWORD flags, D3DADAPTER_IDENTIFIER9 *pIdent );
+	HRESULT GetDeviceCaps( UINT adapter, D3DDEVTYPE type, D3DCAPS9 *pCaps );
+	HRESULT GetAdapterDisplayMode( UINT adapter, D3DDISPLAYMODE *pMode );
+	UINT GetAdapterModeCount( UINT adapter, D3DFORMAT format );
+	HRESULT EnumAdapterModes( UINT adapter, D3DFORMAT format, UINT mode, D3DDISPLAYMODE *pMode );
+	HRESULT CheckDeviceType( UINT adapter, D3DDEVTYPE type, D3DFORMAT adapterFormat, D3DFORMAT backBufferFormat, BOOL bWindowed );
+	HRESULT CheckDeviceFormat( UINT adapter, D3DDEVTYPE type, D3DFORMAT adapterFormat, DWORD usage, D3DRESOURCETYPE rtype, D3DFORMAT format );
+	HRESULT CheckDeviceMultiSampleType( UINT adapter, D3DDEVTYPE type, D3DFORMAT format, BOOL bWindowed, D3DMULTISAMPLE_TYPE samples, DWORD *pQualityLevels );
+	HRESULT CheckDepthStencilMatch( UINT adapter, D3DDEVTYPE type, D3DFORMAT adapterFormat, D3DFORMAT rtFormat, D3DFORMAT dsFormat );
+
+	HRESULT CreateDevice( UINT adapter, D3DDEVTYPE type, HWND hFocusWindow, DWORD flags, D3DPRESENT_PARAMETERS *pParams, CVkDevice **ppDevice );
+
+private:
+	struct Adapter_t
+	{
+		VkPhysicalDevice physical;
+		VkPhysicalDeviceProperties props;
+		VkPhysicalDeviceMemoryProperties memory;
+		VkPhysicalDeviceIDProperties ids;
+		uint32_t queueFamily;
+		DXGI_ADAPTER_DESC1 dxgi;
+		LARGE_INTEGER driverVersion;
+		HMONITOR monitor;
+		wchar_t outputName[32];
+	};
+	bool FormatSupported( UINT adapter, VkFormat format, VkFormatFeatureFlags features, VkImageType type, VkImageUsageFlags usage );
+
+	VkInstance m_Instance = VK_NULL_HANDLE;
+	VkDebugUtilsMessengerEXT m_Messenger = VK_NULL_HANDLE;
+	bool m_bValidation = false;
+	CUtlVector<Adapter_t> m_Adapters;
+};
+
+//-----------------------------------------------------------------------------
+// IDirect3DDevice9's job
+//-----------------------------------------------------------------------------
+class CVkDevice
+{
+public:
+	ULONG Release();
+
+	HRESULT TestCooperativeLevel() { return D3D_OK; }
+	HRESULT Reset( D3DPRESENT_PARAMETERS *pParams );
+	HRESULT Present( const RECT *pSourceRect, const RECT *pDestRect, HWND hDestWindowOverride, const RGNDATA *pDirtyRegion );
+	HRESULT BeginScene() { return D3D_OK; }
+	HRESULT EndScene() { return D3D_OK; }
+	HRESULT EvictManagedResources() { return D3D_OK; }
+	HRESULT ValidateDevice( DWORD *pNumPasses );
+	void SetGammaRamp( UINT swapChain, DWORD flags, const D3DGAMMARAMP *pRamp );
+	BOOL ShowCursor( BOOL bShow ) { return FALSE; }
+	HRESULT GetDeviceCaps( D3DCAPS9 *pCaps );
+
+	// resources
+	HRESULT CreateTexture( UINT w, UINT h, UINT levels, DWORD usage, D3DFORMAT fmt, D3DPOOL pool, CVkTexture **ppTexture, HANDLE *pShared );
+	HRESULT CreateCubeTexture( UINT edge, UINT levels, DWORD usage, D3DFORMAT fmt, D3DPOOL pool, CVkTexture **ppTexture, HANDLE *pShared );
+	HRESULT CreateVolumeTexture( UINT w, UINT h, UINT d, UINT levels, DWORD usage, D3DFORMAT fmt, D3DPOOL pool, CVkTexture **ppTexture, HANDLE *pShared );
+	HRESULT CreateRenderTarget( UINT w, UINT h, D3DFORMAT fmt, D3DMULTISAMPLE_TYPE ms, DWORD quality, BOOL bLockable, CVkSurface **ppSurface, HANDLE *pShared );
+	HRESULT CreateDepthStencilSurface( UINT w, UINT h, D3DFORMAT fmt, D3DMULTISAMPLE_TYPE ms, DWORD quality, BOOL bDiscard, CVkSurface **ppSurface, HANDLE *pShared );
+	HRESULT CreateOffscreenPlainSurface( UINT w, UINT h, D3DFORMAT fmt, D3DPOOL pool, CVkSurface **ppSurface, HANDLE *pShared );
+	HRESULT CreateVertexBuffer( UINT length, DWORD usage, DWORD fvf, D3DPOOL pool, CVkBuffer **ppBuffer, HANDLE *pShared );
+	HRESULT CreateIndexBuffer( UINT length, DWORD usage, D3DFORMAT fmt, D3DPOOL pool, CVkBuffer **ppBuffer, HANDLE *pShared );
+	HRESULT CreateVertexShader( const DWORD *pFunction, CVkShader **ppShader );
+	HRESULT CreatePixelShader( const DWORD *pFunction, CVkShader **ppShader );
+	HRESULT CreateVertexDeclaration( const D3DVERTEXELEMENT9 *pElements, CVkVertexDecl **ppDecl );
+	HRESULT CreateQuery( D3DQUERYTYPE type, CVkQuery **ppQuery );
+	HRESULT CreateNativeShader( const struct NativeShader_t *pNative, int nCombo, CVkShader **ppShader );
+	VkShaderModule NativeModule( const struct NativeShader_t *pNative, const struct NativeShaderVariant_t *pVariant );
+
+	// copies
+	HRESULT StretchRect( CVkSurface *pSrc, const RECT *pSrcRect, CVkSurface *pDst, const RECT *pDstRect, D3DTEXTUREFILTERTYPE filter );
+	HRESULT GetRenderTargetData( CVkSurface *pRenderTarget, CVkSurface *pDest );
+	HRESULT UpdateSurface( CVkSurface *pSrc, const RECT *pSrcRect, CVkSurface *pDst, const POINT *pDstPoint );
+	HRESULT UpdateTexture( CVkTexture *pSrc, CVkTexture *pDst );
+	HRESULT GetFrontBufferData( UINT swapChain, CVkSurface *pDest );
+
+	// targets
+	HRESULT SetRenderTarget( DWORD index, CVkSurface *pSurface );
+	HRESULT GetRenderTarget( DWORD index, CVkSurface **ppSurface );
+	HRESULT SetDepthStencilSurface( CVkSurface *pSurface );
+	HRESULT GetDepthStencilSurface( CVkSurface **ppSurface );
+	HRESULT Clear( DWORD count, const D3DRECT *pRects, DWORD flags, D3DCOLOR color, float z, DWORD stencil );
+	HRESULT SetViewport( const D3DVIEWPORT9 *pViewport );
+	HRESULT GetViewport( D3DVIEWPORT9 *pViewport );
+	HRESULT SetScissorRect( const RECT *pRect );
+
+	// state
+	HRESULT SetRenderState( D3DRENDERSTATETYPE state, DWORD value );
+	HRESULT SetSamplerState( DWORD sampler, D3DSAMPLERSTATETYPE type, DWORD value );
+	HRESULT SetTextureStageState( DWORD stage, D3DTEXTURESTAGESTATETYPE type, DWORD value );
+	HRESULT SetTexture( DWORD stage, CVkTexture *pTexture );
+	HRESULT GetTexture( DWORD stage, CVkTexture **ppTexture );
+	HRESULT SetTransform( D3DTRANSFORMSTATETYPE state, const D3DMATRIX *pMatrix );
+	HRESULT SetLight( DWORD index, const D3DLIGHT9 *pLight );
+	HRESULT LightEnable( DWORD index, BOOL bEnable );
+	HRESULT SetMaterial( const D3DMATERIAL9 *pMaterial );
+	HRESULT SetClipPlane( DWORD index, const float *pPlane );
+
+	HRESULT SetVertexShader( CVkShader *pShader );
+	HRESULT SetPixelShader( CVkShader *pShader );
+	HRESULT SetVertexShaderConstantF( UINT start, const float *pData, UINT count );
+	HRESULT SetVertexShaderConstantI( UINT start, const int *pData, UINT count );
+	HRESULT SetVertexShaderConstantB( UINT start, const BOOL *pData, UINT count );
+	HRESULT SetPixelShaderConstantF( UINT start, const float *pData, UINT count );
+	HRESULT SetPixelShaderConstantI( UINT start, const int *pData, UINT count );
+	HRESULT SetPixelShaderConstantB( UINT start, const BOOL *pData, UINT count );
+
+	HRESULT SetVertexDeclaration( CVkVertexDecl *pDecl );
+	HRESULT SetFVF( DWORD fvf );
+	HRESULT GetFVF( DWORD *pFVF );
+	HRESULT SetStreamSource( UINT stream, CVkBuffer *pBuffer, UINT offset, UINT stride );
+	HRESULT GetStreamSource( UINT stream, CVkBuffer **ppBuffer, UINT *pOffset, UINT *pStride );
+	HRESULT SetIndices( CVkBuffer *pBuffer );
+	HRESULT GetIndices( CVkBuffer **ppBuffer );
+
+	HRESULT DrawPrimitive( D3DPRIMITIVETYPE type, UINT startVertex, UINT primCount );
+	HRESULT DrawIndexedPrimitive( D3DPRIMITIVETYPE type, INT baseVertex, UINT minIndex, UINT numVertices, UINT startIndex, UINT primCount );
+	HRESULT DrawPrimitiveUP( D3DPRIMITIVETYPE type, UINT primCount, const void *pVertexData, UINT stride );
+	HRESULT DrawIndexedPrimitiveUP( D3DPRIMITIVETYPE type, UINT minIndex, UINT numVertices, UINT primCount, const void *pIndexData, D3DFORMAT indexFormat, const void *pVertexData, UINT stride );
+
+	// Vulkan side, for the resources
+	VkDevice Device() const { return m_Device; }
+	VmaAllocator Allocator() const { return m_Allocator; }
+	const VkPhysicalDeviceProperties &Props() const { return m_Props; }
+
+	// work recorded so far, started on demand
+	VkCommandBuffer Cmd();
+	// submits what's recorded, returns the submission number
+	uint64_t Submit( VkSemaphore wait = VK_NULL_HANDLE, VkSemaphore signal = VK_NULL_HANDLE );
+	void WaitSubmission( uint64_t n );
+	bool IsSubmissionDone( uint64_t n );
+	uint64_t CurrentSubmission() const { return m_nSubmission; }
+
+	void Transition( CVkTexture *pTex, VkImageLayout layout );
+	void EndRendering();
+	void UploadToTexture( CVkTexture *pTex, UINT layer, UINT level, const D3DBOX &box );
+	void GenerateMips( CVkTexture *pTex );
+	void DestroyLater( VkImage image, VmaAllocation alloc );
+	void DestroyLater( VkBuffer buffer, VmaAllocation alloc );
+	void DestroyLater( VkImageView view );
+
+private:
+	friend class CVkAdapters;
+	CVkDevice();
+	~CVkDevice();
+	bool Init( CVkAdapters *pAdapters, UINT adapter, HWND hWnd, D3DPRESENT_PARAMETERS *pParams );
+	bool CreateBackBuffer( D3DPRESENT_PARAMETERS *pParams );
+	void ResetState();
+	HRESULT CreateTextureInternal( D3DRESOURCETYPE type, UINT w, UINT h, UINT d, UINT levels, DWORD usage, D3DFORMAT fmt, D3DPOOL pool,
+		D3DMULTISAMPLE_TYPE ms, CVkTexture **ppTexture );
+	void ReadBack( CVkTexture *pSrc, UINT layer, UINT level, CVkTexture *pDst, UINT dstLayer, UINT dstLevel );
+	CVkSurface *Resolved( CVkSurface *pSrc );
+	CVkTexture *m_pResolveTemp;
+	void BeginRendering();
+	void Retire();
+
+	struct Submission_t
+	{
+		uint64_t n;
+		VkCommandBuffer cmd;
+		VkFence fence;
+	};
+
+	struct Garbage_t
+	{
+		uint64_t n;
+		VkImage image;
+		VkBuffer buffer;
+		VkImageView view;
+		VmaAllocation alloc;
+	};
+
+	CVkAdapters *m_pAdapters;
+	UINT m_nAdapter;
+	VkPhysicalDevice m_Physical;
+	VkPhysicalDeviceProperties m_Props;
+	VkDevice m_Device;
+	VkQueue m_Queue;
+	uint32_t m_QueueFamily;
+	VmaAllocator m_Allocator;
+	VkCommandPool m_CmdPool;
+
+	VkCommandBuffer m_Cmd;					// recording, or null
+	uint64_t m_nSubmission;					// number the recording one will get
+	uint64_t m_nCompleted;
+	CUtlVector<Submission_t> m_InFlight;
+	CUtlVector<VkCommandBuffer> m_FreeCmds;
+	CUtlVector<VkFence> m_FreeFences;
+	CUtlVector<Garbage_t> m_Garbage;
+
+	D3DPRESENT_PARAMETERS m_Params;
+	HWND m_hWnd;
+	CVkSurface *m_pBackBuffer;
+	CVkSurface *m_pAutoDepth;
+
+	// targets and the open rendering scope
+	CVkSurface *m_pRenderTargets[4];
+	CVkSurface *m_pDepthStencil;
+	bool m_bRendering, m_bRenderingSRGB, m_bRenderingDepth;
+	VkExtent2D m_RenderSize;
+	D3DVIEWPORT9 m_Viewport;
+	RECT m_Scissor;
+
+	// d3d9 state as d3d9 sees it
+	DWORD m_RenderStates[256];
+	DWORD m_SamplerStates[20][14];
+	DWORD m_TextureStageStates[8][33];
+	CVkTexture *m_pTextures[20];
+	CVkShader *m_pVertexShader, *m_pPixelShader;
+	CVkVertexDecl *m_pDecl;
+	DWORD m_FVF;
+	struct Stream_t
+	{
+		CVkBuffer *pBuffer;
+		UINT offset, stride;
+	} m_Streams[16];
+	CVkBuffer *m_pIndices;
+	float m_VSConstF[256][4];
+	int m_VSConstI[16][4];
+	BOOL m_VSConstB[16];
+	float m_PSConstF[224][4];
+	int m_PSConstI[16][4];
+	BOOL m_PSConstB[16];
+	float m_ClipPlanes[8][4];
+	D3DMATRIX m_Transforms[512];
+	D3DLIGHT9 m_Lights[8];
+	BOOL m_LightEnabled[8];
+	D3DMATERIAL9 m_Material;
+
+	struct NativeModule_t
+	{
+		const struct NativeShaderVariant_t *pVariant;
+		VkShaderModule module;
+	};
+	CUtlVector<NativeModule_t> m_NativeModules;
+
+	// occlusion queries
+public:
+	void BeginOcclusion( CVkQuery *pQuery );
+	void EndOcclusion( CVkQuery *pQuery );
+	void ReleaseOcclusionSlots( CVkQuery *pQuery );
+	bool OcclusionResult( CVkQuery *pQuery, uint64_t *pSamples );
+private:
+	void OpenOcclusionSlot( CVkQuery *pQuery );
+	void CloseOcclusionSlot( CVkQuery *pQuery );
+
+	bool InitQueries();
+	void ShutdownQueries();
+
+	VkQueryPool m_OcclusionPool;
+	uint32_t m_nNextQuerySlot;
+	bool m_bPreciseOcclusion;
+	struct QuerySlot_t
+	{
+		uint32_t slot;
+		uint64_t lastUse;
+	};
+	CUtlVector<QuerySlot_t> m_FreeQuerySlots;
+	CVkQuery *m_pActiveOcclusion;
+
+	// window output, in vkpresent.cpp
+	bool CreateSwapchain();
+	void DestroySwapchain( bool bSurfaceToo );
+
+	VkSurfaceKHR m_Surface;
+	VkSwapchainKHR m_Swapchain;
+	VkFormat m_SwapFormat;
+	VkExtent2D m_SwapExtent;
+	CUtlVector<VkImage> m_SwapImages;
+	CUtlVector<VkImageView> m_SwapViews;		// made when the gamma pass first needs them
+	CUtlVector<VkSemaphore> m_RenderDone;		// one per swapchain image
+	CUtlVector<VkSemaphore> m_Acquired;			// a ring, one more than the images
+	int m_nAcquire;
+	bool m_bVSync;
+
+	// d3d9's gamma ramp, only shown in fullscreen like d3d9
+	bool PresentGamma( VkCommandBuffer cmd, CVkTexture *pBB, uint32_t index, const RECT &src, const RECT &dst );
+	void DestroyGamma();
+	float m_GammaRamp[256][4];
+	bool m_bGammaIdentity;
+	VkDescriptorSetLayout m_GammaSetLayout;
+	VkPipelineLayout m_GammaLayout;
+	VkPipeline m_GammaPipeline;
+	VkFormat m_GammaFormat;
+	VkSampler m_GammaSamplers[2];				// point, linear
+
+	bool m_bBresenhamLines;
+	bool m_bNonSeamlessCube;
+	uint64_t m_PresentSubmissions[2];			// how far the cpu may run ahead
+
+	// draws, in vkdraw.cpp
+public:
+	struct UploadSlice_t
+	{
+		VkBuffer buffer;
+		VkDeviceSize offset;
+		void *ptr;
+	};
+	// host visible memory that lives until the recording submission is done
+	UploadSlice_t Upload( VkDeviceSize size, VkDeviceSize align );
+
+private:
+	struct DrawCache_t;
+	struct UploadChunk_t
+	{
+		VkBuffer buffer;
+		VmaAllocation alloc;
+		unsigned char *ptr;
+		VkDeviceSize size, used;
+		uint64_t lastUse;
+	};
+
+	bool InitDraw();
+	void ShutdownDraw();
+	std::string PipelineCacheName() const;
+	bool PrepareDraw( D3DPRIMITIVETYPE type );
+	VkSampler Sampler( int slot, bool bCompare, bool bCube );
+	CVkTexture *DummyTexture( DxsoSamplerType_t type );
+
+	DrawCache_t *m_pDrawCache;
+	VkDescriptorSetLayout m_SetLayout;
+	VkPipelineLayout m_PipelineLayout;
+	VkPipelineCache m_PipelineCache;
+	PFN_vkCmdPushDescriptorSetKHR m_pfnPushDescriptorSet;
+	CUtlVector<UploadChunk_t> m_UploadChunks;
+	int m_nUploadChunk;
+	CVkTexture *m_pDummyTextures[4];
+	CVkBuffer *m_pDummyVertices;
+	bool m_bUPActive;
+	UploadSlice_t m_UPSlice;
+	UINT m_nUPStride;
+	bool m_bVSConstsDirty, m_bPSConstsDirty;
+	UploadSlice_t m_VSConstSlice, m_PSConstSlice;
+	uint64_t m_nVSConstSubmission, m_nPSConstSubmission;
+};
+
+extern CVkAdapters *g_pVkAdapters;
+
+// the version token is the first dword
+inline DWORD D3DXGetShaderVersion( const DWORD *pFunction )
+{
+	return pFunction ? pFunction[0] : 0;
+}
+
+const struct NativeShader_t *VkFindNativeShader( const char *pName );
+
+// logs the first time each unimplemented call gets hit
+#define VK_TODO() VkTodo( __FUNCTION__ )
+void VkTodo( const char *pName );

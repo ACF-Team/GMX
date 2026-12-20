@@ -11,6 +11,7 @@
 #include "gmx/client/world_effects_patch.h"
 #include "gmx/engine/client_view_patch.h"
 #include "gmx/platform/d3d9_device_patch.h"
+#include "gmx/platform/shader_api_patch.h"
 #endif
 #include "gmx/engine/handshake_patch.h"
 #include "gmx/engine/level_switch_patch.h"
@@ -96,6 +97,7 @@ namespace gmx
 			client(std::make_unique<lua::CoordinateEnumsPatch>(true));
 			client(std::make_unique<lua::MenuStatusPatch>());
 			client(std::make_unique<lua::NetworkedVectorsClientPatch>());
+			client(std::make_unique<platform::ShaderApiPatch>());
 			client(std::make_unique<platform::D3D9DevicePatch>(platform::HasLaunchOption(platform::BackgroundOption)));
 		}
 #endif

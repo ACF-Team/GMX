@@ -1,0 +1,112 @@
+// STATIC: "BASETEXTURE"				"0..1"
+
+// TARGETS: vs20
+
+#include "common_vs_fxc.slang"
+
+static const Dx9ConstArray cBumpTexCoordTransform	= { SHADER_SPECIFIC_CONST_1 };
+static const Dx9ConstArray cBaseTextureTransform	= { SHADER_SPECIFIC_CONST_3 };
+
+struct VS_INPUT
+{
+	float4 vPos							: POSITION;
+	float4 vNormal						: NORMAL;
+	float4 vBaseTexCoord				: TEXCOORD0;
+	float2 vLightmapTexCoord			: TEXCOORD1;
+	float2 vLightmapTexCoordOffset		: TEXCOORD2;
+	float3 vTangentS					: TANGENT;
+	float3 vTangentT					: BINORMAL0;
+};
+
+struct VS_OUTPUT
+{
+	float4 vProjPos_POSITION		: SV_Position;
+	float clip[8]					: SV_ClipDistance;
+	float4 vFog						: FOG;
+	float4 vBumpTexCoordXY_vTexCoordXY : TEXCOORD0;
+	float4 vTangentEyeVect			: TEXCOORD1;
+	float4 vReflectXY_vRefractYX	: TEXCOORD2;
+	float4 W						: TEXCOORD3;
+	float4 vProjPos					: TEXCOORD4;
+	float4 screenCoord				: TEXCOORD5;
+	// BASETEXTURE
+	float4 lightmapTexCoord1And2	: TEXCOORD6;
+	float4 lightmapTexCoord3		: TEXCOORD7;
+	float4 fogFactorW				: COLOR1;
+};
+
+VS_OUTPUT main( const VS_INPUT v )
+{
+	VS_OUTPUT o = ( VS_OUTPUT )0;
+
+	float3 vObjNormal;
+	DecompressVertex_Normal( v.vNormal, vObjNormal );
+
+	// Projected position
+	float4 vProjPos = mul( v.vPos, cModelViewProj );
+	o.vProjPos = vProjPos;
+	o.vProjPos_POSITION = dx9_position( vProjPos, o.clip );
+
+	// Project tangent basis, mul( float3, float4x4 ) uses the first three rows
+	float2 vProjTangentS = mul( float4( v.vTangentS, 0 ), cViewProj ).xy;
+	float2 vProjTangentT = mul( float4( v.vTangentT, 0 ), cViewProj ).xy;
+
+	// Map projected position to the reflection texture
+	float2 vReflectPos;
+	vReflectPos.x = -vProjPos.x;
+	vReflectPos.y = -vProjPos.y; // invert Y
+	vReflectPos = (vReflectPos + vProjPos.w) * 0.5f;
+
+	// Map projected position to the refraction texture
+	float2 vRefractPos;
+	vRefractPos.x = vProjPos.x;
+	vRefractPos.y = -vProjPos.y; // invert Y
+	vRefractPos = (vRefractPos + vProjPos.w) * 0.5f;
+
+	// Reflection transform
+	o.vReflectXY_vRefractYX = float4( vReflectPos.x, vReflectPos.y, vRefractPos.y, vRefractPos.x );
+	o.W.x = vProjPos.w;
+	
+	o.screenCoord.x = vProjPos.x;
+
+	// Compute fog based on the position
+	float3 vWorldPos = mul( v.vPos, cModel[0] );
+	o.vFog = CalcFog( vWorldPos, vProjPos.xyz, FOGTYPE_RANGE );
+	o.fogFactorW = o.vFog.x;
+
+	// Eye vector
+	float3 vWorldEyeVect = cEyePos - vWorldPos;
+	// Transform to the tangent space
+	o.vTangentEyeVect.x = dot( vWorldEyeVect, v.vTangentS );
+	o.vTangentEyeVect.y = dot( vWorldEyeVect, v.vTangentT );
+	o.vTangentEyeVect.z = dot( vWorldEyeVect, vObjNormal );
+
+	// Tranform bump coordinates
+	o.vBumpTexCoordXY_vTexCoordXY.x = dot( v.vBaseTexCoord, cBumpTexCoordTransform[0] );
+	o.vBumpTexCoordXY_vTexCoordXY.y = dot( v.vBaseTexCoord, cBumpTexCoordTransform[1] );
+
+	if ( BASETEXTURE )
+	{
+		o.vBumpTexCoordXY_vTexCoordXY.z = dot( v.vBaseTexCoord, cBaseTextureTransform[0] );
+		o.vBumpTexCoordXY_vTexCoordXY.w = dot( v.vBaseTexCoord, cBaseTextureTransform[1] );
+
+		o.lightmapTexCoord1And2.xy = v.vLightmapTexCoord + v.vLightmapTexCoordOffset;
+
+		float2 lightmapTexCoord2 = o.lightmapTexCoord1And2.xy + v.vLightmapTexCoordOffset;
+		float2 lightmapTexCoord3 = lightmapTexCoord2 + v.vLightmapTexCoordOffset;
+
+		// reversed component order
+		o.lightmapTexCoord1And2.w = lightmapTexCoord2.x;
+		o.lightmapTexCoord1And2.z = lightmapTexCoord2.y;
+
+		o.lightmapTexCoord3.xy = lightmapTexCoord3;
+	}
+	else
+	{
+		o.vBumpTexCoordXY_vTexCoordXY.z = 0.0f;
+		o.vBumpTexCoordXY_vTexCoordXY.w = 0.0f;
+	}
+
+	o.fogFactorW = dx9_color( o.fogFactorW );
+	return o;
+}

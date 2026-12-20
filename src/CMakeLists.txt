@@ -144,6 +144,7 @@ if(WIN32)
 		gmx/platform/windows/process.cpp
 		gmx/platform/windows/background_window.cpp
 		gmx/platform/windows/d3d9_device_patch.cpp
+		gmx/platform/windows/shader_api_patch.cpp
 		gmx/platform/windows/rtti.cpp
 		gmx/platform/windows/sockets.cpp
 		gmx/platform/windows/watchpoints.cpp
@@ -277,6 +278,12 @@ if(WIN32)
 	set_target_properties(gmx_vgui PROPERTIES PREFIX "" MSVC_RUNTIME_LIBRARY MultiThreaded CXX_STANDARD 17)
 endif()
 
+# The game's renderer on Vulkan and its shaders, which GMX loads in place of shaderapidx9
+if(WIN32)
+	add_subdirectory(shaderapi)
+	add_subdirectory(stdshader)
+endif()
+
 # The game client's launcher.dll: hands over to the stock one, loading gmx.dll first unless -nogmx
 if(WIN32)
 	add_library(gmx_launcher SHARED launcher/windows/launcher.cpp launcher/windows/launcher.def)
@@ -311,10 +318,14 @@ if(WIN32 AND GMX_CLIENT_DIR)
 		COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_PDB_FILE:gmx_client> ${GMX_CLIENT_DIR}/bin/win64/gmx.pdb
 		COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_FILE:gmx_updater> ${GMX_CLIENT_DIR}/bin/win64/gmx_updater.exe
 		COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_FILE:gmx_vgui> ${GMX_CLIENT_DIR}/bin/win64/gmx_vgui.dll
+		COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_FILE:gmx_shaderapi> ${GMX_CLIENT_DIR}/bin/win64/gmx_shaderapi.dll
+		COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_PDB_FILE:gmx_shaderapi> ${GMX_CLIENT_DIR}/bin/win64/gmx_shaderapi.pdb
+		COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_FILE:gmx_stdshader> ${GMX_CLIENT_DIR}/bin/win64/gmx_stdshader.dll
+		COMMAND ${CMAKE_COMMAND} -E copy_if_different ${GMX_SHADERC_DLL} ${GMX_CLIENT_DIR}/bin/win64/shaderc_shared.dll
 		COMMAND ${CMAKE_COMMAND} -E copy_if_different ${CMAKE_CURRENT_SOURCE_DIR}/hammer/gmx.hammer.txt ${GMX_CLIENT_DIR}/bin/win64/gmx.hammer.txt
 		COMMAND ${CMAKE_COMMAND} -E copy_if_different ${CMAKE_CURRENT_SOURCE_DIR}/hammer/gmx.fgd ${GMX_CLIENT_DIR}/bin/win64/gmx.fgd
 		${deployMapTools}
-		DEPENDS gmx_launcher gmx_client gmx_updater gmx_vgui ${mapToolTargets}
+		DEPENDS gmx_launcher gmx_client gmx_updater gmx_vgui gmx_shaderapi gmx_stdshader ${mapToolTargets}
 		VERBATIM
 	)
 endif()
@@ -358,6 +369,9 @@ if(WIN32)
 		COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:gmx_client> ${packages}/win64-client/bin/win64/gmx.dll
 		COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:gmx_updater> ${packages}/win64-client/bin/win64/gmx_updater.exe
 		COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:gmx_vgui> ${packages}/win64-client/bin/win64/gmx_vgui.dll
+		COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:gmx_shaderapi> ${packages}/win64-client/bin/win64/gmx_shaderapi.dll
+		COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:gmx_stdshader> ${packages}/win64-client/bin/win64/gmx_stdshader.dll
+		COMMAND ${CMAKE_COMMAND} -E copy ${GMX_SHADERC_DLL} ${packages}/win64-client/bin/win64/shaderc_shared.dll
 		COMMAND ${CMAKE_COMMAND} -E copy ${CMAKE_CURRENT_SOURCE_DIR}/hammer/gmx.hammer.txt ${packages}/win64-client/bin/win64/gmx.hammer.txt
 		COMMAND ${CMAKE_COMMAND} -E copy ${CMAKE_CURRENT_SOURCE_DIR}/hammer/gmx.fgd ${packages}/win64-client/bin/win64/gmx.fgd
 		${packageMapTools}
@@ -366,7 +380,7 @@ if(WIN32)
 		${clientZip}
 		${dedicatedZip}
 		COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:gmx_updater> ${packages}/gmx-installer-win64.exe
-		DEPENDS gmx_launcher gmx_client ghostinj gmx_updater gmx_vgui ${mapToolTargets}
+		DEPENDS gmx_launcher gmx_client ghostinj gmx_updater gmx_vgui gmx_shaderapi gmx_stdshader ${mapToolTargets}
 		VERBATIM
 	)
 else()

@@ -1,0 +1,73 @@
+// DX9 shader bytecode (vs/ps 2.0 to 3.0) to GLSL. One GLSL statement per DX9 instruction,
+// registers keep their DX9 names, so the output reads like the disassembly.
+
+#pragma once
+
+#include <stdint.h>
+#include <string>
+#include <vector>
+
+// D3DDECLUSAGE values, the vertex inputs match the vertex declaration by these
+struct DxsoSemantic_t
+{
+	int usage;
+	int index;
+	int reg;
+};
+
+enum DxsoSamplerType_t
+{
+	DXSO_SAMPLER_NONE,
+	DXSO_SAMPLER_2D,
+	DXSO_SAMPLER_CUBE,
+	DXSO_SAMPLER_VOLUME,
+};
+
+struct DxsoShaderInfo_t
+{
+	bool bPixel = false;
+	int major = 0, minor = 0;
+	std::vector<DxsoSemantic_t> inputs;		// vs: vertex attributes
+	DxsoSamplerType_t samplers[16] = {};
+	bool bWritesDepth = false;
+	int nColorOutputs = 0;
+	uint32_t vsOutputs = 0;				// vs: varying locations it writes
+};
+
+// What the draw needs the shader to know, changes the generated code
+struct DxsoVariant_t
+{
+	uint32_t depthSamplers = 0;			// bound textures that are depth formats, d3d9 does pcf on those
+	uint32_t vsOutputs = 0;				// ps: what the vertex shader writes, the rest reads as zero
+	uint32_t psReads = 0;				// vs: what a native ps reads that the vs doesn't write, written as zero
+};
+
+// Bindings and locations the translator and the pipeline code agree on
+enum
+{
+	DXSO_BINDING_VS_CONSTS = 0,
+	DXSO_BINDING_PS_CONSTS = 1,
+	DXSO_BINDING_STATE = 2,
+	DXSO_BINDING_PS_SAMPLERS = 3,		// 16 of them
+	DXSO_BINDING_VS_SAMPLERS = 19,		// 4 of them
+	DXSO_BINDING_COUNT = 23,
+};
+
+// Where a VS output / PS input with this semantic lives, so vs 2.0 and 3.0 link the same way
+int DxsoVaryingLocation( int usage, int index );
+
+bool DxsoParse( const uint32_t *pCode, DxsoShaderInfo_t &info, std::string &error );
+bool DxsoToGLSL( const uint32_t *pCode, const DxsoVariant_t &variant, std::string &glsl, DxsoShaderInfo_t &info, std::string &error );
+
+// Layout of the per draw state block both shader stages read, std140
+struct DxsoState_t
+{
+	float halfPixel[4];		// xy added to the position, times w
+	float fogColor[4];
+	float fogParams[4];		// start, end, density, 1 / ( end - start )
+	int fogMode[4];			// x: 0 off, 1 vertex fog, 2 table fog; y: table D3DFOGMODE; z: table uses w
+	int alphaTest[4];		// x: D3DCMPFUNC or 0 when off
+	float alphaRef[4];		// x
+	int clipMask[4];		// x: enabled user clip planes
+	float clipPlanes[8][4];
+};

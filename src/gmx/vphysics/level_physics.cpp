@@ -405,6 +405,21 @@ namespace gmx::vphysics
 				static_cast<int>(convexes.size()));
 		}
 
+		/// Whether a triangle is too thin for vphysics, which reports each one it's given: a point twice, or all three
+		/// nearly in a line
+		bool Sliver(const Vector3f& a, const Vector3f& b, const Vector3f& c)
+		{
+			const double ab[3] = {double(b.x) - a.x, double(b.y) - a.y, double(b.z) - a.z};
+			const double ac[3] = {double(c.x) - a.x, double(c.y) - a.y, double(c.z) - a.z};
+			const double bc[3] = {double(c.x) - b.x, double(c.y) - b.y, double(c.z) - b.z};
+			const double cross[3] = {ab[1] * ac[2] - ab[2] * ac[1], ab[2] * ac[0] - ab[0] * ac[2], ab[0] * ac[1] - ab[1] * ac[0]};
+			auto squared = [](const double v[3]) { return v[0] * v[0] + v[1] * v[1] + v[2] * v[2]; };
+			const double longest = std::max({squared(ab), squared(ac), squared(bc)});
+			// its height over its longest side
+			constexpr double Thinnest = 0.05;
+			return longest <= 0.0 || squared(cross) < Thinnest * Thinnest * longest;
+		}
+
 		void* ChunkCollide(void* collision, const level::Level& level, const level::Chunk& chunk, const math::Vector3d& corner,
 			std::size_t& cost)
 		{
@@ -436,8 +451,11 @@ namespace gmx::vphysics
 								auto q = heightmap.Point(chunk.record.x * cells + p.u, chunk.record.y * cells + p.v, p.h) - corner;
 								return Vector3f{static_cast<float>(q.x), static_cast<float>(q.y), static_cast<float>(q.z)};
 							};
+							const Vector3f corners[3] = {at(a), at(b), at(c)};
+							if (Sliver(corners[0], corners[1], corners[2]))
+								return;
 							Virtual<void (*)(void*, void*, const Vector3f&, const Vector3f&, const Vector3f&, int)>(collision, slots.polysoupAddTriangle)(collision,
-								soup, at(a), at(b), at(c), 0);
+								soup, corners[0], corners[1], corners[2], 0);
 							++triangles;
 						});
 						continue;
@@ -478,6 +496,8 @@ namespace gmx::vphysics
 				};
 				for (std::uint32_t t = 0; t + 2 < mesh.indexCount; t += 3)
 				{
+					if (Sliver(point(t), point(t + 1), point(t + 2)))
+						continue;
 					Virtual<void (*)(void*, void*, const Vector3f&, const Vector3f&, const Vector3f&, int)>(collision, slots.polysoupAddTriangle)(
 						collision, soup, point(t), point(t + 1), point(t + 2), 0);
 					++triangles;
@@ -511,9 +531,7 @@ namespace gmx::vphysics
 				for (std::size_t t = 0; t + 2 < part.indices.size(); t += 3)
 				{
 					auto a = point(t), b = point(t + 1), c = point(t + 2);
-					auto same = [](const Vector3f& p, const Vector3f& q) { return p.x == q.x && p.y == q.y && p.z == q.z; };
-					// a path that repeats a point leaves triangles with no area
-					if (same(a, b) || same(b, c) || same(a, c))
+					if (Sliver(a, b, c))
 						continue;
 					Virtual<void (*)(void*, void*, const Vector3f&, const Vector3f&, const Vector3f&, int)>(collision, slots.polysoupAddTriangle)(
 						collision, soup, a, b, c, 0);

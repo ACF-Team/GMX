@@ -23,6 +23,9 @@ namespace gmx::engine
 
 	void SetCollideableMover(CollideableToOriginFn toOrigin, CollideableBackFn back);
 
+	/// CM_PointContents of the map's own BSP, past the GMX world. Nothing while the traces aren't patched
+	std::optional<int> StockPointContents(const float* point);
+
 	/// While one lives on a thread, a world trace there through a GMX map that hits nothing ends in the sky (SURF_SKY).
 	/// The map is open above, and the engine's test for the sun reaching a model looks for the sky
 	class SkyOnMiss

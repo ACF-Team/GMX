@@ -263,28 +263,41 @@ namespace gmx::engine
 			} restore;
 			constexpr int Steps = 24;
 			int anyEmpty = -1;
-			auto size = map->max - map->min;
-			for (int k = 1; k < Steps; ++k)
-			{
-				for (int j = 1; j < Steps; ++j)
+			auto search = [&](const math::Vector3d& min, const math::Vector3d& size) {
+				for (int k = 1; k < Steps; ++k)
 				{
-					for (int i = 1; i < Steps; ++i)
+					for (int j = 1; j < Steps; ++j)
 					{
-						auto at = mirror::Narrow(map->min + math::Vector3d{size.x * i / Steps, size.y * j / Steps, size.z * k / Steps});
-						float point[3] = {at.x, at.y, at.z};
-						if (state.pointContents(point, 0) != 0)
-							continue;
-						int leaf = state.pointLeaf(point);
-						if (anyEmpty < 0)
-							anyEmpty = leaf;
-						// it doesn't use its object
-						if (state.skyboxVisible(nullptr, point) != 0)
+						for (int i = 1; i < Steps; ++i)
 						{
-							Log::Info("client view: open space is leaf {} (at {:.0f} {:.0f} {:.0f})", leaf, at.x, at.y, at.z);
-							return leaf;
+							auto at = mirror::Narrow(min + math::Vector3d{size.x * i / Steps, size.y * j / Steps, size.z * k / Steps});
+							float point[3] = {at.x, at.y, at.z};
+							auto stock = engine::StockPointContents(point);
+							if ((stock ? *stock : state.pointContents(point, 0)) != 0)
+								continue;
+							int leaf = state.pointLeaf(point);
+							if (anyEmpty < 0)
+								anyEmpty = leaf;
+							// it doesn't use its object
+							if (state.skyboxVisible(nullptr, point) != 0)
+							{
+								Log::Info("client view: open space is leaf {} (at {:.0f} {:.0f} {:.0f})", leaf, at.x, at.y, at.z);
+								return leaf;
+							}
 						}
 					}
 				}
+				return -1;
+			};
+			auto size = map->max - map->min;
+			if (int leaf = search(map->min, size); leaf >= 0)
+				return leaf;
+			// a stub of one small brush is all solid inside its bounds, and empty around them
+			if (anyEmpty < 0)
+			{
+				math::Vector3d margin{std::max(size.x, 512.0), std::max(size.y, 512.0), std::max(size.z, 512.0)};
+				if (int leaf = search(map->min - margin, size + margin * 2.0); leaf >= 0)
+					return leaf;
 			}
 			Log::Info("client view: open space is leaf {}, no sky found", anyEmpty);
 			return anyEmpty;

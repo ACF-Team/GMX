@@ -453,6 +453,14 @@ namespace gmx::engine
 		}
 	}
 
+	std::optional<int> StockPointContents(const float* point)
+	{
+		auto& state = Current();
+		if (!state.originalPointContents)
+			return std::nullopt;
+		return state.originalPointContents(point, 0);
+	}
+
 	void SetCollideableMover(CollideableToOriginFn toOrigin, CollideableBackFn back)
 	{
 		auto& state = Current();

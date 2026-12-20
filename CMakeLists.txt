@@ -34,6 +34,12 @@ endif()
 option(GMX_LTCG "Whole-program optimization in the release build: faster code, much slower links" ON)
 if(GMX_LTCG)
 	set(CMAKE_INTERPROCEDURAL_OPTIMIZATION_RELWITHDEBINFO ON)
+	# incremental: a relink redoes code generation only for what changed, the code is the same
+	if(MSVC)
+		foreach(lang C CXX)
+			set(CMAKE_${lang}_LINK_OPTIONS_IPO "/INCREMENTAL:NO" "/LTCG:INCREMENTAL")
+		endforeach()
+	endif()
 endif()
 
 option(GMX_BUILD_TESTS "Build the test suite" ON)

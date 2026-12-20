@@ -349,6 +349,14 @@ namespace gmx::level
 			return std::unexpected(error);
 		if (level->tiles.size() != world.tileCount || level->seas.size() != world.seaCount)
 			return std::unexpected("its counts don't match WORLD's");
+		gmxsweep::Data sweeps;
+		if (!Read(map, gmxmap::SweepProfilesLump, sweeps.profiles, error) || !Read(map, gmxmap::SweepSectionsLump, sweeps.sections, error) ||
+			!Read(map, gmxmap::SweepPointsLump, sweeps.points, error) || !Read(map, gmxmap::SweepCellsLump, sweeps.cells, error) ||
+			!Read(map, gmxmap::SweepsLump, sweeps.sweeps, error) || !Read(map, gmxmap::SweepRowsLump, sweeps.rows, error) ||
+			!Read(map, gmxmap::SweepShapesLump, sweeps.shapes, error) || !Read(map, gmxmap::SweepShapeVerticesLump, sweeps.shapeVertices, error) ||
+			!Read(map, gmxmap::SweepShapeIndicesLump, sweeps.shapeIndices, error) ||
+			!level->sweeps.Load(std::move(sweeps), level->materials.size(), error))
+			return std::unexpected(error);
 
 		// VERTICES and INDICES stay as the map has them until what's kept of them is made
 		const auto* vertexData = map.Get(gmxmap::VerticesLump, error);
@@ -578,6 +586,8 @@ namespace gmx::level
 				level->extent.max[axis] = std::max(level->extent.max[axis], high[axis]);
 			}
 		};
+		if (!level->sweeps.Empty())
+			grow(level->sweeps.Extent().min, level->sweeps.Extent().max);
 		for (const auto& tile : level->tiles)
 		{
 			auto bounds = level->BoundsOf(tile);
@@ -1064,6 +1074,7 @@ namespace gmx::level
 			{"indices", capacity(indices)},
 			{"meshes", capacity(meshes) + capacity(modelMeshes) + capacity(lodMeshes) + capacity(meshBounds) + capacity(lodMeshBounds)},
 			{"ground", ground},
+			{"sweeps", sweeps.Bytes()},
 			{"instances", capacity(instances)},
 			{"hulls", capacity(hulls) + capacity(hullBounds) + capacity(hullData.vertices) + capacity(hullData.planes) + capacity(pieces)},
 			{"tiles, models, materials and LOD nodes", capacity(tiles) + capacity(models) + capacity(materials) + capacity(lodNodes)},

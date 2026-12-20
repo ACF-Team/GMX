@@ -10,10 +10,11 @@ namespace gmx::client
 {
 	enum class ProfilePart
 	{
-		/// Main thread: making the ground meshes and world meshes asked for, and the passes drawing the world's meshes, ground and
-		/// props
+		/// Main thread: making the ground meshes, world meshes and sweep cells' meshes asked for, and the passes drawing the
+		/// world's meshes, ground and props
 		GroundMeshes,
 		DrawnMeshes,
+		SweepMeshes,
 		Meshes,
 		Ground,
 		Props,
@@ -29,9 +30,10 @@ namespace gmx::client
 		Details,
 		/// Main thread: rendering the sun's shadow cascades
 		SunCascades,
-		/// Counts only: the triangles of the world's meshes drawn, LOD nodes' own and tiles'
+		/// Counts only: the triangles of the world's meshes drawn, LOD nodes' own, tiles' and sweeps'
 		LodTriangles,
 		TileTriangles,
+		SweepTriangles,
 		/// The ground's nodes drawn and their triangles
 		GroundNodes,
 		GroundTriangles,

@@ -345,32 +345,109 @@ namespace gmx::client
 			std::vector<std::uint16_t> indices;
 		};
 
-		struct Graphics;
+		/// A material the sweeps are drawn with, held while the map's graphics are
+		struct SweepMaterial
+		{
+			void* material = nullptr;
+			/// Its vertices have tangents
+			bool tangents = false;
+		};
 
-		/// Prepares the Drawn asked for on its own thread, in the order asked, a few ahead of the main thread at most
-		class DrawnWorker
+		/// A sweep cell's triangles as drawn: a Drawn for each material and lightmap page they have, lit by the ground under
+		/// them. Made when the cell is first near the eye and let go again once it hasn't been for a while
+		struct SweepDraws
+		{
+			std::vector<Drawn> drawn;
+			std::uint32_t vertices = 0;
+			bool made = false;
+			/// Prepared, waiting in Graphics::preparedSweeps
+			bool preparing = false;
+			/// The frames it was last drawn and last asked for
+			std::uint64_t used = 0;
+			std::uint64_t wanted = 0;
+		};
+
+		/// A sweep cell's vertices and indices, ready to be made into its meshes
+		struct PreparedSweeps
+		{
+			struct Batch
+			{
+				/// MATERIALS
+				std::uint32_t material = 0;
+				int page = NoPage;
+				std::vector<Vertex> vertices;
+				std::vector<std::uint16_t> indices;
+				/// In the world
+				partition::Bounds bounds;
+			};
+			std::uint32_t index = 0;
+			math::Vector3d corner;
+			std::vector<Batch> batches;
+		};
+
+		/// Prepares what's asked for by index on its own thread, in the order asked, a few ahead of the main thread at most
+		template <class Prepared>
+		class Worker
 		{
 		public:
-			DrawnWorker(std::shared_ptr<const level::Level> level, const Graphics& graphics);
-			DrawnWorker(const DrawnWorker&) = delete;
-			DrawnWorker& operator=(const DrawnWorker&) = delete;
+			explicit Worker(std::function<Prepared(std::uint32_t)> prepare)
+				: prepare_(std::move(prepare)), thread_([this](std::stop_token stop) { Run(stop); })
+			{
+			}
+			Worker(const Worker&) = delete;
+			Worker& operator=(const Worker&) = delete;
 
-			/// The Drawn wanted now, the first most. Those not started yet are dropped for them
-			void Want(const std::vector<std::uint32_t>& order);
+			/// What's wanted now, the first most. Those not started yet are dropped for them
+			void Want(const std::vector<std::uint32_t>& order)
+			{
+				{
+					std::scoped_lock lock(mutex_);
+					queue_.assign(order.rbegin(), order.rend());
+					std::erase(queue_, current_);
+				}
+				wake_.notify_one();
+			}
+
 			/// What's been prepared since the last take
-			std::vector<PreparedDrawn> Take();
+			std::vector<Prepared> Take()
+			{
+				std::vector<Prepared> taken;
+				{
+					std::scoped_lock lock(mutex_);
+					taken.swap(done_);
+				}
+				wake_.notify_one();
+				return taken;
+			}
 
 		private:
-			void Run(std::stop_token stop);
+			void Run(std::stop_token stop)
+			{
+				std::unique_lock lock(mutex_);
+				while (!stop.stop_requested())
+				{
+					if (queue_.empty() || done_.size() >= Ahead)
+					{
+						wake_.wait(lock, stop, [&] { return !queue_.empty() && done_.size() < Ahead; });
+						continue;
+					}
+					current_ = queue_.back();
+					queue_.pop_back();
+					lock.unlock();
+					auto prepared = prepare_(current_);
+					lock.lock();
+					current_ = NoNode;
+					done_.push_back(std::move(prepared));
+				}
+			}
 
 			static constexpr std::size_t Ahead = 4;
-			std::shared_ptr<const level::Level> level_;
-			const Graphics& graphics_;
+			std::function<Prepared(std::uint32_t)> prepare_;
 			std::mutex mutex_;
 			std::condition_variable_any wake_;
 			/// Reversed: the next at the back
 			std::vector<std::uint32_t> queue_;
-			std::vector<PreparedDrawn> done_;
+			std::vector<Prepared> done_;
 			std::uint32_t current_ = NoNode;
 			std::jthread thread_;
 		};
@@ -466,8 +543,18 @@ namespace gmx::client
 			std::shared_ptr<const PropField> field;
 			Ground ground;
 			level::LightLayout light;
-			/// Last: it reads the rest until it's gone
-			std::unique_ptr<DrawnWorker> worker;
+			/// By MATERIALS record, those the sweeps use
+			std::vector<SweepMaterial> sweepMaterials;
+			/// By sweep cell
+			std::vector<SweepDraws> sweeps;
+			/// Cells asked for this frame, without meshes, and the vertices of those with
+			std::vector<std::uint32_t> sweepRequests;
+			std::size_t sweepVertices = 0;
+			/// Prepared, waiting for the main thread
+			std::vector<PreparedSweeps> preparedSweeps;
+			/// Last: they read the rest until they're gone
+			std::unique_ptr<Worker<PreparedDrawn>> worker;
+			std::unique_ptr<Worker<PreparedSweeps>> sweepWorker;
 		};
 
 		/// ConVar::SetValue(int)
@@ -937,6 +1024,19 @@ namespace gmx::client
 					Virtual<void (*)(void*, void*)>(*context, layout.destroyStaticMeshSlot)(*context, drawn.mesh);
 				Virtual<void (*)(void*)>(drawn.material, layout.materialReleaseSlot)(drawn.material);
 			}
+			for (auto& draws : state.graphics->sweeps)
+			{
+				for (auto& drawn : draws.drawn)
+				{
+					if (context)
+						Virtual<void (*)(void*, void*)>(*context, layout.destroyStaticMeshSlot)(*context, drawn.mesh);
+				}
+			}
+			for (auto& material : state.graphics->sweepMaterials)
+			{
+				if (material.material)
+					Virtual<void (*)(void*)>(material.material, layout.materialReleaseSlot)(material.material);
+			}
 			for (auto& node : state.graphics->ground.nodes)
 			{
 				if (node.mesh && context)
@@ -1012,52 +1112,6 @@ namespace gmx::client
 					out.indices.push_back(static_cast<std::uint16_t>(first + i));
 			}
 			return out;
-		}
-
-		DrawnWorker::DrawnWorker(std::shared_ptr<const level::Level> level, const Graphics& graphics)
-			: level_(std::move(level)), graphics_(graphics), thread_([this](std::stop_token stop) { Run(stop); })
-		{
-		}
-
-		void DrawnWorker::Want(const std::vector<std::uint32_t>& order)
-		{
-			{
-				std::scoped_lock lock(mutex_);
-				queue_.assign(order.rbegin(), order.rend());
-				std::erase(queue_, current_);
-			}
-			wake_.notify_one();
-		}
-
-		std::vector<PreparedDrawn> DrawnWorker::Take()
-		{
-			std::vector<PreparedDrawn> taken;
-			{
-				std::scoped_lock lock(mutex_);
-				taken.swap(done_);
-			}
-			wake_.notify_one();
-			return taken;
-		}
-
-		void DrawnWorker::Run(std::stop_token stop)
-		{
-			std::unique_lock lock(mutex_);
-			while (!stop.stop_requested())
-			{
-				if (queue_.empty() || done_.size() >= Ahead)
-				{
-					wake_.wait(lock, stop, [&] { return !queue_.empty() && done_.size() < Ahead; });
-					continue;
-				}
-				current_ = queue_.back();
-				queue_.pop_back();
-				lock.unlock();
-				auto prepared = Prepare(*level_, graphics_, current_);
-				lock.lock();
-				current_ = NoNode;
-				done_.push_back(std::move(prepared));
-			}
 		}
 
 		/// Its static mesh from what was prepared. Main thread
@@ -1302,6 +1356,122 @@ namespace gmx::client
 		/// How long a frame makes Drawn meshes for (one at least), and their vertices kept at most
 		constexpr auto DrawnMeshTime = std::chrono::milliseconds(3);
 		constexpr std::size_t DrawnVerticesKept = 12'000'000;
+		/// How far from the eye sweep cells are drawn, how long a frame makes their meshes for (a cell's at least), and their
+		/// vertices kept at most
+		constexpr double SweepReach = 131072.0;
+		constexpr auto SweepMeshTime = std::chrono::milliseconds(2);
+		constexpr std::size_t SweepVerticesKept = 6'000'000;
+
+		/// A sweep cell's triangles as drawn, by material and by the lightmap page of the ground under each: a triangle takes
+		/// the light of the chunk under its middle, its corners held inside that chunk. Any thread
+		PreparedSweeps PrepareSweeps(const level::Level& level, const Graphics& graphics, std::uint32_t cell)
+		{
+			PreparedSweeps out{cell};
+			auto built = level.sweeps.Built(cell);
+			out.corner = built->corner;
+			// by material and page, the batch being filled
+			std::map<std::pair<std::uint32_t, int>, std::size_t> filling;
+			// a batch's vertex made from a cell's vertex with a chunk's light
+			std::vector<std::unordered_map<std::uint64_t, std::uint16_t>> made;
+			std::uint32_t under = gmxmap::NoIndex;
+			for (const auto& part : built->parts)
+			{
+				if (part.material >= graphics.sweepMaterials.size() || !graphics.sweepMaterials[part.material].material)
+					continue;
+				for (std::size_t t = 0; t + 2 < part.indices.size(); t += 3)
+				{
+					math::Vector3d corners[3];
+					for (int k = 0; k < 3; ++k)
+					{
+						const auto& position = built->vertices[part.indices[t + k]].position;
+						corners[k] = built->corner + math::Vector3d{position[0], position[1], position[2]};
+					}
+					under = level::GroundLightAt(level, (corners[0] + corners[1] + corners[2]) / 3.0, under).chunk;
+					level::LightPlace place;
+					if (under < graphics.light.chunks.size())
+						place = graphics.light.chunks[under];
+					auto [found, added] = filling.try_emplace({part.material, place.page}, out.batches.size());
+					if (!added && out.batches[found->second].vertices.size() + 3 > MeshVertexLimit)
+					{
+						found->second = out.batches.size();
+						added = true;
+					}
+					if (added)
+					{
+						out.batches.push_back({part.material, place.page, {}, {}, Empty});
+						made.emplace_back();
+					}
+					auto& batch = out.batches[found->second];
+					auto pageSize = place.page >= 0 ? graphics.pageSizes[static_cast<std::size_t>(place.page)] : std::pair{1, 1};
+					double perCell = place.luxelsPerCell > 0.0 ? place.luxelsPerCell : 1.0;
+					for (int k = 0; k < 3; ++k)
+					{
+						auto source = part.indices[t + k];
+						auto key = (static_cast<std::uint64_t>(source) << 32) | under;
+						auto [vertex, fresh] = made[found->second].try_emplace(key, static_cast<std::uint16_t>(batch.vertices.size()));
+						if (fresh)
+						{
+							const auto& in = built->vertices[source];
+							Vertex v;
+							v.position = {in.position[0], in.position[1], in.position[2]};
+							float nx = 0, ny = 0, nz = 0;
+							gmxmap::UnpackNormal(in.normal, nx, ny, nz);
+							v.normal = math::Normalized(math::Vector3d{nx, ny, nz}).ToFloat();
+							v.base[0] = in.uv[0];
+							v.base[1] = in.uv[1];
+							if (place.page >= 0)
+							{
+								auto at = level::GroundLightIn(level, under, corners[k]);
+								v.lightmap[0] = static_cast<float>((place.x + at.u * perCell + 0.5) / pageSize.first);
+								v.lightmap[1] = static_cast<float>((place.y + at.v * perCell + 0.5) / pageSize.second);
+								v.lightmapOffset = static_cast<float>(place.mapWidth) / static_cast<float>(pageSize.first);
+							}
+							batch.vertices.push_back(v);
+							Grow(batch.bounds, corners[k]);
+						}
+						batch.indices.push_back(vertex->second);
+					}
+				}
+			}
+			for (auto& batch : out.batches)
+			{
+				if (graphics.sweepMaterials[batch.material].tangents)
+					Tangents(batch.vertices, batch.indices);
+			}
+			return out;
+		}
+
+		/// A sweep cell's static meshes from what was prepared. Main thread
+		void MakeSweepMeshes(Graphics& graphics, void* context, const PreparedSweeps& prepared)
+		{
+			auto& draws = graphics.sweeps[prepared.index];
+			draws.preparing = false;
+			if (draws.made)
+				return;
+			platform::DeviceMemoryTag tag("sweep meshes");
+			for (const auto& batch : prepared.batches)
+			{
+				const auto& material = graphics.sweepMaterials[batch.material];
+				auto* mesh = MakeMesh(context, material.material, batch.vertices, batch.indices);
+				if (!mesh)
+					continue;
+				Drawn drawn{};
+				drawn.mesh = mesh;
+				drawn.material = material.material;
+				drawn.page = batch.page;
+				drawn.corner = prepared.corner;
+				drawn.bounds = batch.bounds;
+				drawn.triangles = static_cast<std::uint32_t>(batch.indices.size() / 3);
+				drawn.vertices = static_cast<std::uint32_t>(batch.vertices.size());
+				drawn.tangents = material.tangents;
+				draws.vertices += drawn.vertices;
+				draws.drawn.push_back(std::move(drawn));
+			}
+			draws.made = true;
+			graphics.sweepVertices += draws.vertices;
+			// asked for this frame or the last: not one to let go yet
+			draws.used = draws.wanted;
+		}
 
 		/// A ground node mesh's vertices: its points, then two for each edge cell of its skirts
 		std::size_t GroundVertices(std::uint32_t cells)
@@ -2373,11 +2543,46 @@ namespace gmx::client
 			}
 
 			graphics->field = PropFieldOf(graphics->props, level.TileSize());
-			Log::Info("map {}: {} meshes, {} ground nodes ({} drawn from the start), {} lightmap pages and {} prop sets made in {:.0f} ms",
-				level.name, graphics->drawn.size(), ground.nodes.size(), ground.meshes, graphics->pages.size(), graphics->props.size(),
-				std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count());
+
+			// the materials the sweeps are drawn with. Their cells' meshes are made as the eye comes near
+			graphics->sweeps.resize(level.sweeps.CellCount());
+			graphics->sweepMaterials.resize(level.materials.size());
+			auto sweepMaterial = [&](std::uint32_t index) {
+				auto& held = graphics->sweepMaterials[index];
+				if (held.material)
+					return;
+				auto* material = WorldMaterial(state, level.MaterialName(index));
+				if (!material)
+					return;
+				Virtual<void (*)(void*)>(material, layout.materialAddRefSlot)(material);
+				// the mapping size precaches the material, which its vertex format needs
+				Virtual<int (*)(void*)>(material, layout.mappingWidthSlot)(material);
+				held = {material, (Virtual<std::uint64_t (*)(void*)>(material, layout.vertexFormatSlot)(material) & VertexTangents) != 0};
+			};
+			for (const auto& sweep : level.sweeps.Data().sweeps)
+			{
+				sweepMaterial(sweep.material);
+				const auto& profile = level.sweeps.Data().profiles[sweep.profile];
+				for (auto k = profile.sectionFirst; k < profile.sectionFirst + profile.sectionCount; ++k)
+				{
+					if (level.sweeps.Data().sections[k].material != gmxmap::NoIndex)
+						sweepMaterial(level.sweeps.Data().sections[k].material);
+				}
+			}
+			for (const auto& shape : level.sweeps.Data().shapes)
+				sweepMaterial(shape.material);
+
+			Log::Info("map {}: {} meshes, {} ground nodes ({} drawn from the start), {} sweep cells, {} lightmap pages and {} prop sets made in {:.0f} ms",
+				level.name, graphics->drawn.size(), ground.nodes.size(), ground.meshes, graphics->sweeps.size(), graphics->pages.size(),
+				graphics->props.size(), std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count());
 			platform::LogDeviceMemory();
-			graphics->worker = std::make_unique<DrawnWorker>(state.level, *graphics);
+			graphics->worker = std::make_unique<Worker<PreparedDrawn>>(
+				[level = state.level, &made = *graphics](std::uint32_t index) { return Prepare(*level, made, index); });
+			if (!level.sweeps.Empty())
+			{
+				graphics->sweepWorker = std::make_unique<Worker<PreparedSweeps>>(
+					[level = state.level, &made = *graphics](std::uint32_t cell) { return PrepareSweeps(*level, made, cell); });
+			}
 			state.graphics = std::move(graphics);
 		}
 
@@ -2821,6 +3026,109 @@ namespace gmx::client
 			}
 		}
 
+		/// The asked for sweep cells' meshes, the nearest first, for a few ms a frame. Past the budget the least recently
+		/// drawn are let go
+		void UpdateSweeps(State& state)
+		{
+			auto& graphics = *state.graphics;
+			if (!graphics.sweepWorker)
+				return;
+			auto frame = graphics.ground.frame;
+			auto& requests = graphics.sweepRequests;
+			const auto& sweeps = state.level->sweeps;
+			std::erase_if(requests, [&](std::uint32_t cell) { return graphics.sweeps[cell].made || graphics.sweeps[cell].preparing; });
+			std::ranges::sort(requests, {}, [&](std::uint32_t cell) { return BoxDistance(graphics.eye, sweeps.BoundsOf(cell)); });
+			graphics.sweepWorker->Want(requests);
+			for (auto& prepared : graphics.sweepWorker->Take())
+			{
+				graphics.sweeps[prepared.index].preparing = true;
+				graphics.preparedSweeps.push_back(std::move(prepared));
+			}
+			requests.clear();
+			if (!graphics.preparedSweeps.empty())
+			{
+				RenderContext context(state.materials);
+				if (!context)
+					return;
+				ProfileTimer timer(ProfilePart::SweepMeshes);
+				auto started = std::chrono::steady_clock::now();
+				std::size_t made = 0;
+				for (; made < graphics.preparedSweeps.size(); ++made)
+				{
+					if (timer.count > 0 && std::chrono::steady_clock::now() - started > SweepMeshTime)
+						break;
+					const auto& prepared = graphics.preparedSweeps[made];
+					// one not wanted lately waits until it's asked for again
+					if (graphics.sweeps[prepared.index].wanted + 2 < frame)
+						graphics.sweeps[prepared.index].preparing = false;
+					else
+					{
+						MakeSweepMeshes(graphics, *context, prepared);
+						++timer.count;
+					}
+				}
+				graphics.preparedSweeps.erase(graphics.preparedSweeps.begin(), graphics.preparedSweeps.begin() + static_cast<std::ptrdiff_t>(made));
+			}
+			if (graphics.sweepVertices <= SweepVerticesKept)
+				return;
+			RenderContext context(state.materials);
+			if (!context)
+				return;
+			std::vector<std::uint32_t> held;
+			for (std::uint32_t cell = 0; cell < graphics.sweeps.size(); ++cell)
+			{
+				if (graphics.sweeps[cell].made && graphics.sweeps[cell].used + 2 < frame)
+					held.push_back(cell);
+			}
+			std::ranges::sort(held, {}, [&](std::uint32_t cell) { return graphics.sweeps[cell].used; });
+			for (auto cell : held)
+			{
+				if (graphics.sweepVertices <= SweepVerticesKept * 3 / 4)
+					break;
+				auto& draws = graphics.sweeps[cell];
+				for (auto& drawn : draws.drawn)
+					Virtual<void (*)(void*, void*)>(*context, layout.destroyStaticMeshSlot)(*context, drawn.mesh);
+				graphics.sweepVertices -= draws.vertices;
+				draws = {};
+			}
+		}
+
+		/// Calls draw with each Drawn of the sweep cells within SweepReach of the eye that are visible. Cells there without
+		/// meshes are asked for, seen or not
+		template <class Draw>
+		void DrawSweeps(State& state, const math::Vector3d& eye, const std::function<bool(const partition::Bounds&)>& visible, Draw&& draw)
+		{
+			auto& graphics = *state.graphics;
+			const auto& sweeps = state.level->sweeps;
+			if (sweeps.Empty())
+				return;
+			auto frame = graphics.ground.frame;
+			math::Vector3d reach{SweepReach, SweepReach, SweepReach};
+			sweeps.ForEachCellTouching({eye - reach, eye + reach}, [&](std::uint32_t cell) {
+				const auto& bounds = sweeps.BoundsOf(cell);
+				if (BoxDistance(eye, bounds) > SweepReach)
+					return;
+				auto& draws = graphics.sweeps[cell];
+				if (!draws.made)
+				{
+					if (draws.wanted != frame)
+					{
+						draws.wanted = frame;
+						graphics.sweepRequests.push_back(cell);
+					}
+					return;
+				}
+				draws.used = frame;
+				if (!visible(bounds))
+					return;
+				for (const auto& drawn : draws.drawn)
+				{
+					if (visible(drawn.bounds))
+						draw(drawn);
+				}
+			});
+		}
+
 		/// From the eye to the nearest of the map's drawn world, by its boxes, up to reach
 		double Clearance(const State& state, const math::Vector3d& eye, double reach)
 		{
@@ -3176,6 +3484,7 @@ namespace gmx::client
 					for (const auto& drawn : state.graphics->drawn)
 						draw(drawn);
 				}
+				DrawSweeps(state, eye, within, draw);
 				DrawGround(state, c, frame, eye, within);
 				Virtual<void (*)(void*, bool)>(c, layout.setFlashlightModeSlot)(c, false);
 				Virtual<void (*)(void*, float, float)>(c, layout.depthRangeSlot)(c, 0.0f, 1.0f);
@@ -3345,6 +3654,16 @@ namespace gmx::client
 								drawSeen(drawn);
 						}
 					}
+					// the sweeps lie on the ground: its depth does for theirs
+					if (meshes && !depthOnly)
+					{
+						DrawSweeps(state, eye, visible, [&](const Drawn& drawn) {
+							draw(drawn);
+							++timer.count;
+							if (Profiling())
+								ProfileAdd(ProfilePart::SweepTriangles, 0.0, drawn.triangles);
+						});
+					}
 				}
 				{
 					ProfileTimer timer(ProfilePart::Ground);
@@ -3471,7 +3790,10 @@ namespace gmx::client
 		{
 			UpdateGround(state);
 			if (state.graphics && state.level)
+			{
 				UpdateDrawn(state);
+				UpdateSweeps(state);
+			}
 			return;
 		}
 		if (!state.materials)

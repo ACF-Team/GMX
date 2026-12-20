@@ -32,6 +32,13 @@ using GmxcMaterialLook = std::function<bool( const std::string &material, std::s
 /// (gmxmap::BlendMaterialName), handed to pack as its path in the game and its text
 void GmxcHeightmapMaterials( const char *pszMap, const GmxcMaterialLook &look, const std::function<void( const std::string &path, const std::string &text )> &pack );
 
-/// The heightmaps the VMF had, with their heights from <source>.meshes. materialIndex gives MATERIALS' index of a name
+/// Reads the heightmaps the VMF had with their heights from <source>.meshes, for GmxcOnGround until they're compiled
+void GmxcLoadHeightmaps( const char *pszSource );
+
+/// Whether a point lies on a heightmap's ground: a little over it or under it, or in a cut the ground has along a curve.
+/// Between GmxcLoadHeightmaps and GmxcCompileHeightmaps
+bool GmxcOnGround( const class DVector &point );
+
+/// The heightmaps compiled. materialIndex gives MATERIALS' index of a name
 void GmxcCompileHeightmaps( const char *pszSource, double tileSize, const std::function<std::uint32_t( const std::string & )> &materialIndex,
 	GmxcHeightmaps &out );

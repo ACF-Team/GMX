@@ -81,6 +81,46 @@ namespace gmx::level
 				}
 			});
 
+			// the sweeps' cells, each triangle lit by the ground under its middle
+			level.sweeps.ForEachCellTouching(box, [&](std::uint32_t cell) {
+				auto built = level.sweeps.Built(cell);
+				std::uint32_t under = gmxmap::NoIndex;
+				for (const auto& part : built->parts)
+				{
+					if (part.material < level.materials.size() && (level.materials[part.material].flags & gmxmap::MaterialTranslucent))
+						continue;
+					for (std::size_t i = 0; i + 2 < part.indices.size(); i += 3)
+					{
+						Corner corners[3];
+						for (int k = 0; k < 3; ++k)
+						{
+							const auto& v = built->vertices[part.indices[i + k]];
+							corners[k].position = built->corner + math::Vector3d{v.position[0], v.position[1], v.position[2]};
+						}
+						if (!Overlaps(box, corners[0].position, corners[1].position, corners[2].position))
+							continue;
+						LightPlace place;
+						int width = 1;
+						under = GroundLightAt(level, (corners[0].position + corners[1].position + corners[2].position) / 3.0, under).chunk;
+						if (light && under < light->chunks.size())
+						{
+							place = light->chunks[under];
+							auto [pageWidth, pageHeight] = pageSize(place.page);
+							width = pageWidth;
+							double perCell = place.luxelsPerCell > 0.0 ? place.luxelsPerCell : 1.0;
+							for (auto& corner : corners)
+							{
+								auto at = GroundLightIn(level, under, corner.position);
+								corner.lightmap[0] = static_cast<float>((place.x + at.u * perCell + 0.5) / pageWidth);
+								corner.lightmap[1] = static_cast<float>((place.y + at.v * perCell + 0.5) / pageHeight);
+							}
+						}
+						fn(corners[0], corners[1], corners[2], FrontOf(corners[0].position, corners[1].position, corners[2].position), place.page,
+							place.mapWidth, width);
+					}
+				}
+			});
+
 			level.ForEachChunkTouching(box, [&](const Chunk& chunk) {
 				const auto& heightmap = level.HeightmapOf(chunk);
 				const double cells = heightmap.record.chunkCells;

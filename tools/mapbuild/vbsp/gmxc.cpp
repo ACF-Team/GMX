@@ -13,6 +13,7 @@
 #include "gmxc_triangles.h"
 #include "gmxc_heightmaps.h"
 #include "gmxc_curves.h"
+#include "gmxc_sweeps.h"
 #include "hammer/hammermesh.h"
 #include "gamebspfile.h"
 #include "zip_utils.h"
@@ -2118,22 +2119,33 @@ namespace
 		}
 	}
 
-	/// Hammer's mesh and curve objects, from the .meshes file beside the VMF: what they compile to (modifiers applied,
-	/// curves' geometry made) as lightmapped meshes, and what they collide as
+	/// Hammer's mesh and curve objects, from the .meshes file beside the VMF. Meshes compile (modifiers applied) to
+	/// lightmapped meshes, with what they collide as. A curve's geometry lying on the ground is left for the game to make
+	/// (gmxc_sweeps.h), the rest of it compiles as a mesh does
 	void CollectMeshes()
 	{
 		const GmxcObjects &objects = GmxcMapObjects( source );
-		const std::vector<hammermesh::Mesh> meshes = hammermesh::Compiled( objects.meshes, objects.curves );
 		int faces = 0;
-		for ( const auto &mesh : meshes )
+		for ( const auto &mesh : objects.meshes )
 		{
-			AddMeshData( mesh.data, mesh.collision == hammermesh::CollisionFull );
+			AddMeshData( mesh.Compiled(), mesh.collision == hammermesh::CollisionFull );
 			// the collision mesh collides, unseen
 			if ( mesh.collision == hammermesh::CollisionSimplified && !mesh.collisionMesh.Empty() )
 				AddMeshData( mesh.collisionMesh, true, "tools/toolsnodraw" );
-			faces += (int)mesh.data.FaceCount();
+			faces += (int)mesh.Compiled().FaceCount();
 		}
-		Msg( "gmxbsp: %d meshes, %d faces\n", (int)meshes.size(), faces );
+		int bakedCurves = 0;
+		GmxcLoadHeightmaps( source );
+		GmxcSweepHooks hooks;
+		hooks.onGround = GmxcOnGround;
+		hooks.material = []( const std::string &name ) { return MaterialOf( name ).index; };
+		hooks.bake = [&]( const hammermesh::MeshData &mesh, bool collides ) {
+			AddMeshData( mesh, collides );
+			faces += (int)mesh.FaceCount();
+			bakedCurves++;
+		};
+		GmxcSortCurves( objects, g_bGMXBakeCurves, hooks );
+		Msg( "gmxbsp: %d meshes and %d curves baked, %d faces\n", (int)objects.meshes.size(), bakedCurves, faces );
 	}
 
 }
@@ -2957,6 +2969,16 @@ void GmxcWrite()
 	lumps[gmxmap::PiecesLump].data = gmxmap::BytesOf( pieces );
 	lumps[gmxmap::InstancesLump].data = gmxmap::BytesOf( instances );
 	lumps[gmxmap::SeasLump].data = gmxmap::BytesOf( seas );
+	const gmxsweep::Data &sweeps = GmxcSweeps();
+	lumps[gmxmap::SweepProfilesLump].data = gmxmap::BytesOf( sweeps.profiles );
+	lumps[gmxmap::SweepSectionsLump].data = gmxmap::BytesOf( sweeps.sections );
+	lumps[gmxmap::SweepPointsLump].data = gmxmap::BytesOf( sweeps.points );
+	lumps[gmxmap::SweepCellsLump].data = gmxmap::BytesOf( sweeps.cells );
+	lumps[gmxmap::SweepsLump].data = gmxmap::BytesOf( sweeps.sweeps );
+	lumps[gmxmap::SweepRowsLump].data = gmxmap::BytesOf( sweeps.rows );
+	lumps[gmxmap::SweepShapesLump].data = gmxmap::BytesOf( sweeps.shapes );
+	lumps[gmxmap::SweepShapeVerticesLump].data = gmxmap::BytesOf( sweeps.shapeVertices );
+	lumps[gmxmap::SweepShapeIndicesLump].data = gmxmap::BytesOf( sweeps.shapeIndices );
 	lumps[gmxmap::MaterialsLump].data = gmxmap::BytesOf( builder.materials );
 	// last: MaterialOf adds strings
 	lumps[gmxmap::StringsLump].data = builder.strings.Write();

@@ -57,6 +57,8 @@ DVector EntityOrigin( entity_t *pEntity );
 // Inside the stock world the local origin is zero and stock maps build as before.
 // -gmxfarpaths takes the far paths everywhere, for testing them on a near map
 extern bool g_bGMXFarPaths;
+// -gmxbakecurves: gmxbsp bakes every curve's geometry, leaving the game none to make
+extern bool g_bGMXBakeCurves;
 inline bool IsInStockWorld( const DVector &v )
 {
 	return !g_bGMXFarPaths && fabs( v.x ) <= MAX_COORD_INTEGER && fabs( v.y ) <= MAX_COORD_INTEGER && fabs( v.z ) <= MAX_COORD_INTEGER;

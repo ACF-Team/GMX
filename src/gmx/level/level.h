@@ -1,5 +1,6 @@
 #pragma once
 
+#include "gmx/level/sweeps.h"
 #include "gmx/math/vector.h"
 #include "gmx/partition/spatial_grid.h"
 
@@ -153,6 +154,8 @@ namespace gmx::level
 		/// The LOD tree, the root first (gmxmap::LodNode), and its nodes' meshes. Empty for a map without one
 		std::vector<gmxmap::LodNode> lodNodes;
 		std::vector<gmxmap::Mesh> lodMeshes;
+		/// Roads and the like, made into triangles as they're needed
+		Sweeps sweeps;
 		Light light;
 		/// Each hull's bounds, in its own coordinates
 		std::vector<partition::Bounds> hullBounds;
@@ -170,7 +173,7 @@ namespace gmx::level
 		/// By MESHES record, its first run in triangleRuns. Only colliding meshes have any
 		std::vector<std::uint32_t> meshRuns;
 		std::vector<TriangleRun> triangleRuns;
-		/// What its tiles and its heightmap chunks reach, in the world. Min past max for none.
+		/// What its tiles, its heightmap chunks and its sweeps reach, in the world. Min past max for none.
 		/// Seas aren't in it: a map's sea can reach far past its land
 		partition::Bounds extent{{1e300, 1e300, 1e300}, {-1e300, -1e300, -1e300}};
 

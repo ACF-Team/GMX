@@ -1327,6 +1327,10 @@ int RunVBSP( int argc, char **argv )
 		{
 			g_bGMXFarPaths = true;
 		}
+		else if ( !Q_stricmp( argv[i], "-gmxbakecurves" ) )
+		{
+			g_bGMXBakeCurves = true;
+		}
 		else if ( !Q_stricmp( argv[i], "-gmxdump" ) && i < argc - 1 )
 		{
 			V_strncpy( g_szGMXDump, argv[++i], sizeof( g_szGMXDump ) );
@@ -1459,6 +1463,7 @@ int RunVBSP( int argc, char **argv )
 				"  -gmxdump <file> : GMX: write the double internals (planes, vertexes, texinfo, bounds,\n"
 				"                    collision pieces) to a text file.\n"
 				"  -gmxfarpaths    : GMX: build with the code paths used past the stock world, for testing.\n"
+				"  -gmxbakecurves  : GMX: bake every curve's geometry into the map, none left for the game to make.\n"
 				"  -gmx            : GMX: write GMX BSP revision 1, from the doubles.\n"
 				"  -gmxcheck       : GMX: -gmx, then read the file back and compare it.\n"
 				);

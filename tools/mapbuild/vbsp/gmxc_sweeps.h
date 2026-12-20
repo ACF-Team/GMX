@@ -1,0 +1,30 @@
+#pragma once
+
+// gmxc: the map's curves sorted into what the game makes as it's played (the sweep lumps, gmxsweep.h) and what's baked
+// into the map as meshes with their own light
+
+#include "gmxc_curves.h"
+#include "gmxsweep.h"
+
+#include <cstdint>
+#include <functional>
+#include <string>
+
+struct GmxcSweepHooks
+{
+	/// Whether a point lies on the ground
+	std::function<bool( const DVector &point )> onGround;
+	/// MATERIALS' index of a name
+	std::function<std::uint32_t( const std::string &name )> material;
+	/// Takes a mesh to bake
+	std::function<void( const hammermesh::MeshData &mesh, bool collides )> bake;
+};
+
+/// Each curve whose geometry is made from its settings, a part at a time: one set to be lit from the ground, or left to
+/// Auto and lying on it, goes to the sweep lumps, the rest to bake. bakeAll bakes them all. Curves with Hammer's own
+/// geometry bake as they are
+void GmxcSortCurves( const GmxcObjects &objects, bool bakeAll, const GmxcSweepHooks &hooks );
+
+/// The sweep lumps of what GmxcSortCurves kept for them, checked against the editor's geometry: the game's meshes of
+/// them must come out where the editor's vertices are
+const gmxsweep::Data &GmxcSweeps();

@@ -13,6 +13,7 @@ DVector EntityOrigin( entity_t *pEntity )
 }
 
 bool g_bGMXFarPaths = false;
+bool g_bGMXBakeCurves = false;
 
 DVector GMXLocalOrigin( const DVector &p )
 {

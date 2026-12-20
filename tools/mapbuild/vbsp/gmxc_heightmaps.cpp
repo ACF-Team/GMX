@@ -5,7 +5,6 @@
 
 #include "vbsp.h"
 #include "gmxc_heightmaps.h"
-#include "gmxc_curves.h"
 #include "hammer/hammermesh.h"
 
 #include <algorithm>
@@ -870,88 +869,19 @@ void GmxcAddHeightmap( const GmxcKeys &keys, const std::vector<GmxcKeys> &layers
 	sources.insert( at, { keys, layers } );
 }
 
-// How high over the ground a curve's piece can be and still take its light from the ground under it, and how far into
-// the ground it can go: its skirts
-static const double OnGroundHeight = 64.0;
-static const double UnderGroundDepth = 256.0;
-
-// The curves' surfaces by how they'll be lit, in the log. Auto takes the ground's light where a piece lies on the ground
-// and bakes it anywhere else, as a bridge's deck. A piece in a cut the ground has for it lies on the ground there
-static void LogCurveLighting( const std::vector<Field> &fields, const std::vector<hammermesh::Curve> &curves )
+// The heightmaps as fields, from GmxcLoadHeightmaps until they're compiled
+static std::vector<Field> &Fields()
 {
-	if ( curves.empty() )
-		return;
-	const V3 up{ 0.0, 0.0, 1.0 };
-	auto within = [&]( double over ) { return over <= OnGroundHeight && over >= -UnderGroundDepth; };
-	auto onGround = [&]( const V3 &p ) {
-		for ( const Field &f : fields )
-		{
-			double along;
-			if ( f.GroundUnder( p, up, along ) && within( -along ) )
-				return true;
-			if ( f.cutsAt.empty() )
-				continue;
-			const V3 l = f.WorldToLocal( p );
-			const double u = ( l.x + f.sizeX * 0.5 ) / f.stepX, v = ( l.y + f.sizeY * 0.5 ) / f.stepY;
-			if ( u < 0.0 || v < 0.0 || u >= f.pointsX - 1.0 || v >= f.pointsY - 1.0 )
-				continue;
-			const auto found = f.cutsAt.find( (std::uint64_t)v * ( f.pointsX - 1 ) + (std::uint64_t)u );
-			if ( found == f.cutsAt.end() )
-				continue;
-			for ( std::uint32_t t : found->second )
-			{
-				const V3 &a = f.cuts[t], &b = f.cuts[t + 1], &c = f.cuts[t + 2];
-				const double area = ( b.x - a.x ) * ( c.y - a.y ) - ( c.x - a.x ) * ( b.y - a.y );
-				if ( fabs( area ) < 1e-9 )
-					continue;
-				const double w1 = ( ( l.x - a.x ) * ( c.y - a.y ) - ( c.x - a.x ) * ( l.y - a.y ) ) / area;
-				const double w2 = ( ( b.x - a.x ) * ( l.y - a.y ) - ( l.x - a.x ) * ( b.y - a.y ) ) / area;
-				if ( w1 < -1e-6 || w2 < -1e-6 || w1 + w2 > 1.0 + 1e-6 )
-					continue;
-				if ( within( l.z - ( a.z * ( 1.0 - w1 - w2 ) + b.z * w1 + c.z * w2 ) ) )
-					return true;
-			}
-		}
-		return false;
-	};
-	// from the ground, baked as set, baked as Auto chose
-	double area[3] = {};
-	for ( const hammermesh::Curve &curve : curves )
-	{
-		const hammermesh::MeshData &mesh = curve.baked;
-		for ( std::uint32_t face = 0; face < mesh.FaceCount(); face++ )
-		{
-			const std::uint32_t first = mesh.FaceStart( face ), n = mesh.FaceSize( face );
-			auto at = [&]( std::uint32_t c ) {
-				const auto &p = mesh.positions[mesh.cornerVerts[first + c]];
-				return V3{ p.x, p.y, p.z };
-			};
-			for ( std::uint32_t c = 1; c + 1 < n; c++ )
-			{
-				const V3 a = at( 0 ), b = at( c ), d = at( c + 1 );
-				const V3 e1 = b - a, e2 = d - a;
-				const V3 cross{ e1.y * e2.z - e1.z * e2.y, e1.z * e2.x - e1.x * e2.z, e1.x * e2.y - e1.y * e2.x };
-				const double size = sqrt( Dot( cross, cross ) ) * 0.5;
-				if ( curve.lighting == hammermesh::CurveLightingFromGround )
-					area[0] += size;
-				else if ( curve.lighting == hammermesh::CurveLightingBaked )
-					area[1] += size;
-				else
-					area[onGround( a ) && onGround( b ) && onGround( d ) ? 0 : 2] += size;
-			}
-		}
-	}
-	const double total = std::max( area[0] + area[1] + area[2], 1e-9 );
-	Msg( "gmxbsp: %zu curves: %.1f%% of their surface lit from the ground, %.1f%% baked as set, %.1f%% baked off the ground\n", curves.size(),
-		100.0 * area[0] / total, 100.0 * area[1] / total, 100.0 * area[2] / total );
+	static std::vector<Field> s_Fields;
+	return s_Fields;
 }
+static bool s_bFieldsLoaded = false;
 
-void GmxcCompileHeightmaps( const char *pszSource, double tileSize, const std::function<std::uint32_t( const std::string & )> &materialIndex,
-	GmxcHeightmaps &out )
+void GmxcLoadHeightmaps( const char *pszSource )
 {
-	out = {};
-	if ( Sources().empty() )
+	if ( s_bFieldsLoaded || Sources().empty() )
 		return;
+	s_bFieldsLoaded = true;
 	const std::string name = std::string( pszSource ) + ".meshes";
 	std::vector<std::uint8_t> bytes;
 	std::vector<hammermesh::Mesh> meshes;
@@ -965,8 +895,9 @@ void GmxcCompileHeightmaps( const char *pszSource, double tileSize, const std::f
 	bytes.clear();
 	bytes.shrink_to_fit();
 	meshes.clear();
+	curves.clear();
 
-	std::vector<Field> fields;
+	std::vector<Field> &fields = Fields();
 	for ( const Source &source : Sources() )
 	{
 		const int id = (int)Number( source.keys, "id", 0 );
@@ -981,9 +912,58 @@ void GmxcCompileHeightmaps( const char *pszSource, double tileSize, const std::f
 	ResolveOverlaps( fields );
 	for ( Field &f : fields )
 		IndexCuts( f );
-	curves.clear();
-	curves.shrink_to_fit();
-	LogCurveLighting( fields, GmxcMapObjects( pszSource ).curves );
+}
+
+// How high over the ground a point can be and still lie on it, and how far into the ground: a road's skirts
+static const double OnGroundHeight = 64.0;
+static const double UnderGroundDepth = 256.0;
+
+bool GmxcOnGround( const DVector &point )
+{
+	const V3 up{ 0.0, 0.0, 1.0 };
+	const V3 p{ point.x, point.y, point.z };
+	auto within = [&]( double over ) { return over <= OnGroundHeight && over >= -UnderGroundDepth; };
+	for ( const Field &f : Fields() )
+	{
+		double along;
+		if ( f.GroundUnder( p, up, along ) && within( -along ) )
+			return true;
+		// in a cut the ground has for it, it lies on the ground there
+		if ( f.cutsAt.empty() )
+			continue;
+		const V3 l = f.WorldToLocal( p );
+		const double u = ( l.x + f.sizeX * 0.5 ) / f.stepX, v = ( l.y + f.sizeY * 0.5 ) / f.stepY;
+		if ( u < 0.0 || v < 0.0 || u >= f.pointsX - 1.0 || v >= f.pointsY - 1.0 )
+			continue;
+		const auto found = f.cutsAt.find( (std::uint64_t)v * ( f.pointsX - 1 ) + (std::uint64_t)u );
+		if ( found == f.cutsAt.end() )
+			continue;
+		for ( std::uint32_t t : found->second )
+		{
+			const V3 &a = f.cuts[t], &b = f.cuts[t + 1], &c = f.cuts[t + 2];
+			const double area = ( b.x - a.x ) * ( c.y - a.y ) - ( c.x - a.x ) * ( b.y - a.y );
+			if ( fabs( area ) < 1e-9 )
+				continue;
+			const double w1 = ( ( l.x - a.x ) * ( c.y - a.y ) - ( c.x - a.x ) * ( l.y - a.y ) ) / area;
+			const double w2 = ( ( b.x - a.x ) * ( l.y - a.y ) - ( l.x - a.x ) * ( b.y - a.y ) ) / area;
+			if ( w1 < -1e-6 || w2 < -1e-6 || w1 + w2 > 1.0 + 1e-6 )
+				continue;
+			if ( within( l.z - ( a.z * ( 1.0 - w1 - w2 ) + b.z * w1 + c.z * w2 ) ) )
+				return true;
+		}
+	}
+	return false;
+}
+
+void GmxcCompileHeightmaps( const char *pszSource, double tileSize, const std::function<std::uint32_t( const std::string & )> &materialIndex,
+	GmxcHeightmaps &out )
+{
+	out = {};
+	if ( Sources().empty() )
+		return;
+	GmxcLoadHeightmaps( pszSource );
+	std::vector<Field> fields = std::move( Fields() );
+	Fields().clear();
 
 	std::vector<gmxmap::Bytes> chunkData;
 	for ( const Field &f : fields )

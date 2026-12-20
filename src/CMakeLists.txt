@@ -25,6 +25,7 @@ add_library(gmx STATIC
 	gmx/level/level.cpp
 	gmx/level/level_trace.cpp
 	gmx/level/surface_patches.cpp
+	gmx/level/sweeps.cpp
 	gmx/lua/lua_api.cpp
 	gmx/lua/anchored_functions.cpp
 	gmx/lua/addon_fixes.cpp

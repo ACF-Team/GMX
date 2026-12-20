@@ -491,6 +491,43 @@ namespace gmx::vphysics
 			return collide;
 		}
 
+		/// A sweep cell's colliding triangles of one surface, relative to its corner
+		void* SweepsCollide(void* collision, const level::Level& level, std::uint32_t cell, int surface, std::size_t& cost)
+		{
+			const auto& slots = *KnownSlots();
+			auto* soup = Virtual<void* (*)(void*)>(collision, slots.polysoupCreate)(collision);
+			if (!soup)
+				return nullptr;
+			auto built = level.sweeps.Built(cell);
+			int triangles = 0;
+			for (const auto& part : built->parts)
+			{
+				if (!part.collides || SurfaceOf(level, part.material) != surface)
+					continue;
+				auto point = [&](std::size_t i) {
+					const auto& position = built->vertices[part.indices[i]].position;
+					return Vector3f{position[0], position[1], position[2]};
+				};
+				for (std::size_t t = 0; t + 2 < part.indices.size(); t += 3)
+				{
+					auto a = point(t), b = point(t + 1), c = point(t + 2);
+					auto same = [](const Vector3f& p, const Vector3f& q) { return p.x == q.x && p.y == q.y && p.z == q.z; };
+					// a path that repeats a point leaves triangles with no area
+					if (same(a, b) || same(b, c) || same(a, c))
+						continue;
+					Virtual<void (*)(void*, void*, const Vector3f&, const Vector3f&, const Vector3f&, int)>(collision, slots.polysoupAddTriangle)(
+						collision, soup, a, b, c, 0);
+					++triangles;
+				}
+			}
+			void* collide = nullptr;
+			if (triangles)
+				collide = Virtual<void* (*)(void*, void*, bool)>(collision, slots.convertPolysoupToCollide)(collision, soup, false);
+			Virtual<void (*)(void*, void*)>(collision, slots.polysoupDestroy)(collision, soup);
+			cost = static_cast<std::size_t>(triangles);
+			return collide;
+		}
+
 		/// A sea's fluid as vbsp writes a water volume's (water surface, damping 0.01, no current), filled in by vphysics' own
 		/// parser. False if it won't parse
 		bool SeaFluid(void* collision, const gmxmap::Sea& sea, double surface, std::byte* fluid)
@@ -869,6 +906,27 @@ namespace gmx::vphysics
 					meshCount += static_cast<int>(group.meshes.size());
 				}
 			}
+			// a sweep cell's triangles, an object per surface they have
+			int sweepCells = 0;
+			for (std::uint32_t cell = 0; cell < level.sweeps.CellCount(); ++cell)
+			{
+				std::vector<int> surfaces;
+				for (const auto& [material, collides] : level.sweeps.MaterialsOf(cell))
+				{
+					auto surface = SurfaceOf(level, material);
+					if (collides && std::ranges::find(surfaces, surface) == surfaces.end())
+						surfaces.push_back(surface);
+				}
+				const auto& bounds = level.sweeps.BoundsOf(cell);
+				auto corner = level.sweeps.CornerOf(cell);
+				for (auto surface : surfaces)
+				{
+					AddLater(state,
+						[&level, cell, surface](std::size_t& cost) { return SweepsCollide(PhysicsInterfaces().collision, level, cell, surface, cost); },
+						surface, gmxmap::ContentsSolid, corner, bounds.min.x, bounds.min.y, bounds.max.x, bounds.max.y, "gmx sweep");
+				}
+				sweepCells += surfaces.empty() ? 0 : 1;
+			}
 			int chunks = 0;
 			for (const auto& chunk : level.chunks)
 			{
@@ -901,8 +959,8 @@ namespace gmx::vphysics
 				}
 			}
 			int seas = MakeSeas(state, level);
-			Log::Info("map {}: {} hulls, {} meshes, {} ground chunks, {} instances and {} seas in {} static objects, in {:.0f} ms", level.name,
-				hullCount, meshCount, chunks, instances, seas, state.placements.size(),
+			Log::Info("map {}: {} hulls, {} meshes, {} sweep cells, {} ground chunks, {} instances and {} seas in {} static objects, in {:.0f} ms",
+				level.name, hullCount, meshCount, sweepCells, chunks, instances, seas, state.placements.size(),
 				std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count());
 		}
 

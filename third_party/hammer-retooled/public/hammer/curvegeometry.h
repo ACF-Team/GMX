@@ -471,6 +471,10 @@ namespace curvegeometry
 	void EmitSurface( const JunctionSurface &surface, const ResolvedSpline &spline, const Settings &settings, Sink &sink );
 	template <class Sink>
 	void EmitFill( const Fill &fill, const ResolvedSpline &spline, const Settings &settings, Sink &sink );
+	// A cap over a closed section at a piece's first row (facing back) or last (facing forward), as EmitSweep makes with
+	// Fill Caps, with vertices of its own
+	template <class Sink>
+	void EmitCap( const SweptPiece &piece, bool bEnd, const Section &section, const ResolvedSpline &spline, const Settings &settings, Sink &sink );
 
 	// A sink that makes a mesh
 	class MeshSink
@@ -1823,6 +1827,28 @@ namespace curvegeometry
 			}
 			sink.Face( corners, nMaterial, false );
 		}
+	}
+
+
+	template <class Sink>
+	void EmitCap( const SweptPiece &piece, bool bEnd, const Section &section, const ResolvedSpline &spline, const Settings &settings, Sink &sink )
+	{
+		const size_t nCols = section.points.size();
+		if ( !section.bClosed || nCols < 3 || piece.rows.empty() )
+			return;
+		const size_t r = bEnd ? piece.rows.size() - 1 : 0;
+		const Row &row = piece.rows[r];
+		const double flRadius = piece.radii[r];
+		const uint32_t nMaterial = sink.Material( section.material.empty() ? spline.material : section.material );
+		std::vector<FaceCorner> corners;
+		for ( size_t k = 0; k < nCols; k++ )
+		{
+			// the start's the other way round
+			const ProfilePoint &p = section.points[bEnd ? k : nCols - 1 - k];
+			const DVector offset = row.right * ( p.x + settings.flOffset ) + row.up * p.y;
+			corners.push_back( { sink.Vertex( row.position + offset * flRadius ), Texel( settings, ( bEnd ? p.x : -p.x ) * flRadius, p.y * flRadius ) } );
+		}
+		sink.Face( corners, nMaterial, false );
 	}
 
 

@@ -66,6 +66,17 @@ namespace gmxmap
 		WorldLightsLump = 26,
 		WorldLightsHdrLump = 27,
 		HeightmapsLump = 28,
+		/// What's swept along paths, made into meshes as the map is played: roads
+		SweepProfilesLump = 29,
+		SweepSectionsLump = 30,
+		SweepPointsLump = 31,
+		SweepCellsLump = 32,
+		SweepsLump = 33,
+		SweepRowsLump = 34,
+		SweepShapesLump = 35,
+		SweepShapeVerticesLump = 36,
+		/// u16, relative to their shape's first vertex
+		SweepShapeIndicesLump = 37,
 	};
 
 	/// The stock lump_t of version 20
@@ -572,6 +583,119 @@ namespace gmxmap
 		std::uint32_t flags;
 	};
 	static_assert(sizeof(WorldLight) == 88);
+
+	/// Sweeps: cross-sections swept along paths, which the game makes into meshes for the cells near what needs them
+	/// (gmxsweep.h) instead of the map holding the meshes. They're drawn, traced and collided with as MESHES are, and lit by
+	/// the ground's light under them. A profile is a run of sections, each a line of points across the path
+
+	/// SWEEP_PROFILES
+	struct SweepProfile
+	{
+		/// SWEEP_SECTIONS
+		std::uint32_t sectionFirst, sectionCount;
+	};
+	static_assert(sizeof(SweepProfile) == 8);
+
+	/// SWEEP_SECTIONS
+	struct SweepSection
+	{
+		/// MATERIALS, or none for its sweep's own
+		std::uint32_t material;
+		/// SWEEP_POINTS, two at least. Its faces are between each point and the next
+		std::uint32_t pointFirst, pointCount;
+		std::uint32_t flags;
+	};
+	static_assert(sizeof(SweepSection) == 16);
+
+	/// SweepSection::flags
+	/// The last point joins back to the first
+	inline constexpr std::uint32_t SectionClosed = 1u << 0;
+
+	/// SWEEP_POINTS: a section's point in the plane across the path, x along a row's right and y along its up
+	struct SweepPoint
+	{
+		float x, y;
+	};
+	static_assert(sizeof(SweepPoint) == 8);
+
+	/// World units a sweep cell is across
+	inline constexpr double SweepCellSize = 16384.0;
+
+	/// SWEEP_CELLS, sorted by y, then x: the square of the world index times SweepCellSize is the corner of, with the sweeps
+	/// and shapes that start in it
+	struct SweepCell
+	{
+		std::int32_t index[2];
+		/// The height its rows and shapes are from
+		double base;
+		/// SWEEPS
+		std::uint32_t sweepFirst, sweepCount;
+		/// SWEEP_SHAPES
+		std::uint32_t shapeFirst, shapeCount;
+		/// What it holds, from its corner at base. Can stick out past the cell
+		float boundsMin[3];
+		float boundsMax[3];
+	};
+	static_assert(sizeof(SweepCell) == 56);
+
+	/// SWEEPS
+	struct Sweep
+	{
+		/// SWEEP_PROFILES
+		std::uint32_t profile;
+		/// MATERIALS: its own, for sections without one
+		std::uint32_t material;
+		/// SWEEP_ROWS, two at least
+		std::uint32_t rowFirst, rowCount;
+		std::uint32_t flags;
+		/// World units per texel across and along, and the texels added, as a brush face's
+		float scale[2];
+		float shift[2];
+		/// The widest it is across, for how far off it still shows
+		float width;
+	};
+	static_assert(sizeof(Sweep) == 40);
+
+	/// Sweep::flags and SweepShape::flags
+	inline constexpr std::uint32_t SweepCollides = 1u << 0;
+
+	/// SWEEP_ROWS: a step along a sweep's path. A section's point (x, y) is at position + (right * x + up * y) * radius
+	struct SweepRow
+	{
+		/// From its cell's corner at its base
+		float position[3];
+		/// Unit length times 32767
+		std::int16_t right[3];
+		std::int16_t up[3];
+		float radius;
+		/// World units along the path, for the texture. Starts under 4096 texels, whole runs of 4096 taken off
+		float along;
+	};
+	static_assert(sizeof(SweepRow) == 32);
+
+	/// SWEEP_SHAPES: triangles that go with the sweeps, as where roads meet. Clockwise seen from the front
+	struct SweepShape
+	{
+		/// MATERIALS
+		std::uint32_t material;
+		/// SWEEP_SHAPE_VERTICES
+		std::uint32_t vertexFirst, vertexCount;
+		/// SWEEP_SHAPE_INDICES
+		std::uint32_t indexFirst, indexCount;
+		std::uint32_t flags;
+	};
+	static_assert(sizeof(SweepShape) == 24);
+
+	struct SweepShapeVertex
+	{
+		/// From its cell's corner at its base
+		float position[3];
+		/// PackNormal
+		std::uint32_t normal;
+		/// In texels
+		float uv[2];
+	};
+	static_assert(sizeof(SweepShapeVertex) == 24);
 
 	/// Material::flags
 	inline constexpr std::uint32_t MaterialTranslucent = 1u << 0;

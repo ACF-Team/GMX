@@ -23,8 +23,8 @@ namespace gmx::client
 	{
 		using Clock = std::chrono::steady_clock;
 		constexpr auto Parts = static_cast<std::size_t>(ProfilePart::Count);
-		constexpr std::array<const char*, Parts> Names = {"ground meshes made", "world meshes made", "meshes", "ground", "props", "prop quadtree", "props chosen",
-			"prop models", "impostors", "impostors made", "decals and shadows", "lights", "detail sprites", "sun cascades", "LOD node triangles", "tile triangles",
+		constexpr std::array<const char*, Parts> Names = {"ground meshes made", "world meshes made", "sweep meshes made", "meshes", "ground", "props", "prop quadtree", "props chosen",
+			"prop models", "impostors", "impostors made", "decals and shadows", "lights", "detail sprites", "sun cascades", "LOD node triangles", "tile triangles", "sweep triangles",
 			"ground nodes", "ground triangles", "GPU frame", "GPU ground", "GPU meshes", "GPU props", "GPU sun cascades", "draws", "rendering scopes",
 			"layout changes", "submits"};
 		/// The GPU parts, in GmxGpuFrame::parts' order

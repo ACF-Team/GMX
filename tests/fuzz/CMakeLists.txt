@@ -7,6 +7,7 @@ set(GMX_SOURCE ${PROJECT_SOURCE_DIR}/src)
 add_library(gmx_fuzz_readers STATIC
 	${GMX_SOURCE}/gmx/level/level.cpp
 	${GMX_SOURCE}/gmx/level/level_trace.cpp
+	${GMX_SOURCE}/gmx/level/sweeps.cpp
 	${GMX_SOURCE}/gmx/partition/spatial_grid.cpp
 	${GMX_SOURCE}/gmx/world/keyvalue_text.cpp
 	${GMX_SOURCE}/gmx/world/pakfile.cpp

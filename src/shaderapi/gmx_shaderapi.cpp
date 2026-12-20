@@ -74,7 +74,8 @@ namespace
 			// only the IUnknown kind, which is all GMX keeps
 			if ( !( flags & D3DSPD_IUNKNOWN ) || size != sizeof( IUnknown * ) )
 				return D3DERR_INVALIDCALL;
-			IUnknown *pUnknown = *(IUnknown *const *)pData;
+			// d3d9 takes the object itself as the data
+			IUnknown *pUnknown = (IUnknown *)pData;
 			FreeData( guid );
 			pUnknown->AddRef();
 			m_PrivateData.push_back( { guid, pUnknown } );

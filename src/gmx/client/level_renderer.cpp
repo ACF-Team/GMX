@@ -7,6 +7,7 @@
 #include "gmx/client/mesh_desc.h"
 #include "gmx/client/render_space.h"
 #include "gmx/client/render_thread.h"
+#include "gmx/client/sun_shadows.h"
 #include "gmx/client/static_props.h"
 #include "gmx/client/world_effects_patch.h"
 #include "gmx/client/world_overlays.h"
@@ -3220,7 +3221,9 @@ namespace gmx::client
 		void Draw(unsigned long flags, const math::Vector3d& view)
 		{
 			auto& state = Current();
-			if ((flags & ShadowDepthPass) || !state.graphics || !state.materials)
+			// the sun's shadow maps are GMX's own: a flashlight's shadow views leave the world out
+			auto sunEye = (flags & ShadowDepthPass) ? SunShadowPassEye() : std::nullopt;
+			if (((flags & ShadowDepthPass) && !sunEye) || !state.graphics || !state.materials)
 				return;
 			if (state.firstDraw)
 			{
@@ -3233,9 +3236,10 @@ namespace gmx::client
 				return;
 			auto* c = *context;
 			auto frame = engine::ClientFrame().value_or(math::Vector3d{});
-			auto eye = view + frame;
+			// a sun pass picks its detail by the main view's eye
+			auto eye = (sunEye ? *sunEye : view) + frame;
 			auto frustum = engine::ViewFrustum();
-			if (!(flags & (ReflectionPass | RefractionPass)))
+			if (!(flags & (ReflectionPass | RefractionPass)) && !sunEye)
 			{
 				state.view = ViewClearance{view.ToFloat(), Clearance(state, eye, ViewClearanceReach)};
 				state.graphics->eye = eye;
@@ -3345,6 +3349,11 @@ namespace gmx::client
 						DrawPropField(state.graphics->field, (flags & ReflectionPass) != 0, waterView, side, propClip, farthest, nearest, depthOnly);
 				}
 			};
+			if (sunEye)
+			{
+				drawOpaque(std::nullopt, true);
+				return;
+			}
 			auto drawWorld = [&](bool waters, std::optional<std::array<float, 4>> propClip) {
 				drawOpaque(propClip, false);
 				{

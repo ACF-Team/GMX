@@ -12,6 +12,7 @@
 #include "gmx/engine/client_view_patch.h"
 #include "gmx/platform/d3d9_device_patch.h"
 #include "gmx/platform/shader_api_patch.h"
+#include "gmx/client/sun_shadows.h"
 #endif
 #include "gmx/engine/handshake_patch.h"
 #include "gmx/engine/level_switch_patch.h"
@@ -92,6 +93,7 @@ namespace gmx
 			client(std::make_unique<client::BoneSetupPatch>());
 			client(std::make_unique<client::ShowPosPatch>());
 			client(std::make_unique<client::FarPlanePatch>());
+			client(std::make_unique<client::SunShadowsPatch>());
 			client(std::make_unique<client::WorldEffectsPatch>());
 			client(std::make_unique<client::ClientLuaPatch>());
 			client(std::make_unique<lua::CoordinateEnumsPatch>(true));

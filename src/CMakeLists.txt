@@ -135,6 +135,7 @@ if(WIN32)
 		gmx/client/render_thread.cpp
 		gmx/client/sea_water.cpp
 		gmx/client/static_props.cpp
+		gmx/client/sun_shadows.cpp
 	)
 	target_sources(gmx PRIVATE
 		gmx/platform/windows/code_address.cpp

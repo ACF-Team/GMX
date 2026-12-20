@@ -144,6 +144,7 @@ bool CVkDevice::InitDraw()
 	// GMX's sun: no cascades bound reads as lit
 	memset( &m_GmxSun, 0, sizeof( m_GmxSun ) );
 	memset( m_pGmxCascades, 0, sizeof( m_pGmxCascades ) );
+	memset( m_pGmxCascadeTargets, 0, sizeof( m_pGmxCascadeTargets ) );
 	if ( FAILED( CreateTextureInternal( D3DRTYPE_TEXTURE, 1, 1, 1, 1, D3DUSAGE_DEPTHSTENCIL, D3DFMT_D24S8, D3DPOOL_DEFAULT, D3DMULTISAMPLE_NONE, &m_pGmxNoCascade ) ) )
 		return false;
 	Transition( m_pGmxNoCascade, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL );
@@ -201,6 +202,12 @@ void CVkDevice::ShutdownDraw()
 		m_pDrawCache = nullptr;
 	}
 	for ( CVkTexture *&p : m_pGmxCascades )
+	{
+		if ( p )
+			p->Release();
+		p = nullptr;
+	}
+	for ( CVkTexture *&p : m_pGmxCascadeTargets )
 	{
 		if ( p )
 			p->Release();
@@ -758,6 +765,10 @@ bool CVkDevice::PrepareDraw( D3DPRIMITIVETYPE type )
 	vkCmdSetDepthCompareOp( cmd, (VkCompareOp)( rs[D3DRS_ZFUNC] - 1 ) );
 
 	float bias = DwordToFloat( rs[D3DRS_DEPTHBIAS] ), slope = DwordToFloat( rs[D3DRS_SLOPESCALEDEPTHBIAS] );
+	// the flashlight's shadow bias is in depth, which across a cascade's range is tens of units. The world goes in
+	// without one and the shaders bias their lookups
+	if ( IsGmxCascadeTarget() )
+		bias = slope = 0.0f;
 	vkCmdSetDepthBiasEnable( cmd, bias != 0.0f || slope != 0.0f );
 	if ( bias != 0.0f || slope != 0.0f )
 	{
@@ -1004,6 +1015,18 @@ HRESULT CVkDevice::DrawIndexedPrimitiveUP( D3DPRIMITIVETYPE type, UINT minIndex,
 	return D3D_OK;
 }
 
+bool CVkDevice::IsGmxCascadeTarget() const
+{
+	if ( !m_bRenderingDepth )
+		return false;
+	for ( CVkTexture *p : m_pGmxCascadeTargets )
+	{
+		if ( p && m_pDepthStencil->Texture() == p )
+			return true;
+	}
+	return false;
+}
+
 void CVkDevice::SetGmxSun( const GmxSun_t &sun, CVkTexture *const *ppCascades )
 {
 	m_GmxSun = sun;
@@ -1015,6 +1038,13 @@ void CVkDevice::SetGmxSun( const GmxSun_t &sun, CVkTexture *const *ppCascades )
 		if ( m_pGmxCascades[i] )
 			m_pGmxCascades[i]->Release();
 		m_pGmxCascades[i] = pNew;
+		if ( pNew && pNew != m_pGmxCascadeTargets[i] )
+		{
+			pNew->AddRef();
+			if ( m_pGmxCascadeTargets[i] )
+				m_pGmxCascadeTargets[i]->Release();
+			m_pGmxCascadeTargets[i] = pNew;
+		}
 	}
 	m_GmxSun.direction[3] = ppCascades ? 1.0f : 0.0f;
 }

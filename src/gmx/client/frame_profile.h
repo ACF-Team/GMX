@@ -26,6 +26,8 @@ namespace gmx::client
 		Overlays,
 		Lights,
 		Details,
+		/// Main thread: rendering the sun's shadow cascades
+		SunCascades,
 		/// Counts only: the triangles of the world's meshes drawn, LOD nodes' own and tiles'
 		LodTriangles,
 		TileTriangles,

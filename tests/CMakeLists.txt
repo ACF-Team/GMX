@@ -38,6 +38,7 @@ add_executable(gmx_tests
 	world/model_lighting_tests.cpp
 	world/pakfile_tests.cpp
 	world/prop_files_tests.cpp
+	world/sun_path_tests.cpp
 	world/triangle_mesh_tests.cpp
 )
 

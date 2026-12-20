@@ -1,5 +1,6 @@
 #include "gmx/client/sun_shadows.h"
 
+#include "gmx/client/frame_profile.h"
 #include "gmx/client/level_renderer.h"
 #include "gmx/client/render_thread.h"
 #include "gmx/client/sun_shadow_sites.h"
@@ -12,6 +13,8 @@
 #include "gmx/platform/module.h"
 #include "gmx/platform/process.h"
 #include "gmx/platform/shader_api_patch.h"
+#include "gmx/world/keyvalue_text.h"
+#include "gmx/world/sun_path.h"
 #include "shaderapi/gmx_shaderapi.h"
 
 #include <algorithm>
@@ -61,6 +64,19 @@ namespace gmx::client
 		using RenderViewFn = void (*)(void* self, const void* view, int clearFlags, int whatToDraw);
 		using UpdateShadowDepthTextureFn = bool (*)(void* view, void* renderTarget, void* depthTexture, const void* setup);
 		using CreateInterfaceFn = void* (*)(const char* name, int* code);
+		/// The map's env_sun, a C_Sun, null without one
+		using GetSunFn = std::byte* (*)();
+
+		/// light_environment's GMX keys
+		struct SunKeys
+		{
+			/// sunfollowsenvsun: the sun goes the way env_sun points, which the Sun Editor turns
+			bool followsEnvSun = true;
+			/// daycycle: minutes for a whole day, 0 for a sun that stays
+			double dayCycle = 0.0;
+			/// timeofday: the hour the day cycle starts at
+			double timeOfDay = 12.0;
+		};
 
 		struct Readback
 		{
@@ -110,6 +126,20 @@ namespace gmx::client
 			std::optional<math::Vector3d> sunOverride;
 			/// gmx_sunview.request's readback of the view, and what it was drawn from
 			std::shared_ptr<struct ViewReadback> viewReadback;
+
+			GetSunFn getSun = nullptr;
+			/// Where C_Sun keeps m_vDirection
+			std::ptrdiff_t sunDirection = 0;
+			/// gpGlobals
+			std::byte* const* globals = nullptr;
+			/// The level the keys were read for
+			const level::Level* keysLevel = nullptr;
+			SunKeys keys;
+			/// This frame's sun, the way its light goes, and how much of its light is left above the horizon
+			std::optional<math::Vector3d> sun;
+			double sunScale = 1.0;
+			/// The day cycle's hour, while there's one
+			std::optional<double> sunHour;
 		};
 
 		State& Current()
@@ -134,10 +164,87 @@ namespace gmx::client
 			return std::nullopt;
 		}
 
-		/// The sun the cascades follow: gmx_sundir.request's, else the map's
-		std::optional<math::Vector3d> Sun(const State& state, const level::Level& level)
+		SunKeys ReadSunKeys(const level::Level& level)
 		{
-			return state.sunOverride ? state.sunOverride : SunDirection(level);
+			SunKeys keys;
+			for (const auto& block : world::ParseKeyValueBlocks(level.entities))
+			{
+				if (block.Get("classname") != "light_environment")
+					continue;
+				if (auto follows = block.Number("sunfollowsenvsun"))
+					keys.followsEnvSun = *follows != 0.0;
+				if (auto minutes = block.Number("daycycle"))
+					keys.dayCycle = std::max(0.0, *minutes);
+				if (auto hour = block.Number("timeofday"))
+					keys.timeOfDay = *hour;
+				break;
+			}
+			return keys;
+		}
+
+		/// This frame's sun: gmx_sundir.request's, else the day cycle's, else env_sun's, else the map's light_environment
+		void UpdateSun(State& state, const level::Level& level)
+		{
+			if (state.keysLevel != &level)
+			{
+				state.keys = ReadSunKeys(level);
+				state.keysLevel = &level;
+				Log::Info("sun shadows: follows env_sun {}, day cycle {} minutes from hour {}", state.keys.followsEnvSun ? "yes" : "no",
+					state.keys.dayCycle, state.keys.timeOfDay);
+			}
+			state.sunScale = 1.0;
+			state.sunHour.reset();
+			state.sun = state.sunOverride ? state.sunOverride : SunDirection(level);
+			if (state.sunOverride || !state.sun)
+				return;
+			if (state.keys.dayCycle > 0.0 && state.globals && *state.globals)
+			{
+				double now = 0.0;
+				std::memcpy(&now, *state.globals + 0x10, sizeof(now));
+				double hour = state.keys.timeOfDay + now / (state.keys.dayCycle * 60.0) * 24.0;
+				state.sunHour = std::fmod(hour, 24.0);
+				auto toward = math::Normalized(world::DayCycleSun(-*state.sun, *state.sunHour));
+				state.sun = -toward;
+				// faded out over the last 3 degrees above the horizon
+				state.sunScale = std::clamp(toward.z / std::sin(3.0 * std::numbers::pi / 180.0), 0.0, 1.0);
+				return;
+			}
+			auto* sun = state.keys.followsEnvSun && state.getSun ? state.getSun() : nullptr;
+			if (!sun)
+				return;
+			float way[3];
+			std::memcpy(way, sun + state.sunDirection, sizeof(way));
+			math::Vector3d toward{way[0], way[1], way[2]};
+			if (math::Length(toward) > 0.5)
+				state.sun = -math::Normalized(toward);
+		}
+
+		std::optional<math::Vector3d> Sun(const State& state)
+		{
+			return state.sun;
+		}
+
+		/// gmx_sunkeys.request: "follows daycycle timeofday" in place of light_environment's
+		void ReadSunKeysRequest(State& state)
+		{
+			auto request = platform::ThisModulePath().replace_filename("gmx_sunkeys.request");
+			std::error_code error;
+			if (!std::filesystem::exists(request, error))
+				return;
+			SunKeys keys;
+			double follows = 1.0;
+			bool read = false;
+			{
+				std::ifstream in(request);
+				read = static_cast<bool>(in >> follows >> keys.dayCycle >> keys.timeOfDay);
+			}
+			std::filesystem::remove(request, error);
+			if (!read || !state.keysLevel)
+				return;
+			keys.followsEnvSun = follows != 0.0;
+			state.keys = keys;
+			Log::Info("sun shadows: keys from the request: follows env_sun {}, day cycle {} minutes from hour {}", keys.followsEnvSun ? "yes" : "no",
+				keys.dayCycle, keys.timeOfDay);
 		}
 
 		/// gmx_sundir.request: the sun's elevation and azimuth, in degrees, in place of the map's
@@ -145,6 +252,7 @@ namespace gmx::client
 		{
 			if (state.frames % 30 != 7)
 				return;
+			ReadSunKeysRequest(state);
 			auto request = platform::ThisModulePath().replace_filename("gmx_sundir.request");
 			std::error_code error;
 			if (!std::filesystem::exists(request, error))
@@ -297,7 +405,10 @@ namespace gmx::client
 				{
 					// vrad's intensity is already over 255, like the luxels
 					for (int i = 0; i < 3; ++i)
-						constants.colour[i] = light.intensity[i];
+					{
+						constants.colour[i] = static_cast<float>(light.intensity[i] * state.sunScale);
+						constants.engineSun[i] = light.normal[i];
+					}
 					break;
 				}
 			}
@@ -363,7 +474,8 @@ namespace gmx::client
 			// a baked map's lightmaps have the sun: its cascades are only for the debug views
 			if (!level || !frame || !platform::VulkanRenderer() || (level->world.lighting != gmxmap::RealtimeSun && state.debugMode == 0.0f))
 				return Unbind(state);
-			auto sun = Sun(state, *level);
+			UpdateSun(state, *level);
+			auto sun = Sun(state);
 			if (!sun)
 			{
 				if (!state.noSunLogged)
@@ -380,7 +492,15 @@ namespace gmx::client
 			// nothing reads the cascades while they're drawn
 			auto constants = Constants(state, cascades, *frame, *sun, *level);
 			QueueOnRenderThread([api, constants] { api->SetSun(constants, nullptr); });
+			// under the horizon there's no light to shadow. Debug view -1 draws the sun without shadows
+			if (state.sunScale <= 0.0 || state.debugMode < 0.0f)
+			{
+				state.bound = true;
+				state.cascades.reset();
+				return;
+			}
 			alignas(16) std::byte setup[ViewSetupCopy];
+			ProfileTimer timer(ProfilePart::SunCascades, SunCascades);
 			for (int c = 0; c < SunCascades; ++c)
 			{
 				const auto& cascade = cascades[static_cast<std::size_t>(c)];
@@ -551,7 +671,11 @@ namespace gmx::client
 			readback->probe = probe;
 			readback->frame = engine::ClientFrame().value_or(math::Vector3d{});
 			auto textures = state.deviceDepth;
-			Log::Info("sun shadows: check requested");
+			if (state.sun)
+				Log::Info("sun shadows: check requested, the sun's light going {:.6f} {:.6f} {:.6f}, day cycle hour {}", state.sun->x, state.sun->y,
+					state.sun->z, state.sunHour ? std::format("{:.4f}", *state.sunHour) : std::string("none"));
+			else
+				Log::Info("sun shadows: check requested");
 			OnRenderThread([readback, textures](IDirect3DDevice9& device) {
 				for (int c = 0; c < SunCascades; ++c)
 				{
@@ -781,7 +905,7 @@ namespace gmx::client
 			auto level = level::CurrentLevel();
 			if (!readback || !readback->done || readback->red.empty() || !level || !state.cascades)
 				return;
-			auto sun = Sun(state, *level);
+			auto sun = Sun(state);
 			if (sun)
 				std::thread([level, readback, sun = *sun, cascades = *state.cascades] { CheckView(level, *readback, sun, cascades); }).detach();
 		}
@@ -821,6 +945,26 @@ namespace gmx::client
 		if (auto enabled = detour->Enable(); !enabled)
 			return enabled;
 		state.detour = std::move(*detour);
+		// without them the sun stays where the map puts it
+		if (auto info = sites::SunInfo.Resolve(image))
+		{
+			auto getSun = info->Capture<std::uintptr_t>("getSun");
+			auto direction = info->Capture<std::int32_t>("direction");
+			if (getSun && direction)
+			{
+				state.getSun = reinterpret_cast<GetSunFn>(*getSun);
+				state.sunDirection = *direction;
+			}
+		}
+		else
+			Log::Warning("sun shadows: no env_sun to follow: {}", info.error());
+		if (auto time = sites::CurTime.Resolve(image))
+		{
+			if (auto globals = time->Capture<std::uintptr_t>("globals"))
+				state.globals = reinterpret_cast<std::byte* const*>(*globals);
+		}
+		else
+			Log::Warning("sun shadows: no day cycle: {}", time.error());
 		return {};
 	}
 

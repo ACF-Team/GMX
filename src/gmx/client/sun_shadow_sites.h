@@ -20,6 +20,17 @@ namespace gmx::client::sites
 	/// (client.dll 0x18021bcdd in 2026.09.17)
 	inline constexpr Site UpdateShadowDepthCall = Site("view->UpdateShadowDepthTexture")
 		.WithSignature(Windows64, "48 8B 0D ?? ?? ?? ?? 4C 8D 4C 24 40 4C 8B 85 ?? ?? ?? ?? 49 8B 57 30 48 8B 01 FF 90 {offset:i32}");
+
+	/// util.GetSunInfo (client.dll 0x1800f0170 in 2026.09.17): the function giving the map's env_sun (C_Sun*, null
+	/// without one, 0x1801fd550) and where C_Sun keeps m_vDirection, the way to the sun
+	inline constexpr Site SunInfo = Site("util.GetSunInfo")
+		.WithSignature(Windows64,
+			"48 83 EC 70 4C 8B F1 E8 {getSun:rel32} 48 8B F8 48 85 C0 75 12 4C 8D 5C 24 70 49 8B 7B 20 4D 8B 73 28 49 8B E3 5D C3 "
+			"48 89 9C 24 80 00 00 00 48 8D 4D B0 45 33 C0 48 89 B4 24 88 00 00 00 33 D2 E8 ?? ?? ?? ?? 4C 8D 87 {direction:i32}");
+
+	/// CurTime (client.dll 0x1800d9980 in 2026.09.17): gpGlobals, whose curtime is a double at 0x10
+	inline constexpr Site CurTime = Site("CurTime")
+		.WithSignature(Windows64, "48 8B 0D ?? ?? ?? ?? 48 8B 05 {globals:rel32} 48 8B 11 F2 0F 10 48 10 FF 92 F0 00 00 00");
 }
 
 namespace gmx::client

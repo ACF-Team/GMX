@@ -12,7 +12,8 @@ struct GmxSunConstants
 	float colour[4];			// linear
 	float cascades[3][3][4];	// rows taking a position in the frame to each cascade's u, v and depth
 	float texel[4];				// each cascade's texel, in units
-	float mode[4];				// x: 0 lit, 1 the sun's visibility only, 2 that tinted by cascade
+	float mode[4];				// x: 0 lit, 1 the sun's visibility only, 2 that tinted by cascade; y: 1 while the shaders draw the sun
+	float engineSun[4];			// xyz the way the engine's own sun light goes, which the shaders draw in its place
 };
 
 class IGmxShaderApi

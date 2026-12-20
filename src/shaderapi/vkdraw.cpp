@@ -1026,8 +1026,8 @@ bool CVkDevice::IsGmxSunLight( const float *pDirection ) const
 {
 	if ( m_GmxSun.mode[1] < 0.5f )
 		return false;
-	const float *pSun = m_GmxSun.direction;
-	return pDirection[0] * pSun[0] + pDirection[1] * pSun[1] + pDirection[2] * pSun[2] < -0.9999f;
+	const float *pSun = m_GmxSun.engineSun;
+	return pDirection[0] * pSun[0] + pDirection[1] * pSun[1] + pDirection[2] * pSun[2] > 0.9999f;
 }
 
 bool CVkDevice::IsGmxCascadeTarget() const

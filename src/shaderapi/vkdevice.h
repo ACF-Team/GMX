@@ -523,7 +523,7 @@ public:
 	void SetGmxSun( const GmxSun_t &sun, CVkTexture *const *ppCascades );
 	// whether the depth target is one of the sun's cascades
 	bool IsGmxCascadeTarget() const;
-	// whether a directional light going this way is the sun the shaders draw themselves
+	// whether a directional light going this way is the engine's sun, which the shaders draw themselves
 	bool IsGmxSunLight( const float *pDirection ) const;
 	// whether the engine found the sun reaching the model drawn next
 	void SetGmxSunOnModel( bool bOn );

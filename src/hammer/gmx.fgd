@@ -20,3 +20,26 @@
 	import(string) : "Import Map" : "" : "A compiled map to bring in: a map the game has, by name, or a .bsp file relative to the map's VMF. Its world, displacements, overlays, static props and point entities become this map's. Its 3D skybox and brush entities are left out."
 	import_origin(vector) : "Import Origin" : "0 0 0" : "Where the imported map's origin goes."
 ]
+
+@PointClass base(Angles, LightInputs) iconsprite("editor/light_env.vmt") = light_environment :
+	"Sets the color and angle of the light from the sun and sky."
+[
+	pitch(integer) : "Pitch" : 0 : "The downward pitch of the light from the sun. 0 is horizontal, -90 is straight down."
+	_light(color255) : "Brightness and Color" : "255 255 255 200" : "The sunlight color. Last number is the brightness."
+	_lightHDR(color255) : "Color and Brightness (HDR)" : "-1 -1 -1 1" : "Color and Brightness for HDR map compiles. Leave as '-1 -1 -1 1' to use the SDR values."
+	_lightscaleHDR(float) : "HDR Brightness Scale" : "1" : "Amount to scale the light by when compiling for HDR."
+	_ambient(color255) : "Ambient Color and Brightness" : "255 255 255 20" : "The ambient color of the map, in the shadows/caves where there is no direct sunlight. Last number is the brightness."
+	_ambientHDR(color255) : "Ambient Color and Brightness (HDR)" : "-1 -1 -1 1" : "Color and Brightness for HDR map compiles. Leave as '-1 -1 -1 1' to use the SDR values."
+	_AmbientScaleHDR(float) : "HDR Ambient Brightness Scale" : "1" : "Amount to scale the ambient light by when compiling for hdr."
+	SunSpreadAngle(float) : "Sun Spread Angle" : 0 : "The angular extent of the sun for casting soft shadows. Higher numbers are more diffuse. 5 is a good starting value."
+
+	sunfollowsenvsun(choices) : "Sun Follows env_sun" : 1 : "On a map with Realtime lighting, the sun's light goes the way the map's env_sun points, so the Sun Editor moves it." =
+	[
+		0 : "No"
+		1 : "Yes"
+	]
+	daycycle(float) : "Day Cycle" : "0" : "On a map with Realtime lighting, the minutes a whole day takes. The sun is at this entity's angles at noon. 0 for no day cycle."
+	timeofday(float) : "Time of Day" : "12" : "The hour the day cycle starts at, 0 to 24."
+
+	targetname(target_source) : "Name (Read notes)" : : "The name that other entities refer to this entity by. Setting this will allow scripts to control this entity, but will also substantially increase filesize of the map."
+]

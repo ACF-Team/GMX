@@ -2104,6 +2104,8 @@ namespace gmx::client
 			auto vertex = [n](int i, int j) { return static_cast<std::uint16_t>(j * n + i); };
 			// how far down the skirts go: as deep as the node's ground rises, at most a cell
 			double skirtDepth = std::min(std::max(cellX, cellY), node.bounds.max.z - node.bounds.min.z + 64.0);
+			// the cells drawn as their cuts' own triangles
+			std::vector<char> cutCells(static_cast<std::size_t>(n) * n, 0);
 			for (int j = 0; j + 1 < n; ++j)
 			{
 				for (int i = 0; i + 1 < n; ++i)
@@ -2185,7 +2187,10 @@ namespace gmx::client
 								}
 							});
 						if (fits)
+						{
+							cutCells[static_cast<std::size_t>(j) * n + i] = 1;
 							continue;
+						}
 						// too many for the mesh's indices: the cell as it is
 						indices.resize(indicesBefore);
 						vertices.resize(before);
@@ -2195,12 +2200,15 @@ namespace gmx::client
 						vertex(i + 1, j + 1)});
 				}
 			}
-			// skirts: each edge's vertices again lower, faces both ways
+			// skirts: each edge's vertices again lower, faces both ways. Not along a cut cell, which hangs its own from where
+			// its ground is: the line between its corners can be over a road cut into a slope
 			auto skirt = [&](int i0, int j0, int di, int dj) {
 				for (int k = 0; k + 1 < n; ++k)
 				{
 					int ai = i0 + di * k, aj = j0 + dj * k, bi = ai + di, bj = aj + dj;
 					if (!present[static_cast<std::size_t>(aj) * n + ai] || !present[static_cast<std::size_t>(bj) * n + bi])
+						continue;
+					if (cutCells[static_cast<std::size_t>(std::min(aj, n - 2)) * n + std::min(ai, n - 2)])
 						continue;
 					auto top0 = vertex(ai, aj), top1 = vertex(bi, bj);
 					auto low0 = static_cast<std::uint16_t>(vertices.size());

@@ -13,6 +13,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <functional>
+#include <map>
 #include <thread>
 #include <unordered_map>
 
@@ -501,6 +503,139 @@ namespace
 		return true;
 	}
 
+	// The outlines of what convex pieces cover between them, anticlockwise. Subtract leaves points along the pieces'
+	// straight edges where a cut's line went on across them: those go, but for the ones keep wants, so an outline has no
+	// point its neighbour across an edge lacks. False when the pieces leave a hole or their edges don't close
+	bool Outlines( const std::vector<std::vector<Flat>> &pieces, const std::function<bool( const Flat & )> &keep, std::vector<std::vector<Flat>> &loops )
+	{
+		const double near = 1e-7;
+		std::vector<Flat> points;
+		auto index = [&]( const Flat &p ) {
+			for ( std::size_t k = 0; k < points.size(); k++ )
+			{
+				if ( fabs( points[k].u - p.u ) < near && fabs( points[k].v - p.v ) < near )
+					return (std::uint32_t)k;
+			}
+			points.push_back( p );
+			return (std::uint32_t)( points.size() - 1 );
+		};
+		std::vector<std::vector<std::uint32_t>> rings;
+		for ( const auto &piece : pieces )
+		{
+			std::vector<std::uint32_t> ring;
+			for ( const Flat &p : piece )
+			{
+				const std::uint32_t at = index( p );
+				if ( ring.empty() || ( ring.back() != at && ring.front() != at ) )
+					ring.push_back( at );
+			}
+			if ( ring.size() < 3 )
+				continue;
+			if ( SignedArea( piece ) < 0.0 )
+				std::reverse( ring.begin(), ring.end() );
+			rings.push_back( std::move( ring ) );
+		}
+		// each edge in steps between the points that lie along it: then an edge two pieces share is in both, opposite ways
+		std::map<std::pair<std::uint32_t, std::uint32_t>, int> edges;
+		std::vector<std::pair<double, std::uint32_t>> along;
+		for ( const auto &ring : rings )
+		{
+			for ( std::size_t k = 0; k < ring.size(); k++ )
+			{
+				const std::uint32_t a = ring[k], b = ring[( k + 1 ) % ring.size()];
+				const Flat &pa = points[a], &pb = points[b];
+				const double du = pb.u - pa.u, dv = pb.v - pa.v, length = du * du + dv * dv;
+				along.clear();
+				for ( std::uint32_t w = 0; w < points.size() && length > 0.0; w++ )
+				{
+					if ( w == a || w == b )
+						continue;
+					const double t = ( ( points[w].u - pa.u ) * du + ( points[w].v - pa.v ) * dv ) / length;
+					if ( t <= 0.0 || t >= 1.0 )
+						continue;
+					const double eu = pa.u + du * t - points[w].u, ev = pa.v + dv * t - points[w].v;
+					if ( eu * eu + ev * ev < near * near )
+						along.push_back( { t, w } );
+				}
+				std::sort( along.begin(), along.end() );
+				std::uint32_t from = a;
+				for ( const auto &step : along )
+				{
+					edges[{ from, step.second }]++;
+					from = step.second;
+				}
+				edges[{ from, b }]++;
+			}
+		}
+		// the edges nothing shares are the outline's
+		std::multimap<std::uint32_t, std::uint32_t> next;
+		for ( const auto &edge : edges )
+		{
+			if ( !edges.count( { edge.first.second, edge.first.first } ) )
+				next.insert( edge.first );
+		}
+		while ( !next.empty() )
+		{
+			std::vector<std::uint32_t> loop;
+			std::uint32_t first = next.begin()->first, from = first, at = next.begin()->second;
+			next.erase( next.begin() );
+			loop.push_back( first );
+			while ( at != first )
+			{
+				if ( loop.size() > points.size() * 4 )
+					return false;
+				loop.push_back( at );
+				// where outlines touch at a point, the edge furthest to the left keeps to this one
+				auto range = next.equal_range( at );
+				if ( range.first == range.second )
+					return false;
+				auto best = range.first;
+				double bestTurn = -1e300;
+				const double iu = points[at].u - points[from].u, iv = points[at].v - points[from].v;
+				for ( auto it = range.first; it != range.second; ++it )
+				{
+					const double ou = points[it->second].u - points[at].u, ov = points[it->second].v - points[at].v;
+					const double turn = atan2( iu * ov - iv * ou, iu * ou + iv * ov );
+					if ( turn > bestTurn )
+					{
+						bestTurn = turn;
+						best = it;
+					}
+				}
+				from = at;
+				at = best->second;
+				next.erase( best );
+			}
+			// the points along its straight edges
+			bool changed = true;
+			while ( changed && loop.size() > 3 )
+			{
+				changed = false;
+				for ( std::size_t k = 0; k < loop.size() && loop.size() > 3; k++ )
+				{
+					const Flat &a = points[loop[( k + loop.size() - 1 ) % loop.size()]], &b = points[loop[k]], &c = points[loop[( k + 1 ) % loop.size()]];
+					const double cross = ( b.u - a.u ) * ( c.v - b.v ) - ( b.v - a.v ) * ( c.u - b.u );
+					const double span = fabs( c.u - a.u ) + fabs( c.v - a.v );
+					if ( fabs( cross ) <= near * span && !keep( b ) )
+					{
+						loop.erase( loop.begin() + (std::ptrdiff_t)k );
+						changed = true;
+						k--;
+					}
+				}
+			}
+			std::vector<Flat> outline;
+			for ( std::uint32_t k : loop )
+				outline.push_back( points[k] );
+			const double area = SignedArea( outline );
+			if ( area < -MinPieceArea )
+				return false;
+			if ( area > MinPieceArea )
+				loops.push_back( std::move( outline ) );
+		}
+		return true;
+	}
+
 	// Its cut triangles in points from its first point at their own heights, by the cells they reach: those that come
 	// within CutReach of the ground
 	void IndexCuts( Field &f )
@@ -549,6 +684,19 @@ namespace
 		const Flat corners[2][3] = { { { 0, 0 }, { 1, 0 }, { 1, 1 } }, { { 0, 0 }, { 1, 1 }, { 0, 1 } } };
 		bool cut = false;
 		std::vector<std::pair<int, std::vector<Flat>>> pieces;
+		// a point an outline keeps though it's along a straight edge: a corner of the cell's, or of a cut, where the
+		// neighbour across the edge or what the cut was made for has one too
+		auto keep = [&]( const Flat &p ) {
+			const double du = p.u - i, dv = p.v - j;
+			if ( ( fabs( du ) < 1e-7 || fabs( du - 1.0 ) < 1e-7 ) && ( fabs( dv ) < 1e-7 || fabs( dv - 1.0 ) < 1e-7 ) )
+				return true;
+			for ( const V3 &q : c )
+			{
+				if ( fabs( q.x - p.u ) < 1e-7 && fabs( q.y - p.v ) < 1e-7 )
+					return true;
+			}
+			return false;
+		};
 		for ( int half = 0; half < 2; half++ )
 		{
 			std::vector<std::vector<Flat>> left;
@@ -568,7 +716,12 @@ namespace
 				}
 				left = std::move( next );
 			}
-			for ( auto &polygon : left )
+			// one outline for each part of what's left, so its triangles meet at their corners. With a hole in it, the
+			// pieces as they are
+			std::vector<std::vector<Flat>> outlines;
+			if ( !Outlines( left, keep, outlines ) )
+				outlines = std::move( left );
+			for ( auto &polygon : outlines )
 				pieces.push_back( { half, std::move( polygon ) } );
 		}
 		if ( !cut )
@@ -603,13 +756,19 @@ namespace
 			// clockwise seen from above
 			if ( SignedArea( polygon ) > 0.0 )
 				std::reverse( polygon.begin(), polygon.end() );
-			for ( std::size_t k = 1; k + 1 < polygon.size(); k++ )
+			// what's left beside a cut is seldom convex
+			std::vector<std::uint32_t> corners;
+			std::vector<V3> at;
+			for ( const Flat &p : polygon )
+				at.push_back( { p.u, p.v, 0.0 } );
+			hammermesh::TriangulatePolygon( (std::uint32_t)at.size(), [&]( std::uint32_t k ) { return (const double *)&at[k].x; }, corners );
+			for ( std::size_t k = 0; k + 2 < corners.size(); k += 3 )
 			{
-				const Flat fan[3] = { polygon[0], polygon[k], polygon[k + 1] };
-				const double area = ( fan[1].u - fan[0].u ) * ( fan[2].v - fan[0].v ) - ( fan[2].u - fan[0].u ) * ( fan[1].v - fan[0].v );
+				const Flat ear[3] = { polygon[corners[k]], polygon[corners[k + 1]], polygon[corners[k + 2]] };
+				const double area = ( ear[1].u - ear[0].u ) * ( ear[2].v - ear[0].v ) - ( ear[2].u - ear[0].u ) * ( ear[1].v - ear[0].v );
 				if ( fabs( area ) * 0.5 <= MinPieceArea )
 					continue;
-				for ( const Flat &p : fan )
+				for ( const Flat &p : ear )
 					triangles.push_back( { p.u, p.v, height( half, p ) } );
 			}
 		}

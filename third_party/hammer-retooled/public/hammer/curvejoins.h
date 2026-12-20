@@ -61,6 +61,8 @@ namespace curvejoins
 		inline constexpr double Scale = 256.0;
 		// roads this far apart in height pass over each other
 		inline constexpr double PassOver = 64.0;
+		// roads closer than this are joined, and a gap this narrow in a join is closed
+		inline constexpr double Gap = 48.0;
 		// roads closer to parallel than this make no corner
 		inline constexpr double Parallel = 0.0873;
 		inline constexpr double Pi = 3.14159265358979323846;
@@ -283,6 +285,21 @@ namespace curvejoins
 		{
 			paths.erase( std::remove_if( paths.begin(), paths.end(), [&]( const Path64 &path ) { return fabs( Clipper2Lib::Area( path ) ) < flArea * Scale * Scale; } ),
 				paths.end() );
+		}
+
+		// Gaps in them too narrow to be anything closed: between two side by side, and the needle where two part
+		inline void CloseGaps( Paths64 &paths )
+		{
+			using namespace Clipper2Lib;
+			const double flHalf = Gap * 0.5 * Scale, flOverlap = 0.05 * Scale;
+			const Paths64 closed = InflatePaths( InflatePaths( paths, flHalf, JoinType::Miter, EndType::Polygon, 4.0 ), -flHalf, JoinType::Miter, EndType::Polygon, 4.0 );
+			// only what that adds, not its edges along their own, which are a hair off them
+			Paths64 added = Difference( closed, InflatePaths( paths, flOverlap, JoinType::Miter, EndType::Polygon, 4.0 ), FillRule::NonZero );
+			DropSmall( added, 4.0 );
+			if ( added.empty() )
+				return;
+			added = InflatePaths( added, flOverlap * 2.0, JoinType::Miter, EndType::Polygon, 4.0 );
+			paths = Merge( paths, &added );
 		}
 
 		// Points that lie on a path's edges become its vertices, so what shares the edge has the same ones
@@ -535,9 +552,11 @@ namespace curvejoins
 		{
 			uint32_t nRoad[2];
 			double flFrom[2], flTo[2];
+			// too far apart in height there
+			bool bOver;
 		};
 		std::vector<Overlap> overlaps;
-		const double Touch = 1.0;
+		const double Touch = Gap;
 		std::vector<P2> polygon;
 		for ( uint32_t n = 0; n < spans.size(); n++ )
 		{
@@ -586,8 +605,7 @@ namespace curvejoins
 				double ta, tb, xa, xb;
 				OnSpan( roadA, a.nRow, middle, ta, xa );
 				OnSpan( roadB, b.nRow, middle, tb, xb );
-				if ( fabs( HeightOn( roadA, a.nRow, ta, xa ) - HeightOn( roadB, b.nRow, tb, xb ) ) > PassOver )
-					continue;
+				const bool bOver = fabs( HeightOn( roadA, a.nRow, ta, xa ) - HeightOn( roadB, b.nRow, tb, xb ) ) > PassOver;
 				// far enough past it for the corner between them
 				const P2 da = Flat( roadA.rows[a.nRow + 1].position - roadA.rows[a.nRow].position ), db = Flat( roadB.rows[b.nRow + 1].position - roadB.rows[b.nRow].position );
 				const double flLengths = Length( da ) * Length( db );
@@ -595,6 +613,7 @@ namespace curvejoins
 				const double flRadius = std::min( roadA.flCornerRadius, roadB.flCornerRadius );
 				const double flPast = 16.0 + ( flAngle < Parallel ? 4.0 * flRadius : std::min( flRadius / tan( flAngle * 0.5 ), 4.0 * flRadius ) );
 				Overlap overlap;
+				overlap.bOver = bOver;
 				const Span *both[2] = { &a, &b };
 				for ( int k = 0; k < 2; k++ )
 				{
@@ -615,6 +634,103 @@ namespace curvejoins
 				}
 				overlaps.push_back( overlap );
 			}
+		}
+		// one passes over the other only where they're apart in height all the way. Two that part on a slope are far
+		// apart in height soon after, still side by side: they stay joined from where they were level, on along both
+		// and along the roads that carry on from their ends
+		{
+			const double flCell = 4.0;
+			auto cell = []( double x, double y ) { return ( (uint64_t)(uint32_t)(int32_t)floor( x ) << 32 ) | (uint32_t)(int32_t)floor( y ); };
+			auto endOf = [&]( uint32_t nRoad, int nEnd ) { return Flat( nEnd ? roads[nRoad].rows.back().position : roads[nRoad].rows.front().position ); };
+			std::unordered_map<uint64_t, std::vector<uint32_t>> roadEnds;
+			for ( uint32_t i = 0; i < roads.size(); i++ )
+			{
+				for ( int nEnd = 0; nEnd < 2; nEnd++ )
+				{
+					const P2 at = endOf( i, nEnd );
+					roadEnds[cell( at.x / flCell, at.y / flCell )].push_back( i );
+				}
+			}
+			// each road's own and those that end where it ends
+			auto roadsOn = [&]( uint32_t nRoad, std::vector<uint32_t> &list ) {
+				list.assign( 1, nRoad );
+				for ( int nEnd = 0; nEnd < 2; nEnd++ )
+				{
+					const P2 at = endOf( nRoad, nEnd );
+					for ( int y = -1; y <= 1; y++ )
+					{
+						for ( int x = -1; x <= 1; x++ )
+						{
+							auto it = roadEnds.find( cell( at.x / flCell + x, at.y / flCell + y ) );
+							if ( it != roadEnds.end() )
+								list.insert( list.end(), it->second.begin(), it->second.end() );
+						}
+					}
+				}
+				std::sort( list.begin(), list.end() );
+				list.erase( std::unique( list.begin(), list.end() ), list.end() );
+			};
+			auto reaches = [&]( const Overlap &o, int k, int nEnd ) {
+				const Road &road = roads[o.nRoad[k]];
+				return nEnd ? o.flTo[k] >= road.rows.back().flDistance - 1.0 : o.flFrom[k] <= road.rows.front().flDistance + 1.0;
+			};
+			// one's range on a road goes on into the other's: on the same road, or from an end of it to the next road's
+			auto goesOn = [&]( const Overlap &p, int kp, const Overlap &q, int kq ) {
+				if ( p.nRoad[kp] == q.nRoad[kq] )
+					return q.flFrom[kq] <= p.flTo[kp] && q.flTo[kq] >= p.flFrom[kp];
+				for ( int ep = 0; ep < 2; ep++ )
+				{
+					for ( int eq = 0; eq < 2; eq++ )
+					{
+						if ( reaches( p, kp, ep ) && reaches( q, kq, eq ) && Length( endOf( p.nRoad[kp], ep ) - endOf( q.nRoad[kq], eq ) ) < 1.0 )
+							return true;
+					}
+				}
+				return false;
+			};
+			std::vector<std::vector<uint32_t>> over( roads.size() );
+			std::vector<char> level( overlaps.size() );
+			std::vector<uint32_t> reached;
+			for ( uint32_t n = 0; n < overlaps.size(); n++ )
+			{
+				level[n] = !overlaps[n].bOver;
+				if ( level[n] )
+				{
+					reached.push_back( n );
+					continue;
+				}
+				over[overlaps[n].nRoad[0]].push_back( n );
+				if ( overlaps[n].nRoad[1] != overlaps[n].nRoad[0] )
+					over[overlaps[n].nRoad[1]].push_back( n );
+			}
+			std::vector<uint32_t> list;
+			while ( !reached.empty() )
+			{
+				const Overlap from = overlaps[reached.back()];
+				reached.pop_back();
+				for ( int k = 0; k < 2; k++ )
+				{
+					roadsOn( from.nRoad[k], list );
+					for ( uint32_t nRoad : list )
+					{
+						for ( uint32_t n : over[nRoad] )
+						{
+							const Overlap &to = overlaps[n];
+							if ( level[n] || !( ( goesOn( from, 0, to, 0 ) && goesOn( from, 1, to, 1 ) ) || ( goesOn( from, 0, to, 1 ) && goesOn( from, 1, to, 0 ) ) ) )
+								continue;
+							level[n] = 1;
+							reached.push_back( n );
+						}
+					}
+				}
+			}
+			std::vector<Overlap> kept;
+			for ( uint32_t n = 0; n < overlaps.size(); n++ )
+			{
+				if ( level[n] )
+					kept.push_back( overlaps[n] );
+			}
+			overlaps.swap( kept );
 		}
 
 		// each road's stretches: the overlaps' ranges merged, with no short piece left between two or at an end
@@ -914,6 +1030,7 @@ namespace curvejoins
 				const Paths64 fillets = Intersect( closed, Union( disks, FillRule::NonZero ), FillRule::NonZero );
 				deck = Merge( deck, &fillets );
 			}
+			CloseGaps( deck );
 			// without the slivers the rounding leaves along the edges
 			deck = Merge( SimplifyPaths( deck, 0.1 * Scale ) );
 			FillHoles( deck, 8192.0 );
@@ -935,7 +1052,9 @@ namespace curvejoins
 				SideArea area;
 				area.material = material;
 				area.flHeight = size.second;
-				area.paths = Difference( Intersect( Union( strips, FillRule::NonZero ), reach, FillRule::NonZero ), taken, FillRule::NonZero );
+				area.paths = Intersect( Union( strips, FillRule::NonZero ), reach, FillRule::NonZero );
+				CloseGaps( area.paths );
+				area.paths = Difference( area.paths, taken, FillRule::NonZero );
 				DropSmall( area.paths, 4.0 );
 				if ( area.paths.empty() )
 					continue;

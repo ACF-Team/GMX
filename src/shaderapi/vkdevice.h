@@ -519,6 +519,9 @@ public:
 	void RestoreState( const SavedState_t &state );
 	static void ReleaseState( SavedState_t &state );
 
+	// GMX's sun: what every draw gets at DXSO_BINDING_GMX_SUN, cascades null while they aren't bound
+	void SetGmxSun( const GmxSun_t &sun, CVkTexture *const *ppCascades );
+
 	CVkSurface *BackBuffer() const { return m_pBackBuffer; }
 	UINT AdapterIndex() const { return m_nAdapter; }
 	const D3DPRESENT_PARAMETERS &PresentParams() const { return m_Params; }
@@ -741,6 +744,10 @@ private:
 	UploadSlice_t m_UPSlice;
 	UINT m_nUPStride;
 	bool m_bVSConstsDirty, m_bPSConstsDirty;
+	GmxSun_t m_GmxSun;
+	CVkTexture *m_pGmxCascades[GMX_SUN_CASCADES];
+	CVkTexture *m_pGmxNoCascade;		// 1x1 depth 1.0, bound while the cascades aren't
+	VkSampler m_GmxCompareSampler;
 	UploadSlice_t m_VSConstSlice, m_PSConstSlice;
 	uint64_t m_nVSConstSubmission, m_nPSConstSubmission;
 };

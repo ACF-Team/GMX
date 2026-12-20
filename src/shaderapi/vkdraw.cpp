@@ -95,7 +95,7 @@ bool CVkDevice::InitDraw()
 		b[i].binding = i;
 		b[i].descriptorCount = 1;
 		b[i].stageFlags = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
-		b[i].descriptorType = i < DXSO_BINDING_PS_SAMPLERS ? VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER : VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+		b[i].descriptorType = ( i < DXSO_BINDING_PS_SAMPLERS || i == DXSO_BINDING_GMX_SUN ) ? VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER : VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
 	}
 	VkDescriptorSetLayoutCreateInfo lci = { VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO };
 	lci.flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR;
@@ -141,6 +141,27 @@ bool CVkDevice::InitDraw()
 		m_pDummyTextures[t] = pTex;
 	}
 
+	// GMX's sun: no cascades bound reads as lit
+	memset( &m_GmxSun, 0, sizeof( m_GmxSun ) );
+	memset( m_pGmxCascades, 0, sizeof( m_pGmxCascades ) );
+	if ( FAILED( CreateTextureInternal( D3DRTYPE_TEXTURE, 1, 1, 1, 1, D3DUSAGE_DEPTHSTENCIL, D3DFMT_D24S8, D3DPOOL_DEFAULT, D3DMULTISAMPLE_NONE, &m_pGmxNoCascade ) ) )
+		return false;
+	Transition( m_pGmxNoCascade, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL );
+	VkClearDepthStencilValue cleared = { 1.0f, 0 };
+	VkImageSubresourceRange range = { m_pGmxNoCascade->Aspect(), 0, 1, 0, 1 };
+	vkCmdClearDepthStencilImage( Cmd(), m_pGmxNoCascade->Image(), VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &cleared, 1, &range );
+	Transition( m_pGmxNoCascade, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL );
+	VkSamplerCreateInfo compare = { VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO };
+	compare.magFilter = compare.minFilter = VK_FILTER_LINEAR;
+	compare.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST;
+	compare.addressModeU = compare.addressModeV = compare.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER;
+	compare.borderColor = VK_BORDER_COLOR_FLOAT_OPAQUE_WHITE;
+	compare.compareEnable = VK_TRUE;
+	compare.compareOp = VK_COMPARE_OP_LESS_OR_EQUAL;
+	compare.maxLod = 0.0f;
+	if ( vkCreateSampler( m_Device, &compare, nullptr, &m_GmxCompareSampler ) != VK_SUCCESS )
+		return false;
+
 	const float zero[4] = { 0.0f, 0.0f, 0.0f, 1.0f };
 	if ( FAILED( CreateVertexBuffer( sizeof( zero ), 0, 0, D3DPOOL_DEFAULT, &m_pDummyVertices, nullptr ) ) )
 		return false;
@@ -179,6 +200,18 @@ void CVkDevice::ShutdownDraw()
 		delete m_pDrawCache;
 		m_pDrawCache = nullptr;
 	}
+	for ( CVkTexture *&p : m_pGmxCascades )
+	{
+		if ( p )
+			p->Release();
+		p = nullptr;
+	}
+	if ( m_pGmxNoCascade )
+		m_pGmxNoCascade->Release();
+	m_pGmxNoCascade = nullptr;
+	if ( m_GmxCompareSampler )
+		vkDestroySampler( m_Device, m_GmxCompareSampler, nullptr );
+	m_GmxCompareSampler = VK_NULL_HANDLE;
 	for ( CVkTexture *&p : m_pDummyTextures )
 	{
 		if ( p )
@@ -481,6 +514,16 @@ bool CVkDevice::PrepareDraw( D3DPRIMITIVETYPE type )
 		{
 			EndRendering();
 			Transition( pTex, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL );
+		}
+	}
+	CVkTexture *pCascades[GMX_SUN_CASCADES];
+	for ( int i = 0; i < GMX_SUN_CASCADES; i++ )
+	{
+		pCascades[i] = m_pGmxCascades[i] ? m_pGmxCascades[i] : m_pGmxNoCascade;
+		if ( pCascades[i]->m_Layout != VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL )
+		{
+			EndRendering();
+			Transition( pCascades[i], VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL );
 		}
 	}
 	BeginRendering();
@@ -822,6 +865,30 @@ bool CVkDevice::PrepareDraw( D3DPRIMITIVETYPE type )
 		w.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
 		w.pImageInfo = &imgs[i];
 	}
+	UploadSlice_t sun = Upload( sizeof( GmxSun_t ), uboAlign );
+	memcpy( sun.ptr, &m_GmxSun, sizeof( GmxSun_t ) );
+	VkDescriptorBufferInfo sunBuf = { sun.buffer, sun.offset, sizeof( GmxSun_t ) };
+	{
+		VkWriteDescriptorSet &w = writes[nWrites++];
+		w.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+		w.dstBinding = DXSO_BINDING_GMX_SUN;
+		w.descriptorCount = 1;
+		w.descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+		w.pBufferInfo = &sunBuf;
+	}
+	VkDescriptorImageInfo cascadeImgs[GMX_SUN_CASCADES] = {};
+	for ( int i = 0; i < GMX_SUN_CASCADES; i++ )
+	{
+		cascadeImgs[i].sampler = m_GmxCompareSampler;
+		cascadeImgs[i].imageView = pCascades[i]->View( false );
+		cascadeImgs[i].imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+		VkWriteDescriptorSet &w = writes[nWrites++];
+		w.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+		w.dstBinding = DXSO_BINDING_GMX_SUN_CASCADES + i;
+		w.descriptorCount = 1;
+		w.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+		w.pImageInfo = &cascadeImgs[i];
+	}
 	m_pfnPushDescriptorSet( cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_PipelineLayout, 0, nWrites, writes );
 
 	// vertex streams
@@ -930,4 +997,19 @@ HRESULT CVkDevice::DrawIndexedPrimitiveUP( D3DPRIMITIVETYPE type, UINT minIndex,
 	SetStreamSource( 0, nullptr, 0, 0 );
 	SetIndices( nullptr );
 	return D3D_OK;
+}
+
+void CVkDevice::SetGmxSun( const GmxSun_t &sun, CVkTexture *const *ppCascades )
+{
+	m_GmxSun = sun;
+	for ( int i = 0; i < GMX_SUN_CASCADES; i++ )
+	{
+		CVkTexture *pNew = ppCascades ? ppCascades[i] : nullptr;
+		if ( pNew )
+			pNew->AddRef();
+		if ( m_pGmxCascades[i] )
+			m_pGmxCascades[i]->Release();
+		m_pGmxCascades[i] = pNew;
+	}
+	m_GmxSun.direction[3] = ppCascades ? 1.0f : 0.0f;
 }

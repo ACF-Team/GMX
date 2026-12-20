@@ -11,12 +11,14 @@
 #include "gmx/platform/module.h"
 #include "gmx/platform/process.h"
 #include "gmx/platform/shader_api_patch.h"
+#include "shaderapi/gmx_shaderapi.h"
 
 #include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
 #include <format>
 #include <memory>
 #include <mutex>
@@ -67,6 +69,17 @@ namespace gmx::client
 			bool done = false;
 		};
 
+		/// The view as the visibility debug view drew it, read back, with the view it was drawn from
+		struct ViewReadback
+		{
+			ViewSetupFields view{};
+			math::Vector3d frame;
+			int width = 0;
+			int height = 0;
+			std::vector<std::uint8_t> red;
+			bool done = false;
+		};
+
 		struct State
 		{
 			std::optional<Detour> detour;
@@ -86,6 +99,14 @@ namespace gmx::client
 			int frames = 0;
 			std::mutex mutex;
 			std::shared_ptr<Readback> readback;
+			/// gmx_sundebug.request's mode
+			float debugMode = 0.0f;
+			/// The shader API has the cascades to read
+			bool bound = false;
+			/// gmx_sundir.request's sun, which the map's own gives way to
+			std::optional<math::Vector3d> sunOverride;
+			/// gmx_sunview.request's readback of the view, and what it was drawn from
+			std::shared_ptr<struct ViewReadback> viewReadback;
 		};
 
 		State& Current()
@@ -108,6 +129,39 @@ namespace gmx::client
 					return math::Normalized(math::Vector3d{light.normal[0], light.normal[1], light.normal[2]});
 			}
 			return std::nullopt;
+		}
+
+		/// The sun the cascades follow: gmx_sundir.request's, else the map's
+		std::optional<math::Vector3d> Sun(const State& state, const level::Level& level)
+		{
+			return state.sunOverride ? state.sunOverride : SunDirection(level);
+		}
+
+		/// gmx_sundir.request: the sun's elevation and azimuth, in degrees, in place of the map's
+		void ReadSunOverride(State& state)
+		{
+			if (state.frames % 30 != 7)
+				return;
+			auto request = platform::ThisModulePath().replace_filename("gmx_sundir.request");
+			std::error_code error;
+			if (!std::filesystem::exists(request, error))
+				return;
+			double elevation = 0.0, azimuth = 0.0;
+			bool read = false;
+			{
+				std::ifstream in(request);
+				read = static_cast<bool>(in >> elevation >> azimuth);
+			}
+			std::filesystem::remove(request, error);
+			if (!read)
+			{
+				state.sunOverride.reset();
+				Log::Info("sun shadows: the map's own sun");
+				return;
+			}
+			double e = elevation * std::numbers::pi / 180.0, a = azimuth * std::numbers::pi / 180.0;
+			state.sunOverride = -math::Vector3d{std::cos(e) * std::cos(a), std::cos(e) * std::sin(a), std::sin(e)};
+			Log::Info("sun shadows: the sun at {:.1f} degrees up, {:.1f} degrees round", elevation, azimuth);
 		}
 
 		void* Materials()
@@ -225,13 +279,81 @@ namespace gmx::client
 			return cascades;
 		}
 
+		/// The shaders' constants for cascades seen from the frame
+		GmxSunConstants Constants(const State& state, const std::array<SunCascade, SunCascades>& cascades, const math::Vector3d& frame,
+			const math::Vector3d& sun, const level::Level& level)
+		{
+			GmxSunConstants constants{};
+			auto toSun = -sun;
+			constants.direction[0] = static_cast<float>(toSun.x);
+			constants.direction[1] = static_cast<float>(toSun.y);
+			constants.direction[2] = static_cast<float>(toSun.z);
+			for (const auto& light : level.light.worldLights)
+			{
+				if (light.type == SkyLight)
+				{
+					for (int i = 0; i < 3; ++i)
+						constants.colour[i] = light.intensity[i];
+					break;
+				}
+			}
+			for (int c = 0; c < SunCascades; ++c)
+			{
+				const auto& cascade = cascades[static_cast<std::size_t>(c)];
+				auto origin = cascade.origin - frame;
+				double side = 2.0 * cascade.extent;
+				double range = cascade.zFar - cascade.zNear;
+				auto row = [&](int r, const math::Vector3d& axis, double scale, double offset) {
+					auto* out = constants.cascades[c][r];
+					out[0] = static_cast<float>(axis.x * scale);
+					out[1] = static_cast<float>(axis.y * scale);
+					out[2] = static_cast<float>(axis.z * scale);
+					out[3] = static_cast<float>(offset);
+				};
+				row(0, cascade.right, 1.0 / side, (cascade.extent - math::Dot(origin, cascade.right)) / side);
+				row(1, cascade.up, -1.0 / side, (cascade.extent + math::Dot(origin, cascade.up)) / side);
+				row(2, cascade.forward, 1.0 / range, (-math::Dot(origin, cascade.forward) - cascade.zNear) / range);
+				constants.texel[c] = static_cast<float>(side / SunCascadeResolution);
+			}
+			constants.mode[0] = state.debugMode;
+			return constants;
+		}
+
+		void ReadDebugMode(State& state)
+		{
+			if (state.frames % 30 != 0)
+				return;
+			auto request = platform::ThisModulePath().replace_filename("gmx_sundebug.request");
+			std::error_code error;
+			if (!std::filesystem::exists(request, error))
+				return;
+			int mode = 0;
+			{
+				std::ifstream in(request);
+				in >> mode;
+			}
+			std::filesystem::remove(request, error);
+			state.debugMode = static_cast<float>(mode);
+			Log::Info("sun shadows: debug view {}", mode);
+		}
+
+		/// Nothing reads the cascades without a GMX level to render them for
+		void Unbind(State& state)
+		{
+			if (!state.bound)
+				return;
+			state.bound = false;
+			auto* api = platform::ShaderApi();
+			QueueOnRenderThread([api] { api->SetSun(GmxSunConstants{}, nullptr); });
+		}
+
 		void Render(State& state, const void* mainView)
 		{
 			auto level = level::CurrentLevel();
 			auto frame = engine::ClientFrame();
 			if (!level || !frame || !platform::VulkanRenderer())
-				return;
-			auto sun = SunDirection(*level);
+				return Unbind(state);
+			auto sun = Sun(state, *level);
 			if (!sun)
 			{
 				if (!state.noSunLogged)
@@ -244,6 +366,10 @@ namespace gmx::client
 			ViewSetupFields fields;
 			std::memcpy(&fields, mainView, sizeof(fields));
 			auto cascades = FitCascades(fields, *frame, *sun);
+			auto* api = platform::ShaderApi();
+			// nothing reads the cascades while they're drawn
+			auto constants = Constants(state, cascades, *frame, *sun, *level);
+			QueueOnRenderThread([api, constants] { api->SetSun(constants, nullptr); });
 			alignas(16) std::byte setup[ViewSetupCopy];
 			for (int c = 0; c < SunCascades; ++c)
 			{
@@ -279,6 +405,14 @@ namespace gmx::client
 				state.passEye.reset();
 			}
 			state.cascades = cascades;
+			std::array<void*, SunCascades> textures;
+			for (int c = 0; c < SunCascades; ++c)
+				textures[static_cast<std::size_t>(c)] = state.deviceDepth[static_cast<std::size_t>(c)];
+			if (textures[0])
+			{
+				QueueOnRenderThread([api, constants, textures] { api->SetSun(constants, textures.data()); });
+				state.bound = true;
+			}
 		}
 
 		/// The cascades read back on the render thread, then traced on a thread of its own
@@ -419,14 +553,206 @@ namespace gmx::client
 				std::thread([level, readback] { Check(level, *readback); }).detach();
 		}
 
+		/// For a grid of the view's pixels: the surface the pixel sees, traced from the eye, then whether the sun reaches it,
+		/// traced towards the sun, against what the visibility debug view drew there
+		void CheckView(const std::shared_ptr<const level::Level>& level, const ViewReadback& readback, const math::Vector3d& sun,
+			const std::array<SunCascade, SunCascades>& cascades)
+		{
+			auto started = std::chrono::steady_clock::now();
+			const auto& view = readback.view;
+			auto eye = math::Vector3d{view.origin[0], view.origin[1], view.origin[2]} + readback.frame;
+			auto forward = ViewForward(view.angles);
+			float angles[3];
+			math::Vector3d right, up;
+			// the view's right and up: Basis with the view's own forward has no roll either
+			Basis(forward, angles, right, up);
+			auto [tanAcross, tanUp] = HalfTangents(view);
+			auto toSun = -sun;
+			constexpr int Across = 160, Down = 120;
+			constexpr double Reach = 1048576.0;
+			int sky = 0, beyond = 0, lit = 0, shadowed = 0, edge = 0, agree = 0, disagree = 0, nearEdge = 0, litBlocked = 0, beyondReach = 0, away = 0, close = 0;
+			double farCaster = 0.0;
+			std::array<int, SunCascades> cascadeAgree{}, cascadeDisagree{};
+			std::vector<std::string> examples;
+			for (int gy = 0; gy < Down; ++gy)
+			{
+				for (int gx = 0; gx < Across; ++gx)
+				{
+					int px = (gx * readback.width + readback.width / 2) / Across;
+					int py = (gy * readback.height + readback.height / 2) / Down;
+					double x = (px + 0.5) / readback.width * 2.0 - 1.0;
+					double y = 1.0 - (py + 0.5) / readback.height * 2.0;
+					auto ray = math::Normalized(forward + right * (x * tanAcross) + up * (y * tanUp));
+					auto hit = level::Trace(*level, eye, ray * Reach, {}, Solid);
+					if (hit.fraction >= 1.0 || hit.startSolid)
+					{
+						++sky;
+						continue;
+					}
+					auto point = eye + ray * (Reach * hit.fraction);
+					// only what a cascade covers
+					if (math::Dot(point - eye, forward) > cascades.back().sliceFar)
+					{
+						++beyond;
+						continue;
+					}
+					auto sunHit = [&](const math::Vector3d& from) {
+						auto t = level::Trace(*level, from + hit.normal * 0.5, toSun * Reach, {}, Solid);
+						return t.fraction < 1.0 && !t.startSolid;
+					};
+					auto towards = level::Trace(*level, point + hit.normal * 0.5, toSun * Reach, {}, Solid);
+					bool blocked = towards.fraction < 1.0 && !towards.startSolid;
+					int at = 0;
+					while (at + 1 < SunCascades && math::Dot(point - eye, forward) > cascades[static_cast<std::size_t>(at)].sliceFar)
+						++at;
+					double texel = 2.0 * cascades[static_cast<std::size_t>(at)].extent / SunCascadeResolution;
+					// a face turned from the sun gets none of it by its angle, whatever its shadow
+					if (math::Dot(hit.normal, toSun) < 0.05)
+					{
+						++away;
+						continue;
+					}
+					// shadowed by what's closer than the map resolves
+					bool contact = blocked && towards.fraction * Reach < 3.0 * texel;
+					double measured = readback.red[static_cast<std::size_t>(py) * readback.width + static_cast<std::size_t>(px)] / 255.0;
+					if (measured > 0.85)
+						++lit;
+					else if (measured < 0.15)
+						++shadowed;
+					else
+					{
+						++edge;
+						continue;
+					}
+					bool drawnLit = measured > 0.85;
+					if (drawnLit != blocked)
+					{
+						++agree;
+						++cascadeAgree[static_cast<std::size_t>(at)];
+						continue;
+					}
+					++cascadeDisagree[static_cast<std::size_t>(at)];
+					if (contact)
+					{
+						++close;
+						continue;
+					}
+					// a texel either way along the surface: an edge there moves within the filter
+					auto along = math::Normalized(math::Cross(hit.normal, std::abs(hit.normal.z) < 0.9 ? math::Vector3d{0, 0, 1} : math::Vector3d{1, 0, 0}));
+					auto across = math::Cross(hit.normal, along);
+					bool nearby = false;
+					for (double step : {-2.0, 2.0})
+					{
+						nearby = nearby || sunHit(point + along * (step * texel)) != blocked || sunHit(point + across * (step * texel)) != blocked;
+					}
+					if (nearby)
+					{
+						++nearEdge;
+						continue;
+					}
+					++disagree;
+					if (drawnLit)
+					{
+						++litBlocked;
+						farCaster = std::max(farCaster, towards.fraction * Reach);
+						if (towards.fraction * Reach > CasterReach)
+							++beyondReach;
+					}
+					if (examples.size() < 6)
+						examples.push_back(std::format("pixel {} {} at {:.0f} {:.0f} {:.0f}, cascade {}, drawn {}, traced {}{}", px, py, point.x, point.y,
+							point.z, at, drawnLit ? "lit" : "shadowed", blocked ? "shadowed" : "lit",
+							blocked ? std::format(" by what's {:.0f} units towards the sun", towards.fraction * Reach) : std::string()));
+				}
+			}
+			int decided = agree + disagree + nearEdge + close;
+			Log::Info("sun shadows: view check: {} pixels: {} sky, {} past the cascades, {} facing away from the sun, {} drawn lit, {} drawn "
+					  "shadowed, {} drawn in between; of the {} decided, {} agree with the traces ({:.2f}%), {} disagree within two texels of an edge, {} are shadowed by what's within three "
+					  "texels, {} disagree elsewhere ({:.2f}%), in {:.1f} s",
+				Across * Down, sky, beyond, away, lit, shadowed, edge, decided, agree, decided ? 100.0 * agree / decided : 0.0, nearEdge, close, disagree,
+				decided ? 100.0 * disagree / decided : 0.0, std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count());
+			for (int c = 0; c < SunCascades; ++c)
+				Log::Info("sun shadows: view check:   cascade {}: {} agree, {} disagree", c, cascadeAgree[static_cast<std::size_t>(c)],
+					cascadeDisagree[static_cast<std::size_t>(c)]);
+			Log::Info("sun shadows: view check:   of the disagreements away from edges, {} are drawn lit where the trace is shadowed, {} of them by "
+					  "something further towards the sun than the cascades reach ({:.0f}), the furthest {:.0f}",
+				litBlocked, beyondReach, CasterReach, farCaster);
+			for (const auto& example : examples)
+				Log::Info("sun shadows: view check:   {}", example);
+		}
+
+		void RequestViewCheck(State& state, const void* mainView)
+		{
+			if (state.frames % 30 != 15 || !state.cascades)
+				return;
+			auto request = platform::ThisModulePath().replace_filename("gmx_sunview.request");
+			std::error_code error;
+			if (!std::filesystem::exists(request, error))
+				return;
+			std::filesystem::remove(request, error);
+			auto readback = std::make_shared<ViewReadback>();
+			std::memcpy(&readback->view, mainView, sizeof(readback->view));
+			readback->frame = engine::ClientFrame().value_or(math::Vector3d{});
+			Log::Info("sun shadows: view check requested");
+			OnRenderThread([readback](IDirect3DDevice9& device) {
+				IDirect3DSurface9* back = nullptr;
+				IDirect3DSurface9* memory = nullptr;
+				D3DSURFACE_DESC desc{};
+				if (SUCCEEDED(device.GetBackBuffer(0, 0, D3DBACKBUFFER_TYPE_MONO, &back)) && SUCCEEDED(back->GetDesc(&desc)) &&
+					SUCCEEDED(device.CreateOffscreenPlainSurface(desc.Width, desc.Height, desc.Format, D3DPOOL_SYSTEMMEM, &memory, nullptr)) &&
+					SUCCEEDED(device.GetRenderTargetData(back, memory)))
+				{
+					D3DLOCKED_RECT locked{};
+					if (SUCCEEDED(memory->LockRect(&locked, nullptr, D3DLOCK_READONLY)))
+					{
+						readback->width = static_cast<int>(desc.Width);
+						readback->height = static_cast<int>(desc.Height);
+						readback->red.resize(static_cast<std::size_t>(desc.Width) * desc.Height);
+						for (UINT y = 0; y < desc.Height; ++y)
+						{
+							const auto* row = static_cast<const std::uint8_t*>(locked.pBits) + static_cast<std::size_t>(y) * locked.Pitch;
+							for (UINT x = 0; x < desc.Width; ++x)
+								readback->red[static_cast<std::size_t>(y) * desc.Width + x] = row[x * 4 + 2];
+						}
+						memory->UnlockRect();
+					}
+				}
+				if (memory)
+					memory->Release();
+				if (back)
+					back->Release();
+				std::scoped_lock lock(Current().mutex);
+				readback->done = true;
+				Current().viewReadback = readback;
+			});
+		}
+
+		void TakeViewCheck(State& state)
+		{
+			std::shared_ptr<ViewReadback> readback;
+			{
+				std::scoped_lock lock(state.mutex);
+				readback = std::move(state.viewReadback);
+			}
+			auto level = level::CurrentLevel();
+			if (!readback || !readback->done || readback->red.empty() || !level || !state.cascades)
+				return;
+			auto sun = Sun(state, *level);
+			if (sun)
+				std::thread([level, readback, sun = *sun, cascades = *state.cascades] { CheckView(level, *readback, sun, cascades); }).detach();
+		}
+
 		void RenderViewHook(void* self, const void* view, int clearFlags, int whatToDraw)
 		{
 			auto& state = Current();
 			state.view = self;
 			TakeCheck(state);
+			ReadDebugMode(state);
+			ReadSunOverride(state);
 			Render(state, view);
 			RequestCheck(state);
+			TakeViewCheck(state);
 			state.original(self, view, clearFlags, whatToDraw);
+			RequestViewCheck(state, view);
 		}
 	}
 

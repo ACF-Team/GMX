@@ -769,6 +769,18 @@ public:
 		t_pTextureContext = context;
 	}
 
+	void SetSun( const GmxSunConstants &sun, void *const *cascades ) override
+	{
+		if ( !s_pDevice )
+			return;
+		GmxSun_t constants;
+		memcpy( &constants, &sun, sizeof( constants ) );
+		CVkTexture *pCascades[GMX_SUN_CASCADES];
+		for ( int i = 0; i < GMX_SUN_CASCADES && cascades; i++ )
+			pCascades[i] = VkTexture( static_cast<IDirect3DBaseTexture9 *>( cascades[i] ) );
+		s_pDevice->SetGmxSun( constants, cascades ? pCascades : nullptr );
+	}
+
 	bool VideoMemory( long long *used, long long *budget ) override
 	{
 		if ( !s_pDevice )
@@ -788,6 +800,8 @@ public:
 		return true;
 	}
 };
+
+static_assert( sizeof( GmxSunConstants ) == sizeof( GmxSun_t ), "GmxSunConstants is GmxSun_t" );
 
 static CGmxShaderApi s_GmxShaderApi;
 EXPOSE_SINGLE_INTERFACE_GLOBALVAR( CGmxShaderApi, IGmxShaderApi, GMX_SHADERAPI_INTERFACE_VERSION, s_GmxShaderApi );

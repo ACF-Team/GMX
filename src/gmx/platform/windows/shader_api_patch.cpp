@@ -34,6 +34,7 @@ namespace gmx::platform
 			std::uintptr_t end = 0;
 			std::atomic<bool> known = false;
 			std::atomic<bool> vulkan = false;
+			std::atomic<IGmxShaderApi*> api = nullptr;
 			std::mutex mutex;
 			std::string reason;
 		};
@@ -114,6 +115,7 @@ namespace gmx::platform
 			if (auto* ours = LoadOurs(state.original, why, api))
 			{
 				Log::Info("shader api: the game draws on Vulkan with {}", OurName);
+				state.api = api;
 				UseShaderApiDevice(*api, HasLaunchOption(BackgroundOption));
 				Decide(true, {});
 				return ours;
@@ -145,6 +147,11 @@ namespace gmx::platform
 	bool VulkanRenderer()
 	{
 		return Current().vulkan.load();
+	}
+
+	IGmxShaderApi* ShaderApi()
+	{
+		return Current().api.load();
 	}
 
 	std::string NoVulkanReason()

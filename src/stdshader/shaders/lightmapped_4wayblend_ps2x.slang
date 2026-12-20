@@ -37,6 +37,7 @@
 
 #include "common_ps_fxc.slang"
 #include "common_lightmappedgeneric_fxc.slang"
+#include "gmx_sun.slang"
 
 #define USE_FAST_PATH ( SEAMLESS || FASTPATH )
 
@@ -354,6 +355,13 @@ float4 main( PS_INPUT i ) : SV_Target
 
 	if ( WRITEWATERFOGTODESTALPHA && ( PIXELFOGTYPE == PIXEL_FOG_TYPE_HEIGHT ) )
 		alpha = fogFactor;
+
+	if ( gmx_sunMode.x > 0.5 )
+	{
+		int cascade;
+		float visibility = GmxSunVisibility( i.worldPos_projPosZ.xyz, GmxFaceNormal( i.worldPos_projPosZ.xyz, g_EyePos ), i.fragCoord.xy, cascade );
+		return dx9_output( FinalOutput( float4( GmxSunDebugColour( visibility, cascade ), alpha ), 0, PIXEL_FOG_TYPE_NONE, TONEMAP_SCALE_NONE ), i.fragCoord, i.fog );
+	}
 
 	return dx9_output( FinalOutput( float4( result.rgb, alpha ), fogFactor, PIXELFOGTYPE, TONEMAP_SCALE_LINEAR, bWriteDepthToAlpha, i.worldPos_projPosZ.w ), i.fragCoord, i.fog );
 

@@ -13,7 +13,10 @@
 // centre moves in whole texels along the sun's axes, so its texels stay put in the world.
 // gmx_sunshadow.request beside gmx.dll checks the next frame's maps against traces of the level: each cascade is read
 // back and a grid of its texels is traced from the cascade's near plane along the sun, and the depths are compared in
-// gmx.log
+// gmx.log. gmx_sundebug.request holds a debug view for the world's shaders: 1 the sun's visibility only, 2 that tinted
+// by cascade, 0 off. gmx_sunview.request checks the next view drawn in the visibility view: a grid of its pixels is
+// traced from the eye and then towards the sun. gmx_sundir.request puts the sun at its elevation and azimuth in
+// degrees, and an empty one gives it back to the map
 
 namespace gmx::client
 {

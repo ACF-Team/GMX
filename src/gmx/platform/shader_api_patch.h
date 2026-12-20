@@ -5,6 +5,8 @@
 #include <string>
 #include <string_view>
 
+class IGmxShaderApi;
+
 // The game draws on Vulkan: when the material system loads shaderapidx9.dll it gets gmx_shaderapi.dll, from beside
 // gmx.dll, instead. Without a Vulkan 1.3 device, or with -gmx_d3d9, it gets the stock one, and GMX maps don't load
 
@@ -27,4 +29,6 @@ namespace gmx::platform
 	bool VulkanRenderer();
 	/// Why the game doesn't draw on Vulkan, empty while it does or before it's known. Any thread
 	std::string NoVulkanReason();
+	/// gmx_shaderapi's own interface, null when the game doesn't draw with it. Any thread
+	IGmxShaderApi* ShaderApi();
 }

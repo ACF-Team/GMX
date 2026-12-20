@@ -1,0 +1,88 @@
+// GMX's sun, which gmx_shaderapi gives every draw (vkdxso.h's GmxSun_t): its direction and colour, and the shadow
+// cascades it renders before each view. Positions are in the frame the engine draws in
+
+#ifndef GMX_SUN_SLANG
+#define GMX_SUN_SLANG
+
+[[vk::binding( 23, 0 )]] cbuffer GmxSun
+{
+	float4 gmx_sunDirection;		// xyz towards the sun, w 1 while the cascades are bound
+	float4 gmx_sunColour;
+	float4 gmx_sunCascades[9];		// three rows a cascade: u, v and depth
+	float4 gmx_sunTexel;			// each cascade's texel, in units
+	float4 gmx_sunMode;				// x: 0 lit, 1 visibility only, 2 visibility tinted by cascade
+};
+
+[[vk::binding( 24, 0 )]] Sampler2DShadow gmx_sunCascade0;
+[[vk::binding( 25, 0 )]] Sampler2DShadow gmx_sunCascade1;
+[[vk::binding( 26, 0 )]] Sampler2DShadow gmx_sunCascade2;
+
+#define GMX_SUN_CASCADES 3
+#define GMX_SUN_RESOLUTION 2048.0
+
+// a disc of taps, a texel and a half across, turned per pixel so its steps become noise
+static const float2 gmx_sunTaps[12] = {
+	float2( -0.326, -0.406 ), float2( -0.840, -0.074 ), float2( -0.696, 0.457 ), float2( -0.203, 0.621 ),
+	float2( 0.962, -0.195 ), float2( 0.473, -0.480 ), float2( 0.519, 0.767 ), float2( 0.185, -0.893 ),
+	float2( 0.507, 0.064 ), float2( 0.896, 0.412 ), float2( -0.322, -0.933 ), float2( -0.792, -0.598 ) };
+
+float GmxSunCompare( int cascade, float2 uv, float depth )
+{
+	if ( cascade == 0 )
+		return gmx_sunCascade0.SampleCmpLevelZero( uv, depth );
+	if ( cascade == 1 )
+		return gmx_sunCascade1.SampleCmpLevelZero( uv, depth );
+	return gmx_sunCascade2.SampleCmpLevelZero( uv, depth );
+}
+
+// The face's own normal, from how the position changes across the pixel, turned to the eye
+float3 GmxFaceNormal( float3 position, float3 eye )
+{
+	float3 n = normalize( cross( ddx( position ), ddy( position ) ) );
+	return dot( n, eye - position ) < 0.0 ? -n : n;
+}
+
+// How much of the sun reaches position, 1 lit to 0 in shadow. cascade gets the one read, -1 for none
+float GmxSunVisibility( float3 position, float3 normal, float2 pixel, out int cascade )
+{
+	cascade = -1;
+	if ( gmx_sunDirection.w == 0.0 )
+		return 1.0;
+	float facing = saturate( dot( normal, gmx_sunDirection.xyz ) );
+	for ( int c = 0; c < GMX_SUN_CASCADES; c++ )
+	{
+		float texel = gmx_sunTexel[c];
+		// off the surface by a texel or two, more as it turns from the sun
+		float3 p = position + normal * texel * ( 1.0 + 1.5 * ( 1.0 - facing ) );
+		float4 row0 = gmx_sunCascades[c * 3 + 0], row1 = gmx_sunCascades[c * 3 + 1], row2 = gmx_sunCascades[c * 3 + 2];
+		float3 uvd = float3( dot( row0.xyz, p ) + row0.w, dot( row1.xyz, p ) + row1.w, dot( row2.xyz, p ) + row2.w );
+		float margin = 2.0 / GMX_SUN_RESOLUTION;
+		if ( any( uvd.xy < margin ) || any( uvd.xy > 1.0 - margin ) || uvd.z > 1.0 )
+			continue;
+		cascade = c;
+		// a texel's worth of depth, for what the offset doesn't cover
+		float depth = uvd.z - texel * length( row2.xyz );
+		float angle = 6.2831853 * frac( 52.9829189 * frac( dot( pixel, float2( 0.06711056, 0.00583715 ) ) ) );
+		float2 turn = float2( cos( angle ), sin( angle ) );
+		float lit = 0.0;
+		for ( int t = 0; t < 12; t++ )
+		{
+			float2 tap = gmx_sunTaps[t];
+			float2 offset = float2( tap.x * turn.x - tap.y * turn.y, tap.x * turn.y + tap.y * turn.x ) * ( 1.5 / GMX_SUN_RESOLUTION );
+			lit += GmxSunCompare( c, uvd.xy + offset, depth );
+		}
+		return lit / 12.0;
+	}
+	return 1.0;
+}
+
+// What the debug modes draw in place of the surface's colour
+float3 GmxSunDebugColour( float visibility, int cascade )
+{
+	if ( gmx_sunMode.x < 1.5 )
+		return float3( visibility, visibility, visibility );
+	float3 tint = cascade == 0 ? float3( 1.0, 0.35, 0.35 ) : cascade == 1 ? float3( 0.35, 1.0, 0.35 ) : cascade == 2 ? float3( 0.35, 0.35, 1.0 ) : float3( 1.0, 1.0, 1.0 );
+	return tint * ( 0.25 + 0.75 * visibility );
+}
+
+#endif

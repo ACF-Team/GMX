@@ -84,6 +84,9 @@ CVkDevice::CVkDevice()
 	m_pResolveTemp = nullptr;
 	m_nUploadChunk = -1;
 	memset( m_pDummyTextures, 0, sizeof( m_pDummyTextures ) );
+	memset( m_pGmxCascades, 0, sizeof( m_pGmxCascades ) );
+	m_pGmxNoCascade = nullptr;
+	m_GmxCompareSampler = VK_NULL_HANDLE;
 	m_pDummyVertices = nullptr;
 	m_bUPActive = false;
 	m_nUPStride = 0;

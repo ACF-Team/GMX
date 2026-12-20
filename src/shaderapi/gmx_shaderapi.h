@@ -5,6 +5,16 @@
 
 #define GMX_SHADERAPI_INTERFACE_VERSION "GmxShaderApi001"
 
+// The sun every draw gets
+struct GmxSunConstants
+{
+	float direction[4];			// xyz towards the sun
+	float colour[4];			// linear
+	float cascades[3][3][4];	// rows taking a position in the frame to each cascade's u, v and depth
+	float texel[4];				// each cascade's texel, in units
+	float mode[4];				// x: 0 lit, 1 the sun's visibility only, 2 that tinted by cascade
+};
+
 class IGmxShaderApi
 {
 public:
@@ -22,4 +32,7 @@ public:
 	virtual void WatchTexturesMade( void ( *seen )( void *context, void *texture ), void *context ) = 0;
 	// Video memory in use and what the driver allows, in bytes
 	virtual bool VideoMemory( long long *used, long long *budget ) = 0;
+	// Render thread, in order with the drawing: the sun the draws after it get, with its three cascades' depth textures
+	// (IDirect3DTexture9s), or null while they aren't to be read
+	virtual void SetSun( const GmxSunConstants &sun, void *const *cascades ) = 0;
 };

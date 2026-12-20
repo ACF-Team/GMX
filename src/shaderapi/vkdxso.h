@@ -50,7 +50,21 @@ enum
 	DXSO_BINDING_STATE = 2,
 	DXSO_BINDING_PS_SAMPLERS = 3,		// 16 of them
 	DXSO_BINDING_VS_SAMPLERS = 19,		// 4 of them
-	DXSO_BINDING_COUNT = 23,
+	DXSO_BINDING_GMX_SUN = 23,			// GmxSun_t
+	DXSO_BINDING_GMX_SUN_CASCADES = 24,	// GMX_SUN_CASCADES of them, depth compared
+	DXSO_BINDING_COUNT = 27,
+};
+
+#define GMX_SUN_CASCADES 3
+
+// GMX's sun, which every draw gets, std140. Native shaders read it through gmx_sun.slang
+struct GmxSun_t
+{
+	float direction[4];			// xyz towards the sun, w 1 while its cascades are bound
+	float colour[4];			// linear
+	float cascades[GMX_SUN_CASCADES][3][4];	// rows taking a position in the frame to a cascade's u, v and depth
+	float texel[4];				// each cascade's texel, in units
+	float mode[4];				// x: 0 lit, 1 the sun's visibility only, 2 that tinted by cascade
 };
 
 // Where a VS output / PS input with this semantic lives, so vs 2.0 and 3.0 link the same way

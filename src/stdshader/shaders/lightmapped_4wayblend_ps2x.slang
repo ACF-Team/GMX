@@ -358,6 +358,12 @@ float4 main( PS_INPUT i ) : SV_Target
 	if ( WRITEWATERFOGTODESTALPHA && ( PIXELFOGTYPE == PIXEL_FOG_TYPE_HEIGHT ) )
 		alpha = fogFactor;
 
+	if ( gmx_sunMode.x > 2.5 )
+	{
+		// the normal the sun lights by, as N.L
+		float lambert = saturate( dot( normalize( worldSpaceNormal ), gmx_sunDirection.xyz ) );
+		return dx9_output( FinalOutput( float4( lambert, lambert, lambert, alpha ), 0, PIXEL_FOG_TYPE_NONE, TONEMAP_SCALE_NONE ), i.fragCoord, i.fog );
+	}
 	if ( gmx_sunMode.x > 0.5 )
 	{
 		int cascade;

@@ -10,7 +10,7 @@
 	float4 gmx_sunColour;			// rgb the sun's light in the lightmaps' units, w 1 / the lightmaps' scale
 	float4 gmx_sunCascades[12];		// three rows a cascade: u, v and depth
 	float4 gmx_sunTexel;			// each cascade's texel, in units
-	float4 gmx_sunMode;				// x: 0 lit, 1 visibility only, 2 visibility tinted by cascade; y: 1 when the lightmaps leave the sun out
+	float4 gmx_sunMode;				// x: 0 lit, 1 visibility only, 2 visibility tinted by cascade, 3 N.L; y: 1 when the lightmaps leave the sun out
 	float4 gmx_sunEngineSun;		// the engine's own sun, for the shader API
 	float4 gmx_sunQuality;			// x 1 / the cascades' resolution, y the taps each lookup takes, z the cascades drawn
 };

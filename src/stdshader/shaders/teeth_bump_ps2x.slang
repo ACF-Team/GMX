@@ -19,6 +19,7 @@
 
 #include "common_vertexlitgeneric_dx9.slang"
 #include "shader_constant_register_map.slang"
+#include "gmx_sun.slang"
 
 #define g_FogParams					c[PSREG_FOG_PARAMS]
 #define g_EyePos_SpecExponent		c[PSREG_EYEPOS_SPEC_EXPONENT]
@@ -85,6 +86,8 @@ float4 main( PS_INPUT i ) : SV_Target
 													bAmbientLight, vLightAtten,
 													cAmbientCube, NormalizeSampler, nNumLights, cLightInfo, true,
 													false, 0, false, BaseTextureSampler );
+	diffuseLighting += GmxSunModelLight( i.worldPos_projPosZ.xyz, g_EyePos_SpecExponent.xyz, i.fragCoord.xy, dot( worldSpaceNormal, gmx_sunDirection.xyz ) ) *
+		DiffuseTerm( true, worldSpaceNormal, gmx_sunDirection.xyz, false, 0, false, BaseTextureSampler );
 
 #if ((defined(SHADER_MODEL_PS_2_B) || defined(SHADER_MODEL_PS_3_0)))
 

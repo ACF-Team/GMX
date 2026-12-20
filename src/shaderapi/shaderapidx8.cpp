@@ -1615,6 +1615,9 @@ private:
 	// The texture stage state that changes frequently
 	DynamicState_t	m_DynamicState;
 
+	// The light slot holding GMX's sun, -1 for none
+	int m_nGmxSunLight = -1;
+
 	// The *desired* dynamic state. Most dynamic state is committed into actual hardware state
 	// at either per-pass or per-material time.	This can also be used to force the hardware
 	// to match the desired state after returning from alt-tab.
@@ -8644,7 +8647,16 @@ void CShaderAPIDx8::SetLight( int lightNum, const LightDesc_t& desc_ )
 	
 	FlushBufferedPrimitives();
 
-	if (desc.m_Type == MATERIAL_LIGHT_DISABLE)
+	// GMX's sun on a realtime map: the shaders light models with it themselves, through its shadows. The engine still
+	// has it among the model's lights, for its ambient boost
+	bool bGmxSun = desc.m_Type == MATERIAL_LIGHT_DIRECTIONAL && Dx9Device()->IsGmxSunLight( desc.m_Direction.Base() );
+	if ( bGmxSun )
+		m_nGmxSunLight = lightNum;
+	else if ( m_nGmxSunLight == lightNum )
+		m_nGmxSunLight = -1;
+	Dx9Device()->SetGmxSunOnModel( m_nGmxSunLight >= 0 );
+
+	if (desc.m_Type == MATERIAL_LIGHT_DISABLE || bGmxSun)
 	{
 		if (m_DynamicState.m_LightEnable[lightNum])
 		{

@@ -92,6 +92,41 @@ float3 GmxSunLight( float3 position, float3 normal, float3 eye, float2 pixel )
 	return gmx_sunColour.rgb * ( lambert * GmxSunVisibility( position, face, pixel, cascade ) );
 }
 
+// How much of the sun reaches a model's point. Past the terminator, where half lambert and light warps still light it,
+// the model's own faces hide it from the sun: there it goes by whether the engine found the sun reaching the model
+float GmxSunModelVisibility( float visibility, float NdotL )
+{
+	return lerp( gmx_sunMode.z, visibility, saturate( NdotL * 8.0 ) );
+}
+
+// The sun's light reaching a model's point, before the angle it meets the surface at. 0 when the engine lights models
+// with the sun itself
+float3 GmxSunModelLight( float3 position, float3 eye, float2 pixel, float NdotL )
+{
+	if ( gmx_sunMode.y < 0.5 )
+		return float3( 0, 0, 0 );
+	int cascade;
+	float visibility = GmxSunVisibility( position, GmxFaceNormal( position, eye ), pixel, cascade );
+	return gmx_sunColour.rgb * GmxSunModelVisibility( visibility, NdotL );
+}
+
+// The sun on a model's vertex with that normal, as CosineTermInternal, for the shaders that light models per vertex
+float3 GmxSunVertexLight( float3 position, float3 normal, bool halfLambert )
+{
+	if ( gmx_sunMode.y < 0.5 )
+		return float3( 0, 0, 0 );
+	float NdotL = dot( normal, gmx_sunDirection.xyz );
+	float term = NdotL;
+	if ( halfLambert )
+	{
+		term = term * 0.5 + 0.5;
+		term = term * term;
+	}
+	int cascade;
+	float visibility = GmxSunVisibility( position, normal, float2( 0, 0 ), cascade );
+	return gmx_sunColour.rgb * ( max( 0.0, term ) * GmxSunModelVisibility( visibility, NdotL ) );
+}
+
 // What the debug modes draw in place of the surface's colour
 float3 GmxSunDebugColour( float visibility, int cascade )
 {

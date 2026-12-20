@@ -24,6 +24,7 @@
 // TARGETS: vs20 vs30
 
 #include "vortwarp_vs20_helper.slang"
+#include "gmx_sun.slang"
 
 static const bool g_bSkinning		= SKINNING ? true : false;
 static const int  g_FogType			= DOWATERFOG;
@@ -130,6 +131,8 @@ VS_OUTPUT main( const VS_INPUT v )
 	{
 		o.vColor.xyz = DoLightingUnrolled( worldPos, worldNormal, float3(0.0f, 0.0f, 0.0f), bStaticLight, bDynamicLight, g_bHalfLambert, NUM_LIGHTS );
 	}
+	if ( bDynamicLight )
+		o.vColor.xyz += GmxSunVertexLight( worldPos, worldNormal, g_bHalfLambert );
 
 	// Texture 0 is the base texture
 	// Texture 1 is a planar projection used for the iris

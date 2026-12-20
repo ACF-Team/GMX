@@ -15,6 +15,7 @@
 // TARGETS: vs20 vs30
 
 #include "vortwarp_vs20_helper.slang"
+#include "gmx_sun.slang"
 
 static const int g_FogType			= DOWATERFOG;
 static const bool g_bSkinning		= SKINNING ? true : false;
@@ -111,6 +112,8 @@ VS_OUTPUT main( const VS_INPUT v )
 	{
 		linearColor = DoLightingUnrolled( worldPos, worldNormal, float3(0.0f, 0.0f, 0.0f), bStaticLight, bDynamicLight, false, NUM_LIGHTS );
 	}
+	if ( bDynamicLight )
+		linearColor += GmxSunVertexLight( worldPos, worldNormal, false );
 
 	// Forward vector
 	float3 vForward = cTeethLighting.xyz;

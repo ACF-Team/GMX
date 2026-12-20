@@ -523,6 +523,10 @@ public:
 	void SetGmxSun( const GmxSun_t &sun, CVkTexture *const *ppCascades );
 	// whether the depth target is one of the sun's cascades
 	bool IsGmxCascadeTarget() const;
+	// whether a directional light going this way is the sun the shaders draw themselves
+	bool IsGmxSunLight( const float *pDirection ) const;
+	// whether the engine found the sun reaching the model drawn next
+	void SetGmxSunOnModel( bool bOn );
 
 	CVkSurface *BackBuffer() const { return m_pBackBuffer; }
 	UINT AdapterIndex() const { return m_nAdapter; }
@@ -750,6 +754,7 @@ private:
 	CVkTexture *m_pGmxCascades[GMX_SUN_CASCADES];
 	CVkTexture *m_pGmxNoCascade;		// 1x1 depth 1.0, bound while the cascades aren't
 	CVkTexture *m_pGmxCascadeTargets[GMX_SUN_CASCADES];	// the cascades last bound, kept while they're drawn again
+	bool m_bGmxSunOnModel;
 	VkSampler m_GmxCompareSampler;
 	UploadSlice_t m_VSConstSlice, m_PSConstSlice;
 	uint64_t m_nVSConstSubmission, m_nPSConstSubmission;

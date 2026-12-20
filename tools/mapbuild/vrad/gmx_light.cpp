@@ -1816,13 +1816,15 @@ namespace
 	}
 
 	// As ComputeDirectLightingAtPoint: the lights without a style, each from a point pushed toward it, through the
-	// instance's own triangles as through a static prop's
+	// instance's own triangles as through a static prop's. A RealtimeSun map's sun stays out
 	Vector InstanceDirect( const DVector &frame, const Vector &position, const Vector &normal, int iThread, std::uint32_t instance )
 	{
 		Vector color( 0, 0, 0 );
 		for ( directlight_t *dl = activelights; dl != NULL; dl = dl->next )
 		{
 			if ( dl->light.style )
+				continue;
+			if ( dl->light.type == emit_skylight && g_pWorld->world.lighting == gmxmap::RealtimeSun )
 				continue;
 			Vector adjusted = position;
 			if ( dl->light.type == emit_skyambient )

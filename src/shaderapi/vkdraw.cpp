@@ -145,6 +145,7 @@ bool CVkDevice::InitDraw()
 	memset( &m_GmxSun, 0, sizeof( m_GmxSun ) );
 	memset( m_pGmxCascades, 0, sizeof( m_pGmxCascades ) );
 	memset( m_pGmxCascadeTargets, 0, sizeof( m_pGmxCascadeTargets ) );
+	m_bGmxSunOnModel = false;
 	if ( FAILED( CreateTextureInternal( D3DRTYPE_TEXTURE, 1, 1, 1, 1, D3DUSAGE_DEPTHSTENCIL, D3DFMT_D24S8, D3DPOOL_DEFAULT, D3DMULTISAMPLE_NONE, &m_pGmxNoCascade ) ) )
 		return false;
 	Transition( m_pGmxNoCascade, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL );
@@ -883,6 +884,7 @@ bool CVkDevice::PrepareDraw( D3DPRIMITIVETYPE type )
 	}
 	UploadSlice_t sun = Upload( sizeof( GmxSun_t ), uboAlign );
 	memcpy( sun.ptr, &m_GmxSun, sizeof( GmxSun_t ) );
+	( (GmxSun_t *)sun.ptr )->mode[2] = m_bGmxSunOnModel ? 1.0f : 0.0f;
 	VkDescriptorBufferInfo sunBuf = { sun.buffer, sun.offset, sizeof( GmxSun_t ) };
 	{
 		VkWriteDescriptorSet &w = writes[nWrites++];
@@ -1013,6 +1015,19 @@ HRESULT CVkDevice::DrawIndexedPrimitiveUP( D3DPRIMITIVETYPE type, UINT minIndex,
 	SetStreamSource( 0, nullptr, 0, 0 );
 	SetIndices( nullptr );
 	return D3D_OK;
+}
+
+void CVkDevice::SetGmxSunOnModel( bool bOn )
+{
+	m_bGmxSunOnModel = bOn;
+}
+
+bool CVkDevice::IsGmxSunLight( const float *pDirection ) const
+{
+	if ( m_GmxSun.mode[1] < 0.5f )
+		return false;
+	const float *pSun = m_GmxSun.direction;
+	return pDirection[0] * pSun[0] + pDirection[1] * pSun[1] + pDirection[2] * pSun[2] < -0.9999f;
 }
 
 bool CVkDevice::IsGmxCascadeTarget() const

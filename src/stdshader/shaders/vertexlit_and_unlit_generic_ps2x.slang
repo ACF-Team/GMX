@@ -76,6 +76,7 @@
 
 #include "common_flashlight_fxc.slang"
 #include "common_vertexlitgeneric_dx9.slang"
+#include "gmx_sun.slang"
 
 #define g_EnvmapTint_TintReplaceFactor		c[0]
 #define g_DiffuseModulation					c[1]
@@ -124,6 +125,7 @@ struct PS_INPUT
 	float4 color					: TEXCOORD2;	// Vertex color (from lighting or unlit)
 	float4 worldVertToEyeVector		: TEXCOORD3;	// Necessary for reflection
 	float4 worldSpaceNormal			: TEXCOORD4;	// Necessary for cubemaps and flashlight
+	float4 gmxSunTerm				: TEXCOORD5;	// x: GMX's sun's cosine term, y: N.L
 
 	float4 projPos					: TEXCOORD6;
 	float4 worldPos_projPosZ		: TEXCOORD7;
@@ -316,6 +318,7 @@ float4 main( PS_INPUT i ) : SV_Target
 	if( bDiffuseLighting || bVertexColor && !( bVertexColor && bDiffuseLighting ) )
 	{
 		diffuseLighting = i.color.rgb;
+		diffuseLighting += i.gmxSunTerm.x * GmxSunModelLight( i.worldPos_projPosZ.xyz, g_EyePos.xyz, i.fragCoord.xy, i.gmxSunTerm.y );
 	}
 
 	if ( STATIC_LIGHT_LIGHTMAP )

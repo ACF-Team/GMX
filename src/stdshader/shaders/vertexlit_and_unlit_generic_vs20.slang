@@ -28,6 +28,7 @@
 // SKIP: ($TREESWAY) && ($TESSELLATION)
 // SKIP: ( $TREESWAY ) && ( $SEAMLESS_DETAIL || $SEAMLESS_BASE )
 #include "common_vs_fxc.slang"
+#include "gmx_sun.slang"
 
 static const bool g_bSkinning		= SKINNING ? true : false;
 static const int  g_FogType			= DOWATERFOG;
@@ -112,6 +113,7 @@ struct VS_OUTPUT
 	float4 worldVertToEyeVector		: TEXCOORD3;		// Necessary for cubemaps
 
 	float4 worldSpaceNormal			: TEXCOORD4;		// Necessary for cubemaps and flashlight
+	float4 gmxSunTerm				: TEXCOORD5;		// x: GMX's sun's cosine term, y: N.L
 
 	float4 vProjPos					: TEXCOORD6;
 	float4 worldPos_ProjPosZ		: TEXCOORD7;
@@ -211,6 +213,19 @@ VS_OUTPUT main( const VS_INPUT v )
 		else
 		{
 			o.color.xyz = DoLightingUnrolled( worldPos, worldNormal, v.vSpecular, bStaticLight, bDynamicLight, g_bHalfLambert, NUM_LIGHTS );
+		}
+
+		if ( bDoLighting )
+		{
+			// as CosineTermInternal, and N.L itself
+			float NDotL = dot( worldNormal, gmx_sunDirection.xyz );
+			if ( g_bHalfLambert )
+			{
+				NDotL = NDotL * 0.5 + 0.5;
+				NDotL = NDotL * NDotL;
+			}
+			o.gmxSunTerm.x = max( 0.0f, NDotL );
+			o.gmxSunTerm.y = dot( worldNormal, gmx_sunDirection.xyz );
 		}
 	}
 

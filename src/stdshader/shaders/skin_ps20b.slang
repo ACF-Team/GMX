@@ -67,6 +67,7 @@
 #include "shader_constant_register_map.slang"
 // Valve's shader_constant_register_map.h includes this
 #include "common_vertexlitgeneric_dx9.slang"
+#include "gmx_sun.slang"
 
 #define g_SelfIllumTint_and_DetailBlendFactor	c[PSREG_SELFILLUMTINT]
 #define g_SelfIllumScaleBiasExpBrightness		c[PSREG_SELFILLUM_SCALE_BIAS_EXP]
@@ -227,6 +228,7 @@ float4 main( PS_INPUT i ) : SV_Target
 
 	float3 diffuseLighting = float3( 1.0f, 1.0f, 1.0f );
 	float3 envMapColor = float3( 0.0f, 0.0f, 0.0f );
+	float3 gmxSun = GmxSunModelLight( vWorldPos, g_EyePos_SpecExponent.xyz, i.fragCoord.xy, dot( worldSpaceNormal, gmx_sunDirection.xyz ) );
 	if( !bFlashlight )
 	{
 		// Summation of diffuse illumination from all local lights
@@ -237,6 +239,8 @@ float4 main( PS_INPUT i ) : SV_Target
 
 			// These parameters aren't passed by generic shaders:
 			false, 1.0f,
+			bDoDiffuseWarp, DiffuseWarpSampler );
+		diffuseLighting += gmxSun * DiffuseTerm( PHONG_HALFLAMBERT ? true : false, worldSpaceNormal, gmx_sunDirection.xyz, false, 1.0f,
 			bDoDiffuseWarp, DiffuseWarpSampler );
 
 		if( bCubemap )
@@ -296,6 +300,12 @@ float4 main( PS_INPUT i ) : SV_Target
 
 			// Outputs
 			specularLighting, rimLighting );
+
+		float3 sunSpecular, sunRim;
+		PixelShaderDoSpecularLight( vWorldPos, worldSpaceNormal, fSpecExp, vEyeDir, 1.0f, gmxSun, gmx_sunDirection.xyz, false, 1.0f,
+			bDoSpecularWarp, SpecularWarpSampler, fFresnelRanges, bDoRimLighting, g_RimExponent, sunSpecular, sunRim );
+		specularLighting += sunSpecular;
+		rimLighting += sunRim;
 	}
 	else
 	{

@@ -301,6 +301,8 @@ float4 main( PS_INPUT i ) : SV_Target
 
 	float3 worldSpaceNormal = TangentToWorld( i, vNormal.xyz );
 
+	diffuseLighting += GmxSunLight( i.worldPos_projPosZ.xyz, worldSpaceNormal, g_EyePos, i.fragCoord.xy ) * g_TintValuesTimesLightmapScale.rgb * gmx_sunColour.w;
+
 	float3 diffuseComponent = albedo.xyz * diffuseLighting;
 	if ( SELFILLUM )
 		diffuseComponent = lerp( diffuseComponent, g_SelfIllumTint.xyz * albedo.xyz, albedo.a );

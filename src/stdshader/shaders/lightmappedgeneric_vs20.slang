@@ -100,6 +100,11 @@ VS_OUTPUT main( const VS_INPUT v )
 		o.tangentSpaceTranspose1.xyz = worldTangentT;
 		o.tangentSpaceTranspose2.xyz = worldNormal;
 	}
+	else
+	{
+		// GMX's sun lights the surface by its normal
+		o.tangentSpaceTranspose2.xyz = worldNormal;
+	}
 
 	if ( SEAMLESS )
 	{

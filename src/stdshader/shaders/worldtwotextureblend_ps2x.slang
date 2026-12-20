@@ -35,6 +35,7 @@
 #define HDRTYPE HDR_TYPE_NONE
 #include "common_flashlight_fxc.slang"
 #include "common_ps_fxc.slang"
+#include "gmx_sun.slang"
 
 #define g_SelfIllumTint						c[7]
 static const HALF g_OverbrightFactor = 2.0f;
@@ -191,6 +192,9 @@ float4 main( PS_INPUT i ) : SV_Target
 		{
 			diffuseLighting = lightmapColor1;
 		}
+
+		float3 worldSpaceNormal = i.tangentSpaceTranspose0.xyz * normal.x + i.tangentSpaceTranspose1.xyz * normal.y + i.tangentSpaceTranspose2.xyz * normal.z;
+		diffuseLighting += GmxSunLight( i.worldPos_projPosZ.xyz, worldSpaceNormal, g_EyePos, i.fragCoord.xy ) * gmx_sunColour.w;
 
 		// Only scale here since the flashlight will already be scaled properly
 		diffuseLighting *= g_OverbrightFactor;

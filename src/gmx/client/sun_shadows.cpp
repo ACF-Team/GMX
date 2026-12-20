@@ -1,5 +1,6 @@
 #include "gmx/client/sun_shadows.h"
 
+#include "gmx/client/level_renderer.h"
 #include "gmx/client/render_thread.h"
 #include "gmx/client/sun_shadow_sites.h"
 #include "gmx/engine/double_queries.h"
@@ -292,6 +293,7 @@ namespace gmx::client
 			{
 				if (light.type == SkyLight)
 				{
+					// vrad's intensity is already over 255, like the luxels
 					for (int i = 0; i < 3; ++i)
 						constants.colour[i] = light.intensity[i];
 					break;
@@ -315,7 +317,12 @@ namespace gmx::client
 				row(2, cascade.forward, 1.0 / range, (-math::Dot(origin, cascade.forward) - cascade.zNear) / range);
 				constants.texel[c] = static_cast<float>(side / SunCascadeResolution);
 			}
+			// the shader gets the lightmap times the material's tint and GetLightMapScaleFactor: LDR's is 2^2.2, HDR
+			// integer's 16, HDR float's 1
+			int hdr = CurrentHdrType();
+			constants.colour[3] = hdr == 1 ? 1.0f / 16.0f : hdr == 2 ? 1.0f : static_cast<float>(1.0 / std::pow(2.0, 2.2));
 			constants.mode[0] = state.debugMode;
+			constants.mode[1] = level.world.lighting == gmxmap::RealtimeSun ? 1.0f : 0.0f;
 			return constants;
 		}
 
@@ -351,7 +358,8 @@ namespace gmx::client
 		{
 			auto level = level::CurrentLevel();
 			auto frame = engine::ClientFrame();
-			if (!level || !frame || !platform::VulkanRenderer())
+			// a baked map's lightmaps have the sun: its cascades are only for the debug views
+			if (!level || !frame || !platform::VulkanRenderer() || (level->world.lighting != gmxmap::RealtimeSun && state.debugMode == 0.0f))
 				return Unbind(state);
 			auto sun = Sun(state, *level);
 			if (!sun)

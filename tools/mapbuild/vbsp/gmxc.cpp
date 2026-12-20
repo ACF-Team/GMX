@@ -228,7 +228,7 @@ namespace
 		/// The world's water brushes that are boxes
 		std::vector<gmxmap::Sea> waterBoxes;
 		/// gmx_map's lighting, worldgen and light_compression
-		gmxmap::LightingMode lighting = gmxmap::Lightmapped;
+		gmxmap::LightingMode lighting = gmxmap::RealtimeSun;
 		gmxmap::WorldGeneration worldGeneration = gmxmap::VbspGeneration;
 		gmxmap::LightCompression lightCompression = gmxmap::LzmaLight;
 		/// gmx_map's import: a compiled map brought in, moved by importOrigin
@@ -1143,8 +1143,12 @@ namespace
 		}
 
 		const char *lighting = ValueForKey( settings, "lighting" );
-		if ( *lighting && stricmp( lighting, "lightmapped" ) )
-			Error( "gmxbsp: gmx_map's lighting is %s, not lightmapped\n", lighting );
+		if ( !*lighting || !stricmp( lighting, "realtime" ) )
+			builder.lighting = gmxmap::RealtimeSun;
+		else if ( !stricmp( lighting, "baked" ) || !stricmp( lighting, "lightmapped" ) )
+			builder.lighting = gmxmap::Lightmapped;
+		else
+			Error( "gmxbsp: gmx_map's lighting is %s, not realtime or baked\n", lighting );
 		const char *worldGeneration = ValueForKey( settings, "worldgen" );
 		if ( *worldGeneration && stricmp( worldGeneration, "vbsp" ) )
 			Error( "gmxbsp: gmx_map's worldgen is %s, not vbsp\n", worldGeneration );

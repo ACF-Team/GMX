@@ -81,6 +81,13 @@ VS_OUTPUT main( const VS_INPUT v )
 		o.tangentSpaceTranspose1.xyz = float3( worldTangentS.y, worldTangentT.y, worldNormal.y );
 		o.tangentSpaceTranspose2.xyz = float3( worldTangentS.z, worldTangentT.z, worldNormal.z );
 	}
+	else
+	{
+		// GMX's sun lights the surface by its normal
+		o.tangentSpaceTranspose0.xyz = float3( 0.0f, 0.0f, worldNormal.x );
+		o.tangentSpaceTranspose1.xyz = float3( 0.0f, 0.0f, worldNormal.y );
+		o.tangentSpaceTranspose2.xyz = float3( 0.0f, 0.0f, worldNormal.z );
+	}
 
 	if ( SEAMLESS )
 	{

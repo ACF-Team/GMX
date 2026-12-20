@@ -6,6 +6,12 @@
 [
 	tilesize(integer) : "Tile Size" : 8192 : "The size of the world's tiles in units. A power of two, 1024 or more."
 
+	lighting(choices) : "Lighting" : "realtime" : "Realtime: the sun is drawn live with its shadows and can move, and the lightmaps hold the sky's light and the light that bounces. Baked: the sun is in the lightmaps, as in any Source map." =
+	[
+		"realtime" : "Realtime"
+		"baked" : "Baked"
+	]
+
 	sea_material(material) : "Sea Material" : "" : "A sea over the whole map, drawn with this water material. No sea without one."
 	sea_undersidematerial(material) : "Sea Underside Material" : "" : "What the sea's surface is drawn with from below."
 	sea_height(float) : "Sea Height" : "0" : "The height of the sea's surface."

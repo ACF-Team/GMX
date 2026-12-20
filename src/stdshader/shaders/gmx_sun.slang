@@ -7,10 +7,10 @@
 [[vk::binding( 23, 0 )]] cbuffer GmxSun
 {
 	float4 gmx_sunDirection;		// xyz towards the sun, w 1 while the cascades are bound
-	float4 gmx_sunColour;
+	float4 gmx_sunColour;			// rgb the sun's light in the lightmaps' units, w 1 / the lightmaps' scale
 	float4 gmx_sunCascades[9];		// three rows a cascade: u, v and depth
 	float4 gmx_sunTexel;			// each cascade's texel, in units
-	float4 gmx_sunMode;				// x: 0 lit, 1 visibility only, 2 visibility tinted by cascade
+	float4 gmx_sunMode;				// x: 0 lit, 1 visibility only, 2 visibility tinted by cascade; y: 1 when the lightmaps leave the sun out
 };
 
 [[vk::binding( 24, 0 )]] Sampler2DShadow gmx_sunCascade0;
@@ -74,6 +74,22 @@ float GmxSunVisibility( float3 position, float3 normal, float2 pixel, out int ca
 		return lit / 12.0;
 	}
 	return 1.0;
+}
+
+// The sun's direct light on a surface with that normal, in the lightmaps' units, 0 when the lightmaps have it already.
+// A normal of zero takes the face's own
+float3 GmxSunLight( float3 position, float3 normal, float3 eye, float2 pixel )
+{
+	if ( gmx_sunMode.y < 0.5 )
+		return float3( 0, 0, 0 );
+	float3 face = GmxFaceNormal( position, eye );
+	float length2 = dot( normal, normal );
+	float3 n = length2 > 1e-6 ? normal * rsqrt( length2 ) : face;
+	float lambert = saturate( dot( n, gmx_sunDirection.xyz ) );
+	if ( lambert <= 0.0 )
+		return float3( 0, 0, 0 );
+	int cascade;
+	return gmx_sunColour.rgb * ( lambert * GmxSunVisibility( position, face, pixel, cascade ) );
 }
 
 // What the debug modes draw in place of the surface's colour

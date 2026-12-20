@@ -456,7 +456,7 @@ static VkStencilOpState StencilState( const DWORD *rs, bool bBack )
 
 bool CVkDevice::PrepareDraw( D3DPRIMITIVETYPE type )
 {
-	if ( !m_pVertexShader || !m_pPixelShader )
+	if ( !m_pVertexShader )
 	{
 		VK_TODO();	// fixed function draws
 		return false;
@@ -467,28 +467,32 @@ bool CVkDevice::PrepareDraw( D3DPRIMITIVETYPE type )
 		return false;
 	}
 
+	// no pixel shader draws depth only, as DepthWrite does when nothing needs its colour
+	static const DxsoShaderInfo_t s_NoPixelShader = {};
+	bool bDepthOnly = !m_pPixelShader;
 	const DxsoShaderInfo_t &vsInfo = m_pVertexShader->Info();
-	const DxsoShaderInfo_t &psInfo = m_pPixelShader->Info();
+	const DxsoShaderInfo_t &psInfo = bDepthOnly ? s_NoPixelShader : m_pPixelShader->Info();
+	uint32_t psReads = bDepthOnly ? 0 : m_pPixelShader->NativeReads();
 
 	DxsoVariant_t vsVar, psVar;
 	psVar.vsOutputs = vsInfo.vsOutputs;
 	// a translated vs feeding a native ps writes zeros where d3d9 would have left the varying unset
 	if ( !m_pVertexShader->IsNative() )
-		vsVar.psReads = m_pPixelShader->NativeReads() & ~vsInfo.vsOutputs;
+		vsVar.psReads = psReads & ~vsInfo.vsOutputs;
 	for ( int i = 0; i < 16; i++ )
 	{
 		if ( psInfo.samplers[i] == DXSO_SAMPLER_2D && m_pTextures[i] && IsShadowFormat( m_pTextures[i]->Format() ) )
 			psVar.depthSamplers |= 1 << i;
 	}
 	VkShaderModule vs = m_pVertexShader->Module( vsVar );
-	VkShaderModule ps = m_pPixelShader->Module( psVar );
-	if ( !vs || !ps )
+	VkShaderModule ps = bDepthOnly ? VK_NULL_HANDLE : m_pPixelShader->Module( psVar );
+	if ( !vs || ( !ps && !bDepthOnly ) )
 	{
 		const DxsoShaderInfo_t &bad = vs ? psInfo : vsInfo;
 		Warning( "vk13: skipped a draw, its %s_%d_%d shader didn't translate\n", bad.bPixel ? "ps" : "vs", bad.major, bad.minor );
 		return false;
 	}
-	if ( uint32_t missing = m_pPixelShader->NativeReads() & ~( vsInfo.vsOutputs | vsVar.psReads ) )
+	if ( uint32_t missing = psReads & ~( vsInfo.vsOutputs | vsVar.psReads ) )
 	{
 		static uint32_t s_nWarned;
 		if ( !( s_nWarned & missing ) )
@@ -533,7 +537,7 @@ bool CVkDevice::PrepareDraw( D3DPRIMITIVETYPE type )
 	PipelineKey_t key;
 	memset( &key, 0, sizeof( key ) );
 	key.vs = m_pVertexShader->Id();
-	key.ps = m_pPixelShader->Id();
+	key.ps = bDepthOnly ? 0 : m_pPixelShader->Id();
 	key.vsVariant = vsVar;
 	key.psVariant = psVar;
 	uint32_t found = 0;
@@ -583,7 +587,7 @@ bool CVkDevice::PrepareDraw( D3DPRIMITIVETYPE type )
 		b.dstA = (uint8_t)BlendFactor( bSep ? rs[D3DRS_DESTBLENDALPHA] : rs[D3DRS_DESTBLEND], bX );
 		b.opA = (uint8_t)BlendOp( bSep ? rs[D3DRS_BLENDOPALPHA] : rs[D3DRS_BLENDOP] );
 		static const D3DRENDERSTATETYPE masks[4] = { D3DRS_COLORWRITEENABLE, D3DRS_COLORWRITEENABLE1, D3DRS_COLORWRITEENABLE2, D3DRS_COLORWRITEENABLE3 };
-		b.mask = (uint8_t)( rs[masks[i]] & 0xF );
+		b.mask = bDepthOnly ? 0 : (uint8_t)( rs[masks[i]] & 0xF );
 	}
 	if ( m_bRenderingDepth )
 		key.depth = m_pDepthStencil->Texture()->Info()->format;
@@ -617,7 +621,8 @@ bool CVkDevice::PrepareDraw( D3DPRIMITIVETYPE type )
 		stages[1].pName = "main";
 		CVkShader::SpecData_t vsSpec, psSpec;
 		stages[0].pSpecializationInfo = m_pVertexShader->SpecInfo( vsSpec );
-		stages[1].pSpecializationInfo = m_pPixelShader->SpecInfo( psSpec );
+		if ( !bDepthOnly )
+			stages[1].pSpecializationInfo = m_pPixelShader->SpecInfo( psSpec );
 
 		VkVertexInputBindingDescription bindings[16];
 		uint32_t nBindings = 0;
@@ -695,7 +700,7 @@ bool CVkDevice::PrepareDraw( D3DPRIMITIVETYPE type )
 
 		VkGraphicsPipelineCreateInfo gci = { VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO };
 		gci.pNext = &rci;
-		gci.stageCount = 2;
+		gci.stageCount = bDepthOnly ? 1 : 2;
 		gci.pStages = stages;
 		gci.pVertexInputState = &vi;
 		gci.pInputAssemblyState = &ia;

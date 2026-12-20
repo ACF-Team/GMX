@@ -304,6 +304,10 @@ namespace curvegeometry
 		double flDistance;
 	};
 	inline std::vector<PathPoint> Path( const hammermesh::CurveData &data, const Settings &settings, uint32_t nSpline );
+	// The path in the pieces left between the stretches its joins take (CurveJoins::cuts), each ending where a stretch
+	// starts as the curve's geometry does
+	inline std::vector<std::vector<PathPoint>> PathPieces( const hammermesh::CurveData &data, const Settings &settings, uint32_t nSpline,
+		std::vector<std::pair<double, double>> cuts );
 
 	// A curve with Junctions on, with the curve its settings name as its cross-section (nullptr for none)
 	struct JoinCurve
@@ -1016,6 +1020,47 @@ namespace curvegeometry
 			}
 		}
 		return flAcrossMax - flAcrossMin > 1e-6;
+	}
+
+
+	inline std::vector<std::vector<PathPoint>> PathPieces( const CurveData &data, const Settings &settings, uint32_t nSpline, std::vector<std::pair<double, double>> cuts )
+	{
+		std::vector<std::vector<PathPoint>> pieces;
+		if ( nSpline >= data.splines.size() )
+			return pieces;
+		if ( cuts.empty() || curveops::IsCyclic( data.splines[nSpline] ) )
+		{
+			pieces.push_back( Path( data, settings, nSpline ) );
+			return pieces;
+		}
+		const auto samples = curveops::Evaluate( data, nSpline );
+		if ( samples.size() < 2 )
+			return pieces;
+		std::vector<Row> rows;
+		MakeFrames( rows, samples, settings, false );
+		auto point = []( const Row &row ) { return PathPoint{ row.position, row.tangent, row.up, row.right, row.flRadius, row.flDistance }; };
+		auto piece = [&]( double d0, double d1 ) {
+			if ( d1 - d0 < 1e-3 )
+				return;
+			std::vector<PathPoint> path;
+			path.push_back( point( RowAt( rows, d0 ) ) );
+			for ( const Row &row : rows )
+			{
+				if ( row.flDistance > d0 + 1e-6 && row.flDistance < d1 - 1e-6 )
+					path.push_back( point( row ) );
+			}
+			path.push_back( point( RowAt( rows, d1 ) ) );
+			pieces.push_back( std::move( path ) );
+		};
+		std::sort( cuts.begin(), cuts.end() );
+		double flFrom = rows.front().flDistance;
+		for ( const auto &[d0, d1] : cuts )
+		{
+			piece( flFrom, std::min( d0, rows.back().flDistance ) );
+			flFrom = std::max( flFrom, d1 );
+		}
+		piece( flFrom, rows.back().flDistance );
+		return pieces;
 	}
 
 

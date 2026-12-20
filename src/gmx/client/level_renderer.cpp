@@ -367,8 +367,9 @@ namespace gmx::client
 			std::uint64_t wanted = 0;
 		};
 
-		/// A square of sweep cells drawn as one far off: at level L it's 2^L cells a side, its strips coarser the higher it is.
-		/// Its SweepDraws comes after the cells' in Graphics::sweeps
+		/// A square of sweep cells drawn as one: at level 0 a block of cells, at level L 2^L blocks a side. Far off it's drawn
+		/// as strips, coarser the higher it is, and a block is drawn in full near the eye. Graphics::sweeps has its strips'
+		/// SweepDraws at its own place, and a block's cells in full as far again past the nodes
 		struct SweepFarNode
 		{
 			int level = 0;
@@ -562,7 +563,7 @@ namespace gmx::client
 			level::LightLayout light;
 			/// By MATERIALS record, those the sweeps use
 			std::vector<SweepMaterial> sweepMaterials;
-			/// By sweep cell, then by far node
+			/// By far node: its strips, then its cells in full
 			std::vector<SweepDraws> sweeps;
 			std::vector<SweepFarNode> sweepFar;
 			std::vector<std::int32_t> sweepFarRoots;
@@ -1381,6 +1382,10 @@ namespace gmx::client
 		constexpr auto SweepMeshTime = std::chrono::milliseconds(2);
 		constexpr std::size_t SweepVerticesKept = 6'000'000;
 
+		/// The cells are drawn in blocks of two to this a side, for fewer draws than a cell at a time, and how far across
+		/// a block is
+		constexpr int SweepBlockCells = 2;
+		constexpr double SweepBlockSize = gmxmap::SweepCellSize * (1 << SweepBlockCells);
 		/// A far node's strips at level 0 stay within this of their paths, and twice as far each level up
 		constexpr float SweepFarTolerance = 24.0f;
 		/// A strip narrower than this times the distance its node is drawn from is left out
@@ -1396,18 +1401,46 @@ namespace gmx::client
 
 		double SweepFarLift(const level::Level& level, const math::Vector3d& point, int farLevel, bool last);
 
-		/// A sweep cell's triangles as drawn, or a far node's past the cells, by material and by the lightmap page of the
-		/// ground under each: a triangle takes the light of the chunk under its middle, its corners held inside that chunk.
-		/// Any thread
+		/// A far node's triangles as drawn, by its place in Graphics::sweeps: its strips, or past the nodes its cells in full.
+		/// They're sorted by material and by the lightmap page of the ground under each: a triangle takes the light of the
+		/// chunk under its middle, its corners held inside that chunk. Any thread
 		PreparedSweeps PrepareSweeps(const level::Level& level, const Graphics& graphics, std::uint32_t index)
 		{
 			PreparedSweeps out{index};
 			std::shared_ptr<const level::BuiltSweeps> built;
-			if (index < level.sweeps.CellCount())
-				built = level.sweeps.Built(index);
+			if (index >= graphics.sweepFar.size())
+			{
+				const auto& node = graphics.sweepFar[index - graphics.sweepFar.size()];
+				auto whole = std::make_shared<level::BuiltSweeps>();
+				whole->corner = node.corner;
+				for (auto cell : node.cells)
+				{
+					auto made = level.sweeps.Built(cell);
+					auto offset = made->corner - node.corner;
+					auto base = static_cast<std::uint32_t>(whole->vertices.size());
+					for (auto vertex : made->vertices)
+					{
+						for (std::size_t axis = 0; axis < 3; ++axis)
+							vertex.position[axis] = static_cast<float>(vertex.position[axis] + offset[axis]);
+						whole->vertices.push_back(vertex);
+					}
+					for (const auto& part : made->parts)
+					{
+						auto into = std::ranges::find_if(whole->parts, [&](const gmxsweep::Part& have) { return have.material == part.material; });
+						if (into == whole->parts.end())
+						{
+							whole->parts.push_back({part.material, false, {}});
+							into = whole->parts.end() - 1;
+						}
+						for (auto i : part.indices)
+							into->indices.push_back(base + i);
+					}
+				}
+				built = std::move(whole);
+			}
 			else
 			{
-				const auto& node = graphics.sweepFar[index - level.sweeps.CellCount()];
+				const auto& node = graphics.sweepFar[index];
 				auto strips = std::make_shared<level::BuiltSweeps>(level.sweeps.Far(node.cells, SweepFarDetail(node.level, node.covers), node.corner));
 				// over the coarse ground drawn out there, but for the skirts
 				std::vector<bool> stays(strips->vertices.size());
@@ -1495,8 +1528,8 @@ namespace gmx::client
 			return out;
 		}
 
-		/// The far nodes over the sweep cells: a level 0 node for each cell, and the squares of four over them up to one that
-		/// holds them all
+		/// The far nodes over the sweep cells: a level 0 node for each block of cells, and the squares of four over them up to
+		/// one that holds them all
 		void MakeSweepFar(const level::Level& level, Graphics& graphics)
 		{
 			const auto& sweeps = level.sweeps;
@@ -1505,18 +1538,29 @@ namespace gmx::client
 			auto key = [](std::int32_t x, std::int32_t y) { return (static_cast<std::uint64_t>(static_cast<std::uint32_t>(x)) << 32) | static_cast<std::uint32_t>(y); };
 			std::vector<std::int32_t> current;
 			const auto& cells = sweeps.Data().cells;
+			std::vector<std::pair<std::int32_t, std::int32_t>> places;
 			for (std::uint32_t cell = 0; cell < cells.size(); ++cell)
 			{
-				SweepFarNode node;
-				node.bounds = sweeps.BoundsOf(cell);
-				node.corner = sweeps.CornerOf(cell);
-				node.cells = {cell};
-				current.push_back(static_cast<std::int32_t>(nodes.size()));
-				nodes.push_back(std::move(node));
+				std::int32_t x = cells[cell].index[0] >> SweepBlockCells, y = cells[cell].index[1] >> SweepBlockCells;
+				auto [found, added] = index.try_emplace(key(x, y), static_cast<std::int32_t>(nodes.size()));
+				if (added)
+				{
+					SweepFarNode node;
+					node.bounds = sweeps.BoundsOf(cell);
+					node.corner = {static_cast<double>(x) * SweepBlockSize, static_cast<double>(y) * SweepBlockSize, sweeps.CornerOf(cell).z};
+					current.push_back(found->second);
+					places.emplace_back(x, y);
+					nodes.push_back(std::move(node));
+				}
+				auto& node = nodes[static_cast<std::size_t>(found->second)];
+				node.cells.push_back(cell);
+				const auto& bounds = sweeps.BoundsOf(cell);
+				for (std::size_t axis = 0; axis < 3; ++axis)
+				{
+					node.bounds.min[axis] = std::min(node.bounds.min[axis], bounds.min[axis]);
+					node.bounds.max[axis] = std::max(node.bounds.max[axis], bounds.max[axis]);
+				}
 			}
-			std::vector<std::pair<std::int32_t, std::int32_t>> places;
-			for (const auto& cell : cells)
-				places.emplace_back(cell.index[0], cell.index[1]);
 			// how far off a heightmap's chunks are drawn from their own points, with their cuts: until the node over a chunk
 			// stops splitting, by its nearest point
 			double cutReach = 0.0;
@@ -1552,8 +1596,8 @@ namespace gmx::client
 						parent.level = farLevel;
 						parent.covers = covers(farLevel);
 						parent.bounds = nodes[static_cast<std::size_t>(current[k])].bounds;
-						parent.corner = {static_cast<double>(px) * gmxmap::SweepCellSize * static_cast<double>(1 << farLevel),
-							static_cast<double>(py) * gmxmap::SweepCellSize * static_cast<double>(1 << farLevel), nodes[static_cast<std::size_t>(current[k])].corner.z};
+						parent.corner = {static_cast<double>(px) * SweepBlockSize * static_cast<double>(1 << farLevel),
+							static_cast<double>(py) * SweepBlockSize * static_cast<double>(1 << farLevel), nodes[static_cast<std::size_t>(current[k])].corner.z};
 						parents.push_back(found->second);
 						parentPlaces.emplace_back(px, py);
 						nodes.push_back(std::move(parent));
@@ -1579,11 +1623,10 @@ namespace gmx::client
 				node.bounds.max.z += SweepFarTolerance * static_cast<double>(1 << node.level) + (node.bounds.max.z - node.bounds.min.z) + 256.0;
 		}
 
-		/// What a sweep cell's or far node's meshes hold, by its place in Graphics::sweeps
-		const partition::Bounds& SweepBounds(const level::Level& level, const Graphics& graphics, std::uint32_t index)
+		/// What a far node's meshes hold, by their place in Graphics::sweeps
+		const partition::Bounds& SweepBounds(const Graphics& graphics, std::uint32_t index)
 		{
-			auto cellCount = static_cast<std::uint32_t>(level.sweeps.CellCount());
-			return index < cellCount ? level.sweeps.BoundsOf(index) : graphics.sweepFar[index - cellCount].bounds;
+			return graphics.sweepFar[index % graphics.sweepFar.size()].bounds;
 		}
 
 		/// A sweep cell's static meshes from what was prepared. Main thread
@@ -2765,7 +2808,7 @@ namespace gmx::client
 
 			// the materials the sweeps are drawn with. Their cells' meshes are made as the eye comes near
 			MakeSweepFar(level, *graphics);
-			graphics->sweeps.resize(level.sweeps.CellCount() + graphics->sweepFar.size());
+			graphics->sweeps.resize(graphics->sweepFar.size() * 2);
 			graphics->sweepMaterials.resize(level.materials.size());
 			auto sweepMaterial = [&](std::uint32_t index) {
 				auto& held = graphics->sweepMaterials[index];
@@ -3256,7 +3299,7 @@ namespace gmx::client
 			auto frame = graphics.ground.frame;
 			auto& requests = graphics.sweepRequests;
 			std::erase_if(requests, [&](std::uint32_t cell) { return graphics.sweeps[cell].made || graphics.sweeps[cell].preparing; });
-			std::ranges::sort(requests, {}, [&](std::uint32_t cell) { return BoxDistance(graphics.eye, SweepBounds(*state.level, graphics, cell)); });
+			std::ranges::sort(requests, {}, [&](std::uint32_t cell) { return BoxDistance(graphics.eye, SweepBounds(graphics, cell)); });
 			graphics.sweepWorker->Want(requests);
 			for (auto& prepared : graphics.sweepWorker->Take())
 			{
@@ -3312,18 +3355,18 @@ namespace gmx::client
 			}
 		}
 
-		/// Calls draw with each Drawn of the sweeps that are visible: the cells within SweepReach of the eye, and past them
-		/// the far nodes, a node once the eye is as many times further as it has cells a side, else its children. What's
-		/// wanted without meshes is asked for, seen or not, and what it's to take over from is drawn until it's made
+		/// Calls draw with each Drawn of the sweeps that are visible: the far nodes from their roots, a node as its strips
+		/// once the eye is as many times SweepReach from it as it has blocks a side, else its children, and a block within
+		/// SweepReach as its cells in full. What's wanted without meshes is asked for, seen or not, and what it's to take
+		/// over from is drawn until it's made
 		template <class Draw>
 		void DrawSweeps(State& state, const math::Vector3d& eye, const std::function<bool(const partition::Bounds&)>& visible, Draw&& draw)
 		{
 			auto& graphics = *state.graphics;
-			const auto& sweeps = state.level->sweeps;
-			if (sweeps.Empty())
+			if (graphics.sweepFar.empty())
 				return;
 			auto frame = graphics.ground.frame;
-			auto cellCount = static_cast<std::uint32_t>(sweeps.CellCount());
+			auto nodeCount = static_cast<std::uint32_t>(graphics.sweepFar.size());
 			// whether it's made. Asked for if not, held if so
 			auto have = [&](std::uint32_t index) {
 				auto& draws = graphics.sweeps[index];
@@ -3340,6 +3383,7 @@ namespace gmx::client
 				return false;
 			};
 			auto show = [&](std::uint32_t index) {
+				graphics.sweeps[index].used = frame;
 				for (const auto& drawn : graphics.sweeps[index].drawn)
 				{
 					if (visible(drawn.bounds))
@@ -3355,34 +3399,31 @@ namespace gmx::client
 				double distance = BoxDistance(eye, node.bounds);
 				double reach = SweepReach * static_cast<double>(1 << node.level);
 				bool seen = visible(node.bounds);
-				if (distance > reach)
+				if (node.level == 0 && distance <= SweepReach)
 				{
-					// its meshes are asked for a little before they're seen
-					if ((seen || distance < reach * 2.0) && have(cellCount + n) && seen)
-						show(cellCount + n);
-					continue;
-				}
-				if (node.level == 0)
-				{
-					if (have(node.cells.front()))
+					if (have(nodeCount + n))
 					{
 						if (seen)
-							show(node.cells.front());
+							show(nodeCount + n);
 					}
-					else if (graphics.sweeps[cellCount + n].made && seen)
-					{
-						graphics.sweeps[cellCount + n].used = frame;
-						show(cellCount + n);
-					}
+					else if (graphics.sweeps[n].made && seen)
+						show(n);
+					continue;
+				}
+				if (distance > reach || node.level == 0)
+				{
+					// its meshes are asked for a little before they're seen
+					if ((seen || distance < reach * 2.0) && have(n) && seen)
+						show(n);
 					continue;
 				}
 				bool ready = true;
 				for (auto child : node.children)
 				{
 					if (child >= 0)
-						ready = have(cellCount + static_cast<std::uint32_t>(child)) && ready;
+						ready = have(static_cast<std::uint32_t>(child)) && ready;
 				}
-				if (ready || !graphics.sweeps[cellCount + n].made)
+				if (ready || !graphics.sweeps[n].made)
 				{
 					for (auto child : node.children)
 					{
@@ -3391,9 +3432,8 @@ namespace gmx::client
 					}
 					continue;
 				}
-				graphics.sweeps[cellCount + n].used = frame;
 				if (seen)
-					show(cellCount + n);
+					show(n);
 			}
 		}
 

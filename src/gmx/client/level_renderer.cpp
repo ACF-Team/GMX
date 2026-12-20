@@ -36,6 +36,7 @@
 #include <functional>
 #include <limits>
 #include <map>
+#include <set>
 #include <memory>
 #include <mutex>
 #include <numbers>
@@ -1373,6 +1374,8 @@ namespace gmx::client
 		constexpr int GroundLevelsKept = 4;
 		/// 16 bit indices
 		constexpr std::size_t MeshVertexLimit = 65536;
+		/// How far a cut cell's ground goes on down and in under what cut it
+		constexpr double CutLip = 4.0;
 		/// How long a frame makes Drawn meshes for (one at least), and their vertices kept at most
 		constexpr auto DrawnMeshTime = std::chrono::milliseconds(3);
 		constexpr std::size_t DrawnVerticesKept = 12'000'000;
@@ -2122,9 +2125,27 @@ namespace gmx::client
 						const auto& chunk = *corner00.chunk;
 						std::size_t before = vertices.size(), indicesBefore = indices.size();
 						bool fits = true;
+						// its triangles' edges, to tell the ones along the cut: no other triangle has them
+						std::set<std::array<double, 4>> edges;
 						level.ForEachCellTriangle(chunk, corner00.i, corner00.j,
 							[&](const level::Level::GroundPoint& a, const level::Level::GroundPoint& b, const level::Level::GroundPoint& c) {
-								if (vertices.size() + 9 + 8 * static_cast<std::size_t>(n - 1) > MeshVertexLimit)
+								edges.insert({a.u, a.v, b.u, b.v});
+								edges.insert({b.u, b.v, c.u, c.v});
+								edges.insert({c.u, c.v, a.u, a.v});
+							});
+						auto alongCut = [&](const level::Level::GroundPoint& p, const level::Level::GroundPoint& q) {
+							if (edges.count({q.u, q.v, p.u, p.v}))
+								return false;
+							// the cell's own sides and its diagonal are the ground's
+							double pu = p.u - corner00.i, pv = p.v - corner00.j, qu = q.u - corner00.i, qv = q.v - corner00.j;
+							const double tiny = 1e-6;
+							auto both = [&](double a, double b, double at) { return std::abs(a - at) < tiny && std::abs(b - at) < tiny; };
+							return !both(pu, qu, 0.0) && !both(pu, qu, 1.0) && !both(pv, qv, 0.0) && !both(pv, qv, 1.0) &&
+								!(std::abs(pu - pv) < tiny && std::abs(qu - qv) < tiny);
+						};
+						level.ForEachCellTriangle(chunk, corner00.i, corner00.j,
+							[&](const level::Level::GroundPoint& a, const level::Level::GroundPoint& b, const level::Level::GroundPoint& c) {
+								if (vertices.size() + 15 + 8 * static_cast<std::size_t>(n - 1) > MeshVertexLimit)
 								{
 									fits = false;
 									return;
@@ -2180,6 +2201,35 @@ namespace gmx::client
 									{
 										auto lowered = vertices[from];
 										lowered.position.z -= static_cast<float>(skirtDepth);
+										vertices.push_back(lowered);
+									}
+									auto low1 = static_cast<std::uint16_t>(low0 + 1);
+									indices.insert(indices.end(), {top0, top1, low1, top0, low1, low0, top0, low1, top1, top0, low0, low1});
+								}
+								// a lip from each edge along the cut, down and in under what cut it. The two edges never
+								// quite meet, and sky shows through the hairline between them without it
+								auto world = [&](const level::Level::GroundPoint& p) {
+									return heightmap.Point(static_cast<double>(baseX) + p.u - corner00.i + i, static_cast<double>(baseY) + p.v - corner00.j + j, p.h);
+								};
+								for (int k = 0; k < 3; ++k)
+								{
+									const auto &p = *corners[k], &q = *corners[(k + 1) % 3], &r = *corners[(k + 2) % 3];
+									if (!alongCut(p, q))
+										continue;
+									auto from = world(p);
+									auto out = math::Cross(heightmap.axes[2], world(q) - from);
+									if (math::Dot(out, out) < 1e-12)
+										continue;
+									out = math::Normalized(out);
+									if (math::Dot(out, world(r) - from) > 0.0)
+										out = out * -1.0;
+									auto shift = ((out - heightmap.axes[2]) * CutLip).ToFloat();
+									auto top0 = static_cast<std::uint16_t>(first + k), top1 = static_cast<std::uint16_t>(first + (k + 1) % 3);
+									auto low0 = static_cast<std::uint16_t>(vertices.size());
+									for (auto top : {top0, top1})
+									{
+										auto lowered = vertices[top];
+										lowered.position.x += shift.x, lowered.position.y += shift.y, lowered.position.z += shift.z;
 										vertices.push_back(lowered);
 									}
 									auto low1 = static_cast<std::uint16_t>(low0 + 1);

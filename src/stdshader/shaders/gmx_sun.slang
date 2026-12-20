@@ -20,7 +20,8 @@
 #define GMX_SUN_CASCADES 3
 #define GMX_SUN_RESOLUTION 2048.0
 
-// a disc of taps, a texel and a half across, turned per pixel so its steps become noise
+// a disc of taps, a texel and a half across, turned per quarter texel of the cascade so its steps become noise that
+// stays put on the ground as the view moves
 static const float2 gmx_sunTaps[12] = {
 	float2( -0.326, -0.406 ), float2( -0.840, -0.074 ), float2( -0.696, 0.457 ), float2( -0.203, 0.621 ),
 	float2( 0.962, -0.195 ), float2( 0.473, -0.480 ), float2( 0.519, 0.767 ), float2( 0.185, -0.893 ),
@@ -43,7 +44,7 @@ float3 GmxFaceNormal( float3 position, float3 eye )
 }
 
 // How much of the sun reaches position, 1 lit to 0 in shadow. cascade gets the one read, -1 for none
-float GmxSunVisibility( float3 position, float3 normal, float2 pixel, out int cascade )
+float GmxSunVisibility( float3 position, float3 normal, out int cascade )
 {
 	cascade = -1;
 	if ( gmx_sunDirection.w == 0.0 )
@@ -62,7 +63,8 @@ float GmxSunVisibility( float3 position, float3 normal, float2 pixel, out int ca
 		cascade = c;
 		// a texel's worth of depth, for what the offset doesn't cover
 		float depth = uvd.z - texel * length( row2.xyz );
-		float angle = 6.2831853 * frac( 52.9829189 * frac( dot( pixel, float2( 0.06711056, 0.00583715 ) ) ) );
+		float2 cell = floor( uvd.xy * ( GMX_SUN_RESOLUTION * 4.0 ) );
+		float angle = 6.2831853 * frac( 52.9829189 * frac( dot( cell, float2( 0.06711056, 0.00583715 ) ) ) );
 		float2 turn = float2( cos( angle ), sin( angle ) );
 		float lit = 0.0;
 		for ( int t = 0; t < 12; t++ )
@@ -78,7 +80,7 @@ float GmxSunVisibility( float3 position, float3 normal, float2 pixel, out int ca
 
 // The sun's direct light on a surface with that normal, in the lightmaps' units, 0 when the lightmaps have it already.
 // A normal of zero takes the face's own
-float3 GmxSunLight( float3 position, float3 normal, float3 eye, float2 pixel )
+float3 GmxSunLight( float3 position, float3 normal, float3 eye )
 {
 	if ( gmx_sunMode.y < 0.5 )
 		return float3( 0, 0, 0 );
@@ -89,7 +91,7 @@ float3 GmxSunLight( float3 position, float3 normal, float3 eye, float2 pixel )
 	if ( lambert <= 0.0 )
 		return float3( 0, 0, 0 );
 	int cascade;
-	return gmx_sunColour.rgb * ( lambert * GmxSunVisibility( position, face, pixel, cascade ) );
+	return gmx_sunColour.rgb * ( lambert * GmxSunVisibility( position, face, cascade ) );
 }
 
 // How much of the sun reaches a model's point. Past the terminator, where half lambert and light warps still light it,
@@ -101,12 +103,12 @@ float GmxSunModelVisibility( float visibility, float NdotL )
 
 // The sun's light reaching a model's point, before the angle it meets the surface at. 0 when the engine lights models
 // with the sun itself
-float3 GmxSunModelLight( float3 position, float3 eye, float2 pixel, float NdotL )
+float3 GmxSunModelLight( float3 position, float3 eye, float NdotL )
 {
 	if ( gmx_sunMode.y < 0.5 )
 		return float3( 0, 0, 0 );
 	int cascade;
-	float visibility = GmxSunVisibility( position, GmxFaceNormal( position, eye ), pixel, cascade );
+	float visibility = GmxSunVisibility( position, GmxFaceNormal( position, eye ), cascade );
 	return gmx_sunColour.rgb * GmxSunModelVisibility( visibility, NdotL );
 }
 
@@ -123,7 +125,7 @@ float3 GmxSunVertexLight( float3 position, float3 normal, bool halfLambert )
 		term = term * term;
 	}
 	int cascade;
-	float visibility = GmxSunVisibility( position, normal, float2( 0, 0 ), cascade );
+	float visibility = GmxSunVisibility( position, normal, cascade );
 	return gmx_sunColour.rgb * ( max( 0.0, term ) * GmxSunModelVisibility( visibility, NdotL ) );
 }
 

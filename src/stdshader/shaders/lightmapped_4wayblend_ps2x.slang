@@ -301,7 +301,7 @@ float4 main( PS_INPUT i ) : SV_Target
 
 	float3 worldSpaceNormal = TangentToWorld( i, vNormal.xyz );
 
-	diffuseLighting += GmxSunLight( i.worldPos_projPosZ.xyz, worldSpaceNormal, g_EyePos, i.fragCoord.xy ) * g_TintValuesTimesLightmapScale.rgb * gmx_sunColour.w;
+	diffuseLighting += GmxSunLight( i.worldPos_projPosZ.xyz, worldSpaceNormal, g_EyePos ) * g_TintValuesTimesLightmapScale.rgb * gmx_sunColour.w;
 
 	float3 diffuseComponent = albedo.xyz * diffuseLighting;
 	if ( SELFILLUM )
@@ -361,7 +361,7 @@ float4 main( PS_INPUT i ) : SV_Target
 	if ( gmx_sunMode.x > 0.5 )
 	{
 		int cascade;
-		float visibility = GmxSunVisibility( i.worldPos_projPosZ.xyz, GmxFaceNormal( i.worldPos_projPosZ.xyz, g_EyePos ), i.fragCoord.xy, cascade );
+		float visibility = GmxSunVisibility( i.worldPos_projPosZ.xyz, GmxFaceNormal( i.worldPos_projPosZ.xyz, g_EyePos ), cascade );
 		return dx9_output( FinalOutput( float4( GmxSunDebugColour( visibility, cascade ), alpha ), 0, PIXEL_FOG_TYPE_NONE, TONEMAP_SCALE_NONE ), i.fragCoord, i.fog );
 	}
 

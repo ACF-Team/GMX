@@ -228,7 +228,7 @@ float4 main( PS_INPUT i ) : SV_Target
 
 	float3 diffuseLighting = float3( 1.0f, 1.0f, 1.0f );
 	float3 envMapColor = float3( 0.0f, 0.0f, 0.0f );
-	float3 gmxSun = GmxSunModelLight( vWorldPos, g_EyePos_SpecExponent.xyz, i.fragCoord.xy, dot( worldSpaceNormal, gmx_sunDirection.xyz ) );
+	float3 gmxSun = GmxSunModelLight( vWorldPos, g_EyePos_SpecExponent.xyz, dot( worldSpaceNormal, gmx_sunDirection.xyz ) );
 	if( !bFlashlight )
 	{
 		// Summation of diffuse illumination from all local lights

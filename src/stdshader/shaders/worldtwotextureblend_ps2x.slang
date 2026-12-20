@@ -194,7 +194,7 @@ float4 main( PS_INPUT i ) : SV_Target
 		}
 
 		float3 worldSpaceNormal = i.tangentSpaceTranspose0.xyz * normal.x + i.tangentSpaceTranspose1.xyz * normal.y + i.tangentSpaceTranspose2.xyz * normal.z;
-		diffuseLighting += GmxSunLight( i.worldPos_projPosZ.xyz, worldSpaceNormal, g_EyePos, i.fragCoord.xy ) * gmx_sunColour.w;
+		diffuseLighting += GmxSunLight( i.worldPos_projPosZ.xyz, worldSpaceNormal, g_EyePos ) * gmx_sunColour.w;
 
 		// Only scale here since the flashlight will already be scaled properly
 		diffuseLighting *= g_OverbrightFactor;

@@ -318,7 +318,7 @@ float4 main( PS_INPUT i ) : SV_Target
 	if( bDiffuseLighting || bVertexColor && !( bVertexColor && bDiffuseLighting ) )
 	{
 		diffuseLighting = i.color.rgb;
-		diffuseLighting += i.gmxSunTerm.x * GmxSunModelLight( i.worldPos_projPosZ.xyz, g_EyePos.xyz, i.fragCoord.xy, i.gmxSunTerm.y );
+		diffuseLighting += i.gmxSunTerm.x * GmxSunModelLight( i.worldPos_projPosZ.xyz, g_EyePos.xyz, i.gmxSunTerm.y );
 	}
 
 	if ( STATIC_LIGHT_LIGHTMAP )

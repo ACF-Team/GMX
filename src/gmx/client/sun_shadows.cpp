@@ -67,6 +67,8 @@ namespace gmx::client
 			std::array<SunCascade, SunCascades> cascades;
 			math::Vector3d frame;
 			std::array<std::vector<float>, SunCascades> depth;
+			/// A point the check also looks up in each cascade, from the request
+			std::optional<math::Vector3d> probe;
 			bool done = false;
 		};
 
@@ -498,6 +500,33 @@ namespace gmx::client
 						compared ? 100.0 * agreed / compared : 0.0, compared ? sum / compared : 0.0, median, p99, worst, extra, missed, open);
 				}
 			}
+			if (readback.probe)
+			{
+				for (int c = 0; c < SunCascades; ++c)
+				{
+					const auto& cascade = readback.cascades[static_cast<std::size_t>(c)];
+					const auto& depth = readback.depth[static_cast<std::size_t>(c)];
+					if (depth.empty())
+						continue;
+					double texel = 2.0 * cascade.extent / SunCascadeResolution;
+					double range = cascade.zFar - cascade.zNear;
+					Log::Info("sun shadows: check: cascade {} origin {:.3f} {:.3f} {:.3f} right {:.6f} {:.6f} {:.6f} up {:.6f} {:.6f} {:.6f} forward {:.6f} {:.6f} {:.6f} extent {:.3f} near {:.3f} far {:.3f}",
+						c, cascade.origin.x, cascade.origin.y, cascade.origin.z, cascade.right.x, cascade.right.y, cascade.right.z, cascade.up.x, cascade.up.y,
+						cascade.up.z, cascade.forward.x, cascade.forward.y, cascade.forward.z, cascade.extent, cascade.zNear, cascade.zFar);
+					auto offset = *readback.probe - cascade.origin;
+					double u = math::Dot(offset, cascade.right), v = math::Dot(offset, cascade.up);
+					double expected = math::Dot(offset, cascade.forward) - cascade.zNear;
+					int px = static_cast<int>(std::floor((u + cascade.extent) / texel));
+					int py = static_cast<int>(std::floor((cascade.extent - v) / texel));
+					if (px < 0 || py < 0 || px >= SunCascadeResolution || py >= SunCascadeResolution)
+						continue;
+					double stored = depth[static_cast<std::size_t>(py) * SunCascadeResolution + static_cast<std::size_t>(px)] * range;
+					auto start = cascade.origin + cascade.right * u + cascade.up * v + cascade.forward * cascade.zNear;
+					auto trace = level::Trace(*level, start, cascade.forward * range, {}, Solid);
+					Log::Info("sun shadows: check: probe in cascade {}: texel {} {}, stored {:.2f}, the point {:.2f}, the level {:.2f}", c, px, py, stored,
+						expected, trace.fraction < 1.0 ? trace.fraction * range : -1.0);
+				}
+			}
 			Log::Info("sun shadows: check took {:.1f} s", std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count());
 		}
 
@@ -509,9 +538,17 @@ namespace gmx::client
 			std::error_code error;
 			if (!std::filesystem::exists(request, error))
 				return;
+			std::optional<math::Vector3d> probe;
+			{
+				std::ifstream in(request);
+				double x = 0.0, y = 0.0, z = 0.0;
+				if (in >> x >> y >> z)
+					probe = math::Vector3d{x, y, z};
+			}
 			std::filesystem::remove(request, error);
 			auto readback = std::make_shared<Readback>();
 			readback->cascades = *state.cascades;
+			readback->probe = probe;
 			readback->frame = engine::ClientFrame().value_or(math::Vector3d{});
 			auto textures = state.deviceDepth;
 			Log::Info("sun shadows: check requested");

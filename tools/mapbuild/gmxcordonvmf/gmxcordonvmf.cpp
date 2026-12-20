@@ -2,6 +2,8 @@
 // quickly. The meshes and curves beside the map (.meshes) go in as they compile (modifiers applied, curves' geometry
 // made), only their faces with their middles in the box. The world's brushes and the entities are kept, the spawn put
 // over the box
+#include "dvector.h"
+#include "hammer/curvegeometry.h"
 #include "hammer/hammermesh.h"
 
 #include <cstdio>
@@ -168,6 +170,11 @@ int main( int argc, char **argv )
 		return 1;
 	}
 	bytes = {};
+	if ( !curvegeometry::BuildFile( curves, &error ) )
+	{
+		fprintf( stderr, "gmxcordonvmf: %s.meshes: %s\n", base( in ).c_str(), error.c_str() );
+		return 1;
+	}
 	double top = box.mins[2];
 	size_t faces = 0;
 	for ( const Mesh &mesh : Compiled( meshes, curves ) )

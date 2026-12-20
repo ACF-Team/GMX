@@ -5,6 +5,7 @@
 
 #include "vbsp.h"
 #include "gmxc_heightmaps.h"
+#include "gmxc_curves.h"
 #include "hammer/hammermesh.h"
 
 #include <algorithm>
@@ -980,9 +981,9 @@ void GmxcCompileHeightmaps( const char *pszSource, double tileSize, const std::f
 	ResolveOverlaps( fields );
 	for ( Field &f : fields )
 		IndexCuts( f );
-	LogCurveLighting( fields, curves );
 	curves.clear();
 	curves.shrink_to_fit();
+	LogCurveLighting( fields, GmxcMapObjects( pszSource ).curves );
 
 	std::vector<gmxmap::Bytes> chunkData;
 	for ( const Field &f : fields )

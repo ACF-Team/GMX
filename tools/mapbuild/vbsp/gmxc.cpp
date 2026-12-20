@@ -12,6 +12,7 @@
 #include "gmxbsplib.h"
 #include "gmxc_triangles.h"
 #include "gmxc_heightmaps.h"
+#include "gmxc_curves.h"
 #include "hammer/hammermesh.h"
 #include "gamebspfile.h"
 #include "zip_utils.h"
@@ -2121,16 +2122,8 @@ namespace
 	/// curves' geometry made) as lightmapped meshes, and what they collide as
 	void CollectMeshes()
 	{
-		std::string name = std::string( source ) + ".meshes";
-		std::vector<std::uint8_t> bytes;
-		if ( !ReadWholeFile( name, bytes ) )
-			return;
-		std::vector<hammermesh::Mesh> meshes;
-		std::vector<hammermesh::Curve> curves;
-		std::string error;
-		if ( !hammermesh::Read( bytes.data(), bytes.size(), meshes, curves, &error ) )
-			Error( "gmxbsp: %s: %s\n", name.c_str(), error.c_str() );
-		meshes = hammermesh::Compiled( meshes, curves );
+		const GmxcObjects &objects = GmxcMapObjects( source );
+		const std::vector<hammermesh::Mesh> meshes = hammermesh::Compiled( objects.meshes, objects.curves );
 		int faces = 0;
 		for ( const auto &mesh : meshes )
 		{

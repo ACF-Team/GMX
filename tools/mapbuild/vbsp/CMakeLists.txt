@@ -46,7 +46,7 @@ target_compile_definitions(gmxc_triangles PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
 target_compile_options(gmxc_triangles PRIVATE /permissive- /utf-8 /Zc:__cplusplus)
 
 # vbsp's .vmf handling writing a GMX map (gmxc.cpp)
-add_executable(gmxbsp ${VBSP_SOURCES} gmxc.cpp gmxc_heightmaps.cpp ${MB}/common/gmxmaplib.cpp)
+add_executable(gmxbsp ${VBSP_SOURCES} gmxc.cpp gmxc_heightmaps.cpp gmxc_curves.cpp ${MB}/common/gmxmaplib.cpp)
 mb_tool(gmxbsp)
 target_compile_definitions(gmxbsp PRIVATE MACRO_MATHLIB EXENAME=gmxbsp GMXC)
 target_link_libraries(gmxbsp PRIVATE mb_fgdlib mb_vtf mb_bitmap odbc32 odbccp32 gmxc_triangles mb_zstd)

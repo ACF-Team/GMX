@@ -19,6 +19,7 @@
 #include <memory>
 #include <new>
 #include <type_traits>
+#include <utility>
 #include <string>
 #include <vector>
 
@@ -57,12 +58,17 @@ namespace hammermesh
 	/// Vertex groups: a u32 count, then each one's name (a u32 length then the characters) and a float weight a vertex
 	constexpr std::uint32_t VertexGroupsTag = Tag( 'V', 'G', 'R', 'P' );
 
-	// A CURV each curve object: a CurveHeader, then its own chunks: MATS, SPLN, CPNT, BAKD and LITE
+	// A CURV each curve object: a CurveHeader, then its own chunks: MATS, SPLN, CPNT, SETT, BILT, BAKD and LITE. One the
+	// compilers make the geometry of themselves, from its settings (hammer/curvegeometry.h), has no BAKD
 	constexpr std::uint32_t CurveTag = Tag( 'C', 'U', 'R', 'V' );
 	constexpr std::uint32_t SplinesTag = Tag( 'S', 'P', 'L', 'N' );
 	constexpr std::uint32_t PointsTag = Tag( 'C', 'P', 'N', 'T' );
 	/// A u32 CurveLighting. Without one, CurveLightingAuto
 	constexpr std::uint32_t LightingTag = Tag( 'L', 'I', 'T', 'E' );
+	/// Its settings as the VMF has them: each key then its value, a u32 length then the characters each
+	constexpr std::uint32_t SettingsTag = Tag( 'S', 'E', 'T', 'T' );
+	/// A CurveBuilt
+	constexpr std::uint32_t BuiltTag = Tag( 'B', 'I', 'L', 'T' );
 
 	// A HGHT each heightmap object: a HeightmapHeader, then its own chunks: GRID, a LAYR each layer that holds heights,
 	// BAKD, all its layers put together, for the compilers, and CUTS. LAYR and BAKD hold TILEs
@@ -1056,14 +1062,31 @@ namespace hammermesh
 		CurveLightingFromGround = 2,
 	};
 
+	/// The geometry Hammer made of a curve's settings, for a compiler to check its own against
+	struct CurveBuilt
+	{
+		std::uint32_t vertexCount;
+		std::uint32_t faceCount;
+		double mins[3];
+		double maxs[3];
+	};
+	static_assert( sizeof( CurveBuilt ) == 56 );
+
 	struct Curve
 	{
 		std::int32_t id = 0;
 		std::uint32_t collision = CollisionFull;
 		std::uint32_t lighting = CurveLightingAuto;
 		CurveData data;
-		/// The geometry it makes, its modifiers applied. Empty when it makes none
+		/// Its settings' keys and values. Empty in older files
+		std::vector<std::pair<std::string, std::string>> settings;
+		bool hasSettings = false;
+		CurveBuilt built{};
+		bool hasBuilt = false;
+		/// The geometry it makes, its modifiers applied. Empty when it makes none. Without hasBaked, it's to be made
+		/// from the settings
 		MeshData baked;
+		bool hasBaked = false;
 	};
 
 	struct HeightmapHeader
@@ -1775,8 +1798,20 @@ namespace hammermesh
 				if ( ( tag == MaterialsTag && !GetMaterials( contents, curve.data.materials ) ) ||
 					( tag == SplinesTag && !GetRecords( contents, curve.data.splines ) ) ||
 					( tag == PointsTag && !GetRecords( contents, curve.data.points ) ) || ( tag == BakedTag && !GetData( contents, curve.baked ) ) ||
-					( tag == LightingTag && ( !contents.Get( curve.lighting ) || curve.lighting > CurveLightingFromGround ) ) )
+					( tag == LightingTag && ( !contents.Get( curve.lighting ) || curve.lighting > CurveLightingFromGround ) ) ||
+					( tag == BuiltTag && !contents.Get( curve.built ) ) )
 					return false;
+				if ( tag == SettingsTag )
+				{
+					std::vector<std::string> strings;
+					if ( !GetMaterials( contents, strings ) || strings.size() % 2 )
+						return false;
+					for ( std::size_t i = 0; i < strings.size(); i += 2 )
+						curve.settings.emplace_back( std::move( strings[i] ), std::move( strings[i + 1] ) );
+					curve.hasSettings = true;
+				}
+				curve.hasBaked |= tag == BakedTag;
+				curve.hasBuilt |= tag == BuiltTag;
 			}
 			return ValidCurve( curve.data );
 		}
@@ -1812,9 +1847,31 @@ namespace hammermesh
 			detail::PutMaterials( out, curve.data.materials );
 			detail::PutRecords( out, SplinesTag, curve.data.splines );
 			detail::PutRecords( out, PointsTag, curve.data.points );
-			auto baked = detail::BeginChunk( out, BakedTag );
-			detail::PutData( out, curve.baked );
-			detail::EndChunk( out, baked );
+			if ( curve.hasSettings )
+			{
+				auto settings = detail::BeginChunk( out, SettingsTag );
+				for ( const auto &[key, value] : curve.settings )
+				{
+					for ( const std::string *text : { &key, &value } )
+					{
+						detail::PutValue( out, std::uint32_t( text->size() ) );
+						detail::Put( out, text->data(), text->size() );
+					}
+				}
+				detail::EndChunk( out, settings );
+			}
+			if ( curve.hasBuilt )
+			{
+				auto built = detail::BeginChunk( out, BuiltTag );
+				detail::PutValue( out, curve.built );
+				detail::EndChunk( out, built );
+			}
+			if ( curve.hasBaked )
+			{
+				auto baked = detail::BeginChunk( out, BakedTag );
+				detail::PutData( out, curve.baked );
+				detail::EndChunk( out, baked );
+			}
 			if ( curve.lighting != CurveLightingAuto )
 			{
 				auto lighting = detail::BeginChunk( out, LightingTag );

@@ -104,6 +104,8 @@ namespace gmxsweep
 	{
 		std::vector<Vertex> vertices;
 		std::vector<Part> parts;
+		/// BuildFar's skirts: the vertices that stay where they are when the rest are raised
+		std::vector<std::uint32_t> skirt;
 	};
 
 	/// A section's adjoining faces within this of each other share their vertices and are shaded smooth: its cosine
@@ -246,6 +248,280 @@ namespace gmxsweep
 			auto& part = detail::PartOf(out, shape.material, (shape.flags & gmxmap::SweepCollides) != 0);
 			for (std::uint32_t i = 0; i < shape.indexCount; ++i)
 				part.indices.push_back(base + data.shapeIndices[shape.indexFirst + i]);
+		}
+	}
+
+	/// How much of a cell is left for drawing it far off
+	struct FarDetail
+	{
+		/// How far a path's strip may be from the path. It's that much wider each side, to cover what the path does
+		float tolerance = 16.0f;
+		/// The longest a strip goes without a row
+		float longest = 4096.0f;
+		/// Sections narrower than this are left out
+		float narrowest = 0.0f;
+		/// Shapes that face up are kept
+		bool shapes = true;
+		/// Every path and shape has its outer edges again as Cell::skirt, with faces down to them seen from outside: raised
+		/// off ground that's cut away under it, nothing shows under its sides
+		bool skirts = false;
+	};
+
+	namespace detail
+	{
+		/// The rows of a path kept so that it stays within tolerance of every row, between first and last
+		inline void KeepRows(const gmxmap::SweepRow* rows, std::uint32_t first, std::uint32_t last, float tolerance, std::vector<bool>& kept)
+		{
+			if (last <= first + 1)
+				return;
+			const auto& a = rows[first].position;
+			const auto& b = rows[last].position;
+			float d[3] = {b[0] - a[0], b[1] - a[1], b[2] - a[2]};
+			float lengthSquared = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
+			float worst = -1.0f;
+			std::uint32_t at = first;
+			for (std::uint32_t r = first + 1; r < last; ++r)
+			{
+				const auto& p = rows[r].position;
+				float e[3] = {p[0] - a[0], p[1] - a[1], p[2] - a[2]};
+				float t = lengthSquared > 0.0f ? (e[0] * d[0] + e[1] * d[1] + e[2] * d[2]) / lengthSquared : 0.0f;
+				t = t < 0.0f ? 0.0f : t > 1.0f ? 1.0f : t;
+				float off = 0.0f;
+				for (int axis = 0; axis < 3; ++axis)
+				{
+					float o = e[axis] - d[axis] * t;
+					off += o * o;
+				}
+				if (off > worst)
+				{
+					worst = off;
+					at = r;
+				}
+			}
+			if (worst <= tolerance * tolerance)
+				return;
+			kept[at] = true;
+			KeepRows(rows, first, at, tolerance, kept);
+			KeepRows(rows, at, last, tolerance, kept);
+		}
+	}
+
+	/// A cell for drawing far off, added to out: each section that faces up as a flat strip between its outermost points,
+	/// along fewer of the path's rows, and the shapes that face up. Nothing in it collides. data is Valid
+	inline void BuildFar(const Data& data, std::uint32_t cellIndex, const FarDetail& level, Cell& out)
+	{
+		const auto& cell = data.cells[cellIndex];
+		// a quad between two vertices and their skirt copies, seen from the left of the way from the first to the second, or
+		// from the right, or from both
+		enum class Seen { Left, Right, Both };
+		auto wall = [&](Part& part, std::uint32_t top0, std::uint32_t top1, std::uint32_t low0, std::uint32_t low1, Seen seen) {
+			if (seen != Seen::Right)
+			{
+				for (auto index : {top0, low1, top1, top0, low0, low1})
+					part.indices.push_back(index);
+			}
+			if (seen != Seen::Left)
+			{
+				for (auto index : {top0, top1, low1, top0, low1, low0})
+					part.indices.push_back(index);
+			}
+		};
+		std::vector<bool> kept;
+		std::vector<std::uint32_t> rowsKept;
+		for (std::uint32_t s = cell.sweepFirst; s < cell.sweepFirst + cell.sweepCount; ++s)
+		{
+			const auto& sweep = data.sweeps[s];
+			if (sweep.width < level.narrowest)
+				continue;
+			const auto* rows = data.rows.data() + sweep.rowFirst;
+			kept.assign(sweep.rowCount, false);
+			kept.front() = kept.back() = true;
+			detail::KeepRows(rows, 0, sweep.rowCount - 1, level.tolerance, kept);
+			rowsKept.clear();
+			float widest = 0.0f;
+			for (std::uint32_t r = 0; r < sweep.rowCount; ++r)
+			{
+				widest = rows[r].radius > widest ? rows[r].radius : widest;
+				if (!kept[r] && !rowsKept.empty())
+				{
+					const auto& p = rows[r + 1].position;
+					const auto& q = rows[rowsKept.back()].position;
+					float dx = p[0] - q[0], dy = p[1] - q[1], dz = p[2] - q[2];
+					kept[r] = dx * dx + dy * dy + dz * dz > level.longest * level.longest;
+				}
+				if (kept[r])
+					rowsKept.push_back(r);
+			}
+			const float scaleU = sweep.scale[0] != 0.0f ? sweep.scale[0] : 1.0f, scaleV = sweep.scale[1] != 0.0f ? sweep.scale[1] : 1.0f;
+			const auto& profile = data.profiles[sweep.profile];
+			// x and y of the right and left edges of what's made of it
+			float edge[2][2] = {};
+			bool edged = false;
+			for (std::uint32_t k = profile.sectionFirst; k < profile.sectionFirst + profile.sectionCount; ++k)
+			{
+				const auto& section = data.sections[k];
+				const auto* points = data.points.data() + section.pointFirst;
+				const bool closed = (section.flags & gmxmap::SectionClosed) != 0;
+				// its points furthest to each side, how far across they are, and its top
+				std::uint32_t right = 0, left = 0;
+				float top = points[0].y, area = 0.0f;
+				std::vector<float> across(section.pointCount, 0.0f);
+				for (std::uint32_t p = 0; p < section.pointCount; ++p)
+				{
+					if (points[p].x > points[right].x)
+						right = p;
+					if (points[p].x < points[left].x)
+						left = p;
+					top = points[p].y > top ? points[p].y : top;
+					const auto& next = points[(p + 1) % section.pointCount];
+					area += points[p].x * next.y - next.x * points[p].y;
+					if (p > 0)
+					{
+						float dx = points[p].x - points[p - 1].x, dy = points[p].y - points[p - 1].y;
+						across[p] = across[p - 1] + std::sqrt(dx * dx + dy * dy);
+					}
+				}
+				// an open section faces up going from its right to its left, a closed one's outside going round that way
+				if (closed ? area <= 0.0f : right >= left)
+					continue;
+				if ((points[right].x - points[left].x) * widest < level.narrowest)
+					continue;
+				float rightY = closed ? top : points[right].y, leftY = closed ? top : points[left].y;
+				float leftAcross = closed ? across[right] + (points[right].x - points[left].x) : across[left];
+				const auto base = static_cast<std::uint32_t>(out.vertices.size());
+				for (auto r : rowsKept)
+				{
+					const auto& row = rows[r];
+					float rightAxis[3], up[3];
+					for (int axis = 0; axis < 3; ++axis)
+					{
+						rightAxis[axis] = static_cast<float>(row.right[axis]) / 32767.0f;
+						up[axis] = static_cast<float>(row.up[axis]) / 32767.0f;
+					}
+					auto normal = gmxmap::PackNormal(up[0], up[1], up[2]);
+					float v = row.along / scaleV + sweep.shift[1];
+					float wider = row.radius > 0.0f ? level.tolerance / row.radius : 0.0f;
+					for (int side = 0; side < 2; ++side)
+					{
+						float x = side ? points[left].x - wider : points[right].x + wider, y = side ? leftY : rightY;
+						Vertex vertex;
+						for (int axis = 0; axis < 3; ++axis)
+							vertex.position[axis] = row.position[axis] + (rightAxis[axis] * x + up[axis] * y) * row.radius;
+						vertex.normal = normal;
+						vertex.uv[0] = (side ? leftAcross + wider : across[right] - wider) * row.radius / scaleU + sweep.shift[0];
+						vertex.uv[1] = v;
+						out.vertices.push_back(vertex);
+					}
+				}
+				auto& part = detail::PartOf(out, section.material != gmxmap::NoIndex ? section.material : sweep.material, false);
+				for (std::uint32_t r = 0; r + 1 < rowsKept.size(); ++r)
+				{
+					std::uint32_t a = base + r * 2, b = a + 1, c = a + 3, d = a + 2;
+					for (auto index : {a, b, c, a, c, d})
+						part.indices.push_back(index);
+				}
+				// the outermost strips' outer edges, for the skirt
+				if (!edged || points[right].x > edge[0][0])
+				{
+					edge[0][0] = points[right].x;
+					edge[0][1] = rightY;
+				}
+				if (!edged || points[left].x < edge[1][0])
+				{
+					edge[1][0] = points[left].x;
+					edge[1][1] = leftY;
+				}
+				edged = true;
+			}
+			if (!level.skirts || !edged)
+				continue;
+			// walls down from its two edges and its ends: each row's edges again, and those again as the skirt
+			const auto base = static_cast<std::uint32_t>(out.vertices.size());
+			for (auto r : rowsKept)
+			{
+				const auto& row = rows[r];
+				float wider = row.radius > 0.0f ? level.tolerance / row.radius : 0.0f;
+				for (int copy = 0; copy < 2; ++copy)
+				{
+					for (int side = 0; side < 2; ++side)
+					{
+						float x = edge[side][0] + (side ? -wider : wider), y = edge[side][1];
+						Vertex vertex;
+						float up[3];
+						for (int axis = 0; axis < 3; ++axis)
+						{
+							float rightAxis = static_cast<float>(row.right[axis]) / 32767.0f;
+							up[axis] = static_cast<float>(row.up[axis]) / 32767.0f;
+							vertex.position[axis] = row.position[axis] + (rightAxis * x + up[axis] * y) * row.radius;
+						}
+						vertex.normal = gmxmap::PackNormal(up[0], up[1], up[2]);
+						vertex.uv[0] = sweep.shift[0];
+						vertex.uv[1] = row.along / scaleV + sweep.shift[1];
+						if (copy)
+							out.skirt.push_back(static_cast<std::uint32_t>(out.vertices.size()));
+						out.vertices.push_back(vertex);
+					}
+				}
+			}
+			auto& part = detail::PartOf(out, sweep.material, false);
+			const auto count = static_cast<std::uint32_t>(rowsKept.size());
+			for (std::uint32_t r = 0; r + 1 < count; ++r)
+			{
+				std::uint32_t here = base + r * 4, next = here + 4;
+				wall(part, here, next, here + 2, next + 2, Seen::Right);
+				wall(part, here + 1, next + 1, here + 3, next + 3, Seen::Left);
+			}
+			std::uint32_t last = base + (count - 1) * 4;
+			wall(part, base, base + 1, base + 2, base + 3, Seen::Both);
+			wall(part, last, last + 1, last + 2, last + 3, Seen::Both);
+		}
+		if (!level.shapes)
+			return;
+		for (std::uint32_t s = cell.shapeFirst; s < cell.shapeFirst + cell.shapeCount; ++s)
+		{
+			const auto& shape = data.shapes[s];
+			if (shape.vertexCount == 0)
+				continue;
+			float x, y, z;
+			gmxmap::UnpackNormal(data.shapeVertices[shape.vertexFirst].normal, x, y, z);
+			if (z < 0.7f)
+				continue;
+			const auto base = static_cast<std::uint32_t>(out.vertices.size());
+			for (std::uint32_t v = 0; v < shape.vertexCount; ++v)
+			{
+				const auto& in = data.shapeVertices[shape.vertexFirst + v];
+				out.vertices.push_back({{in.position[0], in.position[1], in.position[2]}, in.normal, {in.uv[0], in.uv[1]}});
+			}
+			auto& part = detail::PartOf(out, shape.material, false);
+			for (std::uint32_t i = 0; i < shape.indexCount; ++i)
+				part.indices.push_back(base + data.shapeIndices[shape.indexFirst + i]);
+			if (!level.skirts)
+				continue;
+			// its outline: the edges only one of its triangles has
+			const auto* indices = data.shapeIndices.data() + shape.indexFirst;
+			std::vector<std::uint32_t> lowered(shape.vertexCount, gmxmap::NoIndex);
+			auto low = [&](std::uint32_t v) {
+				if (lowered[v] == gmxmap::NoIndex)
+				{
+					lowered[v] = static_cast<std::uint32_t>(out.vertices.size());
+					out.skirt.push_back(lowered[v]);
+					out.vertices.push_back(out.vertices[base + v]);
+				}
+				return lowered[v];
+			};
+			for (std::uint32_t i = 0; i < shape.indexCount; ++i)
+			{
+				std::uint32_t a = indices[i], b = indices[i - i % 3 + (i + 1) % 3];
+				bool shared = false;
+				for (std::uint32_t j = 0; j < shape.indexCount && !shared; ++j)
+					shared = indices[j] == b && indices[j - j % 3 + (j + 1) % 3] == a;
+				if (!shared)
+				{
+					auto low0 = low(a), low1 = low(b);
+					// its triangles are clockwise from above: its outside is on the left going round
+					wall(detail::PartOf(out, shape.material, false), base + a, base + b, low0, low1, Seen::Left);
+				}
+			}
 		}
 	}
 }

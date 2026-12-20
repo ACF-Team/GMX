@@ -367,7 +367,24 @@ namespace gmx::client
 			std::uint64_t wanted = 0;
 		};
 
-		/// A sweep cell's vertices and indices, ready to be made into its meshes
+		/// A square of sweep cells drawn as one far off: at level L it's 2^L cells a side, its strips coarser the higher it is.
+		/// Its SweepDraws comes after the cells' in Graphics::sweeps
+		struct SweepFarNode
+		{
+			int level = 0;
+			/// In the world, with room for how far its strips are lifted
+			partition::Bounds bounds;
+			math::Vector3d corner;
+			std::array<std::int32_t, 4> children{-1, -1, -1, -1};
+			/// SWEEP_CELLS
+			std::vector<std::uint32_t> cells;
+			/// Nothing coarser is drawn past it
+			bool last = false;
+			/// Ground with its cuts can be drawn where it is
+			bool covers = false;
+		};
+
+		/// A sweep cell's or far node's vertices and indices, ready to be made into its meshes
 		struct PreparedSweeps
 		{
 			struct Batch
@@ -545,8 +562,10 @@ namespace gmx::client
 			level::LightLayout light;
 			/// By MATERIALS record, those the sweeps use
 			std::vector<SweepMaterial> sweepMaterials;
-			/// By sweep cell
+			/// By sweep cell, then by far node
 			std::vector<SweepDraws> sweeps;
+			std::vector<SweepFarNode> sweepFar;
+			std::vector<std::int32_t> sweepFarRoots;
 			/// Cells asked for this frame, without meshes, and the vertices of those with
 			std::vector<std::uint32_t> sweepRequests;
 			std::size_t sweepVertices = 0;
@@ -1362,12 +1381,47 @@ namespace gmx::client
 		constexpr auto SweepMeshTime = std::chrono::milliseconds(2);
 		constexpr std::size_t SweepVerticesKept = 6'000'000;
 
-		/// A sweep cell's triangles as drawn, by material and by the lightmap page of the ground under each: a triangle takes
-		/// the light of the chunk under its middle, its corners held inside that chunk. Any thread
-		PreparedSweeps PrepareSweeps(const level::Level& level, const Graphics& graphics, std::uint32_t cell)
+		/// A far node's strips at level 0 stay within this of their paths, and twice as far each level up
+		constexpr float SweepFarTolerance = 24.0f;
+		/// A strip narrower than this times the distance its node is drawn from is left out
+		constexpr double SweepFarNarrowest = 0.0004;
+
+		/// What a far node at a level keeps. covers: the ground under it can be drawn with its cuts along the sweeps, which it
+		/// has to fill
+		gmxsweep::FarDetail SweepFarDetail(int farLevel, bool covers)
 		{
-			PreparedSweeps out{cell};
-			auto built = level.sweeps.Built(cell);
+			auto scale = static_cast<float>(1 << farLevel);
+			return {SweepFarTolerance * scale, 4096.0f * scale, covers ? 0.0f : static_cast<float>(SweepReach * SweepFarNarrowest) * scale, covers, covers};
+		}
+
+		double SweepFarLift(const level::Level& level, const math::Vector3d& point, int farLevel, bool last);
+
+		/// A sweep cell's triangles as drawn, or a far node's past the cells, by material and by the lightmap page of the
+		/// ground under each: a triangle takes the light of the chunk under its middle, its corners held inside that chunk.
+		/// Any thread
+		PreparedSweeps PrepareSweeps(const level::Level& level, const Graphics& graphics, std::uint32_t index)
+		{
+			PreparedSweeps out{index};
+			std::shared_ptr<const level::BuiltSweeps> built;
+			if (index < level.sweeps.CellCount())
+				built = level.sweeps.Built(index);
+			else
+			{
+				const auto& node = graphics.sweepFar[index - level.sweeps.CellCount()];
+				auto strips = std::make_shared<level::BuiltSweeps>(level.sweeps.Far(node.cells, SweepFarDetail(node.level, node.covers), node.corner));
+				// over the coarse ground drawn out there, but for the skirts
+				std::vector<bool> stays(strips->vertices.size());
+				for (auto v : strips->skirt)
+					stays[v] = true;
+				for (std::size_t v = 0; v < strips->vertices.size(); ++v)
+				{
+					auto& vertex = strips->vertices[v];
+					math::Vector3d point = node.corner + math::Vector3d{vertex.position[0], vertex.position[1], vertex.position[2]};
+					if (!stays[v])
+						vertex.position[2] += static_cast<float>(SweepFarLift(level, point, node.level, node.last));
+				}
+				built = std::move(strips);
+			}
 			out.corner = built->corner;
 			// by material and page, the batch being filled
 			std::map<std::pair<std::uint32_t, int>, std::size_t> filling;
@@ -1439,6 +1493,97 @@ namespace gmx::client
 					Tangents(batch.vertices, batch.indices);
 			}
 			return out;
+		}
+
+		/// The far nodes over the sweep cells: a level 0 node for each cell, and the squares of four over them up to one that
+		/// holds them all
+		void MakeSweepFar(const level::Level& level, Graphics& graphics)
+		{
+			const auto& sweeps = level.sweeps;
+			auto& nodes = graphics.sweepFar;
+			std::unordered_map<std::uint64_t, std::int32_t> index;
+			auto key = [](std::int32_t x, std::int32_t y) { return (static_cast<std::uint64_t>(static_cast<std::uint32_t>(x)) << 32) | static_cast<std::uint32_t>(y); };
+			std::vector<std::int32_t> current;
+			const auto& cells = sweeps.Data().cells;
+			for (std::uint32_t cell = 0; cell < cells.size(); ++cell)
+			{
+				SweepFarNode node;
+				node.bounds = sweeps.BoundsOf(cell);
+				node.corner = sweeps.CornerOf(cell);
+				node.cells = {cell};
+				current.push_back(static_cast<std::int32_t>(nodes.size()));
+				nodes.push_back(std::move(node));
+			}
+			std::vector<std::pair<std::int32_t, std::int32_t>> places;
+			for (const auto& cell : cells)
+				places.emplace_back(cell.index[0], cell.index[1]);
+			// how far off a heightmap's chunks are drawn from their own points, with their cuts: until the node over a chunk
+			// stops splitting, by its nearest point
+			double cutReach = 0.0;
+			for (const auto& chunk : level.chunks)
+			{
+				if (!(chunk.record.flags & gmxmap::ChunkCut))
+					continue;
+				const auto& r = level.HeightmapOf(chunk).record;
+				cutReach = std::max(cutReach, (GroundSplit + 1.5) * 2.0 * static_cast<double>(r.chunkCells) * std::max(r.spacing[0], r.spacing[1]));
+			}
+			auto covers = [&](int farLevel) { return SweepReach * static_cast<double>(1 << farLevel) < cutReach; };
+			float widest = 0.0f;
+			for (const auto& sweep : sweeps.Data().sweeps)
+				widest = std::max(widest, sweep.width);
+			for (auto& node : nodes)
+				node.covers = covers(0);
+			for (int farLevel = 1; current.size() > 1 && farLevel < 24; ++farLevel)
+			{
+				// a level past one that leaves everything out has nothing to add
+				if (!covers(farLevel - 1) && SweepFarDetail(farLevel - 1, false).narrowest > widest)
+					break;
+				std::vector<std::int32_t> parents;
+				std::vector<std::pair<std::int32_t, std::int32_t>> parentPlaces;
+				index.clear();
+				for (std::size_t k = 0; k < current.size(); ++k)
+				{
+					auto [x, y] = places[k];
+					std::int32_t px = x >> 1, py = y >> 1;
+					auto [found, added] = index.try_emplace(key(px, py), static_cast<std::int32_t>(nodes.size()));
+					if (added)
+					{
+						SweepFarNode parent;
+						parent.level = farLevel;
+						parent.covers = covers(farLevel);
+						parent.bounds = nodes[static_cast<std::size_t>(current[k])].bounds;
+						parent.corner = {static_cast<double>(px) * gmxmap::SweepCellSize * static_cast<double>(1 << farLevel),
+							static_cast<double>(py) * gmxmap::SweepCellSize * static_cast<double>(1 << farLevel), nodes[static_cast<std::size_t>(current[k])].corner.z};
+						parents.push_back(found->second);
+						parentPlaces.emplace_back(px, py);
+						nodes.push_back(std::move(parent));
+					}
+					auto& parent = nodes[static_cast<std::size_t>(found->second)];
+					const auto& child = nodes[static_cast<std::size_t>(current[k])];
+					parent.children[static_cast<std::size_t>((x & 1) | ((y & 1) << 1))] = current[k];
+					parent.cells.insert(parent.cells.end(), child.cells.begin(), child.cells.end());
+					for (std::size_t axis = 0; axis < 3; ++axis)
+					{
+						parent.bounds.min[axis] = std::min(parent.bounds.min[axis], child.bounds.min[axis]);
+						parent.bounds.max[axis] = std::max(parent.bounds.max[axis], child.bounds.max[axis]);
+					}
+				}
+				current = std::move(parents);
+				places = std::move(parentPlaces);
+			}
+			graphics.sweepFarRoots = current;
+			for (auto root : current)
+				nodes[static_cast<std::size_t>(root)].last = true;
+			// room for the lift: the strips' own, and the coarse ground's over the fine, which a node's height covers
+			for (auto& node : nodes)
+				node.bounds.max.z += SweepFarTolerance * static_cast<double>(1 << node.level) + (node.bounds.max.z - node.bounds.min.z) + 256.0;
+		}
+
+		/// What a sweep cell's or far node's meshes hold, by its place in Graphics::sweeps
+		const partition::Bounds& SweepBounds(const level::Level& level, const Graphics& graphics, std::uint32_t index)
+		{
+			auto cellCount = static_cast<std::uint32_t>(level.sweeps.CellCount());
+			return index < cellCount ? level.sweeps.BoundsOf(index) : graphics.sweepFar[index - cellCount].bounds;
 		}
 
 		/// A sweep cell's static meshes from what was prepared. Main thread
@@ -1530,6 +1675,56 @@ namespace gmx::client
 		{
 			const auto& chunk = *point.chunk;
 			return chunk.record.base + chunk.view.levels[static_cast<std::size_t>(lod)].Steps(point.i, point.j) * level.HeightmapOf(chunk).record.heightStep;
+		}
+
+		/// How far up a far node's vertex goes to stay over the ground as it's drawn where the node is: its strips' tolerance,
+		/// and how far the ground's coarser copies in use out there rise over it. They aren't cut along the sweeps
+		double SweepFarLift(const level::Level& level, const math::Vector3d& point, int farLevel, bool last)
+		{
+			double lift = SweepFarTolerance * static_cast<double>(1 << farLevel);
+			auto under = level::GroundLightAt(level, point);
+			if (under.chunk == gmxmap::NoIndex)
+				return lift;
+			const auto& chunk = level.chunks[under.chunk];
+			const auto& heightmap = level.HeightmapOf(chunk);
+			const auto& r = heightmap.record;
+			const auto cells = static_cast<std::int64_t>(r.chunkCells);
+			double gx = static_cast<double>(chunk.record.x * cells) + under.u, gy = static_cast<double>(chunk.record.y * cells) + under.v;
+			auto height = [&](int lod) -> std::optional<double> {
+				std::int64_t step = 1ll << lod;
+				auto first = [&](double g, std::int64_t count) {
+					return std::clamp(FloorDivide(static_cast<std::int64_t>(std::floor(g)), step) * step, std::int64_t{0}, count * cells - step);
+				};
+				auto i = first(gx, r.chunksX), j = first(gy, r.chunksY);
+				double h[4];
+				for (int k = 0; k < 4; ++k)
+				{
+					auto at = PointAt(level, heightmap, lod, i + ((k & 1) ? step : 0), j + ((k & 2) ? step : 0));
+					if (!at.chunk)
+						return std::nullopt;
+					h[k] = HeightAt(level, at, lod);
+				}
+				double u = std::clamp((gx - static_cast<double>(i)) / static_cast<double>(step), 0.0, 1.0);
+				double v = std::clamp((gy - static_cast<double>(j)) / static_cast<double>(step), 0.0, 1.0);
+				// split as a node's mesh splits its cells
+				return u >= v ? h[0] + (h[1] - h[0]) * u + (h[3] - h[1]) * v : h[0] + (h[2] - h[0]) * v + (h[3] - h[2]) * u;
+			};
+			// an upright heightmap's heights are the world's from its origin
+			if (heightmap.axes[2].z < 0.999)
+				return lift;
+			// the copies a node's ground can be drawn from between where it starts being drawn and where the next takes over
+			double chunkSize = static_cast<double>(cells) * std::max(r.spacing[0], r.spacing[1]);
+			double nearest = SweepReach * static_cast<double>(1 << farLevel);
+			auto levelAt = [&](double distance) { return static_cast<int>(std::floor(std::log2(std::max(distance / chunkSize, 1.0)))); };
+			int lowest = std::max(levelAt(nearest / (GroundSplit + 1.5)), 1);
+			int highest = last ? static_cast<int>(r.lodCount) : std::min(levelAt(nearest * 2.5 / GroundSplit), static_cast<int>(r.lodCount));
+			double over = 0.0;
+			for (int lod = lowest; lod <= highest; ++lod)
+			{
+				if (auto coarse = height(lod))
+					over = std::max(over, heightmap.origin.z + *coarse - point.z);
+			}
+			return lift + over;
 		}
 
 		/// A node's light block, with its luxels a heightmap point
@@ -2545,7 +2740,8 @@ namespace gmx::client
 			graphics->field = PropFieldOf(graphics->props, level.TileSize());
 
 			// the materials the sweeps are drawn with. Their cells' meshes are made as the eye comes near
-			graphics->sweeps.resize(level.sweeps.CellCount());
+			MakeSweepFar(level, *graphics);
+			graphics->sweeps.resize(level.sweeps.CellCount() + graphics->sweepFar.size());
 			graphics->sweepMaterials.resize(level.materials.size());
 			auto sweepMaterial = [&](std::uint32_t index) {
 				auto& held = graphics->sweepMaterials[index];
@@ -3035,9 +3231,8 @@ namespace gmx::client
 				return;
 			auto frame = graphics.ground.frame;
 			auto& requests = graphics.sweepRequests;
-			const auto& sweeps = state.level->sweeps;
 			std::erase_if(requests, [&](std::uint32_t cell) { return graphics.sweeps[cell].made || graphics.sweeps[cell].preparing; });
-			std::ranges::sort(requests, {}, [&](std::uint32_t cell) { return BoxDistance(graphics.eye, sweeps.BoundsOf(cell)); });
+			std::ranges::sort(requests, {}, [&](std::uint32_t cell) { return BoxDistance(graphics.eye, SweepBounds(*state.level, graphics, cell)); });
 			graphics.sweepWorker->Want(requests);
 			for (auto& prepared : graphics.sweepWorker->Take())
 			{
@@ -3093,8 +3288,9 @@ namespace gmx::client
 			}
 		}
 
-		/// Calls draw with each Drawn of the sweep cells within SweepReach of the eye that are visible. Cells there without
-		/// meshes are asked for, seen or not
+		/// Calls draw with each Drawn of the sweeps that are visible: the cells within SweepReach of the eye, and past them
+		/// the far nodes, a node once the eye is as many times further as it has cells a side, else its children. What's
+		/// wanted without meshes is asked for, seen or not, and what it's to take over from is drawn until it's made
 		template <class Draw>
 		void DrawSweeps(State& state, const math::Vector3d& eye, const std::function<bool(const partition::Bounds&)>& visible, Draw&& draw)
 		{
@@ -3103,30 +3299,78 @@ namespace gmx::client
 			if (sweeps.Empty())
 				return;
 			auto frame = graphics.ground.frame;
-			math::Vector3d reach{SweepReach, SweepReach, SweepReach};
-			sweeps.ForEachCellTouching({eye - reach, eye + reach}, [&](std::uint32_t cell) {
-				const auto& bounds = sweeps.BoundsOf(cell);
-				if (BoxDistance(eye, bounds) > SweepReach)
-					return;
-				auto& draws = graphics.sweeps[cell];
-				if (!draws.made)
+			auto cellCount = static_cast<std::uint32_t>(sweeps.CellCount());
+			// whether it's made. Asked for if not, held if so
+			auto have = [&](std::uint32_t index) {
+				auto& draws = graphics.sweeps[index];
+				if (draws.made)
 				{
-					if (draws.wanted != frame)
-					{
-						draws.wanted = frame;
-						graphics.sweepRequests.push_back(cell);
-					}
-					return;
+					draws.used = frame;
+					return true;
 				}
-				draws.used = frame;
-				if (!visible(bounds))
-					return;
-				for (const auto& drawn : draws.drawn)
+				if (draws.wanted != frame)
+				{
+					draws.wanted = frame;
+					graphics.sweepRequests.push_back(index);
+				}
+				return false;
+			};
+			auto show = [&](std::uint32_t index) {
+				for (const auto& drawn : graphics.sweeps[index].drawn)
 				{
 					if (visible(drawn.bounds))
 						draw(drawn);
 				}
-			});
+			};
+			std::vector<std::int32_t> stack(graphics.sweepFarRoots.begin(), graphics.sweepFarRoots.end());
+			while (!stack.empty())
+			{
+				auto n = static_cast<std::uint32_t>(stack.back());
+				stack.pop_back();
+				const auto& node = graphics.sweepFar[n];
+				double distance = BoxDistance(eye, node.bounds);
+				double reach = SweepReach * static_cast<double>(1 << node.level);
+				bool seen = visible(node.bounds);
+				if (distance > reach)
+				{
+					// its meshes are asked for a little before they're seen
+					if ((seen || distance < reach * 2.0) && have(cellCount + n) && seen)
+						show(cellCount + n);
+					continue;
+				}
+				if (node.level == 0)
+				{
+					if (have(node.cells.front()))
+					{
+						if (seen)
+							show(node.cells.front());
+					}
+					else if (graphics.sweeps[cellCount + n].made && seen)
+					{
+						graphics.sweeps[cellCount + n].used = frame;
+						show(cellCount + n);
+					}
+					continue;
+				}
+				bool ready = true;
+				for (auto child : node.children)
+				{
+					if (child >= 0)
+						ready = have(cellCount + static_cast<std::uint32_t>(child)) && ready;
+				}
+				if (ready || !graphics.sweeps[cellCount + n].made)
+				{
+					for (auto child : node.children)
+					{
+						if (child >= 0)
+							stack.push_back(child);
+					}
+					continue;
+				}
+				graphics.sweeps[cellCount + n].used = frame;
+				if (seen)
+					show(cellCount + n);
+			}
 		}
 
 		/// From the eye to the nearest of the map's drawn world, by its boxes, up to reach

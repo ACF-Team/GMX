@@ -33,6 +33,8 @@ namespace gmx::level
 		static constexpr std::uint32_t TrianglesPerRun = 32;
 		/// By part
 		std::vector<std::vector<Run>> runs;
+		/// Far's skirts: the vertices that stay where they are when the rest are raised (gmxsweep::Cell::skirt)
+		std::vector<std::uint32_t> skirt;
 
 		std::size_t Bytes() const;
 	};
@@ -82,6 +84,9 @@ namespace gmx::level
 
 		/// A cell's triangles, made now when they aren't held. Any thread
 		std::shared_ptr<const BuiltSweeps> Built(std::uint32_t cell) const;
+
+		/// Cells as they're drawn far off (gmxsweep::BuildFar), from corner. Not held. Any thread
+		BuiltSweeps Far(const std::vector<std::uint32_t>& cells, const gmxsweep::FarDetail& detail, const math::Vector3d& corner) const;
 
 		/// The materials a cell's sweeps and shapes are drawn with, each with whether any of it collides
 		std::vector<std::pair<std::uint32_t, bool>> MaterialsOf(std::uint32_t cell) const;

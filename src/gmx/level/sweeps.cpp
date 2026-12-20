@@ -126,6 +126,28 @@ namespace gmx::level
 		return built;
 	}
 
+	BuiltSweeps Sweeps::Far(const std::vector<std::uint32_t>& cells, const gmxsweep::FarDetail& detail, const math::Vector3d& corner) const
+	{
+		gmxsweep::Cell made;
+		for (auto cell : cells)
+		{
+			auto first = made.vertices.size();
+			gmxsweep::BuildFar(data_, cell, detail, made);
+			auto offset = CornerOf(cell) - corner;
+			for (auto v = first; v < made.vertices.size(); ++v)
+			{
+				for (std::size_t axis = 0; axis < 3; ++axis)
+					made.vertices[v].position[axis] = static_cast<float>(made.vertices[v].position[axis] + offset[axis]);
+			}
+		}
+		BuiltSweeps built;
+		built.corner = corner;
+		built.vertices = std::move(made.vertices);
+		built.parts = std::move(made.parts);
+		built.skirt = std::move(made.skirt);
+		return built;
+	}
+
 	std::vector<std::pair<std::uint32_t, bool>> Sweeps::MaterialsOf(std::uint32_t cell) const
 	{
 		std::vector<std::pair<std::uint32_t, bool>> materials;

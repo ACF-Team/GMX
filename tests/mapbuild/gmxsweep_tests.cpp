@@ -97,3 +97,58 @@ TEST(GmxSweep, RangesChecked)
 	data.sections[0].pointCount = 1;
 	EXPECT_FALSE(gmxsweep::Valid(data, 4));
 }
+
+TEST(GmxSweep, FarKeepsBendsAndDropsNarrow)
+{
+	auto data = Strip();
+	// a kerb beside the strip, and rows that only bend at the fourth of six
+	data.profiles[0].sectionCount = 2;
+	data.sections.push_back({gmxmap::NoIndex, 2, 2, 0});
+	data.points.push_back({-50.0f, 4.0f});
+	data.points.push_back({-58.0f, 4.0f});
+	data.rows.clear();
+	const float path[6][2] = {{0, 0}, {0, 100}, {0, 200}, {0, 300}, {100, 400}, {200, 500}};
+	for (const auto& at : path)
+	{
+		gmxmap::SweepRow row{};
+		row.position[0] = at[0];
+		row.position[1] = at[1];
+		row.right[0] = 32767;
+		row.up[2] = 32767;
+		row.radius = 1.0f;
+		row.along = at[1];
+		data.rows.push_back(row);
+	}
+	data.sweeps[0].rowCount = 6;
+	data.sweeps[0].width = 108.0f;
+	gmxsweep::Cell cell;
+	gmxsweep::BuildFar(data, 0, {1.0f, 4096.0f, 20.0f, true}, cell);
+	// the strip alone, with rows at its ends and its bend
+	ASSERT_EQ(cell.parts.size(), 1u);
+	EXPECT_FALSE(cell.parts[0].collides);
+	EXPECT_EQ(cell.vertices.size(), 6u);
+	EXPECT_EQ(cell.parts[0].indices.size(), 12u);
+	EXPECT_FLOAT_EQ(cell.vertices[2].position[1], 300.0f);
+	// wider by the tolerance each side
+	EXPECT_FLOAT_EQ(cell.vertices[0].position[0], 51.0f);
+	EXPECT_FLOAT_EQ(cell.vertices[1].position[0], -51.0f);
+
+	// no further than 150 between rows, and nothing too narrow: every row of both
+	cell = {};
+	gmxsweep::BuildFar(data, 0, {1.0f, 150.0f, 0.0f, true}, cell);
+	EXPECT_EQ(cell.vertices.size(), 24u);
+}
+
+TEST(GmxSweep, FarSkirts)
+{
+	auto data = Strip();
+	gmxsweep::Cell cell;
+	gmxsweep::BuildFar(data, 0, {1.0f, 4096.0f, 0.0f, true, true}, cell);
+	// each row's two edges twice more, the second as the skirt, and walls down both sides and both ends
+	EXPECT_EQ(cell.vertices.size(), 12u);
+	EXPECT_EQ(cell.skirt.size(), 4u);
+	ASSERT_EQ(cell.parts.size(), 1u);
+	EXPECT_EQ(cell.parts[0].indices.size(), 6u + 2u * 6u + 2u * 12u);
+	for (auto v : cell.skirt)
+		EXPECT_FLOAT_EQ(cell.vertices[v].position[0], cell.vertices[v - 2].position[0]);
+}

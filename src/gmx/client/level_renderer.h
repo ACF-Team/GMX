@@ -15,7 +15,8 @@
 // they're needed, a few a frame, and the least recently drawn let go past a budget. A map with a LOD tree (gmxmap::LodNode) draws a node as its own simplified
 // meshes once the eye is past its switch distance, and its children nearer, its tiles' meshes batched by level 1 node.
 // Sweeps (level/sweeps.h) are drawn a cell at a time near the eye, their meshes made as it comes near, each triangle with
-// the light of the ground under it.
+// the light of the ground under it. Further off they're flat strips in squares of cells, coarser with distance and raised
+// over the coarse ground drawn there.
 // Water's reflections and refractions switch sooner. A sea is a water quad over each drawn node that dips under it, facing up
 // or down by which side the eye is on, drawn in the view's water surface pass. Tiles and nodes outside the view's
 // frustum are skipped, and in a view of one side of its water (the engine's reflection and refraction), those wholly on

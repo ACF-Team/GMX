@@ -8,7 +8,7 @@
 {
 	float4 gmx_sunDirection;		// xyz towards the sun, w 1 while the cascades are bound
 	float4 gmx_sunColour;			// rgb the sun's light in the lightmaps' units, w 1 / the lightmaps' scale
-	float4 gmx_sunCascades[9];		// three rows a cascade: u, v and depth
+	float4 gmx_sunCascades[12];		// three rows a cascade: u, v and depth
 	float4 gmx_sunTexel;			// each cascade's texel, in units
 	float4 gmx_sunMode;				// x: 0 lit, 1 visibility only, 2 visibility tinted by cascade; y: 1 when the lightmaps leave the sun out
 };
@@ -16,8 +16,9 @@
 [[vk::binding( 24, 0 )]] Sampler2DShadow gmx_sunCascade0;
 [[vk::binding( 25, 0 )]] Sampler2DShadow gmx_sunCascade1;
 [[vk::binding( 26, 0 )]] Sampler2DShadow gmx_sunCascade2;
+[[vk::binding( 27, 0 )]] Sampler2DShadow gmx_sunCascade3;
 
-#define GMX_SUN_CASCADES 3
+#define GMX_SUN_CASCADES 4
 #define GMX_SUN_RESOLUTION 2048.0
 
 // a disc of taps, a texel and a half across, turned per quarter texel of the cascade so its steps become noise that
@@ -33,7 +34,9 @@ float GmxSunCompare( int cascade, float2 uv, float depth )
 		return gmx_sunCascade0.SampleCmpLevelZero( uv, depth );
 	if ( cascade == 1 )
 		return gmx_sunCascade1.SampleCmpLevelZero( uv, depth );
-	return gmx_sunCascade2.SampleCmpLevelZero( uv, depth );
+	if ( cascade == 2 )
+		return gmx_sunCascade2.SampleCmpLevelZero( uv, depth );
+	return gmx_sunCascade3.SampleCmpLevelZero( uv, depth );
 }
 
 // The face's own normal, from how the position changes across the pixel, turned to the eye
@@ -134,7 +137,7 @@ float3 GmxSunDebugColour( float visibility, int cascade )
 {
 	if ( gmx_sunMode.x < 1.5 )
 		return float3( visibility, visibility, visibility );
-	float3 tint = cascade == 0 ? float3( 1.0, 0.35, 0.35 ) : cascade == 1 ? float3( 0.35, 1.0, 0.35 ) : cascade == 2 ? float3( 0.35, 0.35, 1.0 ) : float3( 1.0, 1.0, 1.0 );
+	float3 tint = cascade == 0 ? float3( 1.0, 0.35, 0.35 ) : cascade == 1 ? float3( 0.35, 1.0, 0.35 ) : cascade == 2 ? float3( 0.35, 0.35, 1.0 ) : cascade == 3 ? float3( 1.0, 1.0, 0.35 ) : float3( 1.0, 1.0, 1.0 );
 	return tint * ( 0.25 + 0.75 * visibility );
 }
 

@@ -52,7 +52,7 @@ namespace gmx::client
 		constexpr std::uint32_t Solid = 1;
 
 		/// Where each cascade's slice of the view ends, along its forward axis
-		constexpr std::array<double, SunCascades> SliceEnds = {2048.0, 12288.0, 73728.0};
+		constexpr std::array<double, SunCascades> SliceEnds = {2048.0, 12288.0, 73728.0, 524288.0};
 		/// How far up the sun a cascade reaches past its sphere, for what casts into it from above
 		constexpr double CasterReach = 65536.0;
 
@@ -140,6 +140,11 @@ namespace gmx::client
 			double sunScale = 1.0;
 			/// The day cycle's hour, while there's one
 			std::optional<double> sunHour;
+			/// The last cascade as last drawn, and the eye it was fitted to
+			std::optional<SunCascade> farCascade;
+			math::Vector3d farEye;
+			/// The device resets when it was drawn: a reset loses what the textures held
+			int farResets = 0;
 		};
 
 		State& Current()
@@ -189,6 +194,7 @@ namespace gmx::client
 			{
 				state.keys = ReadSunKeys(level);
 				state.keysLevel = &level;
+				state.farCascade.reset();
 				Log::Info("sun shadows: follows env_sun {}, day cycle {} minutes from hour {}", state.keys.followsEnvSun ? "yes" : "no",
 					state.keys.dayCycle, state.keys.timeOfDay);
 			}
@@ -369,6 +375,12 @@ namespace gmx::client
 				double centre = std::clamp((sliceFar * sliceFar + farCorner2 - sliceNear * sliceNear - nearCorner2) / (2.0 * (sliceFar - sliceNear)), sliceNear,
 					sliceFar);
 				double radius = std::sqrt(std::max((sliceFar - centre) * (sliceFar - centre) + farCorner2, (centre - sliceNear) * (centre - sliceNear) + nearCorner2));
+				// the last one round the eye, all ways, so turning doesn't move it
+				if (c == SunCascades - 1)
+				{
+					centre = 0.0;
+					radius = sliceFar;
+				}
 				// whole units, so the texel stays the same size
 				radius = std::ceil(radius);
 				auto middle = eye + forward * centre;
@@ -463,6 +475,7 @@ namespace gmx::client
 			if (!state.bound)
 				return;
 			state.bound = false;
+			state.farCascade.reset();
 			auto* api = platform::ShaderApi();
 			QueueOnRenderThread([api] { api->SetSun(GmxSunConstants{}, nullptr); });
 		}
@@ -488,7 +501,16 @@ namespace gmx::client
 			ViewSetupFields fields;
 			std::memcpy(&fields, mainView, sizeof(fields));
 			auto cascades = FitCascades(fields, *frame, *sun);
+			// the last one stays as it was drawn until the sun turns a tenth of a degree or the eye moves a sixteenth of its
+			// reach
+			auto eye = math::Vector3d{fields.origin[0], fields.origin[1], fields.origin[2]} + *frame;
+			auto& outer = cascades[SunCascades - 1];
 			auto* api = platform::ShaderApi();
+			int resets = api->DeviceResets();
+			bool drawFar = !state.farCascade || resets != state.farResets || math::Dot(state.farCascade->forward, outer.forward) < std::cos(0.1 * std::numbers::pi / 180.0) ||
+				math::Distance(eye, state.farEye) > outer.extent / 16.0;
+			if (!drawFar)
+				outer = *state.farCascade;
 			// nothing reads the cascades while they're drawn
 			auto constants = Constants(state, cascades, *frame, *sun, *level);
 			QueueOnRenderThread([api, constants] { api->SetSun(constants, nullptr); });
@@ -497,12 +519,21 @@ namespace gmx::client
 			{
 				state.bound = true;
 				state.cascades.reset();
+				state.farCascade.reset();
 				return;
 			}
+			if (drawFar)
+			{
+				state.farCascade = outer;
+				state.farEye = eye;
+				state.farResets = resets;
+			}
 			alignas(16) std::byte setup[ViewSetupCopy];
-			ProfileTimer timer(ProfilePart::SunCascades, SunCascades);
+			ProfileTimer timer(ProfilePart::SunCascades, drawFar ? SunCascades : SunCascades - 1);
 			for (int c = 0; c < SunCascades; ++c)
 			{
+				if (c == SunCascades - 1 && !drawFar)
+					continue;
 				const auto& cascade = cascades[static_cast<std::size_t>(c)];
 				std::memcpy(setup, mainView, sizeof(setup));
 				ViewSetupFields shadow = fields;

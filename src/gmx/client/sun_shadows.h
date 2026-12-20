@@ -10,7 +10,8 @@
 // before each main view by the engine's own shadow depth view (IViewRender::UpdateShadowDepthTexture), as a flashlight's
 // are. The engine draws the opaque renderables into them, GMX's world draws itself depth only (level_renderer.h).
 // Each cascade covers a slice of the view by its bounding sphere, so its size doesn't change as the view turns, and its
-// centre moves in whole texels along the sun's axes, so its texels stay put in the world.
+// centre moves in whole texels along the sun's axes, so its texels stay put in the world. The last one reaches far out
+// for the ground's shadows and is drawn again only when the sun turns or the view moves away from it.
 // gmx_sunshadow.request beside gmx.dll checks the next frame's maps against traces of the level: each cascade is read
 // back and a grid of its texels is traced from the cascade's near plane along the sun, and the depths are compared in
 // gmx.log. gmx_sundebug.request holds a debug view for the world's shaders: 1 the sun's visibility only, 2 that tinted
@@ -20,7 +21,7 @@
 
 namespace gmx::client
 {
-	inline constexpr int SunCascades = 3;
+	inline constexpr int SunCascades = 4;
 	inline constexpr int SunCascadeResolution = 2048;
 
 	struct SunCascade

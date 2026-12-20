@@ -52,10 +52,10 @@ enum
 	DXSO_BINDING_VS_SAMPLERS = 19,		// 4 of them
 	DXSO_BINDING_GMX_SUN = 23,			// GmxSun_t
 	DXSO_BINDING_GMX_SUN_CASCADES = 24,	// GMX_SUN_CASCADES of them, depth compared
-	DXSO_BINDING_COUNT = 27,
+	DXSO_BINDING_COUNT = 28,
 };
 
-#define GMX_SUN_CASCADES 3
+#define GMX_SUN_CASCADES 4
 
 // GMX's sun, which every draw gets, std140. Native shaders read it through gmx_sun.slang
 struct GmxSun_t

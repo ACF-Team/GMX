@@ -2,7 +2,8 @@
 
 // What GMX's drawing takes of a frame, for finding slow ones. gmx_profile.request beside gmx.dll starts it for as many
 // seconds as it holds (10 when it's empty) and is deleted. It starts with the memory tally, then once a second gmx.log gets
-// each part's time and count a frame, and the slowest frame's. Words after the seconds leave parts undrawn meanwhile: nomeshes, noground, noprops.
+// each part's time and count a frame, and the slowest frame's. The GPU's parts are a frame or more behind the others.
+// Words after the seconds leave parts undrawn meanwhile: nomeshes, noground, noprops.
 // gmx_command.request's lines go into the console's command buffer, for test runs, and it's deleted
 
 namespace gmx::client
@@ -31,6 +32,20 @@ namespace gmx::client
 		/// Counts only: the triangles of the world's meshes drawn, LOD nodes' own and tiles'
 		LodTriangles,
 		TileTriangles,
+		/// The ground's nodes drawn and their triangles
+		GroundNodes,
+		GroundTriangles,
+		/// On the GPU, with gmx_shaderapi: the whole frame, then what ProfileGpuTimers took of it
+		GpuFrame,
+		GpuGround,
+		GpuMeshes,
+		GpuProps,
+		GpuCascades,
+		/// gmx_shaderapi's counts a frame: draws, rendering scopes begun, image layout changes and submits
+		Draws,
+		RenderingScopes,
+		LayoutChanges,
+		Submits,
 		Count,
 	};
 
@@ -60,5 +75,19 @@ namespace gmx::client
 		ProfilePart part_;
 		bool on_;
 		long long started_;
+	};
+
+	/// Adds what's drawn in its lifetime to GpuGround, GpuMeshes, GpuProps or GpuCascades while profiling. Main thread, in
+	/// order with the drawing
+	class ProfileGpuTimer
+	{
+	public:
+		explicit ProfileGpuTimer(ProfilePart part);
+		~ProfileGpuTimer();
+		ProfileGpuTimer(const ProfileGpuTimer&) = delete;
+		ProfileGpuTimer& operator=(const ProfileGpuTimer&) = delete;
+
+	private:
+		int part_ = -1;
 	};
 }

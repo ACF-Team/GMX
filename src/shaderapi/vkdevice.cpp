@@ -43,6 +43,7 @@ CVkDevice::CVkDevice()
 	m_Allocator = nullptr;
 	m_CmdPool = VK_NULL_HANDLE;
 	m_Cmd = VK_NULL_HANDLE;
+	m_UploadCmd = VK_NULL_HANDLE;
 	m_nSubmission = 1;
 	m_nCompleted = 0;
 	m_hWnd = nullptr;
@@ -359,7 +360,7 @@ ULONG CVkDevice::Release()
 	if ( m_Device )
 	{
 		EndRendering();
-		if ( m_Cmd )
+		if ( m_Cmd || m_UploadCmd )
 			Submit();
 		vkDeviceWaitIdle( m_Device );
 		Retire();
@@ -461,11 +462,18 @@ void CVkDevice::SetGammaRamp( UINT swapChain, DWORD flags, const D3DGAMMARAMP *p
 VkCommandBuffer CVkDevice::Cmd()
 {
 	VK_LOCK();
-	if ( m_Cmd )
-		return m_Cmd;
+	if ( !m_Cmd )
+		m_Cmd = NewCmd();
+	return m_Cmd;
+}
+
+VkCommandBuffer CVkDevice::NewCmd()
+{
+	VK_LOCK();
+	VkCommandBuffer cmd = VK_NULL_HANDLE;
 	if ( m_FreeCmds.Count() )
 	{
-		m_Cmd = m_FreeCmds.Tail();
+		cmd = m_FreeCmds.Tail();
 		m_FreeCmds.RemoveMultipleFromTail( 1 );
 	}
 	else
@@ -474,12 +482,12 @@ VkCommandBuffer CVkDevice::Cmd()
 		ai.commandPool = m_CmdPool;
 		ai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
 		ai.commandBufferCount = 1;
-		vkAllocateCommandBuffers( m_Device, &ai, &m_Cmd );
+		vkAllocateCommandBuffers( m_Device, &ai, &cmd );
 	}
 	VkCommandBufferBeginInfo bi = { VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO };
 	bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-	vkBeginCommandBuffer( m_Cmd, &bi );
-	return m_Cmd;
+	vkBeginCommandBuffer( cmd, &bi );
+	return cmd;
 }
 
 uint64_t CVkDevice::Submit( VkSemaphore wait, VkSemaphore signal )
@@ -502,12 +510,28 @@ uint64_t CVkDevice::Submit( VkSemaphore wait, VkSemaphore signal )
 	}
 
 	VkSubmitInfo si = { VK_STRUCTURE_TYPE_SUBMIT_INFO };
+	VkCommandBuffer cmds[2];
+	if ( m_UploadCmd )
+	{
+		// what it copied is read from the vertex input on
+		VkMemoryBarrier2 b = { VK_STRUCTURE_TYPE_MEMORY_BARRIER_2 };
+		b.srcStageMask = VK_PIPELINE_STAGE_2_COPY_BIT;
+		b.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+		b.dstStageMask = VK_PIPELINE_STAGE_2_VERTEX_INPUT_BIT;
+		b.dstAccessMask = VK_ACCESS_2_VERTEX_ATTRIBUTE_READ_BIT | VK_ACCESS_2_INDEX_READ_BIT;
+		VkDependencyInfo dep = { VK_STRUCTURE_TYPE_DEPENDENCY_INFO };
+		dep.memoryBarrierCount = 1;
+		dep.pMemoryBarriers = &b;
+		vkCmdPipelineBarrier2( m_UploadCmd, &dep );
+		vkEndCommandBuffer( m_UploadCmd );
+		cmds[si.commandBufferCount++] = m_UploadCmd;
+	}
 	if ( m_Cmd )
 	{
 		vkEndCommandBuffer( m_Cmd );
-		si.commandBufferCount = 1;
-		si.pCommandBuffers = &m_Cmd;
+		cmds[si.commandBufferCount++] = m_Cmd;
 	}
+	si.pCommandBuffers = cmds;
 	VkPipelineStageFlags waitStage = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
 	if ( wait )
 	{
@@ -524,8 +548,10 @@ uint64_t CVkDevice::Submit( VkSemaphore wait, VkSemaphore signal )
 	if ( res != VK_SUCCESS )
 		Warning( "vkQueueSubmit failed (%d)\n", res );
 
-	m_InFlight.AddToTail( { n, m_Cmd, fence } );
+	m_InFlight.AddToTail( { n, m_Cmd, fence, m_UploadCmd } );
+	m_GpuCounts[3]++;
 	m_Cmd = VK_NULL_HANDLE;
+	m_UploadCmd = VK_NULL_HANDLE;
 	m_nSubmission++;
 	Retire();
 	return n;
@@ -545,6 +571,11 @@ void CVkDevice::Retire()
 		{
 			vkResetCommandBuffer( s.cmd, 0 );
 			m_FreeCmds.AddToTail( s.cmd );
+		}
+		if ( s.upload )
+		{
+			vkResetCommandBuffer( s.upload, 0 );
+			m_FreeCmds.AddToTail( s.upload );
 		}
 		m_InFlight.Remove( 0 );
 	}
@@ -629,6 +660,7 @@ void CVkDevice::Transition( CVkTexture *pTex, VkImageLayout layout )
 	dep.imageMemoryBarrierCount = 1;
 	dep.pImageMemoryBarriers = &b;
 	vkCmdPipelineBarrier2( Cmd(), &dep );
+	m_GpuCounts[2]++;
 	pTex->m_Layout = layout;
 }
 
@@ -1051,6 +1083,59 @@ void CVkDevice::UploadToTexture( CVkTexture *pTex, UINT layer, UINT level, const
 		GenerateMips( pTex );
 }
 
+void CVkDevice::UploadToBuffer( CVkBuffer *pBuf, UINT offset, UINT size )
+{
+	VK_LOCK();
+	if ( !size || !pBuf->m_Buffer )
+		return;
+	VkBufferCreateInfo bi = { VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO };
+	bi.size = size;
+	bi.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
+	VmaAllocationCreateInfo ai = {};
+	ai.usage = VMA_MEMORY_USAGE_AUTO_PREFER_HOST;
+	ai.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT;
+	VkBuffer buf;
+	VmaAllocation alloc;
+	VmaAllocationInfo info;
+	if ( vmaCreateBuffer( m_Allocator, &bi, &ai, &buf, &alloc, &info ) != VK_SUCCESS )
+		return;
+	memcpy( info.pMappedData, pBuf->m_pShadow + offset, size );
+	vmaFlushAllocation( m_Allocator, alloc, 0, VK_WHOLE_SIZE );
+
+	VkBufferCopy c = { 0, offset, size };
+	// after what read it and what copied into it before
+	VkMemoryBarrier2 b = { VK_STRUCTURE_TYPE_MEMORY_BARRIER_2 };
+	b.srcStageMask = VK_PIPELINE_STAGE_2_VERTEX_INPUT_BIT | VK_PIPELINE_STAGE_2_COPY_BIT;
+	b.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+	b.dstStageMask = VK_PIPELINE_STAGE_2_COPY_BIT;
+	b.dstAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+	VkDependencyInfo dep = { VK_STRUCTURE_TYPE_DEPENDENCY_INFO };
+	dep.memoryBarrierCount = 1;
+	dep.pMemoryBarriers = &b;
+	// no draw recorded since the last submission reads it: the copy goes ahead of them all
+	if ( pBuf->m_nLastUse < m_nSubmission )
+	{
+		if ( !m_UploadCmd )
+			m_UploadCmd = NewCmd();
+		vkCmdPipelineBarrier2( m_UploadCmd, &dep );
+		vkCmdCopyBuffer( m_UploadCmd, buf, pBuf->m_Buffer, 1, &c );
+		DestroyLater( buf, alloc );
+		return;
+	}
+
+	// after the draws that read what was there, before the ones that read this
+	EndRendering();
+	VkCommandBuffer cmd = Cmd();
+	vkCmdPipelineBarrier2( cmd, &dep );
+	vkCmdCopyBuffer( cmd, buf, pBuf->m_Buffer, 1, &c );
+	b.srcStageMask = VK_PIPELINE_STAGE_2_COPY_BIT;
+	b.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+	b.dstStageMask = VK_PIPELINE_STAGE_2_VERTEX_INPUT_BIT;
+	b.dstAccessMask = VK_ACCESS_2_VERTEX_ATTRIBUTE_READ_BIT | VK_ACCESS_2_INDEX_READ_BIT;
+	vkCmdPipelineBarrier2( cmd, &dep );
+	DestroyLater( buf, alloc );
+}
+
 void CVkDevice::GenerateMips( CVkTexture *pTex )
 {
 	VK_LOCK();
@@ -1246,6 +1331,7 @@ void CVkDevice::BeginRendering()
 	ri.renderArea.extent = { w, h };
 	ri.layerCount = 1;
 	vkCmdBeginRendering( Cmd(), &ri );
+	m_GpuCounts[1]++;
 	m_bRendering = true;
 	if ( m_pActiveOcclusion )
 		OpenOcclusionSlot( m_pActiveOcclusion );

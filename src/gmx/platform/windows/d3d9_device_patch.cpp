@@ -7,6 +7,7 @@
 #include "shaderapi/gmx_shaderapi.h"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cstdint>
 #include <cstring>
@@ -726,7 +727,17 @@ namespace gmx::platform
 		long long used = 0;
 		long long budget = 0;
 		if (auto* api = Current().shaderApi.load(); api && api->VideoMemory(&used, &budget))
+		{
 			Log::Info("memory: Vulkan has {} MB of video memory in use, of {} MB", Mebibytes(used), Mebibytes(budget));
+			std::array<GmxMemoryHeap, 16> heaps{};
+			int count = std::min(api->MemoryHeaps(heaps.data(), static_cast<int>(heaps.size())), static_cast<int>(heaps.size()));
+			for (int i = 0; i < count; ++i)
+			{
+				const auto& heap = heaps[static_cast<std::size_t>(i)];
+				Log::Info("memory:   heap {} ({}): {} MB used of {} MB, {} MB in {} allocations, {} blocks", i, heap.deviceLocal ? "video" : "system",
+					Mebibytes(heap.used), Mebibytes(heap.budget), Mebibytes(heap.allocated), heap.allocations, heap.blocks);
+			}
+		}
 		for (const auto& [tag, usage] : tags)
 		{
 			if (usage.count > 0)

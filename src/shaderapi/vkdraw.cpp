@@ -955,6 +955,7 @@ bool CVkDevice::PrepareDraw( D3DPRIMITIVETYPE type )
 		}
 		vkCmdBindVertexBuffers2( cmd, s, 1, &buf, &off, nullptr, &stride );
 	}
+	m_GpuCounts[0]++;
 	return true;
 }
 

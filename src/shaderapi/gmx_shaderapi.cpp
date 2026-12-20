@@ -809,6 +809,45 @@ public:
 		}
 		return true;
 	}
+
+	void GpuTiming( bool on ) override
+	{
+		if ( s_pDevice )
+			s_pDevice->GpuTiming( on );
+	}
+
+	void GpuTimer( int part, bool end ) override
+	{
+		if ( s_pDevice && part >= 0 && part < GMX_GPU_PARTS )
+			s_pDevice->GpuStamp( part, end );
+	}
+
+	bool GpuFrameDone( GmxGpuFrame &frame ) override
+	{
+		return s_pDevice && s_pDevice->GpuFrameDone( frame );
+	}
+
+	int MemoryHeaps( GmxMemoryHeap *heaps, int max ) override
+	{
+		if ( !s_pDevice )
+			return 0;
+		VmaBudget budgets[VK_MAX_MEMORY_HEAPS] = {};
+		vmaGetHeapBudgets( s_pDevice->Allocator(), budgets );
+		const VkPhysicalDeviceMemoryProperties *pMemory = nullptr;
+		vmaGetMemoryProperties( s_pDevice->Allocator(), &pMemory );
+		int count = (int)pMemory->memoryHeapCount;
+		for ( int i = 0; i < count && i < max; i++ )
+		{
+			GmxMemoryHeap &heap = heaps[i];
+			heap.used = (long long)budgets[i].usage;
+			heap.budget = (long long)budgets[i].budget;
+			heap.allocated = (long long)budgets[i].statistics.allocationBytes;
+			heap.allocations = (int)budgets[i].statistics.allocationCount;
+			heap.blocks = (int)budgets[i].statistics.blockCount;
+			heap.deviceLocal = ( pMemory->memoryHeaps[i].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT ) != 0;
+		}
+		return count;
+	}
 };
 
 static_assert( sizeof( GmxSunConstants ) == sizeof( GmxSun_t ), "GmxSunConstants is GmxSun_t" );

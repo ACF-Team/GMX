@@ -14,6 +14,7 @@
 #include "tier1/utlvector.h"
 #include <mutex>
 #include "vkdxso.h"
+#include "gmx_shaderapi.h"
 
 VK_DEFINE_HANDLE( VmaAllocator )
 VK_DEFINE_HANDLE( VmaAllocation )
@@ -265,6 +266,10 @@ private:
 	VmaAllocation m_Allocation;
 	unsigned char *m_pMapped;
 	int m_nLocks;
+	// not D3DUSAGE_DYNAMIC: in video memory the CPU can't see, locks get m_pShadow and the unlock uploads what they spanned
+	bool m_bStatic;
+	unsigned char *m_pShadow;
+	UINT m_nDirtyFrom, m_nDirtyTo;
 
 public:
 	// last submission that read it, set when a draw binds it
@@ -534,6 +539,11 @@ public:
 	// whether the engine found the sun reaching the model drawn next
 	void SetGmxSunOnModel( bool bOn );
 
+	// GMX's frame timing on the GPU, in vkquery.cpp
+	void GpuTiming( bool bOn );
+	void GpuStamp( int part, bool end );
+	bool GpuFrameDone( GmxGpuFrame &frame );
+
 	CVkSurface *BackBuffer() const { return m_pBackBuffer; }
 	UINT AdapterIndex() const { return m_nAdapter; }
 	const D3DPRESENT_PARAMETERS &PresentParams() const { return m_Params; }
@@ -559,6 +569,8 @@ public:
 	void Transition( CVkTexture *pTex, VkImageLayout layout );
 	void EndRendering();
 	void UploadToTexture( CVkTexture *pTex, UINT layer, UINT level, const D3DBOX &box );
+	// a static buffer's CPU copy to its video memory, from offset for size bytes
+	void UploadToBuffer( CVkBuffer *pBuf, UINT offset, UINT size );
 	void GenerateMips( CVkTexture *pTex );
 	void DestroyLater( VkImage image, VmaAllocation alloc );
 	void DestroyLater( VkBuffer buffer, VmaAllocation alloc );
@@ -584,6 +596,7 @@ private:
 		uint64_t n;
 		VkCommandBuffer cmd;
 		VkFence fence;
+		VkCommandBuffer upload;
 	};
 
 	struct Garbage_t
@@ -606,6 +619,8 @@ private:
 	VkCommandPool m_CmdPool;
 
 	VkCommandBuffer m_Cmd;					// recording, or null
+	VkCommandBuffer m_UploadCmd;			// copies into buffers m_Cmd's draws don't read, submitted ahead of it, or null
+	VkCommandBuffer NewCmd();
 	uint64_t m_nSubmission;					// number the recording one will get
 	uint64_t m_nCompleted;
 	CUtlVector<Submission_t> m_InFlight;
@@ -683,6 +698,30 @@ private:
 	};
 	CUtlVector<QuerySlot_t> m_FreeQuerySlots;
 	CVkQuery *m_pActiveOcclusion;
+
+	// frames being timed, each with its own stretch of the timestamp pool
+	enum { GPU_TIME_FRAMES = 4, GPU_TIME_STAMPS = 512 };
+	struct GpuTimeFrame_t
+	{
+		uint64_t submission;
+		uint32_t stamps;
+		int8_t part[GPU_TIME_STAMPS];		// -1 the frame itself
+		bool end[GPU_TIME_STAMPS];
+		int counts[4];
+		bool pending;
+	};
+	void GpuFrameStart();
+	void GpuFrameEnd();
+	void GpuFramesRead();
+	VkQueryPool m_TimestampPool;
+	GpuTimeFrame_t m_GpuFrames[GPU_TIME_FRAMES];
+	int m_nGpuFrame;
+	bool m_bGpuTiming;
+	bool m_bGpuFrameOpen;
+	int m_GpuCounts[4];					// draws, scopes, transitions, submits
+	GmxGpuFrame m_GpuDone;
+	bool m_bGpuDoneNew;
+	uint64_t m_nGpuDoneSubmission;
 
 	// window output, in vkpresent.cpp
 	bool CreateSwapchain();

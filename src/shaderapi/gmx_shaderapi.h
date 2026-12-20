@@ -17,6 +17,31 @@ struct GmxSunConstants
 	float quality[4];			// x 1 / the cascades' resolution, y the taps each lookup takes, z the cascades drawn
 };
 
+// Stretches of a frame gmx.dll times on the GPU, its own numbering
+#define GMX_GPU_PARTS 8
+
+// A frame the GPU finished, from timestamps
+struct GmxGpuFrame
+{
+	float frame;					// milliseconds from the frame's first command to its present
+	float parts[GMX_GPU_PARTS];		// milliseconds inside each part's GpuTimer pairs, added up
+	int draws;
+	int scopes;						// rendering scopes begun
+	int transitions;				// image layout changes, each a barrier
+	int submits;
+};
+
+// One of the device's memory heaps, as the allocator sees it
+struct GmxMemoryHeap
+{
+	long long used;				// bytes the driver counts against the process
+	long long budget;			// bytes the driver allows it
+	long long allocated;		// bytes in allocations
+	int allocations;
+	int blocks;					// the allocator's own memory blocks
+	bool deviceLocal;
+};
+
 class IGmxShaderApi
 {
 public:
@@ -40,4 +65,13 @@ public:
 
 	// gmx_sun_quality, the player's choice for the sun's shadows: 0 none, 1 low, 2 medium, 3 high
 	virtual int SunQuality() = 0;
+
+	// Starts or stops timing frames on the GPU
+	virtual void GpuTiming( bool on ) = 0;
+	// Render thread, in order with the drawing: starts or ends a stretch of the frame counted to part
+	virtual void GpuTimer( int part, bool end ) = 0;
+	// The newest frame the GPU finished while timing, false when none came since the last call
+	virtual bool GpuFrameDone( GmxGpuFrame &frame ) = 0;
+	// Up to max of the device's heaps into heaps, how many there are
+	virtual int MemoryHeaps( GmxMemoryHeap *heaps, int max ) = 0;
 };

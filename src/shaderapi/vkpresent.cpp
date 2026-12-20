@@ -249,6 +249,7 @@ HRESULT CVkDevice::Present( const RECT *pSourceRect, const RECT *pDestRect, HWND
 	vkCmdPipelineBarrier2( cmd, &dep );
 
 	VkSemaphore done = m_RenderDone[index];
+	GpuFrameEnd();
 	m_PresentSubmissions[1] = Submit( acquired, done );
 
 	VkPresentInfoKHR pi = { VK_STRUCTURE_TYPE_PRESENT_INFO_KHR };
@@ -260,6 +261,7 @@ HRESULT CVkDevice::Present( const RECT *pSourceRect, const RECT *pDestRect, HWND
 	res = vkQueuePresentKHR( m_Queue, &pi );
 	if ( res == VK_ERROR_OUT_OF_DATE_KHR || res == VK_SUBOPTIMAL_KHR )
 		DestroySwapchain( false );
+	GpuFrameStart();
 	return D3D_OK;
 }
 

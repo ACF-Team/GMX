@@ -1,9 +1,12 @@
 #include "gmx/client/frame_profile.h"
 
+#include "gmx/client/render_thread.h"
 #include "gmx/log.h"
 #include "gmx/platform/d3d9_device_patch.h"
 #include "gmx/platform/module.h"
 #include "gmx/platform/process.h"
+#include "gmx/platform/shader_api_patch.h"
+#include "shaderapi/gmx_shaderapi.h"
 
 #include <array>
 #include <atomic>
@@ -21,7 +24,13 @@ namespace gmx::client
 		using Clock = std::chrono::steady_clock;
 		constexpr auto Parts = static_cast<std::size_t>(ProfilePart::Count);
 		constexpr std::array<const char*, Parts> Names = {"ground meshes made", "world meshes made", "meshes", "ground", "props", "prop quadtree", "props chosen",
-			"prop models", "impostors", "impostors made", "decals and shadows", "lights", "detail sprites", "sun cascades", "LOD node triangles", "tile triangles"};
+			"prop models", "impostors", "impostors made", "decals and shadows", "lights", "detail sprites", "sun cascades", "LOD node triangles", "tile triangles",
+			"ground nodes", "ground triangles", "GPU frame", "GPU ground", "GPU meshes", "GPU props", "GPU sun cascades", "draws", "rendering scopes",
+			"layout changes", "submits"};
+		/// The GPU parts, in GmxGpuFrame::parts' order
+		constexpr ProfilePart FirstGpuPart = ProfilePart::GpuGround;
+		constexpr int GpuParts = static_cast<int>(ProfilePart::GpuCascades) - static_cast<int>(FirstGpuPart) + 1;
+		static_assert(GpuParts <= GMX_GPU_PARTS);
 		/// Frames between looks for a request
 		constexpr int FramesPerCheck = 30;
 
@@ -178,11 +187,30 @@ namespace gmx::client
 			state.since = now;
 			state.until = now + std::chrono::seconds(seconds);
 			state.on = true;
+			if (auto* api = platform::ShaderApi())
+				api->GpuTiming(true);
 			Log::Info("profile: started for {} s{}", seconds, words);
 			platform::LogDeviceMemory();
 			return;
 		}
+		GmxGpuFrame gpu{};
+		auto* api = platform::ShaderApi();
+		bool gpuDone = api && api->GpuFrameDone(gpu);
 		std::scoped_lock lock(state.mutex);
+		if (gpuDone)
+		{
+			auto add = [&](ProfilePart part, double milliseconds, long long count) {
+				state.frame.milliseconds[static_cast<std::size_t>(part)] += milliseconds;
+				state.frame.counts[static_cast<std::size_t>(part)] += count;
+			};
+			add(ProfilePart::GpuFrame, gpu.frame, 0);
+			for (int p = 0; p < GpuParts; ++p)
+				add(static_cast<ProfilePart>(static_cast<int>(FirstGpuPart) + p), gpu.parts[p], 0);
+			add(ProfilePart::Draws, 0.0, gpu.draws);
+			add(ProfilePart::RenderingScopes, 0.0, gpu.scopes);
+			add(ProfilePart::LayoutChanges, 0.0, gpu.transitions);
+			add(ProfilePart::Submits, 0.0, gpu.submits);
+		}
 		if (state.haveLast)
 		{
 			double frame = Milliseconds(now - state.lastFrame);
@@ -211,6 +239,8 @@ namespace gmx::client
 			state.on = false;
 			for (auto& skipped : state.skipped)
 				skipped = false;
+			if (api)
+				api->GpuTiming(false);
 			Log::Info("profile: stopped");
 		}
 	}
@@ -224,5 +254,23 @@ namespace gmx::client
 	{
 		if (on_)
 			ProfileAdd(part_, Milliseconds(Clock::duration(Clock::now().time_since_epoch().count() - started_)), count);
+	}
+
+	ProfileGpuTimer::ProfileGpuTimer(ProfilePart part)
+	{
+		int index = static_cast<int>(part) - static_cast<int>(FirstGpuPart);
+		auto* api = platform::ShaderApi();
+		if (!Profiling() || !api || index < 0 || index >= GpuParts)
+			return;
+		if (QueueOnRenderThread([api, index] { api->GpuTimer(index, false); }))
+			part_ = index;
+	}
+
+	ProfileGpuTimer::~ProfileGpuTimer()
+	{
+		if (part_ < 0)
+			return;
+		auto* api = platform::ShaderApi();
+		QueueOnRenderThread([api, index = part_] { api->GpuTimer(index, true); });
 	}
 }

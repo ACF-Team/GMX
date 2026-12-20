@@ -605,6 +605,7 @@ namespace gmx::client
 			state.keptResets = resets;
 			alignas(16) std::byte setup[ViewSetupCopy];
 			ProfileTimer timer(ProfilePart::SunCascades, std::count(draw.begin(), draw.begin() + quality.cascades, true));
+			ProfileGpuTimer gpu(ProfilePart::GpuCascades);
 			for (int c = 0; c < quality.cascades; ++c)
 			{
 				if (!draw[static_cast<std::size_t>(c)])

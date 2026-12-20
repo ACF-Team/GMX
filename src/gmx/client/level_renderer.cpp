@@ -2481,6 +2481,8 @@ namespace gmx::client
 		void DrawGround(State& state, void* c, const math::Vector3d& frame, const math::Vector3d& eye,
 			const std::function<bool(const partition::Bounds&)>& visible)
 		{
+			ProfileGpuTimer gpu(ProfilePart::GpuGround);
+			bool profiling = Profiling();
 			auto& ground = state.graphics->ground;
 			auto ask = [&](std::int32_t n) {
 				auto& node = ground.nodes[static_cast<std::size_t>(n)];
@@ -2539,6 +2541,12 @@ namespace gmx::client
 				node.used = ground.frame;
 				if (!node.waters.empty())
 					ground.watered.push_back(n);
+				if (profiling)
+				{
+					long long cells = state.level->heightmaps[node.heightmap].record.chunkCells;
+					ProfileAdd(ProfilePart::GroundNodes, 0.0, 1);
+					ProfileAdd(ProfilePart::GroundTriangles, 0.0, cells * cells * 2);
+				}
 				Virtual<void (*)(void*, void*, void*)>(c, layout.bindSlot)(c, node.drawnMaterial, nullptr);
 				BindLight(state, c, node.drawnMaterial, node.lightPage);
 				auto offset = node.corner - frame;
@@ -3316,6 +3324,7 @@ namespace gmx::client
 			auto drawOpaque = [&](std::optional<std::array<float, 4>> propClip, bool depthOnly) {
 				{
 					ProfileTimer timer(ProfilePart::Meshes);
+					ProfileGpuTimer gpu(ProfilePart::GpuMeshes);
 					auto drawSeen = [&](const Drawn& drawn) {
 						if (visible(drawn.bounds) && DrawnReady(*state.graphics, drawn))
 						{
@@ -3345,6 +3354,7 @@ namespace gmx::client
 				}
 				{
 					ProfileTimer timer(ProfilePart::Props);
+					ProfileGpuTimer gpu(ProfilePart::GpuProps);
 					if (!ProfileSkips(ProfilePart::Props))
 						DrawPropField(state.graphics->field, (flags & ReflectionPass) != 0, waterView, side, propClip, farthest, nearest, depthOnly);
 				}

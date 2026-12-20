@@ -396,24 +396,39 @@ CVkBuffer::CVkBuffer( CVkDevice *pDevice ) : m_pDevice( pDevice )
 	m_pMapped = nullptr;
 	m_nLastUse = 0;
 	m_nLocks = 0;
+	m_bStatic = false;
+	m_pShadow = nullptr;
+	m_nDirtyFrom = m_nDirtyTo = 0;
 }
 
 CVkBuffer::~CVkBuffer()
 {
 	if ( m_Buffer )
 		m_pDevice->DestroyLater( m_Buffer, m_Allocation );
+	free( m_pShadow );
 }
 
 bool CVkBuffer::Allocate()
 {
 	VK_LOCK();
+	m_bStatic = !( m_Usage & D3DUSAGE_DYNAMIC );
 	VkBufferCreateInfo bi = { VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO };
 	bi.size = m_nSize;
 	bi.usage = ( m_bIndex ? VK_BUFFER_USAGE_INDEX_BUFFER_BIT : VK_BUFFER_USAGE_VERTEX_BUFFER_BIT ) | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
 	VmaAllocationCreateInfo ai = {};
+	VmaAllocationInfo info;
+	if ( m_bStatic )
+	{
+		// the small heap the CPU can map would fill and spill to system memory, read across PCIe by every draw
+		ai.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
+		if ( vmaCreateBuffer( m_pDevice->Allocator(), &bi, &ai, &m_Buffer, &m_Allocation, &info ) != VK_SUCCESS )
+			return false;
+		if ( !m_pShadow )
+			m_pShadow = (unsigned char *)calloc( m_nSize, 1 );
+		return m_pShadow != nullptr;
+	}
 	ai.usage = VMA_MEMORY_USAGE_AUTO;
 	ai.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT;
-	VmaAllocationInfo info;
 	if ( vmaCreateBuffer( m_pDevice->Allocator(), &bi, &ai, &m_Buffer, &m_Allocation, &info ) != VK_SUCCESS )
 		return false;
 	m_pMapped = (unsigned char *)info.pMappedData;
@@ -427,6 +442,27 @@ HRESULT CVkBuffer::Lock( UINT offset, UINT size, void **ppData, DWORD flags )
 		size = m_nSize - offset;
 	if ( offset + size > m_nSize )
 		return D3DERR_INVALIDCALL;
+
+	if ( m_bStatic )
+	{
+		// the upload goes in order with the drawing, nothing to wait for
+		if ( !( flags & D3DLOCK_READONLY ) )
+		{
+			if ( m_nDirtyFrom == m_nDirtyTo )
+			{
+				m_nDirtyFrom = offset;
+				m_nDirtyTo = offset + size;
+			}
+			else
+			{
+				m_nDirtyFrom = MIN( m_nDirtyFrom, offset );
+				m_nDirtyTo = MAX( m_nDirtyTo, offset + size );
+			}
+		}
+		m_nLocks++;
+		*ppData = m_pShadow + offset;
+		return D3D_OK;
+	}
 
 	if ( m_nLastUse && !m_pDevice->IsSubmissionDone( m_nLastUse ) && !( flags & D3DLOCK_NOOVERWRITE ) )
 	{
@@ -456,6 +492,11 @@ HRESULT CVkBuffer::Unlock()
 	if ( !m_nLocks )
 		return D3DERR_INVALIDCALL;
 	m_nLocks--;
+	if ( m_bStatic && !m_nLocks && m_nDirtyTo > m_nDirtyFrom )
+	{
+		m_pDevice->UploadToBuffer( this, m_nDirtyFrom, m_nDirtyTo - m_nDirtyFrom );
+		m_nDirtyFrom = m_nDirtyTo = 0;
+	}
 	return D3D_OK;
 }
 

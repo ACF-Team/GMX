@@ -158,11 +158,12 @@ namespace gmx::client
 			double sunScale = 1.0;
 			/// The day cycle's hour, while there's one
 			std::optional<double> sunHour;
-			/// The last cascade as last drawn, and the eye it was fitted to
-			std::optional<SunCascade> farCascade;
+			/// The cascades as last drawn, which the textures hold
+			std::array<std::optional<SunCascade>, SunCascades> kept;
+			/// The eye the last cascade was fitted to
 			math::Vector3d farEye;
-			/// The device resets when it was drawn: a reset loses what the textures held
-			int farResets = 0;
+			/// The device resets when they were drawn: a reset loses what the textures held
+			int keptResets = 0;
 		};
 
 		State& Current()
@@ -212,7 +213,7 @@ namespace gmx::client
 			{
 				state.keys = ReadSunKeys(level);
 				state.keysLevel = &level;
-				state.farCascade.reset();
+				state.kept = {};
 				Log::Info("sun shadows: follows env_sun {}, day cycle {} minutes from hour {}", state.keys.followsEnvSun ? "yes" : "no",
 					state.keys.dayCycle, state.keys.timeOfDay);
 			}
@@ -319,7 +320,7 @@ namespace gmx::client
 				state.made = kept.made;
 				state.failed = kept.failed;
 				state.resolution = resolution;
-				state.farCascade.reset();
+				state.kept = {};
 			}
 			if (state.made || state.failed)
 				return state.made;
@@ -507,7 +508,7 @@ namespace gmx::client
 			if (!state.bound)
 				return;
 			state.bound = false;
-			state.farCascade.reset();
+			state.kept = {};
 			auto* api = platform::ShaderApi();
 			QueueOnRenderThread([api] { api->SetSun(GmxSunConstants{}, nullptr); });
 		}
@@ -558,15 +559,24 @@ namespace gmx::client
 			ViewSetupFields fields;
 			std::memcpy(&fields, mainView, sizeof(fields));
 			auto cascades = FitCascades(fields, *frame, *sun, quality.resolution);
-			// the last one stays as it was drawn until the sun turns a tenth of a degree or the eye moves a sixteenth of its
-			// reach
+			// the further ones are drawn every few frames, and between times kept as they were drawn: the second every other
+			// frame, the third every fourth, the last when the eye moves a sixteenth of its reach. Any of them when the sun turns
+			// a tenth of a degree
 			auto eye = math::Vector3d{fields.origin[0], fields.origin[1], fields.origin[2]} + *frame;
-			auto& outer = cascades[SunCascades - 1];
 			int resets = api->DeviceResets();
-			bool drawFar = !state.farCascade || resets != state.farResets || math::Dot(state.farCascade->forward, outer.forward) < std::cos(0.1 * std::numbers::pi / 180.0) ||
-				math::Distance(eye, state.farEye) > outer.extent / 16.0;
-			if (!drawFar)
-				outer = *state.farCascade;
+			constexpr std::array<int, SunCascades> Every = {1, 2, 4, 0};
+			std::array<bool, SunCascades> draw{};
+			for (int c = 0; c < SunCascades; ++c)
+			{
+				auto& cascade = cascades[static_cast<std::size_t>(c)];
+				const auto& kept = state.kept[static_cast<std::size_t>(c)];
+				bool fresh = !kept || resets != state.keptResets || math::Dot(kept->forward, cascade.forward) < std::cos(0.1 * std::numbers::pi / 180.0);
+				bool& now = draw[static_cast<std::size_t>(c)];
+				now = Every[static_cast<std::size_t>(c)] > 0 ? fresh || (state.frames + c) % Every[static_cast<std::size_t>(c)] == 0
+															: fresh || math::Distance(eye, state.farEye) > cascade.extent / 16.0;
+				if (!now)
+					cascade = *kept;
+			}
 			// nothing reads the cascades while they're drawn
 			auto constants = Constants(state, cascades, *frame, *sun, *level);
 			constants.quality[0] = static_cast<float>(1.0 / quality.resolution);
@@ -579,22 +589,25 @@ namespace gmx::client
 			{
 				state.bound = true;
 				state.cascades.reset();
-				state.farCascade.reset();
+				state.kept = {};
 				return;
 			}
-			if (quality.cascades < SunCascades)
-				state.farCascade.reset();
-			else if (drawFar)
+			for (int c = 0; c < SunCascades; ++c)
 			{
-				state.farCascade = outer;
-				state.farEye = eye;
-				state.farResets = resets;
+				auto& kept = state.kept[static_cast<std::size_t>(c)];
+				if (c >= quality.cascades)
+					kept.reset();
+				else if (draw[static_cast<std::size_t>(c)])
+					kept = cascades[static_cast<std::size_t>(c)];
 			}
+			if (draw[SunCascades - 1])
+				state.farEye = eye;
+			state.keptResets = resets;
 			alignas(16) std::byte setup[ViewSetupCopy];
-			ProfileTimer timer(ProfilePart::SunCascades, drawFar ? quality.cascades : std::min(quality.cascades, SunCascades - 1));
+			ProfileTimer timer(ProfilePart::SunCascades, std::count(draw.begin(), draw.begin() + quality.cascades, true));
 			for (int c = 0; c < quality.cascades; ++c)
 			{
-				if (c == SunCascades - 1 && !drawFar)
+				if (!draw[static_cast<std::size_t>(c)])
 					continue;
 				const auto& cascade = cascades[static_cast<std::size_t>(c)];
 				std::memcpy(setup, mainView, sizeof(setup));

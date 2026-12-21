@@ -2186,7 +2186,30 @@ void OpenBSPFile( const char *filename )
 	Lumps_Init();
 
 	// load the file header
-	LoadFile( filename, (void **)&g_pBSPHeader );
+	// with its lumps only: a GMX map's own lumps come after them, and can run on past what LoadFile's int holds
+	FileHandle_t file = SafeOpenRead( filename );
+	dheader_t header;
+	int end = 0;
+	if ( file != FILESYSTEM_INVALID_HANDLE && g_pFileSystem->Read( &header, sizeof( header ), file ) == sizeof( header ) && header.ident == IDBSPHEADER )
+	{
+		end = sizeof( header );
+		for ( int i = 0; i < HEADER_LUMPS; i++ )
+		{
+			if ( header.lumps[i].filelen > 0 && header.lumps[i].fileofs > 0 )
+				end = max( end, header.lumps[i].fileofs + header.lumps[i].filelen );
+		}
+	}
+	if ( end > 0 )
+	{
+		g_pBSPHeader = (dheader_t *)malloc( end + 1 );
+		( (char *)g_pBSPHeader )[end] = 0;
+		g_pFileSystem->Seek( file, 0, FILESYSTEM_SEEK_HEAD );
+		SafeRead( file, g_pBSPHeader, end );
+	}
+	if ( file != FILESYSTEM_INVALID_HANDLE )
+		g_pFileSystem->Close( file );
+	if ( end <= 0 )
+		LoadFile( filename, (void **)&g_pBSPHeader );
 
 	if ( g_bSwapOnLoad )
 	{

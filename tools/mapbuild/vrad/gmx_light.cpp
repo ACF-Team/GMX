@@ -2717,9 +2717,9 @@ bool GmxLoadMap( const char *pFilename )
 	FILE *in = fopen( pFilename, "rb" );
 	if ( !in )
 		return false;
-	fseek( in, 0, SEEK_END );
-	file.resize( (std::size_t)ftell( in ) );
-	fseek( in, 0, SEEK_SET );
+	_fseeki64( in, 0, SEEK_END );
+	file.resize( (std::size_t)_ftelli64( in ) );
+	_fseeki64( in, 0, SEEK_SET );
 	bool read = fread( file.data(), 1, file.size(), in ) == file.size();
 	fclose( in );
 	if ( !read || !gmxmap::HasDirectory( file.data(), file.size() ) )

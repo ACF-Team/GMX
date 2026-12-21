@@ -629,6 +629,7 @@ int main( int argc, char **argv )
 	LevelBeside( roads, place, true );
 	done( "roads smoothed" );
 	LiftBridges( roads, place );
+	TuckUnder( roads, place );
 	done( "bridges lifted" );
 
 	// their profiles, in the map's own files

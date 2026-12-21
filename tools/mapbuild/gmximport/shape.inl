@@ -136,6 +136,98 @@
 		}
 	}
 
+	// Where two roads' decks overlap along their way at about one height (a ramp and the road it leaves), the narrower
+	// goes a little under the wider. Points that roads share stay as they are
+	void TuckUnder( std::vector<Road> &roads, const georef::Place &place )
+	{
+		// how far under, and the difference in height it still moves whole
+		const double flUnder = 4.0, flWhole = 24.0;
+		const double flCell = 4096.0, flParted = georef::Units( place, BesideMetres ) * 0.125;
+		auto cell = []( double x, double y ) { return ( (uint64_t)(uint32_t)(int32_t)floor( x ) << 32 ) | (uint32_t)(int32_t)floor( y ); };
+		auto spot = []( const DVector &p ) { return ( (uint64_t)(uint32_t)(int32_t)llround( p.x * 4.0 ) << 32 ) | (uint32_t)(int32_t)llround( p.y * 4.0 ); };
+		std::unordered_map<uint64_t, int> shared;
+		std::unordered_map<uint64_t, std::vector<std::pair<uint32_t, uint32_t>>> grid;
+		std::vector<double> half( roads.size() );
+		for ( uint32_t r = 0; r < roads.size(); r++ )
+		{
+			half[r] = georef::Units( place, roads[r].rule.flWidth ) * 0.5;
+			for ( uint32_t k = 0; k < roads[r].points.size(); k++ )
+			{
+				const DVector &a = roads[r].points[k];
+				shared[spot( a )]++;
+				if ( k + 1 == roads[r].points.size() )
+					continue;
+				// in every cell its deck reaches
+				const DVector &b = roads[r].points[k + 1];
+				for ( double x = floor( ( std::min( a.x, b.x ) - half[r] ) / flCell ); x <= floor( ( std::max( a.x, b.x ) + half[r] ) / flCell ); x++ )
+				{
+					for ( double y = floor( ( std::min( a.y, b.y ) - half[r] ) / flCell ); y <= floor( ( std::max( a.y, b.y ) + half[r] ) / flCell ); y++ )
+						grid[cell( x, y )].push_back( { r, k } );
+				}
+			}
+		}
+		std::vector<std::vector<double>> tucked( roads.size() );
+		ParallelFor( roads.size(), [&]( size_t nRoad ) {
+			const uint32_t r = (uint32_t)nRoad;
+			const Road &road = roads[r];
+			tucked[r].resize( road.points.size() );
+			for ( uint32_t k = 0; k < road.points.size(); k++ )
+			{
+				const DVector &at = road.points[k];
+				tucked[r][k] = at.z;
+				if ( shared.at( spot( at ) ) > 1 )
+					continue;
+				DVector along = road.points[std::min<size_t>( k + 1, road.points.size() - 1 )] - road.points[k ? k - 1 : 0];
+				along.z = 0;
+				if ( along.Length() < 1e-9 )
+					continue;
+				along = along * ( 1.0 / along.Length() );
+				const DVector across( along.y, -along.x, 0 );
+				double flWidest = 0.0;
+				uint32_t nWidest = 0;
+				for ( double x = floor( ( at.x - half[r] ) / flCell ); x <= floor( ( at.x + half[r] ) / flCell ); x++ )
+				{
+					for ( double y = floor( ( at.y - half[r] ) / flCell ); y <= floor( ( at.y + half[r] ) / flCell ); y++ )
+					{
+						auto found = grid.find( cell( x, y ) );
+						if ( found == grid.end() )
+							continue;
+						for ( const auto &[nOther, nPoint] : found->second )
+						{
+							// the widest there, the first of two as wide
+							const double flHalf = half[nOther];
+							if ( nOther == r || flHalf < half[r] || ( flHalf == half[r] && nOther > r ) || flHalf < flWidest || ( flHalf == flWidest && nOther > nWidest ) )
+								continue;
+							const DVector &a = roads[nOther].points[nPoint], &b = roads[nOther].points[nPoint + 1];
+							DVector span = b - a;
+							span.z = 0;
+							const double flLength = span.Length();
+							if ( flLength < 1e-9 || fabs( span.Dot( along ) ) < 0.8 * flLength )
+								continue;
+							const double t = ( ( at.x - a.x ) * span.x + ( at.y - a.y ) * span.y ) / ( flLength * flLength );
+							if ( t < 0.0 || t > 1.0 )
+								continue;
+							const double flApart = fabs( ( a.x + span.x * t - at.x ) * across.x + ( a.y + span.y * t - at.y ) * across.y );
+							if ( flApart < flParted || flApart > half[r] + flHalf )
+								continue;
+							const double flOff = a.z + ( b.z - a.z ) * t - roads[nOther].flMiddle + road.flMiddle - flUnder - at.z;
+							const double flMove = std::clamp( 2.0 - fabs( flOff ) / flWhole, 0.0, 1.0 );
+							if ( flMove <= 0.0 )
+								continue;
+							flWidest = flHalf, nWidest = nOther;
+							tucked[r][k] = at.z + flOff * flMove;
+						}
+					}
+				}
+			}
+		} );
+		for ( uint32_t r = 0; r < roads.size(); r++ )
+		{
+			for ( uint32_t k = 0; k < roads[r].points.size(); k++ )
+				roads[r].points[k].z = tucked[r][k];
+		}
+	}
+
 	// Bridges lifted to clear the roads they cross, the lowest layer's first: a bridge over a road or over a bridge on a
 	// lower layer, and of two on one layer the higher one. The lift
 	// is level over the road under it and falls away at RampGrade along the bridge and on along every road that meets

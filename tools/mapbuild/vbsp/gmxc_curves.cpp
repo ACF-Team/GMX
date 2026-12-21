@@ -53,10 +53,12 @@ const GmxcObjects &GmxcMapObjects( const char *pszSource )
 		hammermesh::Curve &curve = objects.curves[c];
 		if ( !objects.file[c].bResolved )
 			continue;
-		curve.baked = curvegeometry::Build( objects.file[c].resolved, objects.file[c].settings );
+		// only to see it comes out as Hammer's did: what's made from it is made from its settings again
+		const hammermesh::MeshData mesh = curvegeometry::Build( objects.file[c].resolved, objects.file[c].settings );
 		std::string why;
-		if ( curve.hasBuilt && !curvegeometry::MatchesBuilt( curve.baked, curve.built, &why ) )
+		if ( curve.hasBuilt && !curvegeometry::MatchesBuilt( mesh, curve.built, &why ) )
 			Error( "gmxbsp: curve %d comes out with %s. Save the map again with this version's Hammer\n", curve.id, why.c_str() );
+		curve.baked = {};
 		made++;
 	}
 	if ( made )

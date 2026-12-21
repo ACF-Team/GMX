@@ -659,6 +659,19 @@ namespace
 	}
 }
 
+void GmxcAddSweepQuads( const std::vector<DVector> &corners, const std::vector<std::pair<double, double>> &texels, std::uint32_t material, bool collides )
+{
+	ShapeSink sink;
+	for ( std::size_t i = 0; i + 3 < corners.size(); i += 4 )
+	{
+		std::vector<curvegeometry::FaceCorner> face;
+		for ( std::size_t k = i; k < i + 4; k++ )
+			face.push_back( { sink.Vertex( corners[k] ), texels[k] } );
+		sink.Face( face, 0, false );
+	}
+	AddShape( sink, material, collides );
+}
+
 void GmxcSortCurves( const GmxcObjects &objects, bool bakeAll, const GmxcSweepHooks &hooks )
 {
 	State &state = Sweeps();

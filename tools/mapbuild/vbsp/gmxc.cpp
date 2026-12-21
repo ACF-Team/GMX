@@ -2202,7 +2202,8 @@ namespace
 		return signs;
 	}
 
-	/// A gmx_sign: its model placed, its text and panel a lightmapped mesh (hammer/signgeometry.h)
+	/// A gmx_sign: its model placed, its text and panel (hammer/signgeometry.h) quads the game makes with the sweeps, or
+	/// a lightmapped mesh when curves are baked
 	void CollectSign( entity_t *entity )
 	{
 		DVector origin;
@@ -2258,6 +2259,31 @@ namespace
 
 		Vector forward, right, up;
 		AngleVectors( angles, &forward, &right, &up );
+		if ( !g_bGMXBakeCurves )
+		{
+			// made by the game with the roads, lit as they are: a lightmap for every letter is a lot of light for a sign
+			for ( int font = 0; font < 2; font++ )
+			{
+				const std::string &name = font ? fontName : panel;
+				std::vector<DVector> corners;
+				std::vector<std::pair<double, double>> texels;
+				for ( const signgeometry::Quad &quad : quads )
+				{
+					if ( quad.bFont != ( font != 0 ) )
+						continue;
+					const MaterialInfo &info = MaterialOf( name );
+					for ( const signgeometry::Vertex &corner : quad.corners )
+					{
+						// y is to the sign's left
+						corners.push_back( origin + DVector( forward ) * corner.position[0] - DVector( right ) * corner.position[1] + DVector( up ) * corner.position[2] );
+						texels.push_back( { corner.uv[0] * info.width, corner.uv[1] * info.height } );
+					}
+				}
+				if ( !corners.empty() )
+					GmxcAddSweepQuads( corners, texels, MaterialOf( name ).index, false );
+			}
+			return;
+		}
 		gmxc::TriangleMesh mesh;
 		// the panel's, then the font's
 		const std::uint32_t fontMaterial = settings.bPanel ? 1u : 0u;

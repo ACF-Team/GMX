@@ -26,7 +26,8 @@ struct GmxcSweepHooks
 void GmxcSortCurves( const GmxcObjects &objects, bool bakeAll, const GmxcSweepHooks &hooks );
 
 /// Quads the game makes with the sweeps of the cells they're in, without a lightmap of their own: four corners each,
-/// clockwise seen from the front, each with its texel. material is MATERIALS' index
+/// from the left top clockwise seen from the front, each with its texel. material is MATERIALS' index. Flat rectangles
+/// that aren't solid go as quad sets (gmxmap::SweepQuadSet), the rest as shapes
 void GmxcAddSweepQuads( const std::vector<DVector> &corners, const std::vector<std::pair<double, double>> &texels, std::uint32_t material, bool collides );
 
 /// The sweep lumps of what GmxcSortCurves kept for them, checked against the editor's geometry: the game's meshes of

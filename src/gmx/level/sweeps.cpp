@@ -22,6 +22,7 @@ namespace gmx::level
 		if (!gmxsweep::Valid(data, materialCount, &error))
 			return false;
 		data_ = std::move(data);
+		materialCount_ = materialCount;
 		bounds_.clear();
 		index_.clear();
 		overhang_ = 0.0;
@@ -66,7 +67,7 @@ namespace gmx::level
 		}
 		// made outside the lock: two threads after the same cell both make it, and one's is kept
 		gmxsweep::Cell made;
-		gmxsweep::Build(data_, cell, made);
+		gmxsweep::Build(data_, cell, made, materialCount_);
 		auto built = std::make_shared<BuiltSweeps>();
 		built->corner = CornerOf(cell);
 		built->vertices = std::move(made.vertices);

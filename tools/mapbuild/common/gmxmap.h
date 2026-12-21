@@ -76,6 +76,8 @@ namespace gmxmap
 		SweepShapesLump = 35,
 		/// Each cell's shapes' vertices and indices as a block of its own, read when the cell is made
 		SweepShapeDataLump = 36,
+		/// MATERIALS' indices of the quad sets in SWEEP_SHAPE_DATA, each once
+		SweepQuadMaterialsLump = 37,
 	};
 
 	/// The stock lump_t of version 20
@@ -634,8 +636,8 @@ namespace gmxmap
 		/// What it holds, from its corner at base. Can stick out past the cell
 		float boundsMin[3];
 		float boundsMax[3];
-		/// SWEEP_SHAPE_DATA: where its shapes' block starts, how long it is there and unpacked. A Zstandard frame of a
-		/// SweepShapeBlock, its vertices, then its indices
+		/// SWEEP_SHAPE_DATA: where its block starts, how long it is there and unpacked. A Zstandard frame of a
+		/// SweepShapeBlock, its shapes' vertices, their indices, its quad sets, then their quads
 		std::uint64_t shapeData;
 		std::uint32_t shapeDataLength, shapeDataFull;
 	};
@@ -693,8 +695,34 @@ namespace gmxmap
 	struct SweepShapeBlock
 	{
 		std::uint32_t vertexCount, indexCount;
+		std::uint32_t quadSetCount, quadCount;
 	};
-	static_assert(sizeof(SweepShapeBlock) == 8);
+	static_assert(sizeof(SweepShapeBlock) == 16);
+
+	/// Flat quads on one plane, as a sign's letters are: drawn, never solid. They face the way right crossed with up does
+	struct SweepQuadSet
+	{
+		/// From its cell's corner at its base
+		float origin[3];
+		/// Unit vectors along the plane: to the right and up, seen from the front
+		float right[3];
+		float up[3];
+		/// MATERIALS
+		std::uint32_t material;
+		/// Its cell's block's quads
+		std::uint32_t quadFirst, quadCount;
+	};
+	static_assert(sizeof(SweepQuadSet) == 48);
+
+	struct SweepQuad
+	{
+		/// From its set's origin along right and up, in SweepQuadStep units
+		std::int16_t left, right, top, bottom;
+		/// The texels at its left top and right bottom, in sixteenths
+		std::uint16_t u0, v0, u1, v1;
+	};
+	static_assert(sizeof(SweepQuad) == 16);
+	inline constexpr float SweepQuadStep = 1.0f / 32.0f;
 
 	struct SweepShapeVertex
 	{

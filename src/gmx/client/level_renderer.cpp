@@ -2892,6 +2892,8 @@ namespace gmx::client
 			}
 			for (const auto& shape : level.sweeps.Data().shapes)
 				sweepMaterial(shape.material);
+			for (auto material : level.sweeps.Data().quadMaterials)
+				sweepMaterial(material);
 
 			Log::Info("map {}: {} meshes, {} ground nodes ({} drawn from the start), {} sweep cells, {} lightmap pages and {} prop sets made in {:.0f} ms",
 				level.name, graphics->drawn.size(), ground.nodes.size(), ground.meshes, graphics->sweeps.size(), graphics->pages.size(),

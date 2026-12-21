@@ -3200,6 +3200,7 @@ void GmxcWrite()
 	lumps[gmxmap::SweepRowsLump].data = gmxmap::BytesOf( sweeps.rows );
 	lumps[gmxmap::SweepShapesLump].data = gmxmap::BytesOf( sweeps.shapes );
 	lumps[gmxmap::SweepShapeDataLump].data = sweeps.shapeData;
+	lumps[gmxmap::SweepQuadMaterialsLump].data = gmxmap::BytesOf( sweeps.quadMaterials );
 	lumps[gmxmap::MaterialsLump].data = gmxmap::BytesOf( builder.materials );
 	// last: MaterialOf adds strings
 	lumps[gmxmap::StringsLump].data = builder.strings.Write();

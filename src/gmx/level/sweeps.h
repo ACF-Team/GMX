@@ -106,6 +106,7 @@ namespace gmx::level
 		static constexpr std::size_t Budget = 192ull << 20;
 
 		gmxsweep::Data data_;
+		std::size_t materialCount_ = 0;
 		std::vector<partition::Bounds> bounds_;
 		partition::Bounds extent_{{1e300, 1e300, 1e300}, {-1e300, -1e300, -1e300}};
 		/// How far past its square a cell's content reaches at most

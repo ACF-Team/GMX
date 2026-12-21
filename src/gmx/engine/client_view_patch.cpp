@@ -47,6 +47,8 @@ namespace gmx::engine
 		/// Ray_t's size, for a moved copy of one
 		constexpr std::size_t RaySize = 0x50;
 
+		/// How much of zFar the sky's box is built to
+		constexpr float SkyBoxScale = 0.5f;
 		/// How far past R_DrawWorldLists' sky test its R_DrawSkyBox calls are
 		constexpr std::size_t DrawSkyBoxReach = 0xA0;
 
@@ -596,7 +598,9 @@ namespace gmx::engine
 			reinterpret_cast<ModeFn>(vtable[state.layout.matrixModeSlot])(context, MaterialModel);
 			reinterpret_cast<MatrixFn>(vtable[state.layout.pushMatrixSlot])(context);
 			reinterpret_cast<TranslateFn>(vtable[state.layout.translateSlot])(context, -worldShift->x, -worldShift->y, -worldShift->z);
-			state.drawSkyBox(zFar, faces);
+			// the engine's box has its corners right at zFar from the view, with nothing to spare: a smaller one can't
+			// lose a corner to the far plane
+			state.drawSkyBox(zFar * SkyBoxScale, faces);
 			reinterpret_cast<ModeFn>(vtable[state.layout.matrixModeSlot])(context, MaterialModel);
 			reinterpret_cast<MatrixFn>(vtable[state.layout.popMatrixSlot])(context);
 			using ReleaseFn = int (*)(void* self);

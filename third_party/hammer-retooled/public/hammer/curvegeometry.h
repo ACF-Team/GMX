@@ -374,6 +374,8 @@ namespace curvegeometry
 		std::vector<double> radii;
 		// how far along its end is: its last row, or back at its first when the spline's cyclic
 		double flAlongEnd = 0.0;
+		// the cross-sections it's swept with, empty for all the curve's
+		std::vector<Section> sections;
 	};
 
 	// A part of a join's surface: where curves with Junctions on touch or overlap, their surfaces are made as one, by
@@ -400,6 +402,14 @@ namespace curvegeometry
 	// What joins do to a curve: the stretches cut out of each spline, by its rows' distances, and the surfaces it makes
 	struct CurveJoins
 	{
+		// a cross-section left out from one distance to another
+		struct Gap
+		{
+			uint32_t nSection;
+			double d0, d1;
+		};
+		// by spline: where other roads' decks cross its sidewalks
+		std::vector<std::vector<Gap>> gaps;
 		std::vector<std::vector<std::pair<double, double>>> cuts;
 		std::vector<JoinSurface> surfaces;
 	};
@@ -411,6 +421,9 @@ namespace curvegeometry
 	};
 	// Each curve's joins with the others. They come out the same when the curves are given in the same order
 	inline std::vector<CurveJoins> JoinsOf( const std::vector<JoinCurve> &curves, JoinCache *pCache = nullptr );
+	// Where each curve's sidewalks (closed sections beside its deck) are left out: under the decks of the others that
+	// cross it, and where another's sidewalk is there already
+	inline std::vector<CurveJoins> CrossingsOf( const std::vector<JoinCurve> &curves );
 
 	// A closed 2D spline's rows, filled
 	struct Fill
@@ -1189,7 +1202,62 @@ namespace curvegeometry
 				}
 				swept.flAlongEnd = rows.back().flDistance + ( bCyclic ? ( rows.front().position - rows.back().position ).Length() : 0.0 );
 				swept.rows = std::move( rows );
-				resolved.pieces.push_back( std::move( swept ) );
+				if ( !pJoins || s >= pJoins->gaps.size() || pJoins->gaps[s].empty() )
+				{
+					resolved.pieces.push_back( std::move( swept ) );
+					continue;
+				}
+				// the sections with gaps in stretches of their own, the rest whole
+				const std::vector<CurveJoins::Gap> &gaps = pJoins->gaps[s];
+				for ( uint32_t n = 0; n < resolved.sections.size(); n++ )
+				{
+					if ( std::none_of( gaps.begin(), gaps.end(), [&]( const CurveJoins::Gap &gap ) { return gap.nSection == n; } ) )
+						swept.sections.push_back( resolved.sections[n] );
+				}
+				if ( !swept.sections.empty() )
+					resolved.pieces.push_back( swept );
+				auto radiusAt = [&]( double d ) {
+					size_t r = 1;
+					while ( r + 1 < swept.rows.size() && swept.rows[r].flDistance < d )
+						r++;
+					const double flSpan = swept.rows[r].flDistance - swept.rows[r - 1].flDistance;
+					const double t = flSpan > 1e-9 ? std::clamp( ( d - swept.rows[r - 1].flDistance ) / flSpan, 0.0, 1.0 ) : 0.0;
+					return swept.radii[r - 1] + ( swept.radii[r] - swept.radii[r - 1] ) * t;
+				};
+				for ( uint32_t n = 0; n < resolved.sections.size(); n++ )
+				{
+					double flFrom = swept.rows.front().flDistance;
+					bool bAny = false;
+					auto stretch = [&]( double d1 ) {
+						// a stub shorter than this isn't worth having
+						if ( d1 - flFrom < 32.0 )
+							return;
+						SweptPiece part;
+						part.nSpline = s;
+						part.sections = { resolved.sections[n] };
+						part.rows.push_back( RowAt( swept.rows, flFrom ) );
+						for ( const Row &row : swept.rows )
+						{
+							if ( row.flDistance > flFrom + 1e-6 && row.flDistance < d1 - 1e-6 )
+								part.rows.push_back( row );
+						}
+						part.rows.push_back( RowAt( swept.rows, d1 ) );
+						for ( const Row &row : part.rows )
+							part.radii.push_back( radiusAt( row.flDistance ) );
+						part.flAlongEnd = d1;
+						resolved.pieces.push_back( std::move( part ) );
+					};
+					for ( const CurveJoins::Gap &gap : gaps )
+					{
+						if ( gap.nSection != n )
+							continue;
+						bAny = true;
+						stretch( std::min( gap.d0, swept.rows.back().flDistance ) );
+						flFrom = std::max( flFrom, gap.d1 );
+					}
+					if ( bAny )
+						stretch( swept.rows.back().flDistance );
+				}
 			}
 
 			// a closed 2D spline is filled: flat without a cross-section, else over its top and bottom
@@ -1364,8 +1432,9 @@ namespace curvegeometry
 				EmitJoin( resolved.joins[nJoin], spline, settings, sink );
 			for ( ; nPiece < resolved.pieces.size() && resolved.pieces[nPiece].nSpline == s; nPiece++ )
 			{
-				for ( const Section &section : resolved.sections )
-					EmitSweep( resolved.pieces[nPiece], section, spline, settings, sink );
+				const SweptPiece &piece = resolved.pieces[nPiece];
+				for ( const Section &section : piece.sections.empty() ? resolved.sections : piece.sections )
+					EmitSweep( piece, section, spline, settings, sink );
 			}
 			for ( ; nFill < resolved.fills.size() && resolved.fills[nFill].nSpline == s; nFill++ )
 				EmitFill( resolved.fills[nFill], spline, settings, sink );
@@ -1639,6 +1708,25 @@ namespace curvegeometry
 		}
 		std::vector<CurveJoins> made = JoinsOf( joined );
 		std::vector<const CurveJoins *> joins( curves.size(), nullptr );
+		{
+			// roads that aren't joined
+			std::vector<JoinCurve> roads;
+			std::vector<size_t> roadCurve;
+			for ( size_t c : order )
+			{
+				double x0, x1, y;
+				if ( !curves[c].hasSettings || file[c].settings.bJunctions || !file[c].pBevel || !DeckExtent( file[c].settings, &file[c].pBevel->data, x0, x1, y ) )
+					continue;
+				roads.push_back( { &curves[c].data, &file[c].settings, &file[c].pBevel->data } );
+				roadCurve.push_back( c );
+			}
+			std::vector<CurveJoins> crossings = CrossingsOf( roads );
+			for ( size_t k = 0; k < roadCurve.size(); k++ )
+			{
+				file[roadCurve[k]].joins = std::move( crossings[k] );
+				joins[roadCurve[k]] = &file[roadCurve[k]].joins;
+			}
+		}
 		for ( size_t k = 0; k < joinedCurve.size(); k++ )
 		{
 			file[joinedCurve[k]].joins = std::move( made[k] );
@@ -1720,3 +1808,4 @@ namespace curvegeometry
 }
 
 #include "hammer/curvejoins.h"
+#include "hammer/curvecrossings.h"

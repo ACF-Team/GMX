@@ -412,8 +412,6 @@ namespace
 		}
 
 		const bool always = curve.lighting == hammermesh::CurveLightingFromGround;
-		const std::uint32_t profile = ProfileOf( resolved.sections, settings.flOffset, hooks );
-		const ProfilePoint under = UndersideMiddle( resolved.sections, settings.flOffset );
 		MeshSink baked( settings );
 		// a piece's runs are swept without caps: its own ends get theirs after
 		Settings uncapped = settings;
@@ -435,6 +433,10 @@ namespace
 		for ( const SweptPiece &piece : resolved.pieces )
 		{
 			const ResolvedSpline &spline = resolved.splines[piece.nSpline];
+			const std::vector<Section> &sections = piece.sections.empty() ? resolved.sections : piece.sections;
+			const std::uint32_t profile = ProfileOf( sections, settings.flOffset, hooks );
+			// the whole road's, though a sidewalk's stretches are pieces of their own
+			const ProfilePoint under = UndersideMiddle( resolved.sections, settings.flOffset );
 			const std::size_t rows = piece.rows.size();
 			// a row lies on the ground when the middle of the sections' underside does there: its sides can stand
 			// clear of ground that slopes across it
@@ -445,7 +447,7 @@ namespace
 			std::uint32_t material = gmxmap::NoIndex;
 			if ( !spline.material.empty() )
 				material = hooks.material( spline.material );
-			for ( const Section &section : resolved.sections )
+			for ( const Section &section : sections )
 			{
 				if ( material == gmxmap::NoIndex )
 					material = hooks.material( section.material.empty() ? spline.material : section.material );
@@ -456,14 +458,14 @@ namespace
 				// a cyclic one whole
 				if ( std::find( ground.begin(), ground.end(), 0 ) == ground.end() )
 				{
-					AddSweep( piece, 0, rows - 1, true, resolved.sections, profile, material, settings, collides );
-					state.area[0] += SweptArea( piece, 0, rows - 1, resolved.sections );
+					AddSweep( piece, 0, rows - 1, true, sections, profile, material, settings, collides );
+					state.area[0] += SweptArea( piece, 0, rows - 1, sections );
 				}
 				else
 				{
-					for ( const Section &section : resolved.sections )
+					for ( const Section &section : sections )
 						EmitSweep( piece, section, spline, settings, baked );
-					state.area[2] += SweptArea( piece, 0, rows - 1, resolved.sections );
+					state.area[2] += SweptArea( piece, 0, rows - 1, sections );
 				}
 				continue;
 			}
@@ -475,7 +477,7 @@ namespace
 				while ( last + 1 < rows && ( ground[last] && ground[last + 1] ) == on )
 					last++;
 				if ( on )
-					AddSweep( piece, first, last, false, resolved.sections, profile, material, settings, collides );
+					AddSweep( piece, first, last, false, sections, profile, material, settings, collides );
 				else
 				{
 					SweptPiece part;
@@ -483,17 +485,17 @@ namespace
 					part.rows.assign( piece.rows.begin() + first, piece.rows.begin() + last + 1 );
 					part.radii.assign( piece.radii.begin() + first, piece.radii.begin() + last + 1 );
 					part.flAlongEnd = part.rows.back().flDistance;
-					for ( const Section &section : resolved.sections )
+					for ( const Section &section : sections )
 						EmitSweep( part, section, spline, uncapped, baked );
 				}
-				state.area[on ? 0 : 2] += SweptArea( piece, first, last, resolved.sections );
+				state.area[on ? 0 : 2] += SweptArea( piece, first, last, sections );
 				first = last;
 			}
 			// the caps at its own two ends, with the run each end is in
 			for ( int end = 0; settings.bFillCaps && end < 2; end++ )
 			{
 				const bool on = end ? ground[rows - 2] && ground[rows - 1] : ground[0] && ground[1];
-				for ( const Section &section : resolved.sections )
+				for ( const Section &section : sections )
 				{
 					if ( !on )
 					{

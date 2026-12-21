@@ -1119,6 +1119,104 @@ static void MakeCuts( Field &f, const std::vector<hammermesh::HeightCutLayer> &l
 		f.cuts.push_back( { p.x, p.y, p.z } );
 }
 
+// Its points moved to the roads that lie on it: up where a road crosses a dip, then down where the ground would stand
+// over one. Going down never puts the ground over another road, so once over them all does it
+static void PressUnderRoads( Field &f, const GmxcObjects &objects )
+{
+	// how far under a road the ground can be before it's filled, and how far under it's filled to
+	const double Dip = 64.0, Filled = 24.0;
+	const double Under = 4.0, Step = 64.0;
+	// ground this far over a road is over it, not in its way
+	const double Over = 4096.0;
+	std::size_t pressed = 0, filled = 0;
+	for ( int pass = 0; pass < 2; pass++ )
+	for ( std::size_t c = 0; c < objects.curves.size(); c++ )
+	{
+		const curvegeometry::FileCurve &file = objects.file[c];
+		double deck0, deck1, deck;
+		if ( !file.bResolved || file.settings.bJunctions || !file.pBevel || !curvegeometry::DeckExtent( file.settings, &file.pBevel->data, deck0, deck1, deck ) )
+			continue;
+		// a bridge has an underside: nothing's filled in under it
+		if ( !pass && std::any_of( file.resolved.sections.begin(), file.resolved.sections.end(), [&]( const curvegeometry::Section &section ) {
+				 return !section.bClosed && std::any_of( section.points.begin(), section.points.end(), [&]( const auto &p ) { return p.y < deck - 1.0; } ) &&
+					 std::none_of( section.points.begin(), section.points.end(), [&]( const auto &p ) { return p.y > deck - 1.0; } );
+			 } ) )
+			continue;
+		auto press = [&]( const DVector &p ) {
+			const V3 l = f.WorldToLocal( { p.x, p.y, p.z } );
+			const double u = ( l.x + f.sizeX * 0.5 ) / f.stepX, v = ( l.y + f.sizeY * 0.5 ) / f.stepY;
+			if ( u < 0.0 || v < 0.0 || u >= f.pointsX - 1.0 || v >= f.pointsY - 1.0 )
+				return;
+			const std::size_t at = (std::size_t)v * f.pointsX + (std::size_t)u;
+			const double du = u - floor( u ), dv = v - floor( v );
+			const std::size_t corners[3] = { at, du >= dv ? at + 1 : at + f.pointsX, at + f.pointsX + 1 };
+			const double weights[3] = { 1.0 - std::max( du, dv ), fabs( du - dv ), std::min( du, dv ) };
+			double ground = 0.0, squares = 0.0;
+			for ( int i = 0; i < 3; i++ )
+				ground += f.heights[corners[i]] * weights[i], squares += weights[i] * weights[i];
+			double over = ground - ( l.z - Under );
+			if ( !pass )
+			{
+				if ( over > Under - Dip )
+					return;
+				over = ground - ( l.z - Filled );
+				filled++;
+			}
+			else
+			{
+				if ( over <= 0.0 || over > Over )
+					return;
+				pressed++;
+			}
+			for ( int i = 0; i < 3; i++ )
+				f.heights[corners[i]] -= (float)( over * weights[i] / squares );
+		};
+		for ( const curvegeometry::JoinSurface &surface : file.resolved.joins )
+		{
+			for ( std::size_t t = 0; surface.bTop && t + 2 < surface.triangles.size(); t += 3 )
+			{
+				const DVector &a = surface.vertices[surface.triangles[t]], &b = surface.vertices[surface.triangles[t + 1]], &c2 = surface.vertices[surface.triangles[t + 2]];
+				if ( fabs( ( b.x - a.x ) * ( c2.y - a.y ) - ( b.y - a.y ) * ( c2.x - a.x ) ) < 1.0 )
+					continue;
+				const int n = std::max( 1, (int)ceil( std::max( ( b - a ).Length(), ( c2 - a ).Length() ) / Step ) );
+				for ( int i = 0; i <= n; i++ )
+				{
+					for ( int k = 0; k <= n - i; k++ )
+						press( a + ( b - a ) * ( (double)i / n ) + ( c2 - a ) * ( (double)k / n ) - DVector( 0, 0, surface.material.empty() ? 0.0 : 8.0 ) );
+				}
+			}
+		}
+		for ( const curvegeometry::SweptPiece &piece : file.resolved.pieces )
+		{
+			double x0 = 1e300, x1 = -1e300;
+			for ( const curvegeometry::Section &section : piece.sections.empty() ? file.resolved.sections : piece.sections )
+			{
+				for ( const auto &p : section.points )
+					x0 = std::min( x0, p.x + file.settings.flOffset ), x1 = std::max( x1, p.x + file.settings.flOffset );
+			}
+			const int across = std::max( 1, (int)ceil( ( x1 - x0 ) / Step ) );
+			for ( std::size_t r = 1; r < piece.rows.size(); r++ )
+			{
+				const curvegeometry::Row &a = piece.rows[r - 1], &b = piece.rows[r];
+				const int along = std::max( 1, (int)ceil( ( b.position - a.position ).Length() / Step ) );
+				for ( int s = 0; s <= along; s++ )
+				{
+					const double t = (double)s / along;
+					const DVector middle = a.position + ( b.position - a.position ) * t, right = a.right + ( b.right - a.right ) * t, up = a.up + ( b.up - a.up ) * t;
+					const double radius = piece.radii[r - 1] + ( piece.radii[r] - piece.radii[r - 1] ) * t;
+					for ( int k = 0; k <= across; k++ )
+					{
+						const DVector p = middle + right * ( ( x0 + ( x1 - x0 ) * k / across ) * radius ) + up * ( deck * radius );
+						press( p );
+					}
+				}
+			}
+		}
+	}
+	if ( pressed )
+		Msg( "gmxbsp: heightmap %d: filled in under roads at %zu places, pressed down at %zu\n", f.id, filled, pressed );
+}
+
 // The heightmaps as fields, from GmxcLoadHeightmaps until they're compiled
 static std::vector<Field> &Fields()
 {
@@ -1157,6 +1255,7 @@ void GmxcLoadHeightmaps( const char *pszSource )
 		fields.push_back( MakeField( source, found == data.end() ? nullptr : &*found ) );
 		if ( found != data.end() && !found->cutLayers.empty() )
 			MakeCuts( fields.back(), found->cutLayers, GmxcMapObjects( pszSource ) );
+		PressUnderRoads( fields.back(), GmxcMapObjects( pszSource ) );
 		if ( found != data.end() )
 			*found = {};
 	}

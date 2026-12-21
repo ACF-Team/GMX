@@ -315,7 +315,7 @@ namespace gmx::level
 	}
 
 	std::expected<std::shared_ptr<Level>, std::string> Level::Load(std::string name, std::string entities, const LumpSource& source,
-		LightRange range, VertexUse use)
+		LightRange range, VertexUse use, SweepShapeSource shapes)
 	{
 		auto level = std::make_shared<Level>();
 		level->name = std::move(name);
@@ -353,9 +353,17 @@ namespace gmx::level
 		if (!Read(map, gmxmap::SweepProfilesLump, sweeps.profiles, error) || !Read(map, gmxmap::SweepSectionsLump, sweeps.sections, error) ||
 			!Read(map, gmxmap::SweepPointsLump, sweeps.points, error) || !Read(map, gmxmap::SweepCellsLump, sweeps.cells, error) ||
 			!Read(map, gmxmap::SweepsLump, sweeps.sweeps, error) || !Read(map, gmxmap::SweepRowsLump, sweeps.rows, error) ||
-			!Read(map, gmxmap::SweepShapesLump, sweeps.shapes, error) || !Read(map, gmxmap::SweepShapeVerticesLump, sweeps.shapeVertices, error) ||
-			!Read(map, gmxmap::SweepShapeIndicesLump, sweeps.shapeIndices, error) ||
-			!level->sweeps.Load(std::move(sweeps), level->materials.size(), error))
+			!Read(map, gmxmap::SweepShapesLump, sweeps.shapes, error))
+			return std::unexpected(error);
+		if (shapes)
+			sweeps.readShapeData = std::move(shapes);
+		else
+		{
+			if (!map.Get(gmxmap::SweepShapeDataLump, error))
+				return std::unexpected(error);
+			sweeps.shapeData = map.Take(gmxmap::SweepShapeDataLump);
+		}
+		if (!level->sweeps.Load(std::move(sweeps), level->materials.size(), error))
 			return std::unexpected(error);
 
 		// VERTICES and INDICES stay as the map has them until what's kept of them is made

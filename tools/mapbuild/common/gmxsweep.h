@@ -9,8 +9,12 @@
 
 #include "gmxmap.h"
 
+#include <zstd.h>
+
 #include <cmath>
 #include <cstdint>
+#include <cstring>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -26,13 +30,74 @@ namespace gmxsweep
 		std::vector<gmxmap::Sweep> sweeps;
 		std::vector<gmxmap::SweepRow> rows;
 		std::vector<gmxmap::SweepShape> shapes;
-		std::vector<gmxmap::SweepShapeVertex> shapeVertices;
-		std::vector<std::uint16_t> shapeIndices;
+		/// SWEEP_SHAPE_DATA whole, when it's held
+		std::vector<std::uint8_t> shapeData;
+		/// A stretch of SWEEP_SHAPE_DATA from where it's kept, when it isn't held. False when it can't be read
+		std::function<bool(std::uint64_t offset, std::size_t length, std::vector<std::uint8_t>& out)> readShapeData;
 
 		bool Empty() const { return cells.empty(); }
 	};
 
-	/// Whether every record's ranges are inside the lumps, as Build takes them to be. False with why
+	/// A cell's block of SWEEP_SHAPE_DATA unpacked
+	struct CellShapes
+	{
+		std::vector<gmxmap::SweepShapeVertex> vertices;
+		std::vector<std::uint16_t> indices;
+	};
+
+	/// A cell's shapes' vertices and indices. False when its block can't be read or isn't what its shapes take it to be:
+	/// the cell is made without its shapes then
+	inline bool UnpackShapes(const Data& data, const gmxmap::SweepCell& cell, CellShapes& out)
+	{
+		out.vertices.clear();
+		out.indices.clear();
+		if (cell.shapeCount == 0)
+			return true;
+		if (cell.shapeDataLength == 0 || cell.shapeDataFull < sizeof(gmxmap::SweepShapeBlock))
+			return false;
+		std::vector<std::uint8_t> read;
+		const std::uint8_t* packed = nullptr;
+		if (data.readShapeData)
+		{
+			if (!data.readShapeData(cell.shapeData, cell.shapeDataLength, read) || read.size() != cell.shapeDataLength)
+				return false;
+			packed = read.data();
+		}
+		else if (cell.shapeData + cell.shapeDataLength <= data.shapeData.size())
+			packed = data.shapeData.data() + cell.shapeData;
+		else
+			return false;
+		std::vector<std::uint8_t> block(cell.shapeDataFull);
+		auto made = ZSTD_decompress(block.data(), block.size(), packed, cell.shapeDataLength);
+		if (ZSTD_isError(made) || made != block.size())
+			return false;
+		gmxmap::SweepShapeBlock header;
+		std::memcpy(&header, block.data(), sizeof(header));
+		const std::uint64_t vertexBytes = std::uint64_t{header.vertexCount} * sizeof(gmxmap::SweepShapeVertex);
+		if (sizeof(header) + vertexBytes + std::uint64_t{header.indexCount} * sizeof(std::uint16_t) != block.size())
+			return false;
+		out.vertices.resize(header.vertexCount);
+		out.indices.resize(header.indexCount);
+		if (header.vertexCount)
+			std::memcpy(out.vertices.data(), block.data() + sizeof(header), vertexBytes);
+		if (header.indexCount)
+			std::memcpy(out.indices.data(), block.data() + sizeof(header) + vertexBytes, header.indexCount * sizeof(std::uint16_t));
+		for (std::uint32_t s = cell.shapeFirst; s < cell.shapeFirst + cell.shapeCount; ++s)
+		{
+			const auto& shape = data.shapes[s];
+			if (std::uint64_t{shape.vertexFirst} + shape.vertexCount > header.vertexCount || std::uint64_t{shape.indexFirst} + shape.indexCount > header.indexCount)
+				return false;
+			for (std::uint32_t i = 0; i < shape.indexCount; ++i)
+			{
+				if (out.indices[shape.indexFirst + i] >= shape.vertexCount)
+					return false;
+			}
+		}
+		return true;
+	}
+
+	/// Whether every record's ranges are inside the lumps, as Build takes them to be. False with why. The cells' blocks
+	/// of shape data are looked at as they're unpacked
 	inline bool Valid(const Data& data, std::size_t materialCount, std::string* error = nullptr)
 	{
 		auto fail = [&](const char* what) {
@@ -67,15 +132,8 @@ namespace gmxsweep
 		}
 		for (const auto& shape : data.shapes)
 		{
-			if (shape.material >= materialCount || shape.vertexCount > 65536 || shape.indexCount % 3 != 0 ||
-				!inside(shape.vertexFirst, shape.vertexCount, data.shapeVertices.size()) ||
-				!inside(shape.indexFirst, shape.indexCount, data.shapeIndices.size()))
-				return fail("a sweep shape's records are past its lumps");
-			for (std::uint32_t i = 0; i < shape.indexCount; ++i)
-			{
-				if (data.shapeIndices[shape.indexFirst + i] >= shape.vertexCount)
-					return fail("a sweep shape's index is past its vertices");
-			}
+			if (shape.material >= materialCount || shape.vertexCount > 65536 || shape.indexCount % 3 != 0)
+				return fail("a sweep shape's material is past MATERIALS, or its counts are wrong");
 		}
 		return true;
 	}
@@ -236,18 +294,21 @@ namespace gmxsweep
 			for (std::uint32_t k = profile.sectionFirst; k < profile.sectionFirst + profile.sectionCount; ++k)
 				AddSection(data, sweep, data.sections[k], out);
 		}
+		CellShapes shapes;
+		if (!UnpackShapes(data, cell, shapes))
+			return;
 		for (std::uint32_t s = cell.shapeFirst; s < cell.shapeFirst + cell.shapeCount; ++s)
 		{
 			const auto& shape = data.shapes[s];
 			const auto base = static_cast<std::uint32_t>(out.vertices.size());
 			for (std::uint32_t v = 0; v < shape.vertexCount; ++v)
 			{
-				const auto& in = data.shapeVertices[shape.vertexFirst + v];
+				const auto& in = shapes.vertices[shape.vertexFirst + v];
 				out.vertices.push_back({{in.position[0], in.position[1], in.position[2]}, in.normal, {in.uv[0], in.uv[1]}});
 			}
 			auto& part = detail::PartOf(out, shape.material, (shape.flags & gmxmap::SweepCollides) != 0);
 			for (std::uint32_t i = 0; i < shape.indexCount; ++i)
-				part.indices.push_back(base + data.shapeIndices[shape.indexFirst + i]);
+				part.indices.push_back(base + shapes.indices[shape.indexFirst + i]);
 		}
 	}
 
@@ -477,28 +538,31 @@ namespace gmxsweep
 		}
 		if (!level.shapes)
 			return;
+		CellShapes shapes;
+		if (!UnpackShapes(data, cell, shapes))
+			return;
 		for (std::uint32_t s = cell.shapeFirst; s < cell.shapeFirst + cell.shapeCount; ++s)
 		{
 			const auto& shape = data.shapes[s];
 			if (shape.vertexCount == 0)
 				continue;
 			float x, y, z;
-			gmxmap::UnpackNormal(data.shapeVertices[shape.vertexFirst].normal, x, y, z);
+			gmxmap::UnpackNormal(shapes.vertices[shape.vertexFirst].normal, x, y, z);
 			if (z < 0.7f)
 				continue;
 			const auto base = static_cast<std::uint32_t>(out.vertices.size());
 			for (std::uint32_t v = 0; v < shape.vertexCount; ++v)
 			{
-				const auto& in = data.shapeVertices[shape.vertexFirst + v];
+				const auto& in = shapes.vertices[shape.vertexFirst + v];
 				out.vertices.push_back({{in.position[0], in.position[1], in.position[2]}, in.normal, {in.uv[0], in.uv[1]}});
 			}
 			auto& part = detail::PartOf(out, shape.material, false);
 			for (std::uint32_t i = 0; i < shape.indexCount; ++i)
-				part.indices.push_back(base + data.shapeIndices[shape.indexFirst + i]);
+				part.indices.push_back(base + shapes.indices[shape.indexFirst + i]);
 			if (!level.skirts)
 				continue;
 			// its outline: the edges only one of its triangles has
-			const auto* indices = data.shapeIndices.data() + shape.indexFirst;
+			const auto* indices = shapes.indices.data() + shape.indexFirst;
 			std::vector<std::uint32_t> lowered(shape.vertexCount, gmxmap::NoIndex);
 			auto low = [&](std::uint32_t v) {
 				if (lowered[v] == gmxmap::NoIndex)

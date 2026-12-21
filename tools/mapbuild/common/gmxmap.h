@@ -74,9 +74,8 @@ namespace gmxmap
 		SweepsLump = 33,
 		SweepRowsLump = 34,
 		SweepShapesLump = 35,
-		SweepShapeVerticesLump = 36,
-		/// u16, relative to their shape's first vertex
-		SweepShapeIndicesLump = 37,
+		/// Each cell's shapes' vertices and indices as a block of its own, read when the cell is made
+		SweepShapeDataLump = 36,
 	};
 
 	/// The stock lump_t of version 20
@@ -635,8 +634,12 @@ namespace gmxmap
 		/// What it holds, from its corner at base. Can stick out past the cell
 		float boundsMin[3];
 		float boundsMax[3];
+		/// SWEEP_SHAPE_DATA: where its shapes' block starts, how long it is there and unpacked. A Zstandard frame of a
+		/// SweepShapeBlock, its vertices, then its indices
+		std::uint64_t shapeData;
+		std::uint32_t shapeDataLength, shapeDataFull;
 	};
-	static_assert(sizeof(SweepCell) == 56);
+	static_assert(sizeof(SweepCell) == 72);
 
 	/// SWEEPS
 	struct Sweep
@@ -678,13 +681,20 @@ namespace gmxmap
 	{
 		/// MATERIALS
 		std::uint32_t material;
-		/// SWEEP_SHAPE_VERTICES
+		/// Its cell's block's vertices
 		std::uint32_t vertexFirst, vertexCount;
-		/// SWEEP_SHAPE_INDICES
+		/// Its cell's block's indices: u16, relative to its first vertex
 		std::uint32_t indexFirst, indexCount;
 		std::uint32_t flags;
 	};
 	static_assert(sizeof(SweepShape) == 24);
+
+	/// What a cell's block of SWEEP_SHAPE_DATA starts with
+	struct SweepShapeBlock
+	{
+		std::uint32_t vertexCount, indexCount;
+	};
+	static_assert(sizeof(SweepShapeBlock) == 8);
 
 	struct SweepShapeVertex
 	{

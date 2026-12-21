@@ -3173,14 +3173,15 @@ void GmxcWrite()
 	lumps[gmxmap::SweepsLump].data = gmxmap::BytesOf( sweeps.sweeps );
 	lumps[gmxmap::SweepRowsLump].data = gmxmap::BytesOf( sweeps.rows );
 	lumps[gmxmap::SweepShapesLump].data = gmxmap::BytesOf( sweeps.shapes );
-	lumps[gmxmap::SweepShapeVerticesLump].data = gmxmap::BytesOf( sweeps.shapeVertices );
-	lumps[gmxmap::SweepShapeIndicesLump].data = gmxmap::BytesOf( sweeps.shapeIndices );
+	lumps[gmxmap::SweepShapeDataLump].data = sweeps.shapeData;
 	lumps[gmxmap::MaterialsLump].data = gmxmap::BytesOf( builder.materials );
 	// last: MaterialOf adds strings
 	lumps[gmxmap::StringsLump].data = builder.strings.Write();
 	// Zstandard where it's smaller
 	for ( auto &lump : lumps )
 		lump.compress = true;
+	// its blocks are packed already, each to be read on its own
+	lumps[gmxmap::SweepShapeDataLump].compress = false;
 
 	char fileName[1024];
 	V_strncpy( fileName, source, sizeof( fileName ) );

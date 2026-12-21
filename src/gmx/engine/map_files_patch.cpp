@@ -298,6 +298,22 @@ namespace gmx::engine
 			return read;
 		}
 
+		/// A stretch of the GMX map at path again, if the file is still the one fingerprint is of
+		bool ReadRangeAgain(void* fileSystem, const char* path, const char* pathId, const std::vector<std::uint8_t>& fingerprint,
+			std::uint64_t offset, std::size_t length, std::vector<std::uint8_t>& out)
+		{
+			// one at a time: sweep cells are made on several threads
+			static std::mutex reading;
+			std::scoped_lock lock(reading);
+			void* file = Current().openEx(fileSystem, path, "rb", 0, pathId, nullptr);
+			if (!file)
+				return false;
+			auto* base = BaseOf(fileSystem);
+			bool read = GmxFingerprint(base, file) == fingerprint && ReadAt(base, file, static_cast<std::size_t>(offset), length, out);
+			Slot<CloseFn>(base, Offsets().closeSlot)(base, file);
+			return read;
+		}
+
 		/// The world of the GMX map at path, read once while it stays the same. Nullopt when it isn't a GMX map, null when
 		/// it's one GMX can't read
 		std::optional<std::shared_ptr<const level::Level>> OpenLevel(void* fileSystem, const std::string& name, const char* path,
@@ -360,9 +376,20 @@ namespace gmx::engine
 				}
 				return gmxmap::Unpack(stored, out, &why);
 			};
+			// the sweeps' shape data stays in the file, read a cell's block at a time as cells are made
+			level::SweepShapeSource shapes;
+			const auto shapeEntry = directory.lumps[gmxmap::SweepShapeDataLump];
+			if (shapeEntry.length != 0 && (shapeEntry.flags & gmxmap::LumpCompressed) == 0)
+			{
+				shapes = [fileSystem, path = std::string(path), pathId = pathId ? std::optional<std::string>(pathId) : std::nullopt, fingerprint,
+							 shapeEntry](std::uint64_t offset, std::size_t length, std::vector<std::uint8_t>& out) {
+					return offset + length <= shapeEntry.length &&
+						ReadRangeAgain(fileSystem, path.c_str(), pathId ? pathId->c_str() : nullptr, fingerprint, shapeEntry.offset + offset, length, out);
+				};
+			}
 			// a dedicated server draws nothing: collision and traces take only the vertices' shapes
 			auto made = error.empty() ? level::Level::Load(name, std::move(entities), lumps, range,
-											platform::IsDedicatedServer() ? level::VertexUse::Shape : level::VertexUse::Drawn)
+											platform::IsDedicatedServer() ? level::VertexUse::Shape : level::VertexUse::Drawn, std::move(shapes))
 									  : std::unexpected(error);
 			close();
 			if (!made)

@@ -189,8 +189,7 @@ namespace gmx::level
 		auto bytes = data_.profiles.capacity() * sizeof(gmxmap::SweepProfile) + data_.sections.capacity() * sizeof(gmxmap::SweepSection) +
 			data_.points.capacity() * sizeof(gmxmap::SweepPoint) + data_.cells.capacity() * sizeof(gmxmap::SweepCell) +
 			data_.sweeps.capacity() * sizeof(gmxmap::Sweep) + data_.rows.capacity() * sizeof(gmxmap::SweepRow) +
-			data_.shapes.capacity() * sizeof(gmxmap::SweepShape) + data_.shapeVertices.capacity() * sizeof(gmxmap::SweepShapeVertex) +
-			data_.shapeIndices.capacity() * sizeof(std::uint16_t) + bounds_.capacity() * sizeof(partition::Bounds);
+			data_.shapes.capacity() * sizeof(gmxmap::SweepShape) + data_.shapeData.capacity() + bounds_.capacity() * sizeof(partition::Bounds);
 		std::scoped_lock lock(mutex_);
 		return bytes + heldBytes_;
 	}

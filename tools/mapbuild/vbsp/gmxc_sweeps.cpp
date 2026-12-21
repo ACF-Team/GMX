@@ -544,13 +544,16 @@ namespace
 					data.rows.push_back( r );
 				}
 			}
+			// the cell's shapes' vertices and indices, a block of its own
+			std::vector<gmxmap::SweepShapeVertex> vertices;
+			std::vector<std::uint16_t> indices;
 			for ( const PendingShape &shape : cell.shapes )
 			{
 				gmxmap::SweepShape out{};
 				out.material = shape.material;
-				out.vertexFirst = (std::uint32_t)data.shapeVertices.size();
+				out.vertexFirst = (std::uint32_t)vertices.size();
 				out.vertexCount = (std::uint32_t)shape.vertices.size();
-				out.indexFirst = (std::uint32_t)data.shapeIndices.size();
+				out.indexFirst = (std::uint32_t)indices.size();
 				out.indexCount = (std::uint32_t)shape.indices.size();
 				out.flags = shape.collides ? gmxmap::SweepCollides : 0;
 				data.shapes.push_back( out );
@@ -562,9 +565,28 @@ namespace
 					v.normal = gmxmap::PackNormal( (float)vertex.normal.x, (float)vertex.normal.y, (float)vertex.normal.z );
 					v.uv[0] = (float)vertex.uv[0];
 					v.uv[1] = (float)vertex.uv[1];
-					data.shapeVertices.push_back( v );
+					vertices.push_back( v );
 				}
-				data.shapeIndices.insert( data.shapeIndices.end(), shape.indices.begin(), shape.indices.end() );
+				indices.insert( indices.end(), shape.indices.begin(), shape.indices.end() );
+			}
+			if ( !cell.shapes.empty() )
+			{
+				const gmxmap::SweepShapeBlock header{ (std::uint32_t)vertices.size(), (std::uint32_t)indices.size() };
+				std::vector<std::uint8_t> block( sizeof( header ) + vertices.size() * sizeof( gmxmap::SweepShapeVertex ) + indices.size() * sizeof( std::uint16_t ) );
+				std::memcpy( block.data(), &header, sizeof( header ) );
+				if ( !vertices.empty() )
+					std::memcpy( block.data() + sizeof( header ), vertices.data(), vertices.size() * sizeof( gmxmap::SweepShapeVertex ) );
+				if ( !indices.empty() )
+					std::memcpy( block.data() + sizeof( header ) + vertices.size() * sizeof( gmxmap::SweepShapeVertex ), indices.data(), indices.size() * sizeof( std::uint16_t ) );
+				const std::size_t start = data.shapeData.size();
+				data.shapeData.resize( start + ZSTD_compressBound( block.size() ) );
+				const std::size_t packed = ZSTD_compress( data.shapeData.data() + start, data.shapeData.size() - start, block.data(), block.size(), 9 );
+				if ( ZSTD_isError( packed ) )
+					Error( "gmxbsp: a sweep cell's shapes can't be packed\n" );
+				data.shapeData.resize( start + packed );
+				record.shapeData = start;
+				record.shapeDataLength = (std::uint32_t)packed;
+				record.shapeDataFull = (std::uint32_t)block.size();
 			}
 			data.cells.push_back( record );
 		}

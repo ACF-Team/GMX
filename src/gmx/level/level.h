@@ -117,15 +117,19 @@ namespace gmx::level
 	/// Reads one of a map's lumps into out, as gmxmap::Load has them. False with why in error when it can't
 	using LumpSource = std::function<bool(int lump, gmxmap::Bytes& out, std::string& error)>;
 
+	/// Reads a stretch of a map's SWEEP_SHAPE_DATA as it's stored, whenever a sweep cell is made. False when it can't
+	using SweepShapeSource = std::function<bool(std::uint64_t offset, std::size_t length, std::vector<std::uint8_t>& out)>;
+
 	struct Level
 	{
 		/// range: the light it reads. Each of map's lumps is let go of once it's read
 		static std::expected<std::shared_ptr<Level>, std::string> Load(std::string name, gmxmap::Map map,
 			LightRange range = LightRange::None, VertexUse use = VertexUse::Drawn);
 		/// The same from lumps read as they're wanted, each let go of once it's read, so the big ones are never all held.
-		/// entities: the stub's entity lump
+		/// entities: the stub's entity lump. shapes: SWEEP_SHAPE_DATA stays where it's kept and is read through this, a
+		/// cell's part at a time; without it the lump is held whole
 		static std::expected<std::shared_ptr<Level>, std::string> Load(std::string name, std::string entities, const LumpSource& lumps,
-			LightRange range = LightRange::None, VertexUse use = VertexUse::Drawn);
+			LightRange range = LightRange::None, VertexUse use = VertexUse::Drawn, SweepShapeSource shapes = {});
 
 		std::string name;
 		/// The stub's entity lump

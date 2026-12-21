@@ -21,6 +21,7 @@
 #include <type_traits>
 #include <utility>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace hammermesh
@@ -2020,19 +2021,48 @@ namespace hammermesh
 			auto grid = detail::BeginChunk( out, GridTag );
 			detail::PutValue( out, heightmap.grid );
 			detail::EndChunk( out, grid );
+			// the tiles packed on every core, each on its own, then put in their order
+			std::vector<const HeightTile *> tiles;
+			for ( const auto &layer : heightmap.layers )
+			{
+				for ( const auto &tile : layer.tiles )
+					tiles.push_back( &tile );
+			}
+			for ( const auto &tile : heightmap.baked )
+				tiles.push_back( &tile );
+			std::vector<std::vector<std::uint8_t>> packed( tiles.size() );
+			{
+				std::atomic<std::size_t> next{ 0 };
+				auto pack = [&]() {
+					for ( std::size_t i = next++; i < tiles.size(); i = next++ )
+						detail::PutTile( packed[i], heightmap.grid, *tiles[i] );
+				};
+				std::vector<std::thread> threads;
+				const std::size_t nThreads = std::min<std::size_t>( std::max( 1u, std::thread::hardware_concurrency() ), tiles.size() / 4 + 1 );
+				for ( std::size_t t = 1; t < nThreads; t++ )
+					threads.emplace_back( pack );
+				pack();
+				for ( std::thread &thread : threads )
+					thread.join();
+			}
+			std::size_t nTile = 0;
+			auto put = [&]() {
+				const std::vector<std::uint8_t> &bytes = packed[nTile++];
+				out.insert( out.end(), bytes.begin(), bytes.end() );
+			};
 			for ( const auto &layer : heightmap.layers )
 			{
 				auto layerStart = detail::BeginChunk( out, LayerTag );
 				detail::PutValue( out, layer.id );
 				if ( layer.sameAsBaked )
 					detail::EndChunk( out, detail::BeginChunk( out, SameAsBakedTag ) );
-				for ( const auto &tile : layer.tiles )
-					detail::PutTile( out, heightmap.grid, tile );
+				for ( std::size_t i = 0; i < layer.tiles.size(); i++ )
+					put();
 				detail::EndChunk( out, layerStart );
 			}
 			auto baked = detail::BeginChunk( out, BakedTag );
-			for ( const auto &tile : heightmap.baked )
-				detail::PutTile( out, heightmap.grid, tile );
+			for ( std::size_t i = 0; i < heightmap.baked.size(); i++ )
+				put();
 			detail::EndChunk( out, baked );
 			if ( !heightmap.cuts.empty() )
 			{

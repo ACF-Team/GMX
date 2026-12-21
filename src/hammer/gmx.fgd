@@ -21,6 +21,26 @@
 	import_origin(vector) : "Import Origin" : "0 0 0" : "Where the imported map's origin goes."
 ]
 
+@PointClass base(Angles) studio() color(80 160 255) = gmx_sign : "A sign: a flat panel on a post, with text on it. Compiled into the map's geometry."
+[
+	model(studio) : "Post Model" : "" : "The model that stands at the sign's origin and holds the panel. None for a panel alone."
+	skin(integer) : "Skin" : 0 : "The post model's skin."
+	panelmaterial(material) : "Panel Material" : "" : "What the panel is drawn with. The whole texture covers each face."
+	panelwidth(float) : "Panel Width" : "0" : "The panel's width in units. 0 makes it as wide as the text needs."
+	panelheight(float) : "Panel Height" : "16" : "The panel's height in units."
+	panelz(float) : "Panel Z" : "96" : "How far above the origin the panel's middle is."
+	paneloffset(float) : "Panel Offset" : "2" : "How far in front of the origin the panel's face is."
+	twosided(choices) : "Two Sided" : 1 : "The panel and its text on the back as well." =
+	[
+		0 : "No"
+		1 : "Yes"
+	]
+	text(string) : "Text" : "" : "The text on the panel, in the font material's characters."
+	fontmaterial(material) : "Font Material" : "" : "A texture with the characters in a grid, painted on the panel's colour. Its material lists the grid in %fontgrid (columns and rows), the first character's code in %fontfirst and each character's width as a share of its cell in %fontwidths."
+	textheight(float) : "Text Height" : "8" : "The height of the text's cells in units."
+	textz(float) : "Text Z" : "0" : "How far above the panel's middle the text's middle is."
+]
+
 @PointClass base(Angles, LightInputs) iconsprite("editor/light_env.vmt") = light_environment :
 	"Sets the color and angle of the light from the sun and sky."
 [

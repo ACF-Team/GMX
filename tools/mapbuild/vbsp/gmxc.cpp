@@ -15,6 +15,7 @@
 #include "gmxc_curves.h"
 #include "gmxc_sweeps.h"
 #include "hammer/hammermesh.h"
+#include "hammer/signgeometry.h"
 #include "gamebspfile.h"
 #include "zip_utils.h"
 #include "studio.h"
@@ -2119,6 +2120,77 @@ namespace
 		}
 	}
 
+	/// A gmx_sign: its panel and text a lightmapped mesh (hammer/signgeometry.h), its post a model
+	void CollectSign( entity_t *entity )
+	{
+		DVector origin;
+		GetDVectorForKey( entity, "origin", origin );
+		QAngle angles;
+		GetAnglesForKey( entity, "angles", angles );
+		const char *post = ValueForKey( entity, "model" );
+		if ( *post )
+			AddInstance( NormalizedPath( post ), origin, angles, 1.0f, IntForKey( entity, "skin" ), true, true, true, -1.0f, 0.0f );
+		const std::string panel = ValueForKey( entity, "panelmaterial" );
+		if ( panel.empty() )
+			return;
+
+		signgeometry::Settings settings;
+		settings.flPanelWidth = FloatForKey( entity, "panelwidth" );
+		settings.flPanelHeight = FloatForKeyWithDefault( entity, "panelheight", 16.0f );
+		settings.flPanelZ = FloatForKeyWithDefault( entity, "panelz", 96.0f );
+		settings.flPanelOffset = FloatForKeyWithDefault( entity, "paneloffset", 2.0f );
+		settings.flTextHeight = FloatForKeyWithDefault( entity, "textheight", 8.0f );
+		settings.flTextZ = FloatForKey( entity, "textz" );
+		settings.bTwoSided = IntForKeyWithDefault( entity, "twosided", 1 ) != 0;
+		settings.text = ValueForKey( entity, "text" );
+		const std::string fontName = ValueForKey( entity, "fontmaterial" );
+		signgeometry::Font font;
+		bool hasFont = false;
+		if ( !fontName.empty() && !settings.text.empty() )
+		{
+			MaterialSystemMaterial_t handle = FindMaterial( NormalizedPath( fontName.c_str() ).c_str(), &hasFont, false );
+			if ( hasFont )
+			{
+				int width = 0, height = 0;
+				GetMaterialDimensions( handle, &width, &height );
+				font = signgeometry::ParseFont( GetMaterialVar( handle, "%fontgrid" ), GetMaterialVar( handle, "%fontfirst" ), GetMaterialVar( handle, "%fontwidths" ), width, height );
+			}
+			else
+				Warning( "gmxbsp: a gmx_sign's font material %s isn't one the game has\n", fontName.c_str() );
+		}
+		if ( !hasFont )
+			settings.text.clear();
+
+		Vector forward, right, up;
+		AngleVectors( angles, &forward, &right, &up );
+		gmxc::TriangleMesh mesh;
+		mesh.materials.push_back( panel );
+		if ( hasFont )
+			mesh.materials.push_back( fontName );
+		for ( const signgeometry::Quad &quad : signgeometry::Build( settings, font ) )
+		{
+			const MaterialInfo &info = MaterialOf( mesh.materials[quad.bFont ? 1 : 0] );
+			const auto first = (std::uint32_t)mesh.vertices.size();
+			for ( const signgeometry::Vertex &corner : quad.corners )
+			{
+				// y is to the sign's left
+				const DVector at = origin + DVector( forward ) * corner.position[0] - DVector( right ) * corner.position[1] + DVector( up ) * corner.position[2];
+				gmxc::MeshVertex vertex{};
+				vertex.position[0] = at.x, vertex.position[1] = at.y, vertex.position[2] = at.z;
+				vertex.texel[0] = corner.uv[0] * info.width;
+				vertex.texel[1] = corner.uv[1] * info.height;
+				vertex.colour = 0xFFFFFFFFu;
+				mesh.vertices.push_back( vertex );
+			}
+			mesh.triangles.push_back( { { first, first + 1, first + 2 }, quad.bFont ? 1u : 0u } );
+			mesh.triangles.push_back( { { first, first + 2, first + 3 }, quad.bFont ? 1u : 0u } );
+		}
+		MeshStorage storage;
+		storage.luxelSize = 4.0;
+		storage.collides = false;
+		AddTriangleMesh( mesh, storage );
+	}
+
 	/// Hammer's mesh and curve objects, from the .meshes file beside the VMF. Meshes compile (modifiers applied) to
 	/// lightmapped meshes, with what they collide as; one that places a model becomes its instances. A curve's geometry
 	/// lying on the ground is left for the game to make (gmxc_sweeps.h), the rest of it compiles as a mesh does
@@ -2271,7 +2343,7 @@ void GmxcCollect()
 	builder.removedOverlays += g_aMapWaterOverlays.Count();
 	g_aMapWaterOverlays.Purge();
 
-	int props = 0;
+	int props = 0, signs = 0;
 	for ( int i = 0; i < num_entities; ++i )
 	{
 		entity_t *entity = &entities[i];
@@ -2281,6 +2353,12 @@ void GmxcCollect()
 			CollectStaticProp( entity );
 			entity->epairs = NULL;
 			++props;
+		}
+		else if ( !strcmp( className, "gmx_sign" ) )
+		{
+			CollectSign( entity );
+			entity->epairs = NULL;
+			++signs;
 		}
 		// named overlays' handles, to overlays the stub doesn't have
 		else if ( !strcmp( className, "info_overlay_accessor" ) )
@@ -2305,6 +2383,8 @@ void GmxcCollect()
 
 	Msg( "gmxbsp: %d pieces, %d displacements, %d overlays, %d props in %d tiles of %g units\n", (int)builder.hulls.size(),
 		builder.displacements, builder.overlays, props, (int)builder.tiles.size(), builder.tileSize );
+	if ( signs )
+		Msg( "gmxbsp: %d signs\n", signs );
 	if ( builder.removedOverlays )
 		Warning( "gmxbsp: %d overlays left out\n", builder.removedOverlays );
 }

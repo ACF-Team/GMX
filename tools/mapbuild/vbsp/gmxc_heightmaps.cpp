@@ -16,6 +16,7 @@
 #include <cstring>
 #include <functional>
 #include <map>
+#include <memory_resource>
 #include <thread>
 #include <unordered_map>
 
@@ -446,7 +447,12 @@ namespace
 		double u, v;
 	};
 
-	double SignedArea( const std::vector<Flat> &p )
+	// A cut cell's lists are in a block its thread keeps: the tools' allocator is slow with every core in it at once
+	using Outline = std::pmr::vector<Flat>;
+	using OutlineList = std::pmr::vector<Outline>;
+
+	template <class Points>
+	double SignedArea( const Points &p )
 	{
 		double a = 0.0;
 		for ( std::size_t k = 0; k < p.size(); k++ )
@@ -458,8 +464,9 @@ namespace
 	}
 
 	// What's left of a convex polygon outside a triangle, as convex polygons. False when the triangle doesn't reach it
-	bool Subtract( const std::vector<Flat> &polygon, const Flat triangle[3], std::vector<std::vector<Flat>> &out )
+	bool Subtract( const Outline &polygon, const Flat triangle[3], OutlineList &out )
 	{
+		std::pmr::memory_resource *memory = out.get_allocator().resource();
 		// anticlockwise: its inside is left of each edge
 		Flat t[3] = { triangle[0], triangle[1], triangle[2] };
 		const double area = ( t[1].u - t[0].u ) * ( t[2].v - t[0].v ) - ( t[2].u - t[0].u ) * ( t[1].v - t[0].v );
@@ -477,10 +484,10 @@ namespace
 			if ( std::all_of( polygon.begin(), polygon.end(), [&]( const Flat &p ) { return side( e, p ) <= 0.0; } ) )
 				return false;
 		}
-		std::vector<Flat> inside = polygon;
+		Outline inside( polygon, memory );
 		for ( int e = 0; e < 3 && inside.size() >= 3; e++ )
 		{
-			std::vector<Flat> in, outside;
+			Outline in( memory ), outside( memory );
 			for ( std::size_t k = 0; k < inside.size(); k++ )
 			{
 				const Flat &p = inside[k], &q = inside[( k + 1 ) % inside.size()];
@@ -507,10 +514,12 @@ namespace
 	// The outlines of what convex pieces cover between them, anticlockwise. Subtract leaves points along the pieces'
 	// straight edges where a cut's line went on across them: those go, but for the ones keep wants, so an outline has no
 	// point its neighbour across an edge lacks. False when the pieces leave a hole or their edges don't close
-	bool Outlines( const std::vector<std::vector<Flat>> &pieces, const std::function<bool( const Flat & )> &keep, std::vector<std::vector<Flat>> &loops )
+	template <class Keep>
+	bool Outlines( const OutlineList &pieces, const Keep &keep, OutlineList &loops )
 	{
+		std::pmr::memory_resource *memory = loops.get_allocator().resource();
 		const double near = 1e-7;
-		std::vector<Flat> points;
+		Outline points( memory );
 		auto index = [&]( const Flat &p ) {
 			for ( std::size_t k = 0; k < points.size(); k++ )
 			{
@@ -520,10 +529,10 @@ namespace
 			points.push_back( p );
 			return (std::uint32_t)( points.size() - 1 );
 		};
-		std::vector<std::vector<std::uint32_t>> rings;
+		std::pmr::vector<std::pmr::vector<std::uint32_t>> rings( memory );
 		for ( const auto &piece : pieces )
 		{
-			std::vector<std::uint32_t> ring;
+			std::pmr::vector<std::uint32_t> ring( memory );
 			for ( const Flat &p : piece )
 			{
 				const std::uint32_t at = index( p );
@@ -537,8 +546,8 @@ namespace
 			rings.push_back( std::move( ring ) );
 		}
 		// each edge in steps between the points that lie along it: then an edge two pieces share is in both, opposite ways
-		std::map<std::pair<std::uint32_t, std::uint32_t>, int> edges;
-		std::vector<std::pair<double, std::uint32_t>> along;
+		std::pmr::map<std::pair<std::uint32_t, std::uint32_t>, int> edges( memory );
+		std::pmr::vector<std::pair<double, std::uint32_t>> along( memory );
 		for ( const auto &ring : rings )
 		{
 			for ( std::size_t k = 0; k < ring.size(); k++ )
@@ -569,7 +578,7 @@ namespace
 			}
 		}
 		// the edges nothing shares are the outline's
-		std::multimap<std::uint32_t, std::uint32_t> next;
+		std::pmr::multimap<std::uint32_t, std::uint32_t> next( memory );
 		for ( const auto &edge : edges )
 		{
 			if ( !edges.count( { edge.first.second, edge.first.first } ) )
@@ -577,7 +586,7 @@ namespace
 		}
 		while ( !next.empty() )
 		{
-			std::vector<std::uint32_t> loop;
+			std::pmr::vector<std::uint32_t> loop( memory );
 			std::uint32_t first = next.begin()->first, from = first, at = next.begin()->second;
 			next.erase( next.begin() );
 			loop.push_back( first );
@@ -625,7 +634,7 @@ namespace
 					}
 				}
 			}
-			std::vector<Flat> outline;
+			Outline outline( memory );
 			for ( std::uint32_t k : loop )
 				outline.push_back( points[k] );
 			const double area = SignedArea( outline );
@@ -670,8 +679,10 @@ namespace
 	// the heightmap's first point and its own heights, clockwise seen from above. False when they leave it whole
 	bool CutCell( const Field &f, std::uint32_t i, std::uint32_t j, const std::vector<std::uint32_t> &cuts, std::vector<V3> &triangles )
 	{
+		thread_local std::vector<std::byte> block( 1 << 18 );
+		std::pmr::monotonic_buffer_resource memory( block.data(), block.size() );
 		// the cuts in points
-		std::vector<V3> c;
+		std::pmr::vector<V3> c( &memory );
 		for ( std::uint32_t t : cuts )
 		{
 			for ( int k = 0; k < 3; k++ )
@@ -684,7 +695,7 @@ namespace
 		// the cell's two triangles, each cut on its own: the ground between the cuts stays on its own plane
 		const Flat corners[2][3] = { { { 0, 0 }, { 1, 0 }, { 1, 1 } }, { { 0, 0 }, { 1, 1 }, { 0, 1 } } };
 		bool cut = false;
-		std::vector<std::pair<int, std::vector<Flat>>> pieces;
+		std::pmr::vector<std::pair<int, Outline>> pieces( &memory );
 		// a point an outline keeps though it's along a straight edge: a corner of the cell's, or of a cut, where the
 		// neighbour across the edge or what the cut was made for has one too
 		auto keep = [&]( const Flat &p ) {
@@ -700,30 +711,31 @@ namespace
 		};
 		for ( int half = 0; half < 2; half++ )
 		{
-			std::vector<std::vector<Flat>> left;
-			left.push_back( {} );
+			OutlineList left( &memory );
+			left.emplace_back();
 			for ( const Flat &corner : corners[half] )
 				left.back().push_back( { i + corner.u, j + corner.v } );
 			for ( std::size_t t = 0; t + 2 < c.size(); t += 3 )
 			{
 				const Flat triangle[3] = { { c[t].x, c[t].y }, { c[t + 1].x, c[t + 1].y }, { c[t + 2].x, c[t + 2].y } };
-				std::vector<std::vector<Flat>> next;
-				for ( const auto &polygon : left )
+				OutlineList next( &memory );
+				next.reserve( left.size() + 4 );
+				for ( auto &polygon : left )
 				{
 					if ( Subtract( polygon, triangle, next ) )
 						cut = true;
 					else
-						next.push_back( polygon );
+						next.push_back( std::move( polygon ) );
 				}
 				left = std::move( next );
 			}
 			// one outline for each part of what's left, so its triangles meet at their corners. With a hole in it, the
 			// pieces as they are
-			std::vector<std::vector<Flat>> outlines;
+			OutlineList outlines( &memory );
 			if ( !Outlines( left, keep, outlines ) )
 				outlines = std::move( left );
 			for ( auto &polygon : outlines )
-				pieces.push_back( { half, std::move( polygon ) } );
+				pieces.emplace_back( half, std::move( polygon ) );
 		}
 		if ( !cut )
 			return false;
@@ -759,8 +771,9 @@ namespace
 		};
 		// along those the ground runs straight between the corners and the cuts' edges that cross them, as it does in
 		// the cell on the other side, whatever other points a piece has there
-		std::vector<std::pair<double, double>> fixed[5] = {
-			{ { 0.0, h00 }, { 1.0, h10 } }, { { 0.0, h01 }, { 1.0, h11 } }, { { 0.0, h00 }, { 1.0, h01 } }, { { 0.0, h10 }, { 1.0, h11 } }, { { 0.0, h00 }, { 1.0, h11 } } };
+		using Line = std::pmr::vector<std::pair<double, double>>;
+		Line fixed[5] = { Line( { { 0.0, h00 }, { 1.0, h10 } }, &memory ), Line( { { 0.0, h01 }, { 1.0, h11 } }, &memory ),
+			Line( { { 0.0, h00 }, { 1.0, h01 } }, &memory ), Line( { { 0.0, h10 }, { 1.0, h11 } }, &memory ), Line( { { 0.0, h00 }, { 1.0, h11 } }, &memory ) };
 		for ( const auto &[half, polygon] : pieces )
 		{
 			for ( const Flat &p : polygon )
@@ -799,20 +812,20 @@ namespace
 			const double fu = p.u - i, fv = p.v - j;
 			return half == 0 ? h00 + ( h10 - h00 ) * fu + ( h11 - h10 ) * fv : h00 + ( h01 - h00 ) * fv + ( h11 - h01 ) * fu;
 		};
+		std::vector<std::uint32_t> ears;
 		for ( auto &[half, polygon] : pieces )
 		{
 			// clockwise seen from above
 			if ( SignedArea( polygon ) > 0.0 )
 				std::reverse( polygon.begin(), polygon.end() );
 			// what's left beside a cut is seldom convex
-			std::vector<std::uint32_t> corners;
-			std::vector<V3> at;
+			std::pmr::vector<V3> at( &memory );
 			for ( const Flat &p : polygon )
 				at.push_back( { p.u, p.v, 0.0 } );
-			hammermesh::TriangulatePolygon( (std::uint32_t)at.size(), [&]( std::uint32_t k ) { return (const double *)&at[k].x; }, corners );
-			for ( std::size_t k = 0; k + 2 < corners.size(); k += 3 )
+			hammermesh::TriangulatePolygon( (std::uint32_t)at.size(), [&]( std::uint32_t k ) { return (const double *)&at[k].x; }, ears );
+			for ( std::size_t k = 0; k + 2 < ears.size(); k += 3 )
 			{
-				const Flat ear[3] = { polygon[corners[k]], polygon[corners[k + 1]], polygon[corners[k + 2]] };
+				const Flat ear[3] = { polygon[ears[k]], polygon[ears[k + 1]], polygon[ears[k + 2]] };
 				const double area = ( ear[1].u - ear[0].u ) * ( ear[2].v - ear[0].v ) - ( ear[2].u - ear[0].u ) * ( ear[1].v - ear[0].v );
 				if ( fabs( area ) * 0.5 <= MinPieceArea )
 					continue;

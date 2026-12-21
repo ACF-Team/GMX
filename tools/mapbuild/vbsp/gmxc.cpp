@@ -30,6 +30,7 @@
 #include <cstdio>
 #include <execution>
 #include <atomic>
+#include <filesystem>
 #include <functional>
 #include <map>
 #include <numeric>
@@ -2120,6 +2121,87 @@ namespace
 		}
 	}
 
+	void CollectSign( entity_t *entity );
+
+	/// The gmx_signs a world partition keeps in its region files (<map>_regions/*.vmf: a region chunk of objects, the
+	/// signs its entity chunks), collected as the map's own are. How many
+	int CollectRegionSigns()
+	{
+		std::vector<std::string> names;
+		std::error_code ec;
+		for ( const auto &entry : std::filesystem::directory_iterator( std::string( source ) + "_regions", ec ) )
+		{
+			if ( entry.path().extension() == ".vmf" )
+				names.push_back( entry.path().string() );
+		}
+		std::sort( names.begin(), names.end() );
+		int signs = 0;
+		for ( const std::string &name : names )
+		{
+			FILE *file = fopen( name.c_str(), "rb" );
+			if ( !file )
+				continue;
+			// a line a key and its value, a chunk's name, or a brace
+			std::vector<std::string> chunks;
+			std::vector<std::pair<std::string, std::string>> keys;
+			std::string last;
+			char line[4096];
+			while ( fgets( line, sizeof( line ), file ) )
+			{
+				const char *at = line;
+				while ( *at == ' ' || *at == '\t' )
+					at++;
+				if ( *at == '{' )
+				{
+					chunks.push_back( last );
+					if ( chunks.size() == 2 && last == "entity" )
+						keys.clear();
+				}
+				else if ( *at == '}' )
+				{
+					if ( chunks.size() == 2 && chunks.back() == "entity" )
+					{
+						entity_t entity = {};
+						for ( const auto &[key, value] : keys )
+							SetKeyValue( &entity, key.c_str(), value.c_str() );
+						if ( !strcmp( ValueForKey( &entity, "classname" ), "gmx_sign" ) )
+						{
+							CollectSign( &entity );
+							++signs;
+						}
+						for ( epair_t *pair = entity.epairs; pair; )
+						{
+							epair_t *next = pair->next;
+							free( pair->key );
+							free( pair->value );
+							free( pair );
+							pair = next;
+						}
+					}
+					if ( !chunks.empty() )
+						chunks.pop_back();
+				}
+				else if ( *at == '"' )
+				{
+					// the entity's own keys, not those of the chunks in it
+					const char *keyEnd = strchr( at + 1, '"' );
+					const char *valueStart = keyEnd ? strchr( keyEnd + 1, '"' ) : nullptr;
+					const char *valueEnd = valueStart ? strrchr( valueStart + 1, '"' ) : nullptr;
+					if ( valueEnd && chunks.size() == 2 && chunks.back() == "entity" )
+						keys.emplace_back( std::string( at + 1, keyEnd ), std::string( valueStart + 1, valueEnd ) );
+				}
+				else
+				{
+					last.clear();
+					while ( *at && *at != '\r' && *at != '\n' && *at != ' ' && *at != '\t' )
+						last += *at++;
+				}
+			}
+			fclose( file );
+		}
+		return signs;
+	}
+
 	/// A gmx_sign: its model placed, its text and panel a lightmapped mesh (hammer/signgeometry.h)
 	void CollectSign( entity_t *entity )
 	{
@@ -2381,6 +2463,7 @@ void GmxcCollect()
 		else if ( !strcmp( className, "info_overlay_accessor" ) )
 			entity->epairs = NULL;
 	}
+	signs += CollectRegionSigns();
 	CollectMeshes();
 	MakeStubBrush( world );
 	g_MainMap->entities[0] = *world;

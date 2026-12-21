@@ -1,0 +1,862 @@
+// gmximport <project>: OpenStreetMap roads and signs into a map: a curve object a road, swept along a shared profile,
+// and gmx_sign entities, in the map's region files. An import replaces the roads and signs of the one before.
+// The project file:
+//	"import" { "map" "x.vmf"  "roadrules" "roads.txt"  "signrules" "signs.txt"  "osm" { "file" "a.osm" } ... }
+
+#include "rules.h"
+
+#include "hammer/curvegeometry.h"
+
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <filesystem>
+#include <functional>
+#include <map>
+#include <memory>
+#include <set>
+#include <string>
+#include <thread>
+#include <unordered_map>
+#include <unordered_set>
+#include <vector>
+
+namespace
+{
+	[[noreturn]] void Fail( const std::string &what )
+	{
+		printf( "gmximport: %s\n", what.c_str() );
+		fflush( stdout );
+		exit( 1 );
+	}
+
+	struct Road
+	{
+		// the ways it's joined from, and the first one's tags
+		std::vector<int64_t> ways;
+		std::vector<std::pair<std::string, std::string>> tags;
+		std::vector<int64_t> nodes;
+		// what its rule gives it
+		roadrules::Road rule;
+		bool bBridge = false;
+		// the middle of its profile's height, which its points are lifted by
+		double flMiddle = 0;
+		std::vector<DVector> points;
+	};
+
+#include "shape.inl"
+
+	bool ReadWhole( const std::string &path, std::vector<uint8_t> &bytes )
+	{
+		FILE *fp = fopen( path.c_str(), "rb" );
+		if ( !fp )
+			return false;
+		_fseeki64( fp, 0, SEEK_END );
+		bytes.resize( (size_t)_ftelli64( fp ) );
+		_fseeki64( fp, 0, SEEK_SET );
+		const bool bRead = fread( bytes.data(), 1, bytes.size(), fp ) == bytes.size();
+		fclose( fp );
+		return bRead;
+	}
+
+	void WriteWhole( const std::string &path, const void *pData, size_t nSize )
+	{
+		// beside it first, so a map is never left half written
+		const std::string part = path + ".part";
+		FILE *fp = fopen( part.c_str(), "wb" );
+		const bool bWritten = fp && fwrite( pData, 1, nSize, fp ) == nSize;
+		if ( fp )
+			fclose( fp );
+		std::error_code ec;
+		if ( bWritten )
+			std::filesystem::rename( part, path, ec );
+		if ( !bWritten || ec )
+			Fail( "can't write " + path );
+	}
+
+	// A VMF chunk: its keys and the chunks in it, in order
+	struct Chunk
+	{
+		std::string name;
+		struct Item
+		{
+			std::string key, value;
+			std::unique_ptr<Chunk> pChunk;
+		};
+		std::vector<Item> items;
+
+		const std::string &Value( const char *pszKey ) const
+		{
+			static const std::string s_Empty;
+			for ( const Item &item : items )
+			{
+				if ( !item.pChunk && !_stricmp( item.key.c_str(), pszKey ) )
+					return item.value;
+			}
+			return s_Empty;
+		}
+		const Chunk *Child( const char *pszName ) const
+		{
+			for ( const Item &item : items )
+			{
+				if ( item.pChunk && !_stricmp( item.pChunk->name.c_str(), pszName ) )
+					return item.pChunk.get();
+			}
+			return nullptr;
+		}
+	};
+
+	Chunk ParseChunks( const std::vector<uint8_t> &bytes, const std::string &path )
+	{
+		Chunk root;
+		std::vector<Chunk *> in = { &root };
+		std::string name;
+		const char *p = (const char *)bytes.data(), *pEnd = p + bytes.size();
+		// a quoted string, or a word
+		auto token = [&]( std::string &out ) {
+			while ( p < pEnd && ( *p == ' ' || *p == '\t' ) )
+				p++;
+			if ( p >= pEnd || *p == '\r' || *p == '\n' )
+				return false;
+			const bool bQuoted = *p == '"';
+			const char *pStart = bQuoted ? ++p : p;
+			while ( p < pEnd && *p != '\n' && ( bQuoted ? *p != '"' : *p != ' ' && *p != '\t' && *p != '\r' && *p != '{' && *p != '}' ) )
+				p++;
+			out.assign( pStart, p );
+			if ( bQuoted && p < pEnd && *p == '"' )
+				p++;
+			return true;
+		};
+		while ( p < pEnd )
+		{
+			if ( *p == ' ' || *p == '\t' || *p == '\r' || *p == '\n' )
+			{
+				p++;
+				continue;
+			}
+			if ( *p == '{' )
+			{
+				p++;
+				in.back()->items.push_back( { "", "", std::make_unique<Chunk>() } );
+				Chunk *pChunk = in.back()->items.back().pChunk.get();
+				pChunk->name = name;
+				in.push_back( pChunk );
+				continue;
+			}
+			if ( *p == '}' )
+			{
+				p++;
+				if ( in.size() < 2 )
+					Fail( path + " has a } too many" );
+				in.pop_back();
+				continue;
+			}
+			std::string key, value;
+			token( key );
+			if ( token( value ) )
+				in.back()->items.push_back( { std::move( key ), std::move( value ), nullptr } );
+			else
+				name = std::move( key );
+		}
+		if ( in.size() != 1 )
+			Fail( path + " ends inside " + in.back()->name );
+		return root;
+	}
+
+	Chunk ReadChunks( const std::string &path )
+	{
+		std::vector<uint8_t> bytes;
+		if ( !ReadWhole( path, bytes ) )
+			Fail( "can't read " + path );
+		return ParseChunks( bytes, path );
+	}
+
+	// A VMF as text
+	struct Text
+	{
+		std::string out;
+		std::string indent;
+		void Key( const char *pszKey, const std::string &value )
+		{
+			out += indent;
+			out += '"', out += pszKey, out += "\" \"", out += value, out += "\"\r\n";
+		}
+		void Begin( const std::string &name )
+		{
+			out += indent, out += name, out += "\r\n", out += indent, out += "{\r\n";
+			indent += '\t';
+		}
+		void End()
+		{
+			indent.pop_back();
+			out += indent, out += "}\r\n";
+		}
+		void Put( const Chunk &chunk )
+		{
+			Begin( chunk.name );
+			Items( chunk );
+			End();
+		}
+		void Items( const Chunk &chunk )
+		{
+			for ( const Chunk::Item &item : chunk.items )
+			{
+				if ( item.pChunk )
+					Put( *item.pChunk );
+				else
+					Key( item.key.c_str(), item.value );
+			}
+		}
+	};
+
+	std::string Number( double v )
+	{
+		char sz[48];
+		snprintf( sz, sizeof( sz ), "%.17g", v );
+		return sz;
+	}
+
+	// Without what a VMF's strings can't hold
+	std::string Clean( std::string text )
+	{
+		for ( char &c : text )
+		{
+			if ( c == '"' )
+				c = '\'';
+			else if ( c == '\n' || c == '\r' || c == '\t' )
+				c = ' ';
+		}
+		return text.substr( 0, 900 );
+	}
+
+	bool HasTag( const Chunk &chunk, const char *pszStart )
+	{
+		const Chunk *pEditor = chunk.Child( "editor" );
+		if ( !pEditor )
+			return false;
+		for ( const Chunk::Item &item : pEditor->items )
+		{
+			if ( item.key == "tag" && !strncmp( item.value.c_str(), pszStart, strlen( pszStart ) ) )
+				return true;
+		}
+		return false;
+	}
+
+	// Whether an import made it: a road, a generated profile or a sign
+	bool IsImported( const Chunk &chunk )
+	{
+		if ( chunk.name == "curve" )
+			return HasTag( chunk, "generated=" ) || ( chunk.Child( "editor" ) && !chunk.Child( "editor" )->Value( "osmways" ).empty() );
+		if ( chunk.name == "entity" )
+			return chunk.Value( "classname" ) == "gmx_sign" && HasTag( chunk, "sign=" );
+		return chunk.name == "osmimported";
+	}
+
+	// Takes out what imports made. Highest: the highest id anything has
+	void TakeOut( Chunk &chunk, int &nHighest, std::unordered_set<int> &kept )
+	{
+		std::erase_if( chunk.items, []( const Chunk::Item &item ) { return item.pChunk && IsImported( *item.pChunk ); } );
+		for ( Chunk::Item &item : chunk.items )
+		{
+			if ( !item.pChunk )
+			{
+				if ( item.key == "id" )
+					nHighest = std::max( nHighest, atoi( item.value.c_str() ) ), kept.insert( atoi( item.value.c_str() ) );
+				continue;
+			}
+			TakeOut( *item.pChunk, nHighest, kept );
+		}
+	}
+
+	// A heightmap's ground, as it is without roads
+	struct Ground
+	{
+		int nOrder = 0;
+		double x0 = 0, y0 = 0, z0 = 0, stepX = 1, stepY = 1;
+		uint32_t nPointsX = 0, nPointsY = 0;
+		std::vector<float> heights;
+
+		bool Height( double x, double y, double &z ) const
+		{
+			const double u = ( x - x0 ) / stepX, v = ( y - y0 ) / stepY;
+			if ( u < 0.0 || v < 0.0 || u >= nPointsX - 1.0 || v >= nPointsY - 1.0 )
+				return false;
+			const size_t i = (size_t)u, j = (size_t)v, at = j * nPointsX + i;
+			const double a = u - i, b = v - j;
+			const double h00 = heights[at], h10 = heights[at + 1], h01 = heights[at + nPointsX], h11 = heights[at + nPointsX + 1];
+			z = z0 + ( a >= b ? h00 + ( h10 - h00 ) * a + ( h11 - h10 ) * b : h00 + ( h01 - h00 ) * b + ( h11 - h01 ) * a );
+			return true;
+		}
+	};
+
+	// The heightmaps with the ground levelled under roads put back as it was, and as grids to look heights up in
+	std::vector<Ground> TakeGround( Chunk &world, std::vector<hammermesh::Heightmap> &heightmaps, bool &bChanged )
+	{
+		std::vector<Ground> grounds;
+		for ( Chunk::Item &item : world.items )
+		{
+			if ( !item.pChunk || item.pChunk->name != "heightmap" )
+				continue;
+			Chunk &chunk = *item.pChunk;
+			const int nID = atoi( chunk.Value( "id" ).c_str() );
+			const auto found = std::find_if( heightmaps.begin(), heightmaps.end(), [&]( const hammermesh::Heightmap &h ) { return h.id == nID; } );
+			if ( found == heightmaps.end() )
+				continue;
+			hammermesh::Heightmap &map = *found;
+			std::unordered_set<int> levels;
+			std::erase_if( chunk.items, [&]( const Chunk::Item &layer ) {
+				if ( !layer.pChunk || layer.pChunk->name != "layer" || layer.pChunk->Value( "kind" ) != "leveltocurves" )
+					return false;
+				levels.insert( atoi( layer.pChunk->Value( "id" ).c_str() ) );
+				return true;
+			} );
+			if ( !levels.empty() )
+			{
+				std::erase_if( map.layers, [&]( const hammermesh::HeightLayer &layer ) { return levels.count( layer.id ) != 0; } );
+				std::vector<hammermesh::HeightLayer *> tall;
+				for ( hammermesh::HeightLayer &layer : map.layers )
+				{
+					if ( std::any_of( layer.tiles.begin(), layer.tiles.end(), []( const hammermesh::HeightTile &tile ) { return tile.channel == hammermesh::ChannelHeight; } ) )
+						tall.push_back( &layer );
+				}
+				if ( tall.size() != 1 )
+					Fail( "heightmap " + std::to_string( nID ) + " has " + std::to_string( tall.size() ) + " layers of heights under its roads: only one can be put back" );
+				auto isHeight = []( const hammermesh::HeightTile &tile ) { return tile.channel == hammermesh::ChannelHeight; };
+				std::erase_if( map.baked, isHeight );
+				for ( hammermesh::HeightTile &tile : tall[0]->tiles )
+				{
+					if ( isHeight( tile ) )
+						map.baked.push_back( std::move( tile ) );
+				}
+				tall[0]->tiles.clear();
+				tall[0]->sameAsBaked = true;
+				map.cuts.clear();
+				map.cutLayers.clear();
+				bChanged = true;
+			}
+			double origin[3] = {}, angles[3] = {}, size[2] = {};
+			sscanf( chunk.Value( "origin" ).c_str(), "%lf %lf %lf", &origin[0], &origin[1], &origin[2] );
+			sscanf( chunk.Value( "angles" ).c_str(), "%lf %lf %lf", &angles[0], &angles[1], &angles[2] );
+			sscanf( chunk.Value( "size" ).c_str(), "%lf %lf", &size[0], &size[1] );
+			if ( angles[0] || angles[1] || angles[2] || map.grid.pointsX < 2 || map.grid.pointsY < 2 )
+			{
+				printf( "gmximport: heightmap %d is turned: roads aren't laid on it\n", nID );
+				continue;
+			}
+			Ground ground;
+			ground.nOrder = atoi( chunk.Value( "order" ).c_str() );
+			ground.nPointsX = map.grid.pointsX, ground.nPointsY = map.grid.pointsY;
+			ground.stepX = size[0] / ( ground.nPointsX - 1 ), ground.stepY = size[1] / ( ground.nPointsY - 1 );
+			ground.x0 = origin[0] - size[0] * 0.5, ground.y0 = origin[1] - size[1] * 0.5, ground.z0 = origin[2];
+			ground.heights.assign( (size_t)ground.nPointsX * ground.nPointsY, 0.0f );
+			for ( const hammermesh::HeightTile &tile : map.baked )
+			{
+				uint32_t w, h;
+				hammermesh::TileSize( map.grid, tile.x, tile.y, w, h );
+				if ( tile.channel != hammermesh::ChannelHeight || tile.values.size() < (size_t)w * h )
+					continue;
+				for ( uint32_t y = 0; y < h; y++ )
+					memcpy( &ground.heights[( (size_t)tile.y * map.grid.tilePoints + y ) * ground.nPointsX + (size_t)tile.x * map.grid.tilePoints], &tile.values[(size_t)y * w], w * sizeof( float ) );
+			}
+			grounds.push_back( std::move( ground ) );
+		}
+		// the one on top first
+		std::stable_sort( grounds.begin(), grounds.end(), []( const Ground &a, const Ground &b ) { return a.nOrder > b.nOrder; } );
+		return grounds;
+	}
+
+	int VisGroup( Chunk &map, const char *pszName, const char *pszColor )
+	{
+		Chunk *pGroups = nullptr;
+		int nHighest = 0;
+		for ( Chunk::Item &item : map.items )
+		{
+			if ( item.pChunk && item.pChunk->name == "visgroups" )
+				pGroups = item.pChunk.get();
+		}
+		if ( !pGroups )
+		{
+			Chunk::Item item;
+			item.pChunk = std::make_unique<Chunk>();
+			item.pChunk->name = "visgroups";
+			pGroups = item.pChunk.get();
+			map.items.insert( map.items.begin() + std::min<size_t>( 1, map.items.size() ), std::move( item ) );
+		}
+		std::function<int( const Chunk & )> look = [&]( const Chunk &groups ) {
+			int nFound = 0;
+			for ( const Chunk::Item &item : groups.items )
+			{
+				if ( !item.pChunk )
+					continue;
+				const int nID = atoi( item.pChunk->Value( "visgroupid" ).c_str() );
+				nHighest = std::max( nHighest, nID );
+				if ( item.pChunk->Value( "name" ) == pszName )
+					nFound = nID;
+				if ( const int nInside = look( *item.pChunk ) )
+					nFound = nInside;
+			}
+			return nFound;
+		};
+		if ( const int nID = look( *pGroups ) )
+			return nID;
+		Chunk::Item item;
+		item.pChunk = std::make_unique<Chunk>();
+		item.pChunk->name = "visgroup";
+		item.pChunk->items.push_back( { "name", pszName, nullptr } );
+		item.pChunk->items.push_back( { "visgroupid", std::to_string( nHighest + 1 ), nullptr } );
+		item.pChunk->items.push_back( { "color", pszColor, nullptr } );
+		pGroups->items.push_back( std::move( item ) );
+		return nHighest + 1;
+	}
+
+	using Settings = std::vector<std::pair<std::string, std::string>>;
+
+	// A curve's chunk
+	void PutCurve( Text &text, const hammermesh::Curve &curve, int nVisGroup, const std::vector<std::pair<std::string, std::string>> &tags, const std::string &ways )
+	{
+		text.Begin( "curve" );
+		text.Key( "id", std::to_string( curve.id ) );
+		text.Key( "collision", curve.collision == hammermesh::CollisionNone ? "none" : "full" );
+		for ( const auto &[key, value] : curve.settings )
+			text.Key( key.c_str(), value );
+		text.Begin( "editor" );
+		text.Key( "color", "220 220 220" );
+		text.Key( "visgroupid", std::to_string( nVisGroup ) );
+		text.Key( "visgroupshown", "1" );
+		text.Key( "visgroupautoshown", "1" );
+		for ( const auto &[key, value] : tags )
+		{
+			if ( !value.empty() )
+				text.Key( "tag", Clean( key + "=" + value ) );
+		}
+		if ( !ways.empty() )
+			text.Key( "osmways", ways );
+		text.End();
+		text.End();
+	}
+}
+
+int main( int argc, char **argv )
+{
+	if ( argc != 2 )
+	{
+		printf( "usage: gmximport <project file>\n" );
+		return 1;
+	}
+	const auto start = std::chrono::steady_clock::now();
+	auto last = start;
+	auto done = [&]( const char *pszWhat ) {
+		const auto now = std::chrono::steady_clock::now();
+		printf( "%7.2f s  %s (%.2f s)\n", std::chrono::duration<double>( now - start ).count(), pszWhat, std::chrono::duration<double>( now - last ).count() );
+		fflush( stdout );
+		last = now;
+	};
+
+	// the project
+	const std::filesystem::path folder = std::filesystem::absolute( argv[1] ).parent_path();
+	const Chunk file = ReadChunks( argv[1] );
+	const Chunk *pProject = file.Child( "import" );
+	if ( !pProject )
+		Fail( std::string( argv[1] ) + " has no import chunk" );
+	auto resolve = [&]( const std::string &path ) { return ( folder / path ).string(); };
+	const std::string mapPath = resolve( pProject->Value( "map" ) );
+	const std::string base = ( std::filesystem::path( mapPath ).parent_path() / std::filesystem::path( mapPath ).stem() ).string();
+	const std::string mapName = pProject->Value( "materials" ).empty() ? std::filesystem::path( mapPath ).stem().string() : pProject->Value( "materials" );
+	std::vector<std::string> files;
+	for ( const Chunk::Item &item : pProject->items )
+	{
+		if ( item.pChunk && item.pChunk->name == "osm" )
+			files.push_back( resolve( item.pChunk->Value( "file" ) ) );
+	}
+	roadrules::Rules roadRules;
+	std::vector<signrules::Rule> signRules;
+	if ( !pProject->Value( "roadrules" ).empty() )
+	{
+		const Chunk rules = ReadChunks( resolve( pProject->Value( "roadrules" ) ) );
+		if ( const Chunk *pRules = rules.Child( "roadrules" ) )
+		{
+			for ( const Chunk::Item &item : pRules->items )
+				roadrules::LoadKey( roadRules, item.key.c_str(), item.value.c_str() );
+		}
+	}
+	if ( !pProject->Value( "signrules" ).empty() )
+	{
+		const Chunk rules = ReadChunks( resolve( pProject->Value( "signrules" ) ) );
+		if ( const Chunk *pRules = rules.Child( "signrules" ) )
+		{
+			for ( const Chunk::Item &item : pRules->items )
+				signrules::LoadKey( signRules, item.key.c_str(), item.value.c_str() );
+		}
+	}
+	if ( files.empty() || roadRules.empty() )
+		Fail( "the project has no osm files or no road rules" );
+
+	// the map, without what an import made before
+	Chunk map = ReadChunks( mapPath );
+	const Chunk *pPlace = map.Child( "georeference" );
+	if ( !pPlace )
+		Fail( mapPath + " has no georeference: where on Earth it is" );
+	georef::Place place;
+	place.flLatitude = atof( pPlace->Value( "latitude" ).c_str() );
+	place.flLongitude = atof( pPlace->Value( "longitude" ).c_str() );
+	place.flScale = atof( pPlace->Value( "scale" ).c_str() );
+	int nID = 0;
+	std::unordered_set<int> kept;
+	TakeOut( map, nID, kept );
+	const int nRoads = VisGroup( map, "Roads", "104 105 190" ), nBridges = VisGroup( map, "Bridges", "125 98 139" ), nProfiles = VisGroup( map, "Road Profiles", "215 148 197" );
+	Chunk *pWorld = nullptr;
+	for ( Chunk::Item &item : map.items )
+	{
+		if ( item.pChunk && item.pChunk->name == "world" )
+			pWorld = item.pChunk.get();
+	}
+	if ( !pWorld )
+		Fail( mapPath + " has no world" );
+	std::vector<hammermesh::Mesh> meshes;
+	std::vector<hammermesh::Curve> curves;
+	std::vector<hammermesh::Heightmap> heightmaps;
+	{
+		std::vector<uint8_t> bytes;
+		std::string error;
+		if ( ReadWhole( base + ".meshes", bytes ) && !hammermesh::Read( bytes.data(), bytes.size(), meshes, curves, heightmaps, &error ) )
+			Fail( base + ".meshes: " + error );
+	}
+	std::erase_if( curves, [&]( const hammermesh::Curve &curve ) { return !kept.count( curve.id ); } );
+	done( "map read" );
+	bool bGround = false;
+	const std::vector<Ground> grounds = TakeGround( *pWorld, heightmaps, bGround );
+	done( bGround ? "ground put back under the roads from before" : "ground read" );
+
+	// the files' nodes and ways
+	osm::Data data;
+	{
+		std::vector<osm::Data> parts( files.size() );
+		std::vector<std::string> errors( files.size() );
+		std::atomic<size_t> nNext{ 0 };
+		std::vector<std::thread> threads;
+		for ( unsigned t = 0; t < std::max( 1u, std::thread::hardware_concurrency() ); t++ )
+		{
+			threads.emplace_back( [&] {
+				for ( size_t i; ( i = nNext++ ) < files.size(); )
+					osm::Read( files[i].c_str(), parts[i], errors[i] );
+			} );
+		}
+		for ( std::thread &thread : threads )
+			thread.join();
+		for ( const std::string &error : errors )
+		{
+			if ( !error.empty() )
+				Fail( error );
+		}
+		for ( osm::Data &part : parts )
+		{
+			data.nodes.insert( data.nodes.end(), part.nodes.begin(), part.nodes.end() );
+			std::move( part.nodeTags.begin(), part.nodeTags.end(), std::back_inserter( data.nodeTags ) );
+			std::move( part.ways.begin(), part.ways.end(), std::back_inserter( data.ways ) );
+			part = osm::Data();
+		}
+		std::sort( data.nodes.begin(), data.nodes.end(), []( const osm::Node &a, const osm::Node &b ) { return a.id < b.id; } );
+		data.nodes.erase( std::unique( data.nodes.begin(), data.nodes.end(), []( const osm::Node &a, const osm::Node &b ) { return a.id == b.id; } ), data.nodes.end() );
+		std::stable_sort( data.nodeTags.begin(), data.nodeTags.end(), []( const auto &a, const auto &b ) { return a.first < b.first; } );
+		data.nodeTags.erase( std::unique( data.nodeTags.begin(), data.nodeTags.end(), []( const auto &a, const auto &b ) { return a.first == b.first; } ), data.nodeTags.end() );
+		std::stable_sort( data.ways.begin(), data.ways.end(), []( const osm::Way &a, const osm::Way &b ) { return a.id < b.id; } );
+		data.ways.erase( std::unique( data.ways.begin(), data.ways.end(), []( const osm::Way &a, const osm::Way &b ) { return a.id == b.id; } ), data.ways.end() );
+	}
+	printf( "           %zu ways, %zu nodes in %zu files\n", data.ways.size(), data.nodes.size(), files.size() );
+	done( "OpenStreetMap read" );
+
+	// roads, laid on the ground
+	const roadrules::LaneMaterials lanes = { { mapName + "/road_lane_dash", mapName + "/road_lane_dash_m" }, { mapName + "/road_lane_yellow", mapName + "/road_lane_yellow_m" },
+		{ mapName + "/road_edge", mapName + "/road_edge_m" } };
+	std::vector<Road> roads = JoinRoads( data, roadRules, DividedWays( data, place ), place );
+	done( "ways joined" );
+	std::map<std::string, std::pair<hammermesh::CurveData, double>> profiles;
+	for ( Road &road : roads )
+	{
+		auto [it, bNew] = profiles.insert( { roadrules::ProfileKey( road.rule ), {} } );
+		if ( bNew )
+		{
+			it->second.first = roadrules::ProfileShape( road.rule, place, lanes );
+			it->second.second = roadrules::MiddleOf( it->second.first );
+		}
+		road.flMiddle = it->second.second;
+	}
+	const double flStep = georef::Units( place, DrapeMetres );
+	ParallelFor( roads.size(), [&]( size_t i ) {
+		Road &road = roads[i];
+		std::vector<DVector> at;
+		for ( int64_t id : road.nodes )
+		{
+			const osm::Node *pNode = data.FindNode( id );
+			if ( !pNode )
+				continue;
+			double x, y;
+			georef::ToMap( place, pNode->flLatitude, pNode->flLongitude, x, y );
+			if ( at.empty() || ( DVector( x, y, 0 ) - at.back() ).Length() > 0.5 )
+				at.push_back( DVector( x, y, 0 ) );
+		}
+		if ( at.size() < 2 )
+			return;
+		// its points, and more between them where they're far apart
+		for ( size_t k = 0; k < at.size(); k++ )
+		{
+			road.points.push_back( at[k] );
+			if ( k + 1 == at.size() )
+				break;
+			const int nExtra = (int)std::floor( ( at[k + 1] - at[k] ).Length() / flStep );
+			for ( int e = 1; e <= nExtra; e++ )
+				road.points.push_back( at[k] + ( at[k + 1] - at[k] ) * ( (double)e / ( nExtra + 1 ) ) );
+		}
+		for ( DVector &p : road.points )
+		{
+			double z = 0.0;
+			for ( const Ground &ground : grounds )
+			{
+				if ( ground.Height( p.x, p.y, z ) )
+					break;
+			}
+			p.z = z + RoadLift + road.flMiddle;
+		}
+	} );
+	std::erase_if( roads, []( const Road &road ) { return road.points.size() < 2; } );
+	done( "roads laid on the ground" );
+	LevelBeside( roads, place, false );
+	SmoothRoads( roads, place );
+	// smoothing each on its own parts them a little again
+	LevelBeside( roads, place, true );
+	done( "roads smoothed" );
+	LiftBridges( roads, place );
+	done( "bridges lifted" );
+
+	// their profiles, in the map's own files
+	std::map<std::string, int> profileIDs;
+	Text profileText;
+	profileText.indent = "\t";
+	for ( auto &[key, profile] : profiles )
+	{
+		hammermesh::Curve curve;
+		curve.id = ++nID;
+		curve.data = std::move( profile.first );
+		curvegeometry::Settings settings;
+		curvegeometry::WriteKeys( settings, curve.settings );
+		curve.hasSettings = true;
+		curve.visgroups = { nProfiles };
+		profileIDs[key] = curve.id;
+		PutCurve( profileText, curve, nProfiles, { { "generated", key } }, "" );
+		curves.push_back( std::move( curve ) );
+	}
+
+	// each region's roads and signs
+	const double RegionSize = 524288.0;
+	struct Region
+	{
+		std::vector<uint32_t> roads;
+		int nFirstID = 0;
+		int nSigns = 0;
+	};
+	std::map<std::pair<int, int>, Region> regions;
+	std::vector<std::array<double, 4>> boxes( roads.size() );
+	for ( uint32_t r = 0; r < roads.size(); r++ )
+	{
+		std::array<double, 4> &box = boxes[r];
+		box = { DBL_MAX, DBL_MAX, -DBL_MAX, -DBL_MAX };
+		for ( const DVector &p : roads[r].points )
+			box = { std::min( box[0], p.x ), std::min( box[1], p.y ), std::max( box[2], p.x ), std::max( box[3], p.y ) };
+		regions[{ (int)floor( ( box[1] + box[3] ) * 0.5 / RegionSize ), (int)floor( ( box[0] + box[2] ) * 0.5 / RegionSize ) }].roads.push_back( r );
+	}
+	const std::string regionFolder = base + "_regions";
+	std::error_code ec;
+	std::filesystem::create_directories( regionFolder, ec );
+	// what people made stays in the regions there are
+	std::map<std::pair<int, int>, std::vector<std::string>> had;
+	for ( const auto &entry : std::filesystem::directory_iterator( regionFolder, ec ) )
+	{
+		int x, y;
+		if ( sscanf( entry.path().filename().string().c_str(), "r_%d_%d.", &x, &y ) == 2 )
+		{
+			had[{ y, x }].push_back( entry.path().string() );
+			regions[{ y, x }];
+		}
+	}
+	// ids: each region's roads, then room for its signs
+	int nRoadID = nID + 1;
+	nID += (int)roads.size();
+	std::vector<std::pair<std::pair<int, int>, Region *>> list;
+	for ( auto &[key, region] : regions )
+	{
+		region.nFirstID = nRoadID;
+		nRoadID += (int)region.roads.size();
+		list.push_back( { key, &region } );
+	}
+	std::atomic<int> nSignID{ nID + 1 };
+	const std::string roadMaterial = mapName + "/road";
+	std::atomic<size_t> nNext{ 0 }, nSigns{ 0 }, nPoints{ 0 };
+	std::vector<std::thread> threads;
+	for ( unsigned t = 0; t < std::max( 1u, std::thread::hardware_concurrency() ); t++ )
+	{
+		threads.emplace_back( [&] {
+			for ( size_t n; ( n = nNext++ ) < list.size(); )
+			{
+				const auto [key, pRegion] = list[n];
+				const std::string path = regionFolder + "/r_" + std::to_string( key.second ) + "_" + std::to_string( key.first );
+				Text text;
+				text.Begin( "region" );
+				std::vector<hammermesh::Mesh> regionMeshes;
+				std::vector<hammermesh::Curve> regionCurves;
+				if ( had.count( key ) )
+				{
+					std::vector<uint8_t> bytes;
+					if ( ReadWhole( path + ".vmf", bytes ) )
+					{
+						Chunk before = ParseChunks( bytes, path + ".vmf" );
+						int nIgnored = 0;
+						std::unordered_set<int> stays;
+						TakeOut( before, nIgnored, stays );
+						if ( const Chunk *pBefore = before.Child( "region" ) )
+							text.Items( *pBefore );
+						std::string error;
+						if ( !stays.empty() && ReadWhole( path + ".meshes", bytes ) && !hammermesh::Read( bytes.data(), bytes.size(), regionMeshes, regionCurves, &error ) )
+							Fail( path + ".meshes: " + error );
+						std::erase_if( regionMeshes, [&]( const hammermesh::Mesh &mesh ) { return !stays.count( mesh.id ); } );
+						std::erase_if( regionCurves, [&]( const hammermesh::Curve &curve ) { return !stays.count( curve.id ); } );
+					}
+				}
+				const bool bHand = !regionMeshes.empty() || !regionCurves.empty() || text.out.size() > 16;
+				for ( size_t k = 0; k < pRegion->roads.size(); k++ )
+				{
+					const Road &road = roads[pRegion->roads[k]];
+					hammermesh::Curve curve;
+					curve.id = pRegion->nFirstID + (int)k;
+					curve.lighting = (uint32_t)road.rule.nLighting;
+					const std::string &material = road.rule.material.empty() ? roadMaterial : road.rule.material;
+					curve.data.materials = { material };
+					for ( const DVector &p : road.points )
+					{
+						hammermesh::CurvePoint point = {};
+						const double at[3] = { p.x, p.y, p.z };
+						for ( int axis = 0; axis < 3; axis++ )
+							point.position[axis] = point.handles[0][axis] = point.handles[1][axis] = at[axis];
+						point.radius = 1.0f;
+						curve.data.points.push_back( point );
+					}
+					nPoints += road.points.size();
+					curve.data.splines = { { 0, (uint32_t)curve.data.points.size(), hammermesh::PolySpline, 0, 0, 12 } };
+					curvegeometry::Settings settings;
+					settings.nTwistMode = curvegeometry::TwistZUp;
+					settings.nBevelMode = curvegeometry::BevelObject;
+					settings.nBevelObject = profileIDs.at( roadrules::ProfileKey( road.rule ) );
+					settings.bFillCaps = true;
+					settings.nLightmapScale = 128;
+					settings.nLighting = road.rule.nLighting;
+					// the road material's asphalt is finer than most
+					settings.flScale[0] = settings.flScale[1] = material == roadMaterial ? 0.5f : 0.25f;
+					curvegeometry::WriteKeys( settings, curve.settings );
+					curve.hasSettings = true;
+					const int nGroup = road.bBridge ? nBridges : nRoads;
+					curve.visgroups = { nGroup };
+					std::string ways;
+					for ( int64_t way : road.ways )
+						ways += ( ways.empty() ? "" : " " ) + std::to_string( way );
+					PutCurve( text, curve, nGroup, road.tags, ways );
+					regionCurves.push_back( std::move( curve ) );
+				}
+
+				// its signs, from the roads in it and near it
+				const double x0 = key.second * RegionSize, y0 = key.first * RegionSize, flNear = 8192.0;
+				std::vector<signrules::Road> lines;
+				std::set<int64_t> nodeIDs;
+				for ( uint32_t r = 0; r < roads.size() && !signRules.empty(); r++ )
+				{
+					const std::array<double, 4> &box = boxes[r];
+					if ( box[2] < x0 - flNear || box[0] > x0 + RegionSize + flNear || box[3] < y0 - flNear || box[1] > y0 + RegionSize + flNear )
+						continue;
+					lines.push_back( { roads[r].ways[0], roads[r].points, &roads[r].tags, roads[r].rule, roads[r].flMiddle } );
+					nodeIDs.insert( roads[r].nodes.begin(), roads[r].nodes.end() );
+				}
+				std::vector<signrules::Node> nodes;
+				for ( int64_t id : nodeIDs )
+				{
+					const osm::Tags *pTags = data.FindNodeTags( id );
+					const osm::Node *pNode = pTags ? data.FindNode( id ) : nullptr;
+					if ( !pNode )
+						continue;
+					signrules::Node node;
+					node.id = id;
+					node.tags = *pTags;
+					georef::ToMap( place, pNode->flLatitude, pNode->flLongitude, node.x, node.y );
+					nodes.push_back( std::move( node ) );
+				}
+				for ( const signrules::Sign &sign : signrules::Make( signRules, lines, nodes, place ) )
+				{
+					if ( sign.origin.x < x0 || sign.origin.x >= x0 + RegionSize || sign.origin.y < y0 || sign.origin.y >= y0 + RegionSize )
+						continue;
+					double flYaw = fmod( sign.flYaw, 360.0 );
+					if ( flYaw < 0 )
+						flYaw += 360.0;
+					char szAngles[48];
+					snprintf( szAngles, sizeof( szAngles ), "0 %.1f 0", flYaw );
+					text.Begin( "entity" );
+					text.Key( "id", std::to_string( nSignID++ ) );
+					text.Key( "classname", "gmx_sign" );
+					text.Key( "angles", szAngles );
+					for ( const auto &[name, value] : sign.values )
+						text.Key( name.c_str(), Clean( value ) );
+					text.Key( "origin", Number( sign.origin.x ) + " " + Number( sign.origin.y ) + " " + Number( sign.origin.z ) );
+					text.Begin( "editor" );
+					text.Key( "color", "80 160 255" );
+					text.Key( "visgroupshown", "1" );
+					text.Key( "visgroupautoshown", "1" );
+					text.Key( "tag", Clean( "sign=" + sign.rule ) );
+					text.End();
+					text.End();
+					pRegion->nSigns++;
+					nSigns++;
+				}
+				text.End();
+				std::error_code ignored;
+				// an editor's picture of the region as it was
+				std::filesystem::remove( path + ".preview", ignored );
+				if ( !bHand && pRegion->roads.empty() && !pRegion->nSigns )
+				{
+					std::filesystem::remove( path + ".vmf", ignored );
+					std::filesystem::remove( path + ".meshes", ignored );
+					continue;
+				}
+				WriteWhole( path + ".vmf", text.out.data(), text.out.size() );
+				const std::vector<uint8_t> bytes = hammermesh::Write( regionMeshes, regionCurves );
+				WriteWhole( path + ".meshes", bytes.data(), bytes.size() );
+			}
+		} );
+	}
+	for ( std::thread &thread : threads )
+		thread.join();
+	printf( "           %zu roads of %zu points, %zu signs, %zu profiles in %zu regions\n", roads.size(), nPoints.load(), nSigns.load(), profiles.size(), regions.size() );
+	done( "regions written" );
+
+	// the map's own files last
+	{
+		Text text;
+		for ( const Chunk::Item &item : map.items )
+		{
+			if ( !item.pChunk )
+				continue;
+			if ( item.pChunk.get() != pWorld )
+			{
+				text.Put( *item.pChunk );
+				continue;
+			}
+			text.Begin( "world" );
+			text.Items( *pWorld );
+			text.out += profileText.out;
+			text.End();
+		}
+		const std::vector<uint8_t> bytes = hammermesh::Write( meshes, curves, heightmaps );
+		WriteWhole( base + ".meshes", bytes.data(), bytes.size() );
+		WriteWhole( mapPath, text.out.data(), text.out.size() );
+	}
+	done( "map written" );
+	return 0;
+}

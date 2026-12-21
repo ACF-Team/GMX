@@ -36,7 +36,7 @@ namespace hammermesh
 	constexpr std::uint32_t FileVersion = 1;
 
 	// The file's chunks: a MESH each. A MESH holds a MeshHeader, then its own chunks: MATS, SIZE, DMAP and an ATTR each
-	// array, and a COLL with the same for its collision mesh
+	// array, a COLL with the same for its collision mesh, and an INST when it places a model
 	constexpr std::uint32_t MeshTag = Tag( 'M', 'E', 'S', 'H' );
 	/// Its materials' names, each a u32 length then the characters
 	constexpr std::uint32_t MaterialsTag = Tag( 'M', 'A', 'T', 'S' );
@@ -47,6 +47,8 @@ namespace hammermesh
 	/// One array: an AttributeHeader, its name, then its values packed with zstd
 	constexpr std::uint32_t AttributeTag = Tag( 'A', 'T', 'T', 'R' );
 	constexpr std::uint32_t CollisionTag = Tag( 'C', 'O', 'L', 'L' );
+	/// An InstancingHeader, the model's name, then a MeshInstance each place: MeshInstancing
+	constexpr std::uint32_t InstancingTag = Tag( 'I', 'N', 'S', 'T' );
 	/// What a mesh or curve compiles to, its modifiers applied and a curve's geometry made: a mesh's chunks of its own. A
 	/// mesh without one compiles as it is
 	constexpr std::uint32_t BakedTag = Tag( 'B', 'A', 'K', 'D' );
@@ -1040,6 +1042,45 @@ namespace hammermesh
 		bool Empty() const { return splines.empty(); }
 	};
 
+	/// Where a mesh places its model: angles in degrees (pitch, yaw, roll), as an entity's
+	struct MeshInstance
+	{
+		double origin[3];
+		float angles[3];
+		float scale;
+	};
+	static_assert( sizeof( MeshInstance ) == 40 );
+
+	struct InstancingHeader
+	{
+		std::int32_t skin;
+		/// InstancingFlags
+		std::uint32_t flags;
+		float fadeMin, fadeMax;
+		std::uint32_t modelLength;
+		std::uint32_t count;
+	};
+	static_assert( sizeof( InstancingHeader ) == 24 );
+
+	enum InstancingFlags : std::uint32_t
+	{
+		InstancingSolid = 1,
+		InstancingShadows = 2,
+	};
+
+	/// A mesh that places a model on its vertices or faces: the compilers place the model and leave the mesh out
+	struct MeshInstancing
+	{
+		/// A studio model, from the game's folder
+		std::string model;
+		std::int32_t skin = 0;
+		bool solid = true;
+		bool shadows = true;
+		/// Where it starts to fade out and where it's gone, in units. A negative start for no fading
+		float fadeMin = -1.0f, fadeMax = 0.0f;
+		std::vector<MeshInstance> instances;
+	};
+
 	struct Mesh
 	{
 		std::int32_t id = 0;
@@ -1050,6 +1091,8 @@ namespace hammermesh
 		/// What it compiles to, when its modifiers change it
 		MeshData baked;
 		bool hasBaked = false;
+		MeshInstancing instancing;
+		bool hasInstancing = false;
 
 		/// What the compilers build
 		const MeshData &Compiled() const { return hasBaked ? baked : data; }
@@ -1911,6 +1954,16 @@ namespace hammermesh
 				detail::PutData( out, mesh.baked );
 				detail::EndChunk( out, baked );
 			}
+			if ( mesh.hasInstancing )
+			{
+				const MeshInstancing &instancing = mesh.instancing;
+				auto placed = detail::BeginChunk( out, InstancingTag );
+				detail::PutValue( out, InstancingHeader{ instancing.skin, ( instancing.solid ? InstancingSolid : 0u ) | ( instancing.shadows ? InstancingShadows : 0u ),
+					instancing.fadeMin, instancing.fadeMax, std::uint32_t( instancing.model.size() ), std::uint32_t( instancing.instances.size() ) } );
+				detail::Put( out, instancing.model.data(), instancing.model.size() );
+				detail::Put( out, instancing.instances.data(), instancing.instances.size() * sizeof( MeshInstance ) );
+				detail::EndChunk( out, placed );
+			}
 			detail::EndChunk( out, start );
 		}
 		for ( const auto &curve : curves )
@@ -2075,6 +2128,24 @@ namespace hammermesh
 					if ( !detail::GetData( inner, mesh.baked ) )
 						return fail( "a mesh's compiled geometry is malformed" );
 					mesh.hasBaked = true;
+				}
+				if ( innerTag == InstancingTag )
+				{
+					InstancingHeader placed{};
+					if ( !inner.Get( placed ) ||
+						(std::uint64_t)placed.modelLength + (std::uint64_t)placed.count * sizeof( MeshInstance ) != (std::uint64_t)( inner.end - inner.at ) )
+						return fail( "a mesh's instances are malformed" );
+					MeshInstancing &instancing = mesh.instancing;
+					instancing.skin = placed.skin;
+					instancing.solid = ( placed.flags & InstancingSolid ) != 0;
+					instancing.shadows = ( placed.flags & InstancingShadows ) != 0;
+					instancing.fadeMin = placed.fadeMin;
+					instancing.fadeMax = placed.fadeMax;
+					instancing.model.assign( reinterpret_cast<const char *>( inner.at ), placed.modelLength );
+					instancing.instances.resize( placed.count );
+					if ( placed.count )
+						std::memcpy( instancing.instances.data(), inner.at + placed.modelLength, (std::size_t)placed.count * sizeof( MeshInstance ) );
+					mesh.hasInstancing = true;
 				}
 			}
 			meshes.push_back( std::move( mesh ) );

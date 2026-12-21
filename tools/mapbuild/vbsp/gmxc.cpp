@@ -2120,19 +2120,33 @@ namespace
 	}
 
 	/// Hammer's mesh and curve objects, from the .meshes file beside the VMF. Meshes compile (modifiers applied) to
-	/// lightmapped meshes, with what they collide as. A curve's geometry lying on the ground is left for the game to make
-	/// (gmxc_sweeps.h), the rest of it compiles as a mesh does
+	/// lightmapped meshes, with what they collide as; one that places a model becomes its instances. A curve's geometry
+	/// lying on the ground is left for the game to make (gmxc_sweeps.h), the rest of it compiles as a mesh does
 	void CollectMeshes()
 	{
 		const GmxcObjects &objects = GmxcMapObjects( source );
-		int faces = 0;
+		int faces = 0, placed = 0, bakedMeshes = 0;
 		for ( const auto &mesh : objects.meshes )
 		{
+			if ( mesh.hasInstancing )
+			{
+				const hammermesh::MeshInstancing &instancing = mesh.instancing;
+				const std::string model = NormalizedPath( instancing.model.c_str() );
+				for ( const hammermesh::MeshInstance &instance : instancing.instances )
+				{
+					AddInstance( model, DVector( instance.origin[0], instance.origin[1], instance.origin[2] ),
+						QAngle( instance.angles[0], instance.angles[1], instance.angles[2] ), instance.scale, instancing.skin, instancing.solid,
+						instancing.shadows, true, instancing.fadeMin, instancing.fadeMax );
+					placed++;
+				}
+				continue;
+			}
 			AddMeshData( mesh.Compiled(), mesh.collision == hammermesh::CollisionFull );
 			// the collision mesh collides, unseen
 			if ( mesh.collision == hammermesh::CollisionSimplified && !mesh.collisionMesh.Empty() )
 				AddMeshData( mesh.collisionMesh, true, "tools/toolsnodraw" );
 			faces += (int)mesh.Compiled().FaceCount();
+			bakedMeshes++;
 		}
 		int bakedCurves = 0;
 		GmxcLoadHeightmaps( source );
@@ -2145,7 +2159,9 @@ namespace
 			bakedCurves++;
 		};
 		GmxcSortCurves( objects, g_bGMXBakeCurves, hooks );
-		Msg( "gmxbsp: %d meshes and %d curves baked, %d faces\n", (int)objects.meshes.size(), bakedCurves, faces );
+		Msg( "gmxbsp: %d meshes and %d curves baked, %d faces\n", bakedMeshes, bakedCurves, faces );
+		if ( placed )
+			Msg( "gmxbsp: %d models placed by meshes\n", placed );
 	}
 
 }

@@ -1801,7 +1801,9 @@ namespace hammermesh
 			if ( !nCount )
 				return false;
 			const std::size_t nBytes = nCount * 2;
-			std::vector<std::uint8_t> planes( nBytes ), raw( nBytes );
+			thread_local std::vector<std::uint8_t> planes, raw;
+			planes.resize( nBytes );
+			raw.resize( nBytes );
 			const std::size_t nUnpacked = ZSTD_decompress( planes.data(), nBytes, contents.at, std::size_t( contents.end - contents.at ) );
 			if ( ZSTD_isError( nUnpacked ) || nUnpacked != nBytes )
 				return false;
@@ -1823,19 +1825,35 @@ namespace hammermesh
 		{
 			std::uint32_t tag = 0;
 			Reader tile{};
+			std::vector<Reader> packed;
 			while ( contents.at < contents.end )
 			{
 				if ( !contents.Chunk( tag, tile ) )
 					return false;
 				if ( tag == SameAsBakedTag && pSameAsBaked )
 					*pSameAsBaked = true;
-				if ( tag != TileTag )
-					continue;
-				tiles.emplace_back();
-				if ( !GetTile( tile, grid, tiles.back() ) )
-					return false;
+				if ( tag == TileTag )
+					packed.push_back( tile );
 			}
-			return true;
+			const std::size_t first = tiles.size();
+			tiles.resize( first + packed.size() );
+			std::atomic<std::size_t> next{ 0 };
+			std::atomic<bool> bGood{ true };
+			auto unpack = [&]() {
+				for ( std::size_t i = next++; i < packed.size(); i = next++ )
+				{
+					if ( !GetTile( packed[i], grid, tiles[first + i] ) )
+						bGood = false;
+				}
+			};
+			std::vector<std::thread> threads;
+			const std::size_t nThreads = std::min<std::size_t>( std::max( 1u, std::thread::hardware_concurrency() ), packed.size() / 4 + 1 );
+			for ( std::size_t t = 1; t < nThreads; t++ )
+				threads.emplace_back( unpack );
+			unpack();
+			for ( std::thread &thread : threads )
+				thread.join();
+			return bGood;
 		}
 
 		inline bool GetHeightmap( Reader reader, Heightmap &heightmap )

@@ -2235,8 +2235,18 @@ namespace
 		bool hasFont = false;
 		if ( !fontName.empty() && !settings.text.empty() )
 		{
-			MaterialSystemMaterial_t handle = FindMaterial( NormalizedPath( fontName.c_str() ).c_str(), &hasFont, false );
-			if ( hasFont )
+			// each font's read once
+			static std::map<std::string, std::pair<bool, signgeometry::Font>> s_Fonts;
+			auto [known, bNew] = s_Fonts.insert( { fontName, {} } );
+			MaterialSystemMaterial_t handle = {};
+			if ( bNew )
+				handle = FindMaterial( NormalizedPath( fontName.c_str() ).c_str(), &hasFont, false );
+			if ( !bNew )
+			{
+				hasFont = known->second.first;
+				font = known->second.second;
+			}
+			else if ( hasFont )
 			{
 				int width = 0, height = 0;
 				GetMaterialDimensions( handle, &width, &height );
@@ -2247,6 +2257,7 @@ namespace
 				};
 				const std::string grid = var( "%fontgrid" ), first = var( "%fontfirst" ), widths = var( "%fontwidths" ), cap = var( "%fontcap" );
 				font = signgeometry::ParseFont( grid.c_str(), first.c_str(), widths.c_str(), cap.c_str(), width, height );
+				known->second = { true, font };
 			}
 			else
 				Warning( "gmxbsp: a gmx_sign's font material %s isn't one the game has\n", fontName.c_str() );

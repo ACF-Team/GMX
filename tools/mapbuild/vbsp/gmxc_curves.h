@@ -14,7 +14,11 @@ struct GmxcObjects
 	std::vector<hammermesh::Curve> curves;
 	/// By curve: its settings, and what the geometry made here is made from
 	std::vector<curvegeometry::FileCurve> file;
+	/// The file's own, until they're taken
+	std::vector<hammermesh::Heightmap> heightmaps;
 };
 
 /// <source>.meshes' objects, read the first time. Empty without the file
 const GmxcObjects &GmxcMapObjects( const char *pszSource );
+/// Its heightmaps, out of it: they're big
+std::vector<hammermesh::Heightmap> GmxcTakeHeightmaps( const char *pszSource );

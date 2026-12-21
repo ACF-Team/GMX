@@ -122,7 +122,6 @@ namespace gmxmap
 	namespace
 	{
 		/// Zstandard's level for the chunks written
-		constexpr int ZstdLevel = 19;
 
 		/// A LumpChunked lump's chunks, decompressed in parallel. False unless they fill fullLength exactly
 		bool LoadChunked(const std::uint8_t* raw, const DirectoryEntry& entry, Bytes& out)
@@ -194,7 +193,7 @@ namespace gmxmap
 				auto first = k * ChunkLength;
 				auto length = static_cast<std::size_t>(std::min<std::uint64_t>(ChunkLength, data.size() - first));
 				chunks[k].resize(ZSTD_compressBound(length));
-				auto packed = ZSTD_compress(chunks[k].data(), chunks[k].size(), data.data() + first, length, ZstdLevel);
+				auto packed = ZSTD_compress(chunks[k].data(), chunks[k].size(), data.data() + first, length, PackLevel);
 				if (ZSTD_isError(packed))
 					good = false;
 				else

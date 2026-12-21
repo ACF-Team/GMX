@@ -1,6 +1,9 @@
 #include "vbsp.h"
 #include "gmxc_sweeps.h"
 
+#include <atomic>
+#include <memory_resource>
+#include <thread>
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -60,6 +63,16 @@ namespace
 		std::vector<PendingQuadSet> quadSets;
 		/// Where the editor's vertices of them are
 		std::vector<DVector> expected;
+		DVector mins{ 1e300, 1e300, 1e300 }, maxs{ -1e300, -1e300, -1e300 };
+
+		void Expect( const DVector &p )
+		{
+			mins = mins.Min( p );
+			maxs = maxs.Max( p );
+			// only for Check
+			if ( !g_bGMXFast )
+				expected.push_back( p );
+		}
 	};
 
 	struct State
@@ -193,7 +206,7 @@ namespace
 				for ( const Section &section : sections )
 				{
 					for ( const ProfilePoint &p : section.points )
-						into.expected.push_back( added.position + ( added.right * ( p.x + settings.flOffset ) + added.up * p.y ) * added.radius );
+						into.Expect( added.position + ( added.right * ( p.x + settings.flOffset ) + added.up * p.y ) * added.radius );
 				}
 			}
 			sweep.width = ( high - low ) * widest;
@@ -371,7 +384,7 @@ namespace
 				shape.vertices.push_back( vertex );
 			}
 			for ( std::uint32_t corner : triangle.corners )
-				into->expected.push_back( sink.positions[corner] );
+				into->Expect( sink.positions[corner] );
 		}
 		flush();
 		return total;
@@ -520,19 +533,58 @@ namespace
 		return (std::int16_t)std::clamp( llround( value * 32767.0 ), -32767ll, 32767ll );
 	}
 
+	/// fn( i ) for each i under n, on every core
+	template <class Fn>
+	void ForEach( std::size_t n, Fn fn )
+	{
+		std::atomic<std::size_t> next{ 0 };
+		std::vector<std::thread> pool;
+		for ( std::size_t t = 0; t < std::min<std::size_t>( std::max( 1u, std::thread::hardware_concurrency() ), n ); t++ )
+		{
+			pool.emplace_back( [&] {
+				for ( std::size_t i; ( i = next++ ) < n; )
+					fn( i );
+			} );
+		}
+		for ( std::thread &thread : pool )
+			thread.join();
+	}
+
 	/// The pending cells as the lumps' records
 	void Write()
 	{
 		State &state = Sweeps();
 		gmxsweep::Data &data = state.data;
+		// blocks packed on every core, so many at a time
+		std::vector<std::pair<std::size_t, std::vector<std::uint8_t>>> blocks;
+		std::size_t waiting = 0;
+		auto pack = [&] {
+			std::vector<std::vector<std::uint8_t>> packed( blocks.size() );
+			ForEach( blocks.size(), [&]( std::size_t n ) {
+				const std::vector<std::uint8_t> &block = blocks[n].second;
+				thread_local std::vector<std::uint8_t> space;
+				if ( space.size() < ZSTD_compressBound( block.size() ) )
+					space.resize( ZSTD_compressBound( block.size() ) );
+				const std::size_t length = ZSTD_compress( space.data(), space.size(), block.data(), block.size(), g_bGMXFast ? 1 : 9 );
+				if ( !ZSTD_isError( length ) )
+					packed[n].assign( space.begin(), space.begin() + length );
+			} );
+			for ( std::size_t n = 0; n < blocks.size(); n++ )
+			{
+				if ( packed[n].empty() )
+					Error( "gmxbsp: a sweep cell's shapes can't be packed\n" );
+				gmxmap::SweepCell &record = data.cells[blocks[n].first];
+				record.shapeData = data.shapeData.size();
+				record.shapeDataLength = (std::uint32_t)packed[n].size();
+				record.shapeDataFull = (std::uint32_t)blocks[n].second.size();
+				data.shapeData.insert( data.shapeData.end(), packed[n].begin(), packed[n].end() );
+			}
+			blocks.clear();
+			waiting = 0;
+		};
 		for ( auto &[key, cell] : state.cells )
 		{
-			DVector mins( 1e300, 1e300, 1e300 ), maxs( -1e300, -1e300, -1e300 );
-			for ( const DVector &p : cell.expected )
-			{
-				mins = mins.Min( p );
-				maxs = maxs.Max( p );
-			}
+			const DVector &mins = cell.mins, &maxs = cell.maxs;
 			gmxmap::SweepCell record{};
 			record.index[0] = key.second;
 			record.index[1] = key.first;
@@ -633,18 +685,14 @@ namespace
 				put( indices.data(), indices.size() * sizeof( std::uint16_t ) );
 				put( quadSets.data(), quadSets.size() * sizeof( gmxmap::SweepQuadSet ) );
 				put( quads.data(), quads.size() * sizeof( gmxmap::SweepQuad ) );
-				const std::size_t start = data.shapeData.size();
-				data.shapeData.resize( start + ZSTD_compressBound( block.size() ) );
-				const std::size_t packed = ZSTD_compress( data.shapeData.data() + start, data.shapeData.size() - start, block.data(), block.size(), 9 );
-				if ( ZSTD_isError( packed ) )
-					Error( "gmxbsp: a sweep cell's shapes can't be packed\n" );
-				data.shapeData.resize( start + packed );
-				record.shapeData = start;
-				record.shapeDataLength = (std::uint32_t)packed;
-				record.shapeDataFull = (std::uint32_t)block.size();
+				waiting += block.size();
+				blocks.push_back( { data.cells.size(), std::move( block ) } );
 			}
 			data.cells.push_back( record );
+			if ( waiting > 256u << 20 )
+				pack();
 		}
+		pack();
 	}
 
 	/// Each cell as the game makes it, against where the editor's vertices are: every one of either within
@@ -667,7 +715,7 @@ namespace
 			}
 		};
 		auto keyOf = []( const DVector &p ) { return Key{ (std::int64_t)floor( p.x ), (std::int64_t)floor( p.y ), (std::int64_t)floor( p.z ) }; };
-		using Grid = std::unordered_multimap<Key, DVector, KeyHash>;
+		using Grid = std::pmr::unordered_multimap<Key, DVector, KeyHash>;
 		// how far a point is from the nearest of a grid's, 1e30 with none within a unit
 		auto nearest = [&]( const Grid &grid, const DVector &p ) {
 			double best = 1e30;
@@ -682,16 +730,29 @@ namespace
 					}
 			return best;
 		};
-		double worst = 0.0;
-		std::size_t vertices = 0, triangles = 0;
-		gmxsweep::Cell built;
-		std::size_t c = 0;
+		std::vector<const PendingCell *> cells;
 		for ( const auto &[key, cell] : state.cells )
-		{
+			cells.push_back( &cell );
+		std::vector<double> off( cells.size(), 0.0 );
+		std::atomic<std::size_t> vertices{ 0 }, triangles{ 0 };
+		ForEach( cells.size(), [&]( std::size_t c ) {
+			const PendingCell &cell = *cells[c];
 			const gmxmap::SweepCell &record = data.cells[c];
-			gmxsweep::Build( data, (std::uint32_t)c++, built );
+			double &worst = off[c];
+			thread_local gmxsweep::Cell built;
+			gmxsweep::Build( data, (std::uint32_t)c, built );
+			for ( const gmxsweep::Part &part : built.parts )
+				triangles += part.indices.size() / 3;
+			vertices += built.vertices.size();
+			if ( g_bGMXFast )
+				return;
+			// in a block its thread keeps: the tools' allocator is slow with every core in it at once
+			thread_local std::vector<std::byte> block( 32u << 20 );
+			std::pmr::monotonic_buffer_resource memory( block.data(), block.size() );
 			const DVector corner( record.index[0] * gmxmap::SweepCellSize, record.index[1] * gmxmap::SweepCellSize, record.base );
-			Grid made, expected;
+			Grid made( &memory ), expected( &memory );
+			made.reserve( built.vertices.size() );
+			expected.reserve( cell.expected.size() );
 			for ( const gmxsweep::Vertex &vertex : built.vertices )
 			{
 				const DVector p = corner + DVector( vertex.position[0], vertex.position[1], vertex.position[2] );
@@ -703,14 +764,16 @@ namespace
 				worst = std::max( worst, nearest( made, p ) );
 			for ( const auto &entry : made )
 				worst = std::max( worst, nearest( expected, entry.second ) );
-			vertices += built.vertices.size();
-			for ( const gmxsweep::Part &part : built.parts )
-				triangles += part.indices.size() / 3;
-			if ( worst > MatchTolerance )
-				Error( "gmxbsp: the sweeps of the cell at %d %d come out %g units from the editor's geometry\n", record.index[0], record.index[1], worst );
+		} );
+		double worst = 0.0;
+		for ( std::size_t c = 0; c < cells.size(); c++ )
+		{
+			worst = std::max( worst, off[c] );
+			if ( off[c] > MatchTolerance )
+				Error( "gmxbsp: the sweeps of the cell at %d %d come out %g units from the curves' geometry\n", data.cells[c].index[0], data.cells[c].index[1], off[c] );
 		}
 		Msg( "gmxbsp: %zu sweeps of %zu rows and %zu shapes in %zu cells, %zu profiles: %zu vertices and %zu triangles in the game, within %.4f units of the editor's\n",
-			data.sweeps.size(), data.rows.size(), data.shapes.size(), data.cells.size(), data.profiles.size(), vertices, triangles, worst );
+			data.sweeps.size(), data.rows.size(), data.shapes.size(), data.cells.size(), data.profiles.size(), vertices.load(), triangles.load(), worst );
 	}
 }
 
@@ -772,7 +835,7 @@ void GmxcAddSweepQuads( const std::vector<DVector> &corners, const std::vector<s
 			const double across[4] = { (double)quad.left, (double)quad.right, (double)quad.right, (double)quad.left };
 			const double along[4] = { (double)quad.top, (double)quad.top, (double)quad.bottom, (double)quad.bottom };
 			for ( int k = 0; k < 4; k++ )
-				cell->expected.push_back( set->origin + set->right * ( across[k] * gmxmap::SweepQuadStep ) + set->up * ( along[k] * gmxmap::SweepQuadStep ) );
+				cell->Expect( set->origin + set->right * ( across[k] * gmxmap::SweepQuadStep ) + set->up * ( along[k] * gmxmap::SweepQuadStep ) );
 			continue;
 		}
 		std::vector<curvegeometry::FaceCorner> face;

@@ -1121,16 +1121,65 @@ static void MakeCuts( Field &f, const std::vector<hammermesh::HeightCutLayer> &l
 
 // Its points moved to the roads that lie on it: up where a road crosses a dip, then down where the ground would stand
 // over one. Going down never puts the ground over another road, so once over them all does it
-static void PressUnderRoads( Field &f, const GmxcObjects &objects )
+static void PressUnderRoads( std::vector<Field> &fields, std::size_t nField, const GmxcObjects &objects )
 {
+	Field &f = fields[nField];
 	// how far under a road the ground can be before it's filled, and how far under it's filled to
 	const double Dip = 64.0, Filled = 24.0;
 	const double Under = 4.0, Step = 64.0;
 	// ground this far over a road is over it, not in its way
 	const double Over = 4096.0;
-	std::size_t pressed = 0, filled = 0;
-	for ( int pass = 0; pass < 2; pass++ )
+	std::atomic<std::size_t> pressed{ 0 }, filled{ 0 };
+	const double RowsAtOnce = 32.0;
+	const int nBands = (int)( f.pointsY / RowsAtOnce ) + 1;
+	auto rowOf = [&]( const DVector &p ) { return ( f.WorldToLocal( { p.x, p.y, p.z } ).y + f.sizeY * 0.5 ) / f.stepY; };
+	// whether the ground there is another heightmap's, over this one
+	auto hidden = [&]( const DVector &p ) {
+		for ( std::size_t n = nField + 1; n < fields.size(); n++ )
+		{
+			const V3 l = fields[n].WorldToLocal( { p.x, p.y, p.z } );
+			if ( fabs( l.x ) < fields[n].sizeX * 0.5 - f.stepX * 2.0 && fabs( l.y ) < fields[n].sizeY * 0.5 - f.stepY * 2.0 )
+				return true;
+		}
+		return false;
+	};
+	// by band of rows, the roads that reach it
+	std::vector<std::vector<std::uint32_t>> reach( nBands );
 	for ( std::size_t c = 0; c < objects.curves.size(); c++ )
+	{
+		const curvegeometry::FileCurve &file = objects.file[c];
+		if ( !file.bResolved || file.settings.bJunctions || !file.pBevel )
+			continue;
+		double low = 1e300, high = -1e300;
+		bool seen = false;
+		auto take = [&]( const DVector &p, double wide ) {
+			seen = seen || !hidden( p );
+			const double row = rowOf( p );
+			low = std::min( low, row - wide / f.stepY ), high = std::max( high, row + wide / f.stepY );
+		};
+		for ( const curvegeometry::JoinSurface &surface : file.resolved.joins )
+		{
+			for ( const DVector &p : surface.vertices )
+				take( p, 0.0 );
+		}
+		for ( const curvegeometry::SweptPiece &piece : file.resolved.pieces )
+		{
+			for ( const curvegeometry::Row &row : piece.rows )
+				take( row.position, 2048.0 );
+		}
+		if ( !seen )
+			continue;
+		for ( int band = std::max( 0, (int)floor( low / RowsAtOnce ) ); band <= std::min( nBands - 1, (int)floor( high / RowsAtOnce ) ); band++ )
+			reach[band].push_back( (std::uint32_t)c );
+	}
+	// a band moves points of its own rows and the next one's first: every other band at once
+	for ( int pass = 0; pass < 2; pass++ )
+	for ( int odd = 0; odd < 2; odd++ )
+	ParallelFor( ( nBands + 1 - odd ) / 2, [&]( std::size_t half ) {
+	const int band = (int)half * 2 + odd;
+	const double firstRow = band * RowsAtOnce, endRow = firstRow + RowsAtOnce;
+	std::size_t movedDown = 0, movedUp = 0;
+	for ( std::uint32_t c : reach[band] )
 	{
 		const curvegeometry::FileCurve &file = objects.file[c];
 		double deck0, deck1, deck;
@@ -1145,7 +1194,7 @@ static void PressUnderRoads( Field &f, const GmxcObjects &objects )
 		auto press = [&]( const DVector &p ) {
 			const V3 l = f.WorldToLocal( { p.x, p.y, p.z } );
 			const double u = ( l.x + f.sizeX * 0.5 ) / f.stepX, v = ( l.y + f.sizeY * 0.5 ) / f.stepY;
-			if ( u < 0.0 || v < 0.0 || u >= f.pointsX - 1.0 || v >= f.pointsY - 1.0 )
+			if ( u < 0.0 || v < 0.0 || u >= f.pointsX - 1.0 || v >= f.pointsY - 1.0 || v < firstRow || v >= endRow )
 				return;
 			const std::size_t at = (std::size_t)v * f.pointsX + (std::size_t)u;
 			const double du = u - floor( u ), dv = v - floor( v );
@@ -1160,13 +1209,13 @@ static void PressUnderRoads( Field &f, const GmxcObjects &objects )
 				if ( over > Under - Dip )
 					return;
 				over = ground - ( l.z - Filled );
-				filled++;
+				movedUp++;
 			}
 			else
 			{
 				if ( over <= 0.0 || over > Over )
 					return;
-				pressed++;
+				movedDown++;
 			}
 			for ( int i = 0; i < 3; i++ )
 				f.heights[corners[i]] -= (float)( over * weights[i] / squares );
@@ -1198,6 +1247,9 @@ static void PressUnderRoads( Field &f, const GmxcObjects &objects )
 			for ( std::size_t r = 1; r < piece.rows.size(); r++ )
 			{
 				const curvegeometry::Row &a = piece.rows[r - 1], &b = piece.rows[r];
+				const double rowA = rowOf( a.position ), rowB = rowOf( b.position ), wide = 2048.0 / f.stepY;
+				if ( std::max( rowA, rowB ) + wide < firstRow || std::min( rowA, rowB ) - wide > endRow )
+					continue;
 				const int along = std::max( 1, (int)ceil( ( b.position - a.position ).Length() / Step ) );
 				for ( int s = 0; s <= along; s++ )
 				{
@@ -1213,8 +1265,11 @@ static void PressUnderRoads( Field &f, const GmxcObjects &objects )
 			}
 		}
 	}
+	pressed += movedDown;
+	filled += movedUp;
+	} );
 	if ( pressed )
-		Msg( "gmxbsp: heightmap %d: filled in under roads at %zu places, pressed down at %zu\n", f.id, filled, pressed );
+		Msg( "gmxbsp: heightmap %d: filled in under roads at %zu places, pressed down at %zu\n", f.id, filled.load(), pressed.load() );
 }
 
 // The heightmaps as fields, from GmxcLoadHeightmaps until they're compiled
@@ -1231,19 +1286,7 @@ void GmxcLoadHeightmaps( const char *pszSource )
 		return;
 	s_bFieldsLoaded = true;
 	const std::string name = std::string( pszSource ) + ".meshes";
-	std::vector<std::uint8_t> bytes;
-	std::vector<hammermesh::Mesh> meshes;
-	std::vector<hammermesh::Curve> curves;
-	std::vector<hammermesh::Heightmap> data;
-	std::string error;
-	if ( !ReadFile( name, bytes ) )
-		Error( "gmxbsp: the map has heightmaps, but %s can't be read\n", name.c_str() );
-	if ( !hammermesh::Read( bytes.data(), bytes.size(), meshes, curves, data, &error ) )
-		Error( "gmxbsp: %s: %s\n", name.c_str(), error.c_str() );
-	bytes.clear();
-	bytes.shrink_to_fit();
-	meshes.clear();
-	curves.clear();
+	std::vector<hammermesh::Heightmap> data = GmxcTakeHeightmaps( pszSource );
 
 	std::vector<Field> &fields = Fields();
 	for ( const Source &source : Sources() )
@@ -1255,11 +1298,12 @@ void GmxcLoadHeightmaps( const char *pszSource )
 		fields.push_back( MakeField( source, found == data.end() ? nullptr : &*found ) );
 		if ( found != data.end() && !found->cutLayers.empty() )
 			MakeCuts( fields.back(), found->cutLayers, GmxcMapObjects( pszSource ) );
-		PressUnderRoads( fields.back(), GmxcMapObjects( pszSource ) );
 		if ( found != data.end() )
 			*found = {};
 	}
 	data.clear();
+	for ( std::size_t n = 0; n < fields.size(); n++ )
+		PressUnderRoads( fields, n, GmxcMapObjects( pszSource ) );
 	ResolveOverlaps( fields );
 	for ( Field &f : fields )
 		IndexCuts( f );

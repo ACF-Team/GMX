@@ -60,6 +60,9 @@ namespace gmxmap
 	/// the stock lumps' offsets are 32-bit, the directory's aren't. Empty lumps aren't written
 	bool Attach(const Bytes& stock, const std::array<Lump, LumpCount>& lumps, Bytes& out, std::string* error);
 
+	/// How hard Attach and Rewrite pack lumps: Zstandard's levels
+	inline int PackLevel = 19;
+
 	/// A GMX map with all its lumps replaced by lumps, as Attach writes them
 	bool Rewrite(const Bytes& map, const std::array<Lump, LumpCount>& lumps, Bytes& out, std::string* error);
 

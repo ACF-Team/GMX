@@ -59,6 +59,7 @@ DVector EntityOrigin( entity_t *pEntity );
 extern bool g_bGMXFarPaths;
 // -gmxbakecurves: gmxbsp bakes every curve's geometry, leaving the game none to make
 extern bool g_bGMXBakeCurves;
+extern bool g_bGMXFast;
 inline bool IsInStockWorld( const DVector &v )
 {
 	return !g_bGMXFarPaths && fabs( v.x ) <= MAX_COORD_INTEGER && fabs( v.y ) <= MAX_COORD_INTEGER && fabs( v.z ) <= MAX_COORD_INTEGER;

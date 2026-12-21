@@ -2120,29 +2120,32 @@ namespace
 		}
 	}
 
-	/// A gmx_sign: its panel and text a lightmapped mesh (hammer/signgeometry.h), its post a model
+	/// A gmx_sign: its model placed, its text and panel a lightmapped mesh (hammer/signgeometry.h)
 	void CollectSign( entity_t *entity )
 	{
 		DVector origin;
 		GetDVectorForKey( entity, "origin", origin );
 		QAngle angles;
 		GetAnglesForKey( entity, "angles", angles );
-		const char *post = ValueForKey( entity, "model" );
-		if ( *post )
-			AddInstance( NormalizedPath( post ), origin, angles, 1.0f, IntForKey( entity, "skin" ), true, true, true, -1.0f, 0.0f );
-		const std::string panel = ValueForKey( entity, "panelmaterial" );
-		if ( panel.empty() )
-			return;
+		const char *model = ValueForKey( entity, "model" );
+		if ( *model )
+			AddInstance( NormalizedPath( model ), origin, angles, 1.0f, IntForKey( entity, "skin" ), true, true, true, -1.0f, 0.0f );
 
 		signgeometry::Settings settings;
+		if ( *ValueForKey( entity, "textorigin" ) )
+		{
+			DVector at;
+			GetDVectorForKey( entity, "textorigin", at );
+			settings.origin[0] = at.x, settings.origin[1] = at.y, settings.origin[2] = at.z;
+		}
+		settings.flTextHeight = FloatForKeyWithDefault( entity, "textheight", 8.0f );
+		settings.bTwoSided = IntForKeyWithDefault( entity, "twosided", 1 ) != 0;
+		settings.flThickness = FloatForKeyWithDefault( entity, "thickness", 0.25f );
+		settings.text = ValueForKey( entity, "text" );
+		const std::string panel = ValueForKey( entity, "panelmaterial" );
+		settings.bPanel = !panel.empty();
 		settings.flPanelWidth = FloatForKey( entity, "panelwidth" );
 		settings.flPanelHeight = FloatForKeyWithDefault( entity, "panelheight", 16.0f );
-		settings.flPanelZ = FloatForKeyWithDefault( entity, "panelz", 96.0f );
-		settings.flPanelOffset = FloatForKeyWithDefault( entity, "paneloffset", 2.0f );
-		settings.flTextHeight = FloatForKeyWithDefault( entity, "textheight", 8.0f );
-		settings.flTextZ = FloatForKey( entity, "textz" );
-		settings.bTwoSided = IntForKeyWithDefault( entity, "twosided", 1 ) != 0;
-		settings.text = ValueForKey( entity, "text" );
 		const std::string fontName = ValueForKey( entity, "fontmaterial" );
 		signgeometry::Font font;
 		bool hasFont = false;
@@ -2153,23 +2156,36 @@ namespace
 			{
 				int width = 0, height = 0;
 				GetMaterialDimensions( handle, &width, &height );
-				font = signgeometry::ParseFont( GetMaterialVar( handle, "%fontgrid" ), GetMaterialVar( handle, "%fontfirst" ), GetMaterialVar( handle, "%fontwidths" ), width, height );
+				// copies, as a var's string is only good until the next one is read
+				auto var = [&]( const char *name ) {
+					const char *value = GetMaterialVar( handle, name );
+					return std::string( value ? value : "" );
+				};
+				const std::string grid = var( "%fontgrid" ), first = var( "%fontfirst" ), widths = var( "%fontwidths" ), cap = var( "%fontcap" );
+				font = signgeometry::ParseFont( grid.c_str(), first.c_str(), widths.c_str(), cap.c_str(), width, height );
 			}
 			else
 				Warning( "gmxbsp: a gmx_sign's font material %s isn't one the game has\n", fontName.c_str() );
 		}
 		if ( !hasFont )
 			settings.text.clear();
+		const std::vector<signgeometry::Quad> quads = signgeometry::Build( settings, font );
+		if ( quads.empty() )
+			return;
 
 		Vector forward, right, up;
 		AngleVectors( angles, &forward, &right, &up );
 		gmxc::TriangleMesh mesh;
-		mesh.materials.push_back( panel );
+		// the panel's, then the font's
+		const std::uint32_t fontMaterial = settings.bPanel ? 1u : 0u;
+		if ( settings.bPanel )
+			mesh.materials.push_back( panel );
 		if ( hasFont )
 			mesh.materials.push_back( fontName );
-		for ( const signgeometry::Quad &quad : signgeometry::Build( settings, font ) )
+		for ( const signgeometry::Quad &quad : quads )
 		{
-			const MaterialInfo &info = MaterialOf( mesh.materials[quad.bFont ? 1 : 0] );
+			const std::uint32_t material = quad.bFont ? fontMaterial : 0u;
+			const MaterialInfo &info = MaterialOf( mesh.materials[material] );
 			const auto first = (std::uint32_t)mesh.vertices.size();
 			for ( const signgeometry::Vertex &corner : quad.corners )
 			{
@@ -2182,8 +2198,8 @@ namespace
 				vertex.colour = 0xFFFFFFFFu;
 				mesh.vertices.push_back( vertex );
 			}
-			mesh.triangles.push_back( { { first, first + 1, first + 2 }, quad.bFont ? 1u : 0u } );
-			mesh.triangles.push_back( { { first, first + 2, first + 3 }, quad.bFont ? 1u : 0u } );
+			mesh.triangles.push_back( { { first, first + 1, first + 2 }, material } );
+			mesh.triangles.push_back( { { first, first + 2, first + 3 }, material } );
 		}
 		MeshStorage storage;
 		storage.luxelSize = 4.0;

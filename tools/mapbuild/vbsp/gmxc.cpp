@@ -2128,8 +2128,9 @@ namespace
 		QAngle angles;
 		GetAnglesForKey( entity, "angles", angles );
 		const char *model = ValueForKey( entity, "model" );
+		// lit as a whole, not vertex by vertex: a sign is too small for its light to change across it
 		if ( *model )
-			AddInstance( NormalizedPath( model ), origin, angles, 1.0f, IntForKey( entity, "skin" ), true, true, true, -1.0f, 0.0f );
+			AddInstance( NormalizedPath( model ), origin, angles, 1.0f, IntForKey( entity, "skin" ), true, true, false, -1.0f, 0.0f );
 
 		signgeometry::Settings settings;
 		if ( *ValueForKey( entity, "textorigin" ) )

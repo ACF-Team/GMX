@@ -9,11 +9,14 @@
 #include "gmx/log.h"
 #include "gmx/platform/d3d9_device_patch.h"
 #include "gmx/platform/process.h"
+#include "gmx/platform/shader_api_patch.h"
 #include "gmx/world/prop.h"
 #include "gmx/world/model_lighting.h"
 #include "gmx/world/studio_model.h"
 #include "gmx/world/vmt.h"
 #include "gmx/world/vtf.h"
+
+#include "shaderapi/gmx_shaderapi.h"
 
 #include <windows.h>
 #include <d3d9.h>
@@ -500,6 +503,11 @@ struct VsOut
 	float4 uvFog : TEXCOORD0;
 	// the light, or with a bump map the lamps' light; w the fade
 	float4 light : TEXCOORD1;
+#ifndef BUMP
+	// where it is in x and y, and its normal, in the view's frame: for the sun
+	float4 at : TEXCOORD2;
+	float3 facing : TEXCOORD3;
+#endif
 #ifdef BUMP
 	// in the tile's axes; tangent.w the side the binormal is on
 	float4 normal : TEXCOORD2;
@@ -623,6 +631,8 @@ VsOut Vs(VsIn i)
 	light = float3(1, 1, 1);
 #endif
 	o.light = float4(light, i.fade);
+	o.at = float4(world.xy, 0, 0);
+	o.facing = turned;
 #endif
 	return o;
 }
@@ -654,6 +664,67 @@ float4 phongTerms : register(c11);
 float4 phongFresnel : register(c12);
 float4 phongTint : register(c13);
 sampler2D phongExponent : register(s4);
+// the sun: the way to it, w 1 while its shadow maps are bound; its light; each cascade's three rows, taking a point of
+// the view's frame to its u, v and depth; each cascade's texel in units; x 1 / the maps' size, y the cascades drawn,
+// z 1 when the baked light leaves the sun out
+float4 sunDirection : register(c16);
+float4 sunColour : register(c17);
+float4 sunCascades[12] : register(c18);
+float4 sunTexel : register(c30);
+float4 sunTerms : register(c31);
+sampler2D sunCascade0 : register(s8);
+sampler2D sunCascade1 : register(s9);
+sampler2D sunCascade2 : register(s10);
+sampler2D sunCascade3 : register(s11);
+
+// Where a point is in a cascade, off its surface by a texel or two. False outside it
+bool SunCascadeAt(int c, float3 position, float3 normal, float facing, out float3 uvd)
+{
+	float texel = sunTexel[c];
+	float3 p = position + normal * texel * (1.0 + 1.5 * (1.0 - facing));
+	float4 row0 = sunCascades[c * 3], row1 = sunCascades[c * 3 + 1], row2 = sunCascades[c * 3 + 2];
+	uvd = float3(dot(row0.xyz, p) + row0.w, dot(row1.xyz, p) + row1.w, dot(row2.xyz, p) + row2.w);
+	float margin = 2.0 * sunTerms.x;
+	bool inside = c < sunTerms.y && uvd.x >= margin && uvd.y >= margin && uvd.x <= 1.0 - margin && uvd.y <= 1.0 - margin && uvd.z <= 1.0;
+	uvd.z -= texel * length(row2.xyz);
+	return inside;
+}
+
+// Four taps round a point of a shadow map, each compared with the point's depth
+float SunTaps(sampler2D map, float3 uvd)
+{
+	float reach = 1.5 * sunTerms.x;
+	float lit = step(uvd.z, tex2Dlod(map, float4(uvd.xy + float2(-0.6, -0.2) * reach, 0, 0)).r);
+	lit += step(uvd.z, tex2Dlod(map, float4(uvd.xy + float2(0.2, -0.6) * reach, 0, 0)).r);
+	lit += step(uvd.z, tex2Dlod(map, float4(uvd.xy + float2(0.6, 0.2) * reach, 0, 0)).r);
+	lit += step(uvd.z, tex2Dlod(map, float4(uvd.xy + float2(-0.2, 0.6) * reach, 0, 0)).r);
+	return lit * 0.25;
+}
+
+// The sun's light on a point of the view's frame, by the nearest cascade that has it. Nothing when the baked light
+// has the sun in it
+float3 SunLight(float3 position, float3 normal)
+{
+	if (sunTerms.z < 0.5)
+		return float3(0, 0, 0);
+	float facing = saturate(dot(normal, sunDirection.xyz));
+	if (facing <= 0)
+		return float3(0, 0, 0);
+	float lit = 1.0;
+	if (sunDirection.w > 0.5)
+	{
+		float3 uvd;
+		if (SunCascadeAt(0, position, normal, facing, uvd))
+			lit = SunTaps(sunCascade0, uvd);
+		else if (SunCascadeAt(1, position, normal, facing, uvd))
+			lit = SunTaps(sunCascade1, uvd);
+		else if (SunCascadeAt(2, position, normal, facing, uvd))
+			lit = SunTaps(sunCascade2, uvd);
+		else if (SunCascadeAt(3, position, normal, facing, uvd))
+			lit = SunTaps(sunCascade3, uvd);
+	}
+	return sunColour.rgb * (facing * lit);
+}
 
 // common_ps_fxc.h's CalcPixelFogFactor and BlendPixelFog
 float3 Fogged(float3 colour, float4 uvFog)
@@ -706,8 +777,12 @@ float4 Ps(VsOut i, float2 pixel : VPOS) : COLOR
 	float lampLength = length(i.lampDirection);
 	if (lampLength > 0)
 		light += i.light.rgb * Facing(turned, i.lampDirection / lampLength, detailAndAlpha.w);
+	light += SunLight(float3(i.cube[4].zw, i.uvFog.w), turned);
 #else
 	float3 light = i.light.rgb;
+#ifndef UNLIT
+	light += SunLight(float3(i.at.xy, i.uvFog.w), normalize(i.facing));
+#endif
 #endif
 	float3 colour = albedo.rgb * light;
 #ifdef PHONG
@@ -838,7 +913,7 @@ ImpostorOut ImpostorVs(ImpostorIn i)
 	o.cube[1] = i.cube1;
 	o.cube[2] = i.cube2;
 	o.cube[3] = i.cube3;
-	o.cube[4] = float4(i.fade.zw, 0, 0);
+	o.cube[4] = float4(i.fade.zw, corner.xy);
 	return o;
 }
 #endif
@@ -866,6 +941,7 @@ float4 ImpostorPs(ImpostorOut i, float2 pixel : VPOS) : COLOR
 		float3 mean = (cube[0] + cube[1] + cube[2] + cube[3] + cube[4] + cube[5]) / 6.0;
 		light = i.light.rgb * min(light / max(mean, 0.0001), 2.0);
 	}
+	light += SunLight(float3(i.cube[4].zw, i.uvFog.w), normal);
 	light = lerp(light, float3(1, 1, 1), saturate(packed.a));
 	return float4(Fogged(albedo.rgb * light * eyeAndScale.y, i.uvFog), 1.0);
 }
@@ -2652,6 +2728,31 @@ CaptureTargets CapturePs(CaptureOut i)
 			device.SetPixelShaderConstantF(2, fog.data(), 3);
 			const float eyeAt[4] = {eye[0], eye[1], eye[2], 0.0f};
 			device.SetPixelShaderConstantF(10, eyeAt, 1);
+			{
+				// the sun and its shadow maps, as the world's shaders get them. Not while a shadow map is drawn
+				float constants[16][4]{};
+				GmxSunConstants sun{};
+				auto* api = platform::ShaderApi();
+				bool cascades = api && !depthOnly && api->SunForShaders(sun, 8);
+				if (api && !depthOnly)
+				{
+					std::memcpy(constants[0], sun.direction, sizeof(sun.direction));
+					constants[0][3] = cascades ? 1.0f : 0.0f;
+					std::memcpy(constants[1], sun.colour, sizeof(sun.colour));
+					std::memcpy(constants[2], sun.cascades, sizeof(sun.cascades));
+					std::memcpy(constants[14], sun.texel, sizeof(sun.texel));
+					constants[15][0] = sun.quality[0];
+					constants[15][1] = sun.quality[2];
+					constants[15][2] = sun.mode[1];
+				}
+				device.SetPixelShaderConstantF(16, constants[0], 16);
+				static bool said = false;
+				if (cascades && sun.mode[1] > 0.5f && !said)
+				{
+					said = true;
+					Log::Info("static props: lit by the sun, with {} shadow cascades", static_cast<int>(sun.quality[2]));
+				}
+			}
 			device.SetRenderState(D3DRS_ZENABLE, D3DZB_TRUE);
 			device.SetRenderState(D3DRS_ZWRITEENABLE, TRUE);
 			device.SetRenderState(D3DRS_ZFUNC, D3DCMP_LESSEQUAL);

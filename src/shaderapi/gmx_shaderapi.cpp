@@ -801,6 +801,17 @@ public:
 		return gmx_sun_quality.GetInt();
 	}
 
+	bool SunForShaders( GmxSunConstants &sun, int firstSampler ) override
+	{
+		memset( &sun, 0, sizeof( sun ) );
+		if ( !s_pDevice )
+			return false;
+		GmxSun_t constants;
+		const bool bCascades = s_pDevice->GmxSunForShaders( constants, firstSampler );
+		memcpy( &sun, &constants, sizeof( sun ) );
+		return bCascades;
+	}
+
 	bool VideoMemory( long long *used, long long *budget ) override
 	{
 		if ( !s_pDevice )

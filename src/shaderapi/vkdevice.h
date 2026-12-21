@@ -532,6 +532,9 @@ public:
 
 	// GMX's sun: what every draw gets at DXSO_BINDING_GMX_SUN, cascades null while they aren't bound
 	void SetGmxSun( const GmxSun_t &sun, CVkTexture *const *ppCascades );
+	// the sun as set, and its cascades at the pixel samplers from nFirstSampler on, read as depth. False while they
+	// aren't bound
+	bool GmxSunForShaders( GmxSun_t &sun, int nFirstSampler );
 	// whether the depth target is one of the sun's cascades
 	bool IsGmxCascadeTarget() const;
 	// whether a directional light going this way is the engine's sun, which the shaders draw themselves
@@ -800,6 +803,7 @@ private:
 	CVkTexture *m_pGmxNoCascade;		// 1x1 depth 1.0, bound while the cascades aren't
 	CVkTexture *m_pGmxCascadeTargets[GMX_SUN_CASCADES];	// the cascades last bound, kept while they're drawn again
 	bool m_bGmxSunOnModel;
+	uint32_t m_nGmxRawCascades;		// pixel samplers that read a cascade's depth as it is, for gmx.dll's own shaders
 	VkSampler m_GmxCompareSampler;
 	UploadSlice_t m_VSConstSlice, m_PSConstSlice;
 	uint64_t m_nVSConstSubmission, m_nPSConstSubmission;

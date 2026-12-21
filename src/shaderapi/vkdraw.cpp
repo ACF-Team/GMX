@@ -147,6 +147,7 @@ bool CVkDevice::InitDraw()
 	memset( m_pGmxCascades, 0, sizeof( m_pGmxCascades ) );
 	memset( m_pGmxCascadeTargets, 0, sizeof( m_pGmxCascadeTargets ) );
 	m_bGmxSunOnModel = false;
+	m_nGmxRawCascades = 0;
 	if ( FAILED( CreateTextureInternal( D3DRTYPE_TEXTURE, 1, 1, 1, 1, D3DUSAGE_DEPTHSTENCIL, D3DFMT_D24S8, D3DPOOL_DEFAULT, D3DMULTISAMPLE_NONE, &m_pGmxNoCascade ) ) )
 		return false;
 	Transition( m_pGmxNoCascade, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL );
@@ -496,7 +497,13 @@ bool CVkDevice::PrepareDraw( D3DPRIMITIVETYPE type )
 		vsVar.psReads = psReads & ~vsInfo.vsOutputs;
 	for ( int i = 0; i < 16; i++ )
 	{
-		if ( psInfo.samplers[i] == DXSO_SAMPLER_2D && m_pTextures[i] && IsShadowFormat( m_pTextures[i]->Format() ) )
+		if ( psInfo.samplers[i] != DXSO_SAMPLER_2D || !m_pTextures[i] || !IsShadowFormat( m_pTextures[i]->Format() ) )
+			continue;
+		// a cascade put there for a shader that compares for itself is read as depth
+		bool bRaw = false;
+		for ( int c = 0; c < GMX_SUN_CASCADES && ( m_nGmxRawCascades & ( 1u << i ) ); c++ )
+			bRaw = bRaw || m_pTextures[i] == m_pGmxCascades[c] || m_pTextures[i] == m_pGmxNoCascade;
+		if ( !bRaw )
 			psVar.depthSamplers |= 1 << i;
 	}
 	VkShaderModule vs = m_pVertexShader->Module( vsVar );
@@ -1055,6 +1062,26 @@ bool CVkDevice::IsGmxCascadeTarget() const
 			return true;
 	}
 	return false;
+}
+
+bool CVkDevice::GmxSunForShaders( GmxSun_t &sun, int nFirstSampler )
+{
+	VK_LOCK();
+	sun = m_GmxSun;
+	for ( int i = 0; i < GMX_SUN_CASCADES; i++ )
+	{
+		const DWORD sampler = nFirstSampler + i;
+		// read as depth: a translated shader's compiler doesn't keep a lookup's depth to compare with
+		m_nGmxRawCascades |= 1u << sampler;
+		SetTexture( sampler, m_pGmxCascades[i] ? m_pGmxCascades[i] : m_pGmxNoCascade );
+		SetSamplerState( sampler, D3DSAMP_MINFILTER, D3DTEXF_POINT );
+		SetSamplerState( sampler, D3DSAMP_MAGFILTER, D3DTEXF_POINT );
+		SetSamplerState( sampler, D3DSAMP_MIPFILTER, D3DTEXF_NONE );
+		SetSamplerState( sampler, D3DSAMP_ADDRESSU, D3DTADDRESS_CLAMP );
+		SetSamplerState( sampler, D3DSAMP_ADDRESSV, D3DTADDRESS_CLAMP );
+		SetSamplerState( sampler, D3DSAMP_SRGBTEXTURE, FALSE );
+	}
+	return m_GmxSun.direction[3] > 0.5f;
 }
 
 void CVkDevice::SetGmxSun( const GmxSun_t &sun, CVkTexture *const *ppCascades )

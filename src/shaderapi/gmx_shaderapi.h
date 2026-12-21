@@ -74,4 +74,9 @@ public:
 	virtual bool GpuFrameDone( GmxGpuFrame &frame ) = 0;
 	// Up to max of the device's heaps into heaps, how many there are
 	virtual int MemoryHeaps( GmxMemoryHeap *heaps, int max ) = 0;
+
+	// Render thread, in order with the drawing: the sun the draws get now, for a shader of gmx.dll's own, with its
+	// cascades at the pixel samplers from firstSampler on, read as depth for the shader to compare. False while the
+	// cascades aren't to be read
+	virtual bool SunForShaders( GmxSunConstants &sun, int firstSampler ) = 0;
 };

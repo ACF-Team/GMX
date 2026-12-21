@@ -309,8 +309,50 @@ namespace curvejoins
 			paths = Merge( paths, &added );
 		}
 
+		// Points in a grid, to go through those near an edge in the order they were given
+		struct PointGrid
+		{
+			const std::vector<Point64> &points;
+			std::unordered_map<Point64, std::vector<uint32_t>, PointHash> cells;
+			mutable std::vector<uint32_t> found;
+
+			static int64_t Cell( int64_t v ) { return (int64_t)floor( (double)v / ( 128.0 * Scale ) ); }
+
+			explicit PointGrid( const std::vector<Point64> &points ) : points( points )
+			{
+				for ( uint32_t i = 0; i < points.size(); i++ )
+					cells[Point64( Cell( points[i].x ), Cell( points[i].y ) )].push_back( i );
+			}
+
+			// every point in the box, and some past it
+			template <class Fn>
+			void In( int64_t x0, int64_t y0, int64_t x1, int64_t y1, Fn fn ) const
+			{
+				const int64_t cx0 = Cell( x0 ), cy0 = Cell( y0 ), cx1 = Cell( x1 ), cy1 = Cell( y1 );
+				if ( (double)( cx1 - cx0 + 1 ) * (double)( cy1 - cy0 + 1 ) > (double)points.size() )
+				{
+					for ( const Point64 &p : points )
+						fn( p );
+					return;
+				}
+				found.clear();
+				for ( int64_t y = cy0; y <= cy1; y++ )
+				{
+					for ( int64_t x = cx0; x <= cx1; x++ )
+					{
+						const auto it = cells.find( Point64( x, y ) );
+						if ( it != cells.end() )
+							found.insert( found.end(), it->second.begin(), it->second.end() );
+					}
+				}
+				std::sort( found.begin(), found.end() );
+				for ( uint32_t i : found )
+					fn( points[i] );
+			}
+		};
+
 		// Points that lie on a path's edges become its vertices, so what shares the edge has the same ones
-		inline void Conform( Paths64 &paths, const std::vector<Point64> &points )
+		inline void Conform( Paths64 &paths, const PointGrid &points )
 		{
 			std::vector<std::pair<double, Point64>> on;
 			for ( Path64 &path : paths )
@@ -327,18 +369,17 @@ namespace curvejoins
 						continue;
 					const int64_t x0 = std::min( a.x, b.x ) - 32, x1 = std::max( a.x, b.x ) + 32, y0 = std::min( a.y, b.y ) - 32, y1 = std::max( a.y, b.y ) + 32;
 					on.clear();
-					for ( const Point64 &p : points )
-					{
+					points.In( x0, y0, x1, y1, [&]( const Point64 &p ) {
 						if ( p.x < x0 || p.x > x1 || p.y < y0 || p.y > y1 || p == a || p == b )
-							continue;
+							return;
 						const double px = (double)( p.x - a.x ), py = (double)( p.y - a.y );
 						const double t = ( px * dx + py * dy ) / flLength;
 						if ( t <= 0.0 || t >= 1.0 )
-							continue;
+							return;
 						const double flOff = ( px * dy - py * dx ) / sqrt( flLength );
 						if ( fabs( flOff ) <= 0.1 * Scale )
 							on.push_back( { t, p } );
-					}
+					} );
 					std::sort( on.begin(), on.end(), []( const auto &u, const auto &v ) { return u.first < v.first; } );
 					for ( const auto &[t, p] : on )
 					{
@@ -1097,11 +1138,12 @@ namespace curvejoins
 			Collect( deck, points, seen );
 			for ( const SideArea &area : sides )
 				Collect( area.paths, points, seen );
-			Conform( deck, points );
+			const PointGrid pointGrid( points );
+			Conform( deck, pointGrid );
 			welder.Weld( deck );
 			for ( SideArea &area : sides )
 			{
-				Conform( area.paths, points );
+				Conform( area.paths, pointGrid );
 				welder.Weld( area.paths );
 			}
 

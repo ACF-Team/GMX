@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstring>
 #include <map>
+#include <tuple>
 #include <unordered_map>
 
 namespace
@@ -235,6 +236,13 @@ namespace
 		};
 		std::vector<Triangle> triangles;
 		std::vector<DVector> smooth( sink.positions.size(), DVector( 0, 0, 0 ) );
+		// the first of the positions at each one's place: faces given the same place share it
+		std::vector<std::uint32_t> first( sink.positions.size() );
+		{
+			std::map<std::tuple<double, double, double>, std::uint32_t> places;
+			for ( std::uint32_t i = 0; i < first.size(); i++ )
+				first[i] = places.emplace( std::make_tuple( sink.positions[i].x, sink.positions[i].y, sink.positions[i].z ), i ).first->second;
+		}
 		double total = 0.0;
 		std::vector<std::uint32_t> cut;
 		for ( const auto &face : sink.faces )
@@ -247,7 +255,7 @@ namespace
 				Triangle triangle;
 				for ( int c = 0; c < 3; c++ )
 				{
-					triangle.corners[c] = face.corners[cut[k + c]].first;
+					triangle.corners[c] = first[face.corners[cut[k + c]].first];
 					triangle.texels[c] = face.corners[cut[k + c]].second;
 				}
 				const DVector &a = sink.positions[triangle.corners[0]], &b = sink.positions[triangle.corners[1]], &c = sink.positions[triangle.corners[2]];
@@ -281,23 +289,35 @@ namespace
 		}
 		const double originU = floor( lowU / TexelWrap ) * TexelWrap, originV = floor( lowV / TexelWrap ) * TexelWrap;
 
-		PendingCell &into = state.cells[CellOf( sink.positions[triangles.front().corners[0]] )];
+		// each triangle in the cell its middle is in: a join's surface can run on across many
+		std::stable_sort( triangles.begin(), triangles.end(), [&]( const Triangle &a, const Triangle &b ) {
+			auto cell = [&]( const Triangle &t ) {
+				return CellOf( ( sink.positions[t.corners[0]] + sink.positions[t.corners[1]] + sink.positions[t.corners[2]] ) * ( 1.0 / 3.0 ) );
+			};
+			return cell( a ) < cell( b );
+		} );
+		PendingCell *into = nullptr;
 		PendingShape shape{};
 		shape.material = material;
 		shape.collides = collides;
-		// faces share a vertex where their texels are the same: the smooth ones all together, a flat one's triangles
+		// faces share a vertex where their texels are the same: the smooth ones all together, the flat ones that face one way
 		std::map<std::tuple<std::uint32_t, double, double, std::uint32_t>, std::uint16_t> shared;
 		auto flush = [&] {
 			if ( !shape.indices.empty() )
-				into.shapes.push_back( shape );
+				into->shapes.push_back( shape );
 			shape.vertices.clear();
 			shape.indices.clear();
 			shared.clear();
 		};
 		for ( const Triangle &triangle : triangles )
 		{
-			if ( shape.vertices.size() + 3 > 65536 )
-				flush();
+			PendingCell *cell = &state.cells[CellOf( ( sink.positions[triangle.corners[0]] + sink.positions[triangle.corners[1]] + sink.positions[triangle.corners[2]] ) * ( 1.0 / 3.0 ) )];
+			if ( cell != into || shape.vertices.size() + 3 > 65536 )
+			{
+				if ( into )
+					flush();
+				into = cell;
+			}
 			for ( int c = 0; c < 3; c++ )
 			{
 				const std::uint32_t corner = triangle.corners[c];
@@ -305,7 +325,9 @@ namespace
 				vertex.position = sink.positions[corner];
 				vertex.uv[0] = triangle.texels[c].first - originU;
 				vertex.uv[1] = triangle.texels[c].second - originV;
-				const auto key = std::make_tuple( corner, vertex.uv[0], vertex.uv[1], triangle.up ? 0u : triangle.face );
+				// a flat face's with the others that face its way
+				const auto key = std::make_tuple( corner, vertex.uv[0], vertex.uv[1],
+					triangle.up ? ~0u : gmxmap::PackNormal( (float)triangle.normal.x, (float)triangle.normal.y, (float)triangle.normal.z ) );
 				const auto found = shared.find( key );
 				if ( found != shared.end() )
 				{
@@ -319,7 +341,7 @@ namespace
 				shape.vertices.push_back( vertex );
 			}
 			for ( std::uint32_t corner : triangle.corners )
-				into.expected.push_back( sink.positions[corner] );
+				into->expected.push_back( sink.positions[corner] );
 		}
 		flush();
 		return total;

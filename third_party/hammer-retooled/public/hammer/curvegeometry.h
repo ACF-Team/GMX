@@ -308,6 +308,12 @@ namespace curvegeometry
 	// starts as the curve's geometry does
 	inline std::vector<std::vector<PathPoint>> PathPieces( const hammermesh::CurveData &data, const Settings &settings, uint32_t nSpline,
 		std::vector<std::pair<double, double>> cuts );
+	struct CurveJoins;
+	// What ground levelled to a curve loses under it where it's cut: triangles, three points each, added in the frame
+	// at origin along axes, at the heights the ground meets them less flSink. bTop: it's level to the top of the
+	// cross-section, and the curve's joins' outlines stand in for the stretches they take; else to its bottom
+	inline void GroundCuts( const hammermesh::CurveData &data, const Settings &settings, const hammermesh::CurveData *pBevel, const CurveJoins *pJoins,
+		bool bTop, double flSink, const DVector &origin, const DVector axes[3], std::vector<DVector> &triangles );
 
 	// A curve with Junctions on, with the curve its settings name as its cross-section (nullptr for none)
 	struct JoinCurve
@@ -513,6 +519,8 @@ namespace curvegeometry
 		// the file leaves its geometry to the compilers: resolved has what it's made from
 		bool bResolved = false;
 		Resolved resolved;
+		// with the file's other curves, when it has Junctions on
+		CurveJoins joins;
 	};
 	// Each of a file's curves with its settings read, and those the file has no geometry for resolved, their joins
 	// made as Hammer makes them
@@ -1515,6 +1523,82 @@ namespace curvegeometry
 	}
 
 
+	inline void GroundCuts( const CurveData &data, const Settings &settings, const CurveData *pBevel, const CurveJoins *pJoins, bool bTop, double flSink,
+		const DVector &origin, const DVector axes[3], std::vector<DVector> &triangles )
+	{
+		if ( data.Empty() )
+			return;
+		auto direction = [&]( const DVector &d ) { return DVector( d.Dot( axes[0] ), d.Dot( axes[1] ), d.Dot( axes[2] ) ); };
+		auto point = [&]( const DVector &p ) { return direction( p - origin ); };
+		double flMin, flMax, flBottom, flTop, flTopMin, flTopMax;
+		SectionExtent( settings, pBevel, flMin, flMax, flBottom, &flTop, &flTopMin, &flTopMax );
+		// across the cross-section's width, or its top's when the ground goes there, out to its deck's edge on a side
+		// the deck is the outermost of
+		double flCutMin = flMin, flCutMax = flMax;
+		if ( bTop )
+		{
+			flBottom = flTop;
+			if ( flTopMax > flTopMin )
+				flCutMin = flTopMin, flCutMax = flTopMax;
+		}
+		double flBottomMax = flBottom;
+		double flDeckMin, flDeckMax, flDeck;
+		if ( bTop && DeckExtent( settings, pBevel, flDeckMin, flDeckMax, flDeck ) )
+		{
+			if ( flDeckMin < flCutMin - 1e-6 )
+				flCutMin = flDeckMin, flBottom = flDeck;
+			if ( flDeckMax > flCutMax + 1e-6 )
+				flCutMax = flDeckMax, flBottomMax = flDeck;
+		}
+		auto height = [&]( double flAcross ) {
+			if ( flCutMax - flCutMin < 1e-9 )
+				return flBottom;
+			return flBottom + ( flBottomMax - flBottom ) * std::clamp( ( flAcross - flCutMin ) / ( flCutMax - flCutMin ), 0.0, 1.0 );
+		};
+		// a side's point where it's cut, at the height the ground is levelled to there
+		auto side = [&]( const PathPoint &p, double flCut ) {
+			const double flKept = std::clamp( flCut, std::min( flMin, flMax ), std::max( flMin, flMax ) ) * p.flRadius;
+			DVector at = p.position + p.right * ( flCut * p.flRadius );
+			at.z = p.position.z + p.right.z * flKept + p.up.z * height( flCut ) * p.flRadius - flSink;
+			return at;
+		};
+		for ( uint32_t s = 0; s < data.splines.size(); s++ )
+		{
+			std::vector<std::pair<double, double>> cuts;
+			if ( bTop && pJoins && s < pJoins->cuts.size() )
+				cuts = pJoins->cuts[s];
+			for ( auto &path : PathPieces( data, settings, s, cuts ) )
+			{
+				for ( PathPoint &p : path )
+				{
+					p.position = point( p.position );
+					p.tangent = direction( p.tangent );
+					p.up = direction( p.up );
+					p.right = direction( p.right );
+				}
+				for ( size_t i = 1; i < path.size(); i++ )
+				{
+					const DVector a0 = side( path[i - 1], flCutMin ), a1 = side( path[i - 1], flCutMax );
+					const DVector b0 = side( path[i], flCutMin ), b1 = side( path[i], flCutMax );
+					triangles.insert( triangles.end(), { a0, b0, b1, a0, b1, a1 } );
+				}
+			}
+		}
+		if ( !bTop || !pJoins )
+			return;
+		for ( const JoinSurface &surface : pJoins->surfaces )
+		{
+			if ( !surface.bFootprint )
+				continue;
+			for ( size_t t = 0; t + 2 < surface.triangles.size(); t += 3 )
+			{
+				for ( size_t k : { t, t + 2, t + 1 } )
+					triangles.push_back( point( surface.vertices[surface.triangles[k]] ) - DVector( 0, 0, flSink ) );
+			}
+		}
+	}
+
+
 	//-----------------------------------------------------------------------------
 	// A .meshes file's curves
 	//-----------------------------------------------------------------------------
@@ -1553,10 +1637,13 @@ namespace curvegeometry
 			joined.push_back( { &curves[c].data, &file[c].settings, file[c].pBevel ? &file[c].pBevel->data : nullptr } );
 			joinedCurve.push_back( c );
 		}
-		const std::vector<CurveJoins> made = JoinsOf( joined );
+		std::vector<CurveJoins> made = JoinsOf( joined );
 		std::vector<const CurveJoins *> joins( curves.size(), nullptr );
 		for ( size_t k = 0; k < joinedCurve.size(); k++ )
-			joins[joinedCurve[k]] = &made[k];
+		{
+			file[joinedCurve[k]].joins = std::move( made[k] );
+			joins[joinedCurve[k]] = &file[joinedCurve[k]].joins;
+		}
 
 		for ( size_t c = 0; c < curves.size(); c++ )
 		{

@@ -58,8 +58,8 @@ namespace hammermesh
 	/// Vertex groups: a u32 count, then each one's name (a u32 length then the characters) and a float weight a vertex
 	constexpr std::uint32_t VertexGroupsTag = Tag( 'V', 'G', 'R', 'P' );
 
-	// A CURV each curve object: a CurveHeader, then its own chunks: MATS, SPLN, CPNT, SETT, BILT, BAKD and LITE. One the
-	// compilers make the geometry of themselves, from its settings (hammer/curvegeometry.h), has no BAKD
+	// A CURV each curve object: a CurveHeader, then its own chunks: MATS, SPLN, CPNT, SETT, BILT, BAKD, LITE and VISG. One
+	// the compilers make the geometry of themselves, from its settings (hammer/curvegeometry.h), has no BAKD
 	constexpr std::uint32_t CurveTag = Tag( 'C', 'U', 'R', 'V' );
 	constexpr std::uint32_t SplinesTag = Tag( 'S', 'P', 'L', 'N' );
 	constexpr std::uint32_t PointsTag = Tag( 'C', 'P', 'N', 'T' );
@@ -69,9 +69,12 @@ namespace hammermesh
 	constexpr std::uint32_t SettingsTag = Tag( 'S', 'E', 'T', 'T' );
 	/// A CurveBuilt
 	constexpr std::uint32_t BuiltTag = Tag( 'B', 'I', 'L', 'T' );
+	/// The ids of the visgroups it's in, an i32 each
+	constexpr std::uint32_t VisGroupsTag = Tag( 'V', 'I', 'S', 'G' );
 
 	// A HGHT each heightmap object: a HeightmapHeader, then its own chunks: GRID, a LAYR each layer that holds heights,
-	// BAKD, all its layers put together, for the compilers, and CUTS. LAYR and BAKD hold TILEs
+	// BAKD, all its layers put together, for the compilers, and CUTS or a CUTL each layer that cuts. LAYR and BAKD hold
+	// TILEs
 	constexpr std::uint32_t HeightmapTag = Tag( 'H', 'G', 'H', 'T' );
 	/// A HeightGrid
 	constexpr std::uint32_t GridTag = Tag( 'G', 'R', 'I', 'D' );
@@ -83,6 +86,8 @@ namespace hammermesh
 	constexpr std::uint32_t SameAsBakedTag = Tag( 'S', 'A', 'M', 'E' );
 	/// A u32 triangle count, then three Double3 each: Heightmap::cuts
 	constexpr std::uint32_t CutsTag = Tag( 'C', 'U', 'T', 'S' );
+	/// A CutLayerHeader, then its visgroups' ids, an i32 each: a HeightCutLayer
+	constexpr std::uint32_t CutLayerTag = Tag( 'C', 'U', 'T', 'L' );
 
 	struct FileHeader
 	{
@@ -1083,6 +1088,8 @@ namespace hammermesh
 		bool hasSettings = false;
 		CurveBuilt built{};
 		bool hasBuilt = false;
+		/// The visgroups it's in, by id
+		std::vector<std::int32_t> visgroups;
 		/// The geometry it makes, its modifiers applied. Empty when it makes none. Without hasBaked, it's to be made
 		/// from the settings
 		MeshData baked;
@@ -1150,6 +1157,27 @@ namespace hammermesh
 		bool sameAsBaked = false;
 	};
 
+	struct CutLayerHeader
+	{
+		std::int32_t curve;
+		std::uint32_t toTop;
+		double sink;
+	};
+	static_assert( sizeof( CutLayerHeader ) == 16 );
+
+	/// A Level to Curves layer with Cut: the ground is cut away under the curve it names and the curves in its visgroups
+	struct HeightCutLayer
+	{
+		/// A curve's id, 0 for none
+		std::int32_t curve = 0;
+		/// The visgroups whose curves it takes, with the visgroups inside them
+		std::vector<std::int32_t> visgroups;
+		/// The ground goes to the top of the curves' cross-sections, else to their bottom
+		bool toTop = false;
+		/// How far under that
+		double sink = 0.0;
+	};
+
 	struct Heightmap
 	{
 		std::int32_t id = 0;
@@ -1158,8 +1186,10 @@ namespace hammermesh
 		/// All its layers put together. A tile that isn't here is flat at 0
 		std::vector<HeightTile> baked;
 		/// Where its ground is cut away under curves (Level to Curves with Cut): triangles, three points each, in its own
-		/// frame (from its middle along its x, y and up), at the heights the ground meets them
+		/// frame (from its middle along its x, y and up), at the heights the ground meets them. Empty with cutLayers
 		std::vector<Double3> cuts;
+		/// The layers that cut, for the compilers to make the cuts from the curves (curvegeometry::GroundCuts)
+		std::vector<HeightCutLayer> cutLayers;
 	};
 
 	inline std::uint32_t TilesAcross( std::uint32_t nPoints, std::uint32_t nTilePoints )
@@ -1783,6 +1813,23 @@ namespace hammermesh
 							return false;
 					}
 				}
+				else if ( tag == CutLayerTag )
+				{
+					CutLayerHeader header{};
+					if ( !contents.Get( header ) )
+						return false;
+					HeightCutLayer layer;
+					layer.curve = header.curve;
+					layer.toTop = header.toTop != 0;
+					layer.sink = header.sink;
+					layer.visgroups.resize( std::size_t( contents.end - contents.at ) / sizeof( std::int32_t ) );
+					for ( std::int32_t &id : layer.visgroups )
+					{
+						if ( !contents.Get( id ) )
+							return false;
+					}
+					heightmap.cutLayers.push_back( std::move( layer ) );
+				}
 			}
 			return bGrid;
 		}
@@ -1809,6 +1856,15 @@ namespace hammermesh
 					for ( std::size_t i = 0; i < strings.size(); i += 2 )
 						curve.settings.emplace_back( std::move( strings[i] ), std::move( strings[i + 1] ) );
 					curve.hasSettings = true;
+				}
+				if ( tag == VisGroupsTag )
+				{
+					curve.visgroups.resize( std::size_t( contents.end - contents.at ) / sizeof( std::int32_t ) );
+					for ( std::int32_t &id : curve.visgroups )
+					{
+						if ( !contents.Get( id ) )
+							return false;
+					}
 				}
 				curve.hasBaked |= tag == BakedTag;
 				curve.hasBuilt |= tag == BuiltTag;
@@ -1878,6 +1934,13 @@ namespace hammermesh
 				detail::PutValue( out, curve.lighting );
 				detail::EndChunk( out, lighting );
 			}
+			if ( !curve.visgroups.empty() )
+			{
+				auto visgroups = detail::BeginChunk( out, VisGroupsTag );
+				for ( std::int32_t id : curve.visgroups )
+					detail::PutValue( out, id );
+				detail::EndChunk( out, visgroups );
+			}
 			detail::EndChunk( out, start );
 		}
 		for ( const auto &heightmap : heightmaps )
@@ -1908,6 +1971,14 @@ namespace hammermesh
 				for ( const auto &point : heightmap.cuts )
 					detail::PutValue( out, point );
 				detail::EndChunk( out, cuts );
+			}
+			for ( const auto &layer : heightmap.cutLayers )
+			{
+				auto cut = detail::BeginChunk( out, CutLayerTag );
+				detail::PutValue( out, CutLayerHeader{ layer.curve, layer.toTop ? 1u : 0u, layer.sink } );
+				for ( std::int32_t id : layer.visgroups )
+					detail::PutValue( out, id );
+				detail::EndChunk( out, cut );
 			}
 			detail::EndChunk( out, start );
 		}

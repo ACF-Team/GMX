@@ -1076,6 +1076,36 @@ void GmxcAddHeightmap( const GmxcKeys &keys, const std::vector<GmxcKeys> &layers
 	sources.insert( at, { keys, layers } );
 }
 
+// What a heightmap's layers that cut take away, made from the map's curves as Hammer's Level to Curves makes it
+static void MakeCuts( Field &f, const std::vector<hammermesh::HeightCutLayer> &layers, const GmxcObjects &objects )
+{
+	const DVector origin( f.center.x, f.center.y, f.center.z );
+	const DVector axes[3] = { DVector( f.axes[0].x, f.axes[0].y, f.axes[0].z ), DVector( f.axes[1].x, f.axes[1].y, f.axes[1].z ),
+		DVector( f.axes[2].x, f.axes[2].y, f.axes[2].z ) };
+	std::vector<std::size_t> order( objects.curves.size() );
+	for ( std::size_t c = 0; c < order.size(); c++ )
+		order[c] = c;
+	std::sort( order.begin(), order.end(), [&]( std::size_t a, std::size_t b ) { return objects.curves[a].id < objects.curves[b].id; } );
+	std::vector<DVector> triangles;
+	for ( const hammermesh::HeightCutLayer &layer : layers )
+	{
+		for ( std::size_t c : order )
+		{
+			const hammermesh::Curve &curve = objects.curves[c];
+			bool taken = layer.curve && curve.id == layer.curve;
+			for ( std::int32_t group : curve.visgroups )
+				taken = taken || std::find( layer.visgroups.begin(), layer.visgroups.end(), group ) != layer.visgroups.end();
+			if ( !taken || !curve.hasSettings )
+				continue;
+			const curvegeometry::FileCurve &file = objects.file[c];
+			curvegeometry::GroundCuts( curve.data, file.settings, file.pBevel ? &file.pBevel->data : nullptr, file.settings.bJunctions ? &file.joins : nullptr,
+				layer.toTop, layer.sink, origin, axes, triangles );
+		}
+	}
+	for ( const DVector &p : triangles )
+		f.cuts.push_back( { p.x, p.y, p.z } );
+}
+
 // The heightmaps as fields, from GmxcLoadHeightmaps until they're compiled
 static std::vector<Field> &Fields()
 {
@@ -1112,6 +1142,8 @@ void GmxcLoadHeightmaps( const char *pszSource )
 		if ( found == data.end() )
 			Msg( "gmxbsp: heightmap %d has no heights in %s: flat\n", id, name.c_str() );
 		fields.push_back( MakeField( source, found == data.end() ? nullptr : &*found ) );
+		if ( found != data.end() && !found->cutLayers.empty() )
+			MakeCuts( fields.back(), found->cutLayers, GmxcMapObjects( pszSource ) );
 		if ( found != data.end() )
 			*found = {};
 	}

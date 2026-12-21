@@ -1709,7 +1709,24 @@ namespace hammermesh
 				flHigh = bAny ? std::max( flHigh, v ) : v;
 				bAny = true;
 			}
-			const float flStep = flHigh > flLow ? ( flHigh - flLow ) / 65535.0f : 0.0f;
+			// the step a power of two and the base a multiple of it, few enough of them that a float holds each value
+			// whole: what a tile reads back as is written again as the same bytes
+			float flStep = 0.0f;
+			if ( flHigh > flLow )
+			{
+				const double flMost = std::max( std::fabs( (double)flLow ), std::fabs( (double)flHigh ) );
+				int nPower = std::max( (int)std::ceil( std::log2( ( (double)flHigh - flLow ) / 65535.0 ) ), (int)std::ceil( std::log2( flMost ) ) - 23 );
+				double flBase = 0.0;
+				for ( ;; nPower++ )
+				{
+					const double flSize = std::ldexp( 1.0, nPower );
+					flBase = std::floor( flLow / flSize ) * flSize;
+					if ( ( flHigh - flBase ) / flSize <= 65535.0 )
+						break;
+				}
+				flStep = (float)std::ldexp( 1.0, nPower );
+				flLow = (float)flBase;
+			}
 			std::vector<std::uint16_t> quantized( nCount );
 			for ( std::size_t i = 0; i < nCount; i++ )
 			{

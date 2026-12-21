@@ -2,5 +2,5 @@
 add_executable(gmximport gmximport.cpp osm.cpp roadrules.cpp signrules.cpp)
 set_target_properties(gmximport PROPERTIES MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>" FOLDER mapbuild)
 target_include_directories(gmximport PRIVATE ${CMAKE_SOURCE_DIR}/third_party/hammer-retooled/public ${CMAKE_CURRENT_SOURCE_DIR}/../gmxcordonvmf)
-target_link_libraries(gmximport PRIVATE mb_zstd mb_clipper2)
+target_link_libraries(gmximport PRIVATE mb_zstd)
 target_compile_options(gmximport PRIVATE /permissive- /utf-8)

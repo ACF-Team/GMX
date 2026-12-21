@@ -1089,39 +1089,9 @@ void GmxcAddHeightmap( const GmxcKeys &keys, const std::vector<GmxcKeys> &layers
 	sources.insert( at, { keys, layers } );
 }
 
-// What a heightmap's layers that cut take away, made from the map's curves as Hammer's Level to Curves makes it
-static void MakeCuts( Field &f, const std::vector<hammermesh::HeightCutLayer> &layers, const GmxcObjects &objects )
-{
-	const DVector origin( f.center.x, f.center.y, f.center.z );
-	const DVector axes[3] = { DVector( f.axes[0].x, f.axes[0].y, f.axes[0].z ), DVector( f.axes[1].x, f.axes[1].y, f.axes[1].z ),
-		DVector( f.axes[2].x, f.axes[2].y, f.axes[2].z ) };
-	std::vector<std::size_t> order( objects.curves.size() );
-	for ( std::size_t c = 0; c < order.size(); c++ )
-		order[c] = c;
-	std::sort( order.begin(), order.end(), [&]( std::size_t a, std::size_t b ) { return objects.curves[a].id < objects.curves[b].id; } );
-	std::vector<DVector> triangles;
-	for ( const hammermesh::HeightCutLayer &layer : layers )
-	{
-		for ( std::size_t c : order )
-		{
-			const hammermesh::Curve &curve = objects.curves[c];
-			bool taken = layer.curve && curve.id == layer.curve;
-			for ( std::int32_t group : curve.visgroups )
-				taken = taken || std::find( layer.visgroups.begin(), layer.visgroups.end(), group ) != layer.visgroups.end();
-			if ( !taken || !curve.hasSettings )
-				continue;
-			const curvegeometry::FileCurve &file = objects.file[c];
-			curvegeometry::GroundCuts( curve.data, file.settings, file.pBevel ? &file.pBevel->data : nullptr, file.settings.bJunctions ? &file.joins : nullptr,
-				layer.toTop, layer.sink, origin, axes, triangles );
-		}
-	}
-	for ( const DVector &p : triangles )
-		f.cuts.push_back( { p.x, p.y, p.z } );
-}
-
-// Its points moved to the roads that lie on it: up where a road crosses a dip, then down where the ground would stand
+// Its points moved to the curves that shape the ground: up where one crosses a dip, then down where the ground would stand
 // over one. Going down never puts the ground over another road, so once over them all does it
-static void PressUnderRoads( std::vector<Field> &fields, std::size_t nField, const GmxcObjects &objects )
+static void ShapeUnderCurves( std::vector<Field> &fields, std::size_t nField, const GmxcObjects &objects )
 {
 	Field &f = fields[nField];
 	// how far under a road the ground can be before it's filled, and how far under it's filled to
@@ -1143,12 +1113,12 @@ static void PressUnderRoads( std::vector<Field> &fields, std::size_t nField, con
 		}
 		return false;
 	};
-	// by band of rows, the roads that reach it
+	// by band of rows, the curves that reach it
 	std::vector<std::vector<std::uint32_t>> reach( nBands );
 	for ( std::size_t c = 0; c < objects.curves.size(); c++ )
 	{
 		const curvegeometry::FileCurve &file = objects.file[c];
-		if ( !file.bResolved || file.settings.bJunctions || !file.pBevel )
+		if ( !file.bResolved || file.settings.nShapeGround == curvegeometry::ShapeGroundOff )
 			continue;
 		double low = 1e300, high = -1e300;
 		bool seen = false;
@@ -1182,14 +1152,12 @@ static void PressUnderRoads( std::vector<Field> &fields, std::size_t nField, con
 	for ( std::uint32_t c : reach[band] )
 	{
 		const curvegeometry::FileCurve &file = objects.file[c];
-		double deck0, deck1, deck;
-		if ( !file.bResolved || file.settings.bJunctions || !file.pBevel || !curvegeometry::DeckExtent( file.settings, &file.pBevel->data, deck0, deck1, deck ) )
+		if ( !pass && file.settings.nShapeGround != curvegeometry::ShapeGroundLowerAndRaise )
 			continue;
-		// a bridge has an underside: nothing's filled in under it
-		if ( !pass && std::any_of( file.resolved.sections.begin(), file.resolved.sections.end(), [&]( const curvegeometry::Section &section ) {
-				 return !section.bClosed && std::any_of( section.points.begin(), section.points.end(), [&]( const auto &p ) { return p.y < deck - 1.0; } ) &&
-					 std::none_of( section.points.begin(), section.points.end(), [&]( const auto &p ) { return p.y > deck - 1.0; } );
-			 } ) )
+		// to its deck's height, or its cross-section's lowest without one
+		double deck0, deck1, deck;
+		if ( !curvegeometry::DeckExtent( file.settings, file.pBevel ? &file.pBevel->data : nullptr, deck0, deck1, deck ) &&
+			!curvegeometry::SectionExtent( file.settings, file.pBevel ? &file.pBevel->data : nullptr, deck0, deck1, deck ) )
 			continue;
 		auto press = [&]( const DVector &p ) {
 			const V3 l = f.WorldToLocal( { p.x, p.y, p.z } );
@@ -1269,7 +1237,7 @@ static void PressUnderRoads( std::vector<Field> &fields, std::size_t nField, con
 	filled += movedUp;
 	} );
 	if ( pressed )
-		Msg( "gmxbsp: heightmap %d: filled in under roads at %zu places, pressed down at %zu\n", f.id, filled.load(), pressed.load() );
+		Msg( "gmxbsp: heightmap %d: ground brought up under curves at %zu places, taken down at %zu\n", f.id, filled.load(), pressed.load() );
 }
 
 // The heightmaps as fields, from GmxcLoadHeightmaps until they're compiled
@@ -1296,14 +1264,12 @@ void GmxcLoadHeightmaps( const char *pszSource )
 		if ( found == data.end() )
 			Msg( "gmxbsp: heightmap %d has no heights in %s: flat\n", id, name.c_str() );
 		fields.push_back( MakeField( source, found == data.end() ? nullptr : &*found ) );
-		if ( found != data.end() && !found->cutLayers.empty() )
-			MakeCuts( fields.back(), found->cutLayers, GmxcMapObjects( pszSource ) );
 		if ( found != data.end() )
 			*found = {};
 	}
 	data.clear();
 	for ( std::size_t n = 0; n < fields.size(); n++ )
-		PressUnderRoads( fields, n, GmxcMapObjects( pszSource ) );
+		ShapeUnderCurves( fields, n, GmxcMapObjects( pszSource ) );
 	ResolveOverlaps( fields );
 	for ( Field &f : fields )
 		IndexCuts( f );

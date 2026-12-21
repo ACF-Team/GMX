@@ -49,16 +49,6 @@ file(GLOB GMX_ZSTD_SOURCES ${zstd_SOURCE_DIR}/lib/common/*.c ${zstd_SOURCE_DIR}/
 set(GMX_ZSTD_SOURCES ${GMX_ZSTD_SOURCES} PARENT_SCOPE)
 set(GMX_ZSTD_DIR ${zstd_SOURCE_DIR}/lib PARENT_SCOPE)
 
-# Clipper2, which the map tools merge the outlines of curves that meet with (hammer/curvejoins.h)
-FetchContent_Declare(
-	clipper2
-	GIT_REPOSITORY https://github.com/AngusJohnson/Clipper2.git
-	GIT_TAG 21ebba05db8894f0c7217ad35ea518080f324946
-	SOURCE_SUBDIR do-not-use-upstream-cmake
-)
-FetchContent_MakeAvailable(clipper2)
-set(GMX_CLIPPER2_DIR ${clipper2_SOURCE_DIR}/CPP/Clipper2Lib PARENT_SCOPE)
-
 # Zip reading for the updater
 FetchContent_Declare(
 	miniz

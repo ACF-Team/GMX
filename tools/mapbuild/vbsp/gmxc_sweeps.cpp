@@ -772,8 +772,10 @@ namespace
 			if ( off[c] > MatchTolerance )
 				Error( "gmxbsp: the sweeps of the cell at %d %d come out %g units from the curves' geometry\n", data.cells[c].index[0], data.cells[c].index[1], off[c] );
 		}
-		Msg( "gmxbsp: %zu sweeps of %zu rows and %zu shapes in %zu cells, %zu profiles: %zu vertices and %zu triangles in the game, within %.4f units of the editor's\n",
-			data.sweeps.size(), data.rows.size(), data.shapes.size(), data.cells.size(), data.profiles.size(), vertices.load(), triangles.load(), worst );
+		Msg( "gmxbsp: %zu sweeps of %zu rows and %zu shapes in %zu cells, %zu profiles: %zu vertices and %zu triangles in the game\n", data.sweeps.size(),
+			data.rows.size(), data.shapes.size(), data.cells.size(), data.profiles.size(), vertices.load(), triangles.load() );
+		if ( !g_bGMXFast )
+			Msg( "gmxbsp: the game's are within %.4f units of the curves'\n", worst );
 	}
 }
 

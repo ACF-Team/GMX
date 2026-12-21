@@ -749,6 +749,9 @@ int main( int argc, char **argv )
 					settings.nBevelMode = curvegeometry::BevelObject;
 					settings.nBevelObject = profileIDs.at( roadrules::ProfileKey( road.rule ) );
 					settings.bFillCaps = true;
+					settings.bJunctions = true;
+					// nothing's filled in under a bridge
+					settings.nShapeGround = road.bBridge ? curvegeometry::ShapeGroundLower : curvegeometry::ShapeGroundLowerAndRaise;
 					settings.nLightmapScale = 128;
 					settings.nLighting = road.rule.nLighting;
 					// the road material's asphalt is finer than most

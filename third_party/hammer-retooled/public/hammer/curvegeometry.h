@@ -11,6 +11,7 @@
 #include "dvector.h"
 
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <cfloat>
 #include <cmath>
@@ -410,6 +411,12 @@ namespace curvegeometry
 		// by spline: where other roads' decks cross its sidewalks
 		std::vector<std::vector<Gap>> gaps;
 		std::vector<std::vector<std::pair<double, double>>> cuts;
+		// the frame of a spline's first or last row where it carries on as another road, up 0 for its own
+		struct End
+		{
+			DVector tangent = DVector( 0, 0, 0 ), up = DVector( 0, 0, 0 );
+		};
+		std::vector<std::array<End, 2>> ends;
 		std::vector<JoinSurface> surfaces;
 	};
 	// Where each curve's sidewalks (closed sections beside its deck) are left out: under the decks of the others that
@@ -1087,6 +1094,18 @@ namespace curvegeometry
 			made.bJunctions = pJoins && !bCyclic;
 			if ( spline.material < data.materials.size() )
 				made.material = data.materials[spline.material];
+
+			if ( made.bJunctions && s < pJoins->ends.size() )
+			{
+				for ( int k = 0; k < 2; k++ )
+				{
+					const CurveJoins::End &end = pJoins->ends[s][k];
+					if ( end.up.Length() == 0.0 )
+						continue;
+					Row &row = k ? trimmed.back() : trimmed.front();
+					row.tangent = end.tangent, row.up = end.up, row.right = end.tangent.Cross( end.up );
+				}
+			}
 
 			// joins cut their stretches out of it, and it makes the surfaces of those that are its own
 			std::vector<std::pair<double, double>> cuts;

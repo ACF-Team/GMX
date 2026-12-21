@@ -205,8 +205,49 @@ namespace curvegeometry
 			for ( uint32_t n = 0; n < nodes.size(); n++ )
 				junctions[root( n )].push_back( n );
 
+			// one road's end on another's, straight on and as wide: they meet edge to edge with no pad
+			auto carriesOn = [&]( const std::vector<At> &node, bool bMeet ) {
+				const std::vector<Arm> arms = armsOf( node );
+				if ( node.size() != 2 || arms.size() != 2 || arms[0].nRoad == arms[1].nRoad )
+					return false;
+				const Road &a = roads[arms[0].nRoad], &b = roads[arms[1].nRoad];
+				const bool bSame = arms[0].nWay != arms[1].nWay;
+				if ( fabs( a.deck0 - ( bSame ? b.deck0 : -b.deck1 ) ) > 1.0 || fabs( a.deck1 - ( bSame ? b.deck1 : -b.deck0 ) ) > 1.0 || fabs( a.deckY - b.deckY ) > 1.0 )
+					return false;
+				DVector ways[2], ups[2];
+				for ( int k = 0; k < 2; k++ )
+				{
+					const auto &rows = roads[arms[k].nRoad].rows;
+					const Row &row = arms[k].nWay > 0 ? rows.front() : rows.back();
+					const DVector &t = row.tangent;
+					ups[k] = row.up;
+					ways[k] = Normalized( DVector( t.x, t.y, 0 ) * arms[k].nWay, DVector( 1, 0, 0 ) );
+				}
+				if ( ways[0].Dot( ways[1] ) > -0.9 )
+					return false;
+				const DVector through = Normalized( ways[1] - ways[0], ways[1] );
+				// both take one frame there, between theirs
+				const DVector right = Normalized( through.Cross( DVector( 0, 0, 1 ) ), DVector( 1, 0, 0 ) );
+				DVector up = ups[0] + ups[1];
+				up = Normalized( up - right * right.Dot( up ), DVector( 0, 0, 1 ) );
+				for ( int k = 0; bMeet && k < 2; k++ )
+				{
+					const Road &road = roads[arms[k].nRoad];
+					auto &ends = made[road.nCurve].ends;
+					ends.resize( std::max( ends.size(), (size_t)road.nSpline + 1 ) );
+					ends[road.nSpline][arms[k].nWay < 0] = { up.Cross( right ) * ( k ? arms[k].nWay : -arms[k].nWay ), up };
+				}
+				return true;
+			};
+
 			for ( const auto &[nRoot, members] : junctions )
 			{
+				if ( std::all_of( members.begin(), members.end(), [&]( uint32_t n ) { return carriesOn( nodes[n], false ); } ) )
+				{
+					for ( uint32_t n : members )
+						carriesOn( nodes[n], true );
+					continue;
+				}
 				// each road from the first of its points here to the last: its ways out go from those
 				std::vector<std::pair<uint32_t, std::pair<double, double>>> spans;
 				std::vector<At> all;

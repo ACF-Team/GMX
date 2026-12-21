@@ -21,7 +21,7 @@
 	import_origin(vector) : "Import Origin" : "0 0 0" : "Where the imported map's origin goes."
 ]
 
-@PointClass base(Angles) studio() color(80 160 255) = gmx_sign : "A sign: a flat panel on a post, with text on it. Compiled into the map's geometry."
+@PointClass base(Angles) studio() sign() color(80 160 255) = gmx_sign : "A sign: a flat panel on a post, with text on it. Compiled into the map's geometry."
 [
 	model(studio) : "Post Model" : "" : "The model that stands at the sign's origin and holds the panel. None for a panel alone."
 	skin(integer) : "Skin" : 0 : "The post model's skin."

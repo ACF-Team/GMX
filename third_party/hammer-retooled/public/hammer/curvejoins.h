@@ -35,6 +35,9 @@ namespace curvejoins
 		Side sides[2];
 		double flDepth = 0.0;
 		double flCornerRadius = 0.0;
+		// it has an underside, a section reaching across under the deck (a bridge's slab), in this material
+		bool bUnderside = false;
+		std::string underside;
 		// where the deck has points across
 		std::vector<double> across;
 	};
@@ -230,6 +233,8 @@ namespace curvejoins
 				mix( Bits( flValue ) );
 			for ( const Side &side : road.sides )
 				mix( std::hash<std::string>()( side.material ) );
+			mix( road.bUnderside );
+			mix( std::hash<std::string>()( road.underside ) );
 			for ( double flAcross : road.across )
 				mix( Bits( flAcross ) );
 			for ( const Row &row : road.rows )
@@ -483,7 +488,11 @@ namespace curvejoins
 				flMin = std::min( flMin, q.x + settings.flOffset ), flMax = std::max( flMax, q.x + settings.flOffset ), flTop = std::max( flTop, q.y );
 			const int nSide = flMax <= flLow + 1e-6 ? 0 : flMin >= flHigh - 1e-6 ? 1 : -1;
 			if ( nSide < 0 )
+			{
+				if ( flTop < flDeck )
+					shape.bUnderside = true, shape.underside = section.material;
 				continue;
+			}
 			Side &side = shape.sides[nSide];
 			const double flWidth = nSide == 0 ? flLow - flMin : flMax - flHigh;
 			if ( flWidth > side.flWidth )
@@ -716,6 +725,9 @@ namespace curvejoins
 						for ( uint32_t n : over[nRoad] )
 						{
 							const Overlap &to = overlaps[n];
+							// not onto a bridge: it's over what's beside it, with its own underside
+							if ( roads[to.nRoad[0]].bUnderside || roads[to.nRoad[1]].bUnderside )
+								continue;
 							if ( level[n] || !( ( goesOn( from, 0, to, 0 ) && goesOn( from, 1, to, 1 ) ) || ( goesOn( from, 0, to, 1 ) && goesOn( from, 1, to, 0 ) ) ) )
 								continue;
 							level[n] = 1;
@@ -1334,6 +1346,77 @@ namespace curvejoins
 				const DVector ground = made.surfaces[nFirstMade].vertices[0] - DVector( 0, 0, flDepth );
 				for ( size_t k = nFirstMade; k < made.surfaces.size(); k++ )
 					made.surfaces[k].ground = ground;
+			}
+			// all of it as one, for the ground: the tops on their own don't quite meet seen from above, where kerbs lean
+			{
+				Paths64 whole = deck;
+				std::unordered_map<Point64, double, PointHash> raised;
+				for ( const SideArea &area : sides )
+				{
+					whole = Union( whole, area.paths, FillRule::NonZero );
+					for ( const Path64 &path : area.paths )
+					{
+						for ( const Point64 &p : path )
+						{
+							double &flRaised = raised[p];
+							flRaised = std::max( flRaised, area.flHeight );
+						}
+					}
+				}
+				Paths64 triangles;
+				if ( Triangulate( whole, triangles, true ) != TriangulateResult::success )
+				{
+					triangles.clear();
+					for ( const Path64 &path : whole )
+					{
+						Paths64 some;
+						if ( IsPositive( path ) && Triangulate( Paths64{ path }, some, true ) == TriangulateResult::success )
+							triangles.insert( triangles.end(), some.begin(), some.end() );
+					}
+				}
+				JoinSurface surface;
+				surface.nSpline = nSpline;
+				surface.bFootprint = true;
+				std::vector<DVector> low;
+				for ( Path64 &triangle : triangles )
+				{
+					if ( triangle.size() != 3 || Area( triangle ) == 0.0 )
+						continue;
+					if ( IsPositive( triangle ) )
+						std::swap( triangle[1], triangle[2] );
+					for ( const Point64 &p : triangle )
+					{
+						auto it = raised.find( p );
+						surface.triangles.push_back( (uint32_t)surface.vertices.size() );
+						surface.vertices.push_back( place( p ) + DVector( 0, 0, it != raised.end() ? it->second : 0.0 ) );
+						low.push_back( place( p ) - DVector( 0, 0, flDepth ) );
+					}
+				}
+				// and from below, where a road in it has an underside
+				JoinSurface under;
+				bool bUnder = false;
+				for ( const Part &part : parts )
+				{
+					if ( part.pRoad->bUnderside )
+						under.material = part.pRoad->underside, bUnder = true;
+				}
+				if ( bUnder && made.surfaces.size() > nFirstMade )
+				{
+					under.nSpline = nSpline;
+					under.ground = made.surfaces[nFirstMade].ground;
+					for ( size_t k = 0; k + 2 < low.size(); k += 3 )
+					{
+						for ( size_t n : { k, k + 2, k + 1 } )
+						{
+							under.triangles.push_back( (uint32_t)under.vertices.size() );
+							under.vertices.push_back( low[n] );
+							under.coords.push_back( { low[n].x, -low[n].y } );
+						}
+					}
+					made.surfaces.push_back( std::move( under ) );
+				}
+				if ( !surface.triangles.empty() )
+					made.surfaces.push_back( std::move( surface ) );
 			}
 		}
 		if ( pCache )

@@ -377,8 +377,11 @@ namespace curvegeometry
 		uint32_t nSpline = 0;
 		// empty for the spline's own
 		std::string material;
-		// faces up: the ground under it is cut away
+		// faces up
 		bool bTop = false;
+		// not drawn: its join's whole outline seen from above, at the heights the ground meets it. What the ground is
+		// levelled to and cut by
+		bool bFootprint = false;
 		// a point of its join's underside: where that's on the ground the compilers have the game make the join
 		DVector ground;
 		std::vector<DVector> vertices;
@@ -1122,7 +1125,7 @@ namespace curvegeometry
 					cuts.insert( cuts.end(), pJoins->cuts[s].begin(), pJoins->cuts[s].end() );
 				for ( const JoinSurface &surface : pJoins->surfaces )
 				{
-					if ( surface.nSpline == s )
+					if ( surface.nSpline == s && !surface.bFootprint )
 						resolved.joins.push_back( surface );
 				}
 			}

@@ -1105,41 +1105,110 @@ namespace curvejoins
 				welder.Weld( area.paths );
 			}
 
-			// the height at a point: its roads' own, by how far inside each it is, or by how close outside them all
-			auto height = [&]( const P2 &p ) {
-				double flInside = 0.0, flInsideWeight = 0.0, flOutside = 0.0, flOutsideWeight = 0.0;
-				for ( const Part &part : parts )
+			// the parts' rows in runs with the box each is in, to leave out those too far from a point to matter to it. A
+			// join can go on through a whole town
+			struct RowRun
+			{
+				uint32_t nFirst, nEnd;
+				P2 mins, maxs;
+				// how far its surface goes from its rows
+				double flWide;
+				// how far inside it a point can be at most, with room for rounding
+				double Most( const P2 &p ) const
 				{
+					const P2 off = { std::max( { mins.x - p.x, 0.0, p.x - maxs.x } ), std::max( { mins.y - p.y, 0.0, p.y - maxs.y } ) };
+					return flWide - Length( off ) + 1.0;
+				}
+			};
+			std::vector<RowRun> runs, wholes;
+			std::vector<uint32_t> firstRun;
+			for ( const Part &part : parts )
+			{
+				const double flWide = std::max( fabs( FullMin( *part.pRoad ) ), fabs( FullMax( *part.pRoad ) ) );
+				firstRun.push_back( (uint32_t)runs.size() );
+				RowRun whole = { 0, 0, { DBL_MAX, DBL_MAX }, { -DBL_MAX, -DBL_MAX }, 0.0 };
+				for ( uint32_t r = 0; r + 1 < part.rows.size(); r += 16 )
+				{
+					RowRun run = { r, std::min( r + 16, (uint32_t)part.rows.size() - 1 ), { DBL_MAX, DBL_MAX }, { -DBL_MAX, -DBL_MAX }, 0.0 };
+					for ( uint32_t k = run.nFirst; k <= run.nEnd; k++ )
+					{
+						const Row &row = part.rows[k];
+						run.mins = { std::min( run.mins.x, row.position.x ), std::min( run.mins.y, row.position.y ) };
+						run.maxs = { std::max( run.maxs.x, row.position.x ), std::max( run.maxs.y, row.position.y ) };
+						run.flWide = std::max( run.flWide, flWide * fabs( row.flRadius ) );
+					}
+					whole.mins = { std::min( whole.mins.x, run.mins.x ), std::min( whole.mins.y, run.mins.y ) };
+					whole.maxs = { std::max( whole.maxs.x, run.maxs.x ), std::max( whole.maxs.y, run.maxs.y ) };
+					whole.flWide = std::max( whole.flWide, run.flWide );
+					runs.push_back( run );
+				}
+				wholes.push_back( whole );
+			}
+			firstRun.push_back( (uint32_t)runs.size() );
+
+			// the height at a point: its roads' own, by how far inside each it is, or by how close outside them all
+			auto heightOf = [&]( const P2 &p, bool bNear, bool &bInside ) {
+				double flInside = 0.0, flInsideWeight = 0.0, flOutside = 0.0, flOutsideWeight = 0.0;
+				for ( size_t n = 0; n < parts.size(); n++ )
+				{
+					// only those it can be inside of
+					if ( bNear && wholes[n].Most( p ) < -2.0 )
+						continue;
+					const Part &part = parts[n];
 					const Road &road = *part.pRoad;
 					double flBestDepth = -DBL_MAX, flBestHeight = 0.0;
-					for ( uint32_t r = 0; r + 1 < part.rows.size(); r++ )
+					auto look = [&]( const RowRun &run ) {
+						for ( uint32_t r = run.nFirst; r < run.nEnd; r++ )
+						{
+							const Row &a = part.rows[r], &b = part.rows[r + 1];
+							const P2 pa = Flat( a.position ), pb = Flat( b.position );
+							const P2 along = pb - pa;
+							const double flLength = Length( along );
+							if ( flLength < 1e-9 )
+								continue;
+							const double t = Dot( p - pa, along ) / ( flLength * flLength ), tc = std::clamp( t, 0.0, 1.0 );
+							P2 normal = { along.y / flLength, -along.x / flLength };
+							if ( Dot( normal, Flat( a.right ) + Flat( b.right ) ) < 0.0 )
+								normal = normal * -1.0;
+							const double flScale = a.flRadius + ( b.flRadius - a.flRadius ) * tc;
+							if ( flScale < 1e-9 )
+								continue;
+							// across, or past an end as far from it on that side
+							const P2 from = p - ( pa + along * tc );
+							const double flOff = Dot( from, normal );
+							const double flAcross = ( t < 0.0 || t > 1.0 ? ( flOff < 0.0 ? -Length( from ) : Length( from ) ) : flOff ) / flScale;
+							// inside is positive
+							const double flIn = std::min( flAcross - FullMin( road ), FullMax( road ) - flAcross ) * flScale;
+							if ( flIn <= flBestDepth )
+								continue;
+							flBestDepth = flIn;
+							const double flOn = std::clamp( flAcross, FullMin( road ), FullMax( road ) );
+							const double za = a.position.z + ( a.right.z * flOn + a.up.z * road.flDeckY ) * a.flRadius;
+							const double zb = b.position.z + ( b.right.z * flOn + b.up.z * road.flDeckY ) * b.flRadius;
+							flBestHeight = za + ( zb - za ) * tc;
+						}
+					};
+					// the closest run first, for a depth the others have to reach, then those that can in their order
+					const uint32_t nFirst = firstRun[n], nEnd = firstRun[n + 1];
+					double flReach = -DBL_MAX;
+					if ( nEnd - nFirst > 1 )
 					{
-						const Row &a = part.rows[r], &b = part.rows[r + 1];
-						const P2 pa = Flat( a.position ), pb = Flat( b.position );
-						const P2 along = pb - pa;
-						const double flLength = Length( along );
-						if ( flLength < 1e-9 )
-							continue;
-						const double t = Dot( p - pa, along ) / ( flLength * flLength ), tc = std::clamp( t, 0.0, 1.0 );
-						P2 normal = { along.y / flLength, -along.x / flLength };
-						if ( Dot( normal, Flat( a.right ) + Flat( b.right ) ) < 0.0 )
-							normal = normal * -1.0;
-						const double flScale = a.flRadius + ( b.flRadius - a.flRadius ) * tc;
-						if ( flScale < 1e-9 )
-							continue;
-						// across, or past an end as far from it on that side
-						const P2 from = p - ( pa + along * tc );
-						const double flOff = Dot( from, normal );
-						const double flAcross = ( t < 0.0 || t > 1.0 ? ( flOff < 0.0 ? -Length( from ) : Length( from ) ) : flOff ) / flScale;
-						// inside is positive
-						const double flIn = std::min( flAcross - FullMin( road ), FullMax( road ) - flAcross ) * flScale;
-						if ( flIn <= flBestDepth )
-							continue;
-						flBestDepth = flIn;
-						const double flOn = std::clamp( flAcross, FullMin( road ), FullMax( road ) );
-						const double za = a.position.z + ( a.right.z * flOn + a.up.z * road.flDeckY ) * a.flRadius;
-						const double zb = b.position.z + ( b.right.z * flOn + b.up.z * road.flDeckY ) * b.flRadius;
-						flBestHeight = za + ( zb - za ) * tc;
+						uint32_t nClosest = nFirst;
+						double flMost = -DBL_MAX;
+						for ( uint32_t k = nFirst; k < nEnd; k++ )
+						{
+							const double flRun = runs[k].Most( p );
+							if ( flRun > flMost )
+								flMost = flRun, nClosest = k;
+						}
+						look( runs[nClosest] );
+						flReach = flBestDepth;
+						flBestDepth = -DBL_MAX;
+					}
+					for ( uint32_t k = nFirst; k < nEnd; k++ )
+					{
+						if ( runs[k].Most( p ) >= flReach )
+							look( runs[k] );
 					}
 					if ( flBestDepth == -DBL_MAX )
 						continue;
@@ -1154,7 +1223,13 @@ namespace curvejoins
 						flOutside += flBestHeight * w, flOutsideWeight += w;
 					}
 				}
-				return flInsideWeight > 0.0 ? flInside / flInsideWeight : flOutsideWeight > 0.0 ? flOutside / flOutsideWeight : 0.0;
+				bInside = flInsideWeight > 0.0;
+				return bInside ? flInside / flInsideWeight : flOutsideWeight > 0.0 ? flOutside / flOutsideWeight : 0.0;
+			};
+			auto height = [&]( const P2 &p ) {
+				bool bInside = false;
+				const double flHeight = heightOf( p, true, bInside );
+				return bInside ? flHeight : heightOf( p, false, bInside );
 			};
 			std::unordered_map<Point64, DVector, PointHash> placed;
 			for ( const DVector &end : ends )

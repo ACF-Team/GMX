@@ -475,12 +475,16 @@ namespace
 		HRESULT STDMETHODCALLTYPE CreateVertexBuffer( UINT length, DWORD usage, DWORD fvf, D3DPOOL pool, IDirect3DVertexBuffer9 **ppBuffer, HANDLE *pShared ) override
 		{
 			CVkBuffer *pBuffer = nullptr;
-			return Made<D3D9VertexBuffer>( m_pDevice->CreateVertexBuffer( length, usage, fvf, pool, &pBuffer, pShared ), pBuffer, ppBuffer );
+			// called before its result is read
+			const HRESULT hr = m_pDevice->CreateVertexBuffer( length, usage, fvf, pool, &pBuffer, pShared );
+			return Made<D3D9VertexBuffer>( hr, pBuffer, ppBuffer );
 		}
 		HRESULT STDMETHODCALLTYPE CreateIndexBuffer( UINT length, DWORD usage, D3DFORMAT format, D3DPOOL pool, IDirect3DIndexBuffer9 **ppBuffer, HANDLE *pShared ) override
 		{
 			CVkBuffer *pBuffer = nullptr;
-			return Made<D3D9IndexBuffer>( m_pDevice->CreateIndexBuffer( length, usage, format, pool, &pBuffer, pShared ), pBuffer, ppBuffer );
+			// called before its result is read
+			const HRESULT hr = m_pDevice->CreateIndexBuffer( length, usage, format, pool, &pBuffer, pShared );
+			return Made<D3D9IndexBuffer>( hr, pBuffer, ppBuffer );
 		}
 		HRESULT STDMETHODCALLTYPE CreateRenderTarget( UINT w, UINT h, D3DFORMAT format, D3DMULTISAMPLE_TYPE samples, DWORD quality, BOOL bLockable, IDirect3DSurface9 **ppSurface, HANDLE *pShared ) override
 		{
@@ -615,7 +619,9 @@ namespace
 		HRESULT STDMETHODCALLTYPE CreateVertexDeclaration( const D3DVERTEXELEMENT9 *pElements, IDirect3DVertexDeclaration9 **ppDecl ) override
 		{
 			CVkVertexDecl *pDecl = nullptr;
-			return Made<D3D9VertexDeclaration>( m_pDevice->CreateVertexDeclaration( pElements, &pDecl ), pDecl, ppDecl );
+			// called before its result is read
+			const HRESULT hr = m_pDevice->CreateVertexDeclaration( pElements, &pDecl );
+			return Made<D3D9VertexDeclaration>( hr, pDecl, ppDecl );
 		}
 		HRESULT STDMETHODCALLTYPE SetVertexDeclaration( IDirect3DVertexDeclaration9 *pDecl ) override
 		{
@@ -627,7 +633,9 @@ namespace
 		HRESULT STDMETHODCALLTYPE CreateVertexShader( const DWORD *pFunction, IDirect3DVertexShader9 **ppShader ) override
 		{
 			CVkShader *pShader = nullptr;
-			return Made<D3D9VertexShader>( m_pDevice->CreateVertexShader( pFunction, &pShader ), pShader, ppShader );
+			// called before its result is read
+			const HRESULT hr = m_pDevice->CreateVertexShader( pFunction, &pShader );
+			return Made<D3D9VertexShader>( hr, pShader, ppShader );
 		}
 		HRESULT STDMETHODCALLTYPE SetVertexShader( IDirect3DVertexShader9 *pShader ) override
 		{
@@ -655,7 +663,9 @@ namespace
 		HRESULT STDMETHODCALLTYPE CreatePixelShader( const DWORD *pFunction, IDirect3DPixelShader9 **ppShader ) override
 		{
 			CVkShader *pShader = nullptr;
-			return Made<D3D9PixelShader>( m_pDevice->CreatePixelShader( pFunction, &pShader ), pShader, ppShader );
+			// called before its result is read
+			const HRESULT hr = m_pDevice->CreatePixelShader( pFunction, &pShader );
+			return Made<D3D9PixelShader>( hr, pShader, ppShader );
 		}
 		HRESULT STDMETHODCALLTYPE SetPixelShader( IDirect3DPixelShader9 *pShader ) override
 		{

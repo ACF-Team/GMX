@@ -651,7 +651,7 @@ void GmxcAddHeightmap( const GmxcKeys &keys, const std::vector<GmxcKeys> &layers
 }
 
 // Its points moved to the curves that shape the ground: up where one crosses a dip, then down where the ground would stand
-// over one. Going down never puts the ground over another road, so once over them all does it
+// over one. Each undoes a little of the other where roads are close on a slope, so a few times over. Down is last
 static void ShapeUnderCurves( std::vector<Field> &fields, std::size_t nField, const GmxcObjects &objects )
 {
 	Field &f = fields[nField];
@@ -661,6 +661,7 @@ static void ShapeUnderCurves( std::vector<Field> &fields, std::size_t nField, co
 	// ground this far over a road is over it, not in its way
 	const double Over = 4096.0;
 	std::atomic<std::size_t> pressed{ 0 }, filled{ 0 };
+	const int Rounds = 4;
 	const double RowsAtOnce = 32.0;
 	const int nBands = (int)( f.pointsY / RowsAtOnce ) + 1;
 	auto rowOf = [&]( const DVector &p ) { return ( f.WorldToLocal( { p.x, p.y, p.z } ).y + f.sizeY * 0.5 ) / f.stepY; };
@@ -704,9 +705,9 @@ static void ShapeUnderCurves( std::vector<Field> &fields, std::size_t nField, co
 			reach[band].push_back( (std::uint32_t)c );
 	}
 	// a band moves points of its own rows and the next one's first: every other band at once
-	for ( int pass = 0; pass < 2; pass++ )
+	for ( int n = 0; n < Rounds * 2; n++ )
 	for ( int odd = 0; odd < 2; odd++ )
-	ParallelFor( ( nBands + 1 - odd ) / 2, [&]( std::size_t half ) {
+	ParallelFor( ( nBands + 1 - odd ) / 2, [&, pass = n % 2]( std::size_t half ) {
 	const int band = (int)half * 2 + odd;
 	const double firstRow = band * RowsAtOnce, endRow = firstRow + RowsAtOnce;
 	std::size_t movedDown = 0, movedUp = 0;

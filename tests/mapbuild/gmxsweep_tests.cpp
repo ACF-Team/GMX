@@ -138,17 +138,3 @@ TEST(GmxSweep, FarKeepsBendsAndDropsNarrow)
 	gmxsweep::BuildFar(data, 0, {1.0f, 150.0f, 0.0f, true}, cell);
 	EXPECT_EQ(cell.vertices.size(), 24u);
 }
-
-TEST(GmxSweep, FarSkirts)
-{
-	auto data = Strip();
-	gmxsweep::Cell cell;
-	gmxsweep::BuildFar(data, 0, {1.0f, 4096.0f, 0.0f, true, true}, cell);
-	// each row's two edges twice more, the second as the skirt, and walls down both sides and both ends
-	EXPECT_EQ(cell.vertices.size(), 12u);
-	EXPECT_EQ(cell.skirt.size(), 4u);
-	ASSERT_EQ(cell.parts.size(), 1u);
-	EXPECT_EQ(cell.parts[0].indices.size(), 6u + 2u * 6u + 2u * 12u);
-	for (auto v : cell.skirt)
-		EXPECT_FLOAT_EQ(cell.vertices[v].position[0], cell.vertices[v - 2].position[0]);
-}

@@ -772,7 +772,7 @@ namespace gmxmap
 		return bits;
 	}
 
-	Bytes EncodeChunk(const std::vector<std::uint8_t>& slots, int bits, const std::vector<ChunkLevel>& levels, const ChunkCuts& cuts)
+	Bytes EncodeChunk(const std::vector<std::uint8_t>& slots, int bits, const std::vector<ChunkLevel>& levels)
 	{
 		Bytes out(slots.begin(), slots.end());
 		out.resize(Pad4(out.size()));
@@ -804,12 +804,6 @@ namespace gmxmap
 				}
 			}
 		}
-		auto put = [&](const void* data, std::size_t size) {
-			const auto* bytes = static_cast<const std::uint8_t*>(data);
-			out.insert(out.end(), bytes, bytes + size);
-		};
-		put(cuts.cells.data(), cuts.cells.size() * sizeof(CutCell));
-		put(cuts.points.data(), cuts.points.size() * sizeof(CutPoint));
 		return out;
 	}
 
@@ -848,36 +842,7 @@ namespace gmxmap
 			level.end = at;
 			view.levels.push_back(level);
 		}
-		if (chunk.flags & ChunkCut)
-		{
-			if (static_cast<std::size_t>(end - at) < static_cast<std::size_t>(chunk.cutCells) * sizeof(CutCell))
-				return Fail(error, "HEIGHTMAP_CHUNKS: a chunk's cut cells are cut short");
-			view.cutCells = reinterpret_cast<const CutCell*>(at);
-			view.cutCellCount = chunk.cutCells;
-			at += static_cast<std::size_t>(chunk.cutCells) * sizeof(CutCell);
-			std::uint64_t triangles = 0;
-			for (std::uint32_t c = 0; c < chunk.cutCells; ++c)
-			{
-				const auto& cell = view.cutCells[c];
-				if (cell.cell >= heightmap.chunkCells * heightmap.chunkCells || (c > 0 && cell.cell <= view.cutCells[c - 1].cell))
-					return Fail(error, "HEIGHTMAP_CHUNKS: a chunk's cut cells are out of order");
-				triangles = std::max<std::uint64_t>(triangles, static_cast<std::uint64_t>(cell.triangleFirst) + cell.triangleCount);
-			}
-			if (static_cast<std::uint64_t>(end - at) < triangles * 3 * sizeof(CutPoint))
-				return Fail(error, "HEIGHTMAP_CHUNKS: a chunk's cut triangles are cut short");
-			view.cutPoints = reinterpret_cast<const CutPoint*>(at);
-		}
 		return true;
-	}
-
-	const CutCell* ChunkView::Cut(std::uint32_t i, std::uint32_t j) const
-	{
-		if (!cutCellCount || levels.empty())
-			return nullptr;
-		const std::uint32_t cell = j * (levels[0].side - 1) + i;
-		const CutCell* last = cutCells + cutCellCount;
-		const CutCell* found = std::lower_bound(cutCells, last, cell, [](const CutCell& c, std::uint32_t value) { return c.cell < value; });
-		return found != last && found->cell == cell ? found : nullptr;
 	}
 
 	std::uint32_t ChunkLevelView::Steps(std::uint32_t i, std::uint32_t j) const

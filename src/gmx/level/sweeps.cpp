@@ -145,7 +145,6 @@ namespace gmx::level
 		built.corner = corner;
 		built.vertices = std::move(made.vertices);
 		built.parts = std::move(made.parts);
-		built.skirt = std::move(made.skirt);
 		return built;
 	}
 

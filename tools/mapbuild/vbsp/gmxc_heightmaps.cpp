@@ -98,10 +98,6 @@ namespace
 		// a cell each, from its point on x and y
 		std::vector<std::uint8_t> holes;
 		float low = 0.0f, high = 0.0f;
-		// where Hammer's Level to Curves cuts its ground away: triangles, three points each, in its own frame
-		std::vector<V3> cuts;
-		// by cell, j * (pointsX - 1) + i, the first points of the cuts that reach it (IndexCuts)
-		std::unordered_map<std::uint64_t, std::vector<std::uint32_t>> cutsAt;
 
 		float Height( std::uint32_t i, std::uint32_t j ) const { return heights[(std::size_t)j * pointsX + i]; }
 		V3 LocalToWorld( const V3 &l ) const { return center + axes[0] * l.x + axes[1] * l.y + axes[2] * l.z; }
@@ -265,8 +261,6 @@ namespace
 		f.holes.assign( (std::size_t)( f.pointsX - 1 ) * ( f.pointsY - 1 ), 0 );
 		if ( !pData )
 			return f;
-		for ( const auto &p : pData->cuts )
-			f.cuts.push_back( { p.x, p.y, p.z } );
 
 		std::vector<float> holeAmount;
 		for ( const auto &tile : pData->baked )
@@ -436,406 +430,6 @@ namespace
 		}
 	}
 
-	// A cut triangle further than this over the ground (a bridge) or under it (a tunnel) at all its points isn't cut into it
-	const double CutReach = 256.0;
-	// pieces of a cut cell smaller than this, in cells, are left out
-	const double MinPieceArea = 1e-7;
-
-	// A point seen from above, in points from the heightmap's first
-	struct Flat
-	{
-		double u, v;
-	};
-
-	// A cut cell's lists are in a block its thread keeps: the tools' allocator is slow with every core in it at once
-	using Outline = std::pmr::vector<Flat>;
-	using OutlineList = std::pmr::vector<Outline>;
-
-	template <class Points>
-	double SignedArea( const Points &p )
-	{
-		double a = 0.0;
-		for ( std::size_t k = 0; k < p.size(); k++ )
-		{
-			const Flat &s = p[k], &t = p[( k + 1 ) % p.size()];
-			a += s.u * t.v - t.u * s.v;
-		}
-		return a * 0.5;
-	}
-
-	// What's left of a convex polygon outside a triangle, as convex polygons. False when the triangle doesn't reach it
-	bool Subtract( const Outline &polygon, const Flat triangle[3], OutlineList &out )
-	{
-		std::pmr::memory_resource *memory = out.get_allocator().resource();
-		// anticlockwise: its inside is left of each edge
-		Flat t[3] = { triangle[0], triangle[1], triangle[2] };
-		const double area = ( t[1].u - t[0].u ) * ( t[2].v - t[0].v ) - ( t[2].u - t[0].u ) * ( t[1].v - t[0].v );
-		if ( fabs( area ) < 1e-12 )
-			return false;
-		if ( area < 0.0 )
-			std::swap( t[1], t[2] );
-		auto side = [&]( int e, const Flat &p ) {
-			const Flat &a = t[e], &b = t[( e + 1 ) % 3];
-			return ( b.u - a.u ) * ( p.v - a.v ) - ( b.v - a.v ) * ( p.u - a.u );
-		};
-		// all of it outside one edge: untouched
-		for ( int e = 0; e < 3; e++ )
-		{
-			if ( std::all_of( polygon.begin(), polygon.end(), [&]( const Flat &p ) { return side( e, p ) <= 0.0; } ) )
-				return false;
-		}
-		Outline inside( polygon, memory );
-		for ( int e = 0; e < 3 && inside.size() >= 3; e++ )
-		{
-			Outline in( memory ), outside( memory );
-			for ( std::size_t k = 0; k < inside.size(); k++ )
-			{
-				const Flat &p = inside[k], &q = inside[( k + 1 ) % inside.size()];
-				const double sp = side( e, p ), sq = side( e, q );
-				if ( sp >= 0.0 )
-					in.push_back( p );
-				if ( sp <= 0.0 )
-					outside.push_back( p );
-				if ( ( sp > 0.0 && sq < 0.0 ) || ( sp < 0.0 && sq > 0.0 ) )
-				{
-					const double s = sp / ( sp - sq );
-					const Flat x{ p.u + ( q.u - p.u ) * s, p.v + ( q.v - p.v ) * s };
-					in.push_back( x );
-					outside.push_back( x );
-				}
-			}
-			if ( outside.size() >= 3 && fabs( SignedArea( outside ) ) > MinPieceArea )
-				out.push_back( std::move( outside ) );
-			inside = std::move( in );
-		}
-		return true;
-	}
-
-	// The outlines of what convex pieces cover between them, anticlockwise. Subtract leaves points along the pieces'
-	// straight edges where a cut's line went on across them: those go, but for the ones keep wants, so an outline has no
-	// point its neighbour across an edge lacks. False when the pieces leave a hole or their edges don't close
-	template <class Keep>
-	bool Outlines( const OutlineList &pieces, const Keep &keep, OutlineList &loops )
-	{
-		std::pmr::memory_resource *memory = loops.get_allocator().resource();
-		const double near = 1e-7;
-		Outline points( memory );
-		auto index = [&]( const Flat &p ) {
-			for ( std::size_t k = 0; k < points.size(); k++ )
-			{
-				if ( fabs( points[k].u - p.u ) < near && fabs( points[k].v - p.v ) < near )
-					return (std::uint32_t)k;
-			}
-			points.push_back( p );
-			return (std::uint32_t)( points.size() - 1 );
-		};
-		std::pmr::vector<std::pmr::vector<std::uint32_t>> rings( memory );
-		for ( const auto &piece : pieces )
-		{
-			std::pmr::vector<std::uint32_t> ring( memory );
-			for ( const Flat &p : piece )
-			{
-				const std::uint32_t at = index( p );
-				if ( ring.empty() || ( ring.back() != at && ring.front() != at ) )
-					ring.push_back( at );
-			}
-			if ( ring.size() < 3 )
-				continue;
-			if ( SignedArea( piece ) < 0.0 )
-				std::reverse( ring.begin(), ring.end() );
-			rings.push_back( std::move( ring ) );
-		}
-		// each edge in steps between the points that lie along it: then an edge two pieces share is in both, opposite ways
-		std::pmr::map<std::pair<std::uint32_t, std::uint32_t>, int> edges( memory );
-		std::pmr::vector<std::pair<double, std::uint32_t>> along( memory );
-		for ( const auto &ring : rings )
-		{
-			for ( std::size_t k = 0; k < ring.size(); k++ )
-			{
-				const std::uint32_t a = ring[k], b = ring[( k + 1 ) % ring.size()];
-				const Flat &pa = points[a], &pb = points[b];
-				const double du = pb.u - pa.u, dv = pb.v - pa.v, length = du * du + dv * dv;
-				along.clear();
-				for ( std::uint32_t w = 0; w < points.size() && length > 0.0; w++ )
-				{
-					if ( w == a || w == b )
-						continue;
-					const double t = ( ( points[w].u - pa.u ) * du + ( points[w].v - pa.v ) * dv ) / length;
-					if ( t <= 0.0 || t >= 1.0 )
-						continue;
-					const double eu = pa.u + du * t - points[w].u, ev = pa.v + dv * t - points[w].v;
-					if ( eu * eu + ev * ev < near * near )
-						along.push_back( { t, w } );
-				}
-				std::sort( along.begin(), along.end() );
-				std::uint32_t from = a;
-				for ( const auto &step : along )
-				{
-					edges[{ from, step.second }]++;
-					from = step.second;
-				}
-				edges[{ from, b }]++;
-			}
-		}
-		// the edges nothing shares are the outline's
-		std::pmr::multimap<std::uint32_t, std::uint32_t> next( memory );
-		for ( const auto &edge : edges )
-		{
-			if ( !edges.count( { edge.first.second, edge.first.first } ) )
-				next.insert( edge.first );
-		}
-		while ( !next.empty() )
-		{
-			std::pmr::vector<std::uint32_t> loop( memory );
-			std::uint32_t first = next.begin()->first, from = first, at = next.begin()->second;
-			next.erase( next.begin() );
-			loop.push_back( first );
-			while ( at != first )
-			{
-				if ( loop.size() > points.size() * 4 )
-					return false;
-				loop.push_back( at );
-				// where outlines touch at a point, the edge furthest to the left keeps to this one
-				auto range = next.equal_range( at );
-				if ( range.first == range.second )
-					return false;
-				auto best = range.first;
-				double bestTurn = -1e300;
-				const double iu = points[at].u - points[from].u, iv = points[at].v - points[from].v;
-				for ( auto it = range.first; it != range.second; ++it )
-				{
-					const double ou = points[it->second].u - points[at].u, ov = points[it->second].v - points[at].v;
-					const double turn = atan2( iu * ov - iv * ou, iu * ou + iv * ov );
-					if ( turn > bestTurn )
-					{
-						bestTurn = turn;
-						best = it;
-					}
-				}
-				from = at;
-				at = best->second;
-				next.erase( best );
-			}
-			// the points along its straight edges
-			bool changed = true;
-			while ( changed && loop.size() > 3 )
-			{
-				changed = false;
-				for ( std::size_t k = 0; k < loop.size() && loop.size() > 3; k++ )
-				{
-					const Flat &a = points[loop[( k + loop.size() - 1 ) % loop.size()]], &b = points[loop[k]], &c = points[loop[( k + 1 ) % loop.size()]];
-					const double cross = ( b.u - a.u ) * ( c.v - b.v ) - ( b.v - a.v ) * ( c.u - b.u );
-					const double span = fabs( c.u - a.u ) + fabs( c.v - a.v );
-					if ( fabs( cross ) <= near * span && !keep( b ) )
-					{
-						loop.erase( loop.begin() + (std::ptrdiff_t)k );
-						changed = true;
-						k--;
-					}
-				}
-			}
-			Outline outline( memory );
-			for ( std::uint32_t k : loop )
-				outline.push_back( points[k] );
-			const double area = SignedArea( outline );
-			if ( area < -MinPieceArea )
-				return false;
-			if ( area > MinPieceArea )
-				loops.push_back( std::move( outline ) );
-		}
-		return true;
-	}
-
-	// Its cut triangles in points from its first point at their own heights, by the cells they reach: those that come
-	// within CutReach of the ground
-	void IndexCuts( Field &f )
-	{
-		f.cutsAt.clear();
-		for ( std::size_t t = 0; t + 2 < f.cuts.size(); t += 3 )
-		{
-			bool near = false;
-			double u0 = 1e300, v0 = 1e300, u1 = -1e300, v1 = -1e300;
-			for ( int k = 0; k < 3; k++ )
-			{
-				const V3 &p = f.cuts[t + k];
-				double h;
-				near = near || ( f.GroundAt( p.x, p.y, h ) && fabs( p.z - h ) <= CutReach );
-				const double u = ( p.x + f.sizeX * 0.5 ) / f.stepX, v = ( p.y + f.sizeY * 0.5 ) / f.stepY;
-				u0 = std::min( u0, u ), v0 = std::min( v0, v ), u1 = std::max( u1, u ), v1 = std::max( v1, v );
-			}
-			if ( !near )
-				continue;
-			const long long i0 = std::max( (long long)floor( u0 ), 0LL ), i1 = std::min( (long long)floor( u1 ), (long long)f.pointsX - 2 );
-			const long long j0 = std::max( (long long)floor( v0 ), 0LL ), j1 = std::min( (long long)floor( v1 ), (long long)f.pointsY - 2 );
-			for ( long long j = j0; j <= j1; j++ )
-			{
-				for ( long long i = i0; i <= i1; i++ )
-					f.cutsAt[(std::uint64_t)j * ( f.pointsX - 1 ) + i].push_back( (std::uint32_t)t );
-			}
-		}
-	}
-
-	// Cell (i, j)'s ground with the cut triangles that reach it taken out: triangles, three points each, in points from
-	// the heightmap's first point and its own heights, clockwise seen from above. False when they leave it whole
-	bool CutCell( const Field &f, std::uint32_t i, std::uint32_t j, const std::vector<std::uint32_t> &cuts, std::vector<V3> &triangles )
-	{
-		thread_local std::vector<std::byte> block( 1 << 18 );
-		std::pmr::monotonic_buffer_resource memory( block.data(), block.size() );
-		// the cuts in points
-		std::pmr::vector<V3> c( &memory );
-		for ( std::uint32_t t : cuts )
-		{
-			for ( int k = 0; k < 3; k++ )
-			{
-				const V3 &p = f.cuts[t + k];
-				c.push_back( { ( p.x + f.sizeX * 0.5 ) / f.stepX, ( p.y + f.sizeY * 0.5 ) / f.stepY, p.z } );
-			}
-		}
-		const double h00 = f.Height( i, j ), h10 = f.Height( i + 1, j ), h01 = f.Height( i, j + 1 ), h11 = f.Height( i + 1, j + 1 );
-		// the cell's two triangles, each cut on its own: the ground between the cuts stays on its own plane
-		const Flat corners[2][3] = { { { 0, 0 }, { 1, 0 }, { 1, 1 } }, { { 0, 0 }, { 1, 1 }, { 0, 1 } } };
-		bool cut = false;
-		std::pmr::vector<std::pair<int, Outline>> pieces( &memory );
-		// a point an outline keeps though it's along a straight edge: a corner of the cell's, or of a cut, where the
-		// neighbour across the edge or what the cut was made for has one too
-		auto keep = [&]( const Flat &p ) {
-			const double du = p.u - i, dv = p.v - j;
-			if ( ( fabs( du ) < 1e-7 || fabs( du - 1.0 ) < 1e-7 ) && ( fabs( dv ) < 1e-7 || fabs( dv - 1.0 ) < 1e-7 ) )
-				return true;
-			for ( const V3 &q : c )
-			{
-				if ( fabs( q.x - p.u ) < 1e-7 && fabs( q.y - p.v ) < 1e-7 )
-					return true;
-			}
-			return false;
-		};
-		for ( int half = 0; half < 2; half++ )
-		{
-			OutlineList left( &memory );
-			left.emplace_back();
-			for ( const Flat &corner : corners[half] )
-				left.back().push_back( { i + corner.u, j + corner.v } );
-			for ( std::size_t t = 0; t + 2 < c.size(); t += 3 )
-			{
-				const Flat triangle[3] = { { c[t].x, c[t].y }, { c[t + 1].x, c[t + 1].y }, { c[t + 2].x, c[t + 2].y } };
-				OutlineList next( &memory );
-				next.reserve( left.size() + 4 );
-				for ( auto &polygon : left )
-				{
-					if ( Subtract( polygon, triangle, next ) )
-						cut = true;
-					else
-						next.push_back( std::move( polygon ) );
-				}
-				left = std::move( next );
-			}
-			// one outline for each part of what's left, so its triangles meet at their corners. With a hole in it, the
-			// pieces as they are
-			OutlineList outlines( &memory );
-			if ( !Outlines( left, keep, outlines ) )
-				outlines = std::move( left );
-			for ( auto &polygon : outlines )
-				pieces.emplace_back( half, std::move( polygon ) );
-		}
-		if ( !cut )
-			return false;
-
-		// on a cut's edge, its height there
-		auto onCut = [&]( const Flat &p, double &h ) {
-			double sum = 0.0;
-			int count = 0;
-			for ( std::size_t t = 0; t + 2 < c.size(); t += 3 )
-			{
-				for ( int k = 0; k < 3; k++ )
-				{
-					const V3 &a = c[t + k], &b = c[t + ( k + 1 ) % 3];
-					const double du = b.x - a.x, dv = b.y - a.y, length = du * du + dv * dv;
-					const double s = length > 1e-18 ? std::clamp( ( ( p.u - a.x ) * du + ( p.v - a.y ) * dv ) / length, 0.0, 1.0 ) : 0.0;
-					const double eu = a.x + du * s - p.u, ev = a.y + dv * s - p.v;
-					if ( eu * eu + ev * ev < 1e-10 )
-					{
-						sum += a.z + ( b.z - a.z ) * s;
-						count++;
-					}
-				}
-			}
-			if ( count )
-				h = sum / count;
-			return count > 0;
-		};
-		// the cell's four sides and its diagonal: how far along one a point on it is
-		auto along = [&]( const Flat &p, int line, double &t ) {
-			const double du = p.u - i, dv = p.v - j, tiny = 1e-7;
-			t = line < 2 ? du : line < 4 ? dv : du;
-			return line == 0 ? fabs( dv ) < tiny : line == 1 ? fabs( dv - 1.0 ) < tiny : line == 2 ? fabs( du ) < tiny : line == 3 ? fabs( du - 1.0 ) < tiny : fabs( du - dv ) < tiny;
-		};
-		// along those the ground runs straight between the corners and the cuts' edges that cross them, as it does in
-		// the cell on the other side, whatever other points a piece has there
-		using Line = std::pmr::vector<std::pair<double, double>>;
-		Line fixed[5] = { Line( { { 0.0, h00 }, { 1.0, h10 } }, &memory ), Line( { { 0.0, h01 }, { 1.0, h11 } }, &memory ),
-			Line( { { 0.0, h00 }, { 1.0, h01 } }, &memory ), Line( { { 0.0, h10 }, { 1.0, h11 } }, &memory ), Line( { { 0.0, h00 }, { 1.0, h11 } }, &memory ) };
-		for ( const auto &[half, polygon] : pieces )
-		{
-			for ( const Flat &p : polygon )
-			{
-				double h, t;
-				if ( !onCut( p, h ) )
-					continue;
-				for ( int line = 0; line < 5; line++ )
-				{
-					if ( along( p, line, t ) && t > 1e-7 && t < 1.0 - 1e-7 )
-						fixed[line].push_back( { t, h } );
-				}
-			}
-		}
-		for ( auto &line : fixed )
-			std::sort( line.begin(), line.end() );
-		// anywhere else the ground's, on its half's plane
-		auto height = [&]( int half, const Flat &p ) {
-			double h, t;
-			if ( onCut( p, h ) )
-				return h;
-			for ( int line = 0; line < 5; line++ )
-			{
-				if ( !along( p, line, t ) )
-					continue;
-				const auto &points = fixed[line];
-				auto next = std::lower_bound( points.begin(), points.end(), std::make_pair( t, -1e300 ) );
-				if ( next == points.begin() )
-					return next->second;
-				if ( next == points.end() )
-					return points.back().second;
-				const auto before = next - 1;
-				const double span = next->first - before->first;
-				return span > 1e-12 ? before->second + ( next->second - before->second ) * ( t - before->first ) / span : next->second;
-			}
-			const double fu = p.u - i, fv = p.v - j;
-			return half == 0 ? h00 + ( h10 - h00 ) * fu + ( h11 - h10 ) * fv : h00 + ( h01 - h00 ) * fv + ( h11 - h01 ) * fu;
-		};
-		std::vector<std::uint32_t> ears;
-		for ( auto &[half, polygon] : pieces )
-		{
-			// clockwise seen from above
-			if ( SignedArea( polygon ) > 0.0 )
-				std::reverse( polygon.begin(), polygon.end() );
-			// what's left beside a cut is seldom convex
-			std::pmr::vector<V3> at( &memory );
-			for ( const Flat &p : polygon )
-				at.push_back( { p.u, p.v, 0.0 } );
-			hammermesh::TriangulatePolygon( (std::uint32_t)at.size(), [&]( std::uint32_t k ) { return (const double *)&at[k].x; }, ears );
-			for ( std::size_t k = 0; k + 2 < ears.size(); k += 3 )
-			{
-				const Flat ear[3] = { polygon[ears[k]], polygon[ears[k + 1]], polygon[ears[k + 2]] };
-				const double area = ( ear[1].u - ear[0].u ) * ( ear[2].v - ear[0].v ) - ( ear[2].u - ear[0].u ) * ( ear[1].v - ear[0].v );
-				if ( fabs( area ) * 0.5 <= MinPieceArea )
-					continue;
-				for ( const Flat &p : ear )
-					triangles.push_back( { p.u, p.v, height( half, p ) } );
-			}
-		}
-		return true;
-	}
-
 	std::uint32_t ChunkCellsFor( double spacing, double tileSize )
 	{
 		// about a world tile, 32 to 256 cells
@@ -915,39 +509,6 @@ namespace
 		if ( holes == (std::size_t)cells * cells || cellsIn == 0 )
 			r.flags |= gmxmap::ChunkEmpty;
 
-		// its own cells that cuts reach, in cells from its first point and heights from its base
-		gmxmap::ChunkCuts cuts;
-		if ( !f.cutsAt.empty() && !( r.flags & gmxmap::ChunkEmpty ) )
-		{
-			std::vector<V3> triangles;
-			for ( std::uint32_t j = 0; j < cells; j++ )
-			{
-				for ( std::uint32_t i = 0; i < cells; i++ )
-				{
-					const std::uint32_t gi = i0 + i, gj = j0 + j;
-					if ( gi + 1 >= f.pointsX || gj + 1 >= f.pointsY || f.Hole( gi, gj ) )
-						continue;
-					const auto found = f.cutsAt.find( (std::uint64_t)gj * ( f.pointsX - 1 ) + gi );
-					triangles.clear();
-					if ( found == f.cutsAt.end() || !CutCell( f, gi, gj, found->second, triangles ) )
-						continue;
-					cuts.cells.push_back( { j * cells + i, (std::uint32_t)( cuts.points.size() / 3 ), (std::uint32_t)( triangles.size() / 3 ) } );
-					for ( const V3 &p : triangles )
-					{
-						const float h = (float)( p.z - low );
-						cuts.points.push_back( { (float)( p.x - i0 ), (float)( p.y - j0 ), h } );
-						r.heightMin = std::min( r.heightMin, h );
-						r.heightMax = std::max( r.heightMax, h );
-					}
-				}
-			}
-			if ( !cuts.cells.empty() )
-			{
-				r.flags |= gmxmap::ChunkCut;
-				r.cutCells = (std::uint32_t)cuts.cells.size();
-			}
-		}
-
 		std::vector<gmxmap::ChunkLevel> levels;
 		for ( std::uint32_t l = 0; l <= out.lodCount; l++ )
 		{
@@ -1006,7 +567,7 @@ namespace
 			}
 			levels.push_back( std::move( level ) );
 		}
-		e.data = gmxmap::EncodeChunk( slots, bits, levels, cuts );
+		e.data = gmxmap::EncodeChunk( slots, bits, levels );
 		return e;
 	}
 }
@@ -1271,8 +832,6 @@ void GmxcLoadHeightmaps( const char *pszSource )
 	for ( std::size_t n = 0; n < fields.size(); n++ )
 		ShapeUnderCurves( fields, n, GmxcMapObjects( pszSource ) );
 	ResolveOverlaps( fields );
-	for ( Field &f : fields )
-		IndexCuts( f );
 }
 
 bool GmxcOnGround( const DVector &point )
@@ -1285,29 +844,6 @@ bool GmxcOnGround( const DVector &point )
 		double along;
 		if ( f.GroundUnder( p, up, along ) && within( -along ) )
 			return true;
-		// in a cut the ground has for it, it lies on the ground there
-		if ( f.cutsAt.empty() )
-			continue;
-		const V3 l = f.WorldToLocal( p );
-		const double u = ( l.x + f.sizeX * 0.5 ) / f.stepX, v = ( l.y + f.sizeY * 0.5 ) / f.stepY;
-		if ( u < 0.0 || v < 0.0 || u >= f.pointsX - 1.0 || v >= f.pointsY - 1.0 )
-			continue;
-		const auto found = f.cutsAt.find( (std::uint64_t)v * ( f.pointsX - 1 ) + (std::uint64_t)u );
-		if ( found == f.cutsAt.end() )
-			continue;
-		for ( std::uint32_t t : found->second )
-		{
-			const V3 &a = f.cuts[t], &b = f.cuts[t + 1], &c = f.cuts[t + 2];
-			const double area = ( b.x - a.x ) * ( c.y - a.y ) - ( c.x - a.x ) * ( b.y - a.y );
-			if ( fabs( area ) < 1e-9 )
-				continue;
-			const double w1 = ( ( l.x - a.x ) * ( c.y - a.y ) - ( c.x - a.x ) * ( l.y - a.y ) ) / area;
-			const double w2 = ( ( b.x - a.x ) * ( l.y - a.y ) - ( l.x - a.x ) * ( b.y - a.y ) ) / area;
-			if ( w1 < -1e-6 || w2 < -1e-6 || w1 + w2 > 1.0 + 1e-6 )
-				continue;
-			if ( within( l.z - ( a.z * ( 1.0 - w1 - w2 ) + b.z * w1 + c.z * w2 ) ) )
-				return true;
-		}
 	}
 	return false;
 }
@@ -1357,20 +893,19 @@ void GmxcCompileHeightmaps( const char *pszSource, double tileSize, const std::f
 		ParallelFor( encoded.size(), [&]( std::size_t k ) {
 			encoded[k] = EncodeChunk( f, h, (std::uint32_t)( k % h.chunksX ), (std::uint32_t)( k / h.chunksX ) );
 		} );
-		std::size_t bytesOut = 0, empty = 0, cutCells = 0;
+		std::size_t bytesOut = 0, empty = 0;
 		int widest = 0;
 		for ( Encoded &e : encoded )
 		{
 			e.record.heightmap = (std::uint32_t)out.heightmaps.size();
 			bytesOut += e.data.size();
 			empty += ( e.record.flags & gmxmap::ChunkEmpty ) != 0;
-			cutCells += e.record.cutCells;
 			widest = std::max( widest, (int)e.record.bits );
 			out.chunks.push_back( e.record );
 			chunkData.push_back( std::move( e.data ) );
 		}
-		Msg( "gmxbsp: heightmap %d: %u x %u points, %u x %u chunks of %u cells (%zu empty, %zu cells cut along curves), %u coarser copies, up to %d bits, %.1f MB\n",
-			f.id, h.pointsX, h.pointsY, h.chunksX, h.chunksY, h.chunkCells, empty, cutCells, h.lodCount, widest, bytesOut / 1048576.0 );
+		Msg( "gmxbsp: heightmap %d: %u x %u points, %u x %u chunks of %u cells (%zu empty), %u coarser copies, up to %d bits, %.1f MB\n",
+			f.id, h.pointsX, h.pointsY, h.chunksX, h.chunksY, h.chunkCells, empty, h.lodCount, widest, bytesOut / 1048576.0 );
 		out.heightmaps.push_back( h );
 		out.slots.push_back( {} );
 		for ( const std::string &material : f.materials )

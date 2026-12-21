@@ -17,9 +17,8 @@ namespace gmx::level::test
 	/// A cube from (0, 0, 0) to (64, 64, 64) in tile (0, 0, 0), a flat heightmap at height -100 over the tiles from -1 to 0
 	/// on x and y, and a sea up to -50. With ramp, a colliding mesh too: a square from x and y 1000 to 1200, rising from 0 at
 	/// y 1000 to 100 at y 1200. With stacked, a second heightmap over tile (0, 0): flat at 2000, solid 300 down, its cells
-	/// from x 4096 on holes. With cut, the ground's cell from x 1024 to 1536 and y 0 to 512 is cut: only its half nearest
-	/// (1024, 0) is left, raised to -90
-	inline gmxmap::Map MakeMap(bool ramp = false, bool stacked = false, bool cut = false)
+	/// from x 4096 on holes.
+	inline gmxmap::Map MakeMap(bool ramp = false, bool stacked = false)
 	{
 		gmxmap::Map map;
 		gmxmap::StringTable strings;
@@ -106,18 +105,8 @@ namespace gmx::level::test
 				chunk.x = x;
 				chunk.y = y;
 				chunk.slotCount = 1;
-				gmxmap::ChunkCuts cuts;
-				if (cut && x == 1 && y == 1)
-				{
-					chunk.flags |= gmxmap::ChunkCut;
-					chunk.cutCells = 1;
-					chunk.heightMax = 10.0f;
-					cuts.cells.push_back({2, 0, 1});
-					// clockwise from above
-					cuts.points = {{2, 0, 10}, {2, 1, 10}, {3, 0, 10}};
-				}
 				chunks.push_back(chunk);
-				chunkData.push_back(gmxmap::EncodeChunk({0}, 0, {flat}, cuts));
+				chunkData.push_back(gmxmap::EncodeChunk({0}, 0, {flat}));
 			}
 		}
 		if (stacked)
@@ -170,9 +159,9 @@ namespace gmx::level::test
 
 	/// MakeMap's map, loaded
 	inline std::shared_ptr<gmx::level::Level> MakeLevel(bool ramp = false, gmx::level::VertexUse use = gmx::level::VertexUse::Drawn,
-		bool stacked = false, bool cut = false)
+		bool stacked = false)
 	{
-		auto level = gmx::level::Level::Load("test", MakeMap(ramp, stacked, cut), gmx::level::LightRange::None, use);
+		auto level = gmx::level::Level::Load("test", MakeMap(ramp, stacked), gmx::level::LightRange::None, use);
 		EXPECT_TRUE(level.has_value()) << (level ? "" : level.error());
 		return level ? *level : nullptr;
 	}

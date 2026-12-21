@@ -190,8 +190,6 @@ namespace gmxsweep
 	{
 		std::vector<Vertex> vertices;
 		std::vector<Part> parts;
-		/// BuildFar's skirts: the vertices that stay where they are when the rest are raised
-		std::vector<std::uint32_t> skirt;
 	};
 
 	/// A section's adjoining faces within this of each other share their vertices and are shaded smooth: its cosine
@@ -377,9 +375,6 @@ namespace gmxsweep
 		float narrowest = 0.0f;
 		/// Shapes that face up are kept
 		bool shapes = true;
-		/// Every path and shape has its outer edges again as Cell::skirt, with faces down to them seen from outside: raised
-		/// off ground that's cut away under it, nothing shows under its sides
-		bool skirts = false;
 	};
 
 	namespace detail
@@ -426,21 +421,6 @@ namespace gmxsweep
 	inline void BuildFar(const Data& data, std::uint32_t cellIndex, const FarDetail& level, Cell& out)
 	{
 		const auto& cell = data.cells[cellIndex];
-		// a quad between two vertices and their skirt copies, seen from the left of the way from the first to the second, or
-		// from the right, or from both
-		enum class Seen { Left, Right, Both };
-		auto wall = [&](Part& part, std::uint32_t top0, std::uint32_t top1, std::uint32_t low0, std::uint32_t low1, Seen seen) {
-			if (seen != Seen::Right)
-			{
-				for (auto index : {top0, low1, top1, top0, low0, low1})
-					part.indices.push_back(index);
-			}
-			if (seen != Seen::Left)
-			{
-				for (auto index : {top0, top1, low1, top0, low1, low0})
-					part.indices.push_back(index);
-			}
-		};
 		std::vector<bool> kept;
 		std::vector<std::uint32_t> rowsKept;
 		for (std::uint32_t s = cell.sweepFirst; s < cell.sweepFirst + cell.sweepCount; ++s)
@@ -469,9 +449,6 @@ namespace gmxsweep
 			}
 			const float scaleU = sweep.scale[0] != 0.0f ? sweep.scale[0] : 1.0f, scaleV = sweep.scale[1] != 0.0f ? sweep.scale[1] : 1.0f;
 			const auto& profile = data.profiles[sweep.profile];
-			// x and y of the right and left edges of what's made of it
-			float edge[2][2] = {};
-			bool edged = false;
 			for (std::uint32_t k = profile.sectionFirst; k < profile.sectionFirst + profile.sectionCount; ++k)
 			{
 				const auto& section = data.sections[k];
@@ -535,60 +512,7 @@ namespace gmxsweep
 					for (auto index : {a, b, c, a, c, d})
 						part.indices.push_back(index);
 				}
-				// the outermost strips' outer edges, for the skirt
-				if (!edged || points[right].x > edge[0][0])
-				{
-					edge[0][0] = points[right].x;
-					edge[0][1] = rightY;
-				}
-				if (!edged || points[left].x < edge[1][0])
-				{
-					edge[1][0] = points[left].x;
-					edge[1][1] = leftY;
-				}
-				edged = true;
 			}
-			if (!level.skirts || !edged)
-				continue;
-			// walls down from its two edges and its ends: each row's edges again, and those again as the skirt
-			const auto base = static_cast<std::uint32_t>(out.vertices.size());
-			for (auto r : rowsKept)
-			{
-				const auto& row = rows[r];
-				float wider = row.radius > 0.0f ? level.tolerance / row.radius : 0.0f;
-				for (int copy = 0; copy < 2; ++copy)
-				{
-					for (int side = 0; side < 2; ++side)
-					{
-						float x = edge[side][0] + (side ? -wider : wider), y = edge[side][1];
-						Vertex vertex;
-						float up[3];
-						for (int axis = 0; axis < 3; ++axis)
-						{
-							float rightAxis = static_cast<float>(row.right[axis]) / 32767.0f;
-							up[axis] = static_cast<float>(row.up[axis]) / 32767.0f;
-							vertex.position[axis] = row.position[axis] + (rightAxis * x + up[axis] * y) * row.radius;
-						}
-						vertex.normal = gmxmap::PackNormal(up[0], up[1], up[2]);
-						vertex.uv[0] = sweep.shift[0];
-						vertex.uv[1] = row.along / scaleV + sweep.shift[1];
-						if (copy)
-							out.skirt.push_back(static_cast<std::uint32_t>(out.vertices.size()));
-						out.vertices.push_back(vertex);
-					}
-				}
-			}
-			auto& part = detail::PartOf(out, sweep.material, false);
-			const auto count = static_cast<std::uint32_t>(rowsKept.size());
-			for (std::uint32_t r = 0; r + 1 < count; ++r)
-			{
-				std::uint32_t here = base + r * 4, next = here + 4;
-				wall(part, here, next, here + 2, next + 2, Seen::Right);
-				wall(part, here + 1, next + 1, here + 3, next + 3, Seen::Left);
-			}
-			std::uint32_t last = base + (count - 1) * 4;
-			wall(part, base, base + 1, base + 2, base + 3, Seen::Both);
-			wall(part, last, last + 1, last + 2, last + 3, Seen::Both);
 		}
 		if (!level.shapes)
 			return;
@@ -613,33 +537,6 @@ namespace gmxsweep
 			auto& part = detail::PartOf(out, shape.material, false);
 			for (std::uint32_t i = 0; i < shape.indexCount; ++i)
 				part.indices.push_back(base + shapes.indices[shape.indexFirst + i]);
-			if (!level.skirts)
-				continue;
-			// its outline: the edges only one of its triangles has
-			const auto* indices = shapes.indices.data() + shape.indexFirst;
-			std::vector<std::uint32_t> lowered(shape.vertexCount, gmxmap::NoIndex);
-			auto low = [&](std::uint32_t v) {
-				if (lowered[v] == gmxmap::NoIndex)
-				{
-					lowered[v] = static_cast<std::uint32_t>(out.vertices.size());
-					out.skirt.push_back(lowered[v]);
-					out.vertices.push_back(out.vertices[base + v]);
-				}
-				return lowered[v];
-			};
-			for (std::uint32_t i = 0; i < shape.indexCount; ++i)
-			{
-				std::uint32_t a = indices[i], b = indices[i - i % 3 + (i + 1) % 3];
-				bool shared = false;
-				for (std::uint32_t j = 0; j < shape.indexCount && !shared; ++j)
-					shared = indices[j] == b && indices[j - j % 3 + (j + 1) % 3] == a;
-				if (!shared)
-				{
-					auto low0 = low(a), low1 = low(b);
-					// its triangles are clockwise from above: its outside is on the left going round
-					wall(detail::PartOf(out, shape.material, false), base + a, base + b, low0, low1, Seen::Left);
-				}
-			}
 		}
 	}
 }

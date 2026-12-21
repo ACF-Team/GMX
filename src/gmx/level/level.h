@@ -292,22 +292,12 @@ namespace gmx::level
 			double u, v, h;
 		};
 		/// Calls fn(a, b, c) with each triangle of the ground of the cell from a chunk's point (i, j) on, clockwise seen
-		/// from above: its own two, a cut cell's (gmxmap::ChunkCut), none in a hole
+		/// from above: none in a hole
 		template <class Fn>
 		void ForEachCellTriangle(const Chunk& chunk, std::uint32_t i, std::uint32_t j, Fn&& fn) const
 		{
 			if (IsHole(chunk, i, j))
 				return;
-			if (const auto* cut = chunk.view.Cut(i, j))
-			{
-				for (auto t = cut->triangleFirst; t < cut->triangleFirst + cut->triangleCount; ++t)
-				{
-					const auto* p = chunk.view.cutPoints + static_cast<std::size_t>(t) * 3;
-					auto at = [&](const gmxmap::CutPoint& q) { return GroundPoint{q.u, q.v, chunk.record.base + q.h}; };
-					fn(at(p[0]), at(p[1]), at(p[2]));
-				}
-				return;
-			}
 			auto at = [&](std::uint32_t a, std::uint32_t b) { return GroundPoint{double(a), double(b), PointHeight(chunk, a, b)}; };
 			auto p00 = at(i, j), p10 = at(i + 1, j), p11 = at(i + 1, j + 1), p01 = at(i, j + 1);
 			fn(p00, p11, p10);

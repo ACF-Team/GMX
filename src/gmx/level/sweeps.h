@@ -33,8 +33,6 @@ namespace gmx::level
 		static constexpr std::uint32_t TrianglesPerRun = 32;
 		/// By part
 		std::vector<std::vector<Run>> runs;
-		/// Far's skirts: the vertices that stay where they are when the rest are raised (gmxsweep::Cell::skirt)
-		std::vector<std::uint32_t> skirt;
 
 		std::size_t Bytes() const;
 	};

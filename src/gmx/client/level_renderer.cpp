@@ -36,7 +36,6 @@
 #include <functional>
 #include <limits>
 #include <map>
-#include <set>
 #include <memory>
 #include <mutex>
 #include <numbers>
@@ -382,8 +381,6 @@ namespace gmx::client
 			std::vector<std::uint32_t> cells;
 			/// Nothing coarser is drawn past it
 			bool last = false;
-			/// Ground with its cuts can be drawn where it is
-			bool covers = false;
 		};
 
 		/// A sweep cell's or far node's vertices and indices, ready to be made into its meshes
@@ -1374,8 +1371,6 @@ namespace gmx::client
 		constexpr int GroundLevelsKept = 4;
 		/// 16 bit indices
 		constexpr std::size_t MeshVertexLimit = 65536;
-		/// How far a cut cell's ground goes on down and in under what cut it
-		constexpr double CutLip = 4.0;
 		/// How long a frame makes Drawn meshes for (one at least), and their vertices kept at most
 		constexpr auto DrawnMeshTime = std::chrono::milliseconds(3);
 		constexpr std::size_t DrawnVerticesKept = 12'000'000;
@@ -1394,12 +1389,14 @@ namespace gmx::client
 		/// A strip narrower than this times the distance its node is drawn from is left out
 		constexpr double SweepFarNarrowest = 0.0004;
 
-		/// What a far node at a level keeps. covers: the ground under it can be drawn with its cuts along the sweeps, which it
-		/// has to fill
-		gmxsweep::FarDetail SweepFarDetail(int farLevel, bool covers)
+		/// Far nodes under this level have the paths' shapes, the pads where roads meet
+		constexpr int SweepFarShapeLevels = 2;
+
+		/// What a far node at a level keeps
+		gmxsweep::FarDetail SweepFarDetail(int farLevel)
 		{
 			auto scale = static_cast<float>(1 << farLevel);
-			return {SweepFarTolerance * scale, 4096.0f * scale, covers ? 0.0f : static_cast<float>(SweepReach * SweepFarNarrowest) * scale, covers, covers};
+			return {SweepFarTolerance * scale, 4096.0f * scale, static_cast<float>(SweepReach * SweepFarNarrowest) * scale, farLevel < SweepFarShapeLevels};
 		}
 
 		double SweepFarLift(const level::Level& level, const math::Vector3d& point, int farLevel, bool last);
@@ -1444,17 +1441,13 @@ namespace gmx::client
 			else
 			{
 				const auto& node = graphics.sweepFar[index];
-				auto strips = std::make_shared<level::BuiltSweeps>(level.sweeps.Far(node.cells, SweepFarDetail(node.level, node.covers), node.corner));
-				// over the coarse ground drawn out there, but for the skirts
-				std::vector<bool> stays(strips->vertices.size());
-				for (auto v : strips->skirt)
-					stays[v] = true;
+				auto strips = std::make_shared<level::BuiltSweeps>(level.sweeps.Far(node.cells, SweepFarDetail(node.level), node.corner));
+				// over the coarse ground drawn out there
 				for (std::size_t v = 0; v < strips->vertices.size(); ++v)
 				{
 					auto& vertex = strips->vertices[v];
 					math::Vector3d point = node.corner + math::Vector3d{vertex.position[0], vertex.position[1], vertex.position[2]};
-					if (!stays[v])
-						vertex.position[2] += static_cast<float>(SweepFarLift(level, point, node.level, node.last));
+					vertex.position[2] += static_cast<float>(SweepFarLift(level, point, node.level, node.last));
 				}
 				built = std::move(strips);
 			}
@@ -1564,26 +1557,13 @@ namespace gmx::client
 					node.bounds.max[axis] = std::max(node.bounds.max[axis], bounds.max[axis]);
 				}
 			}
-			// how far off a heightmap's chunks are drawn from their own points, with their cuts: until the node over a chunk
-			// stops splitting, by its nearest point
-			double cutReach = 0.0;
-			for (const auto& chunk : level.chunks)
-			{
-				if (!(chunk.record.flags & gmxmap::ChunkCut))
-					continue;
-				const auto& r = level.HeightmapOf(chunk).record;
-				cutReach = std::max(cutReach, (GroundSplit + 1.5) * 2.0 * static_cast<double>(r.chunkCells) * std::max(r.spacing[0], r.spacing[1]));
-			}
-			auto covers = [&](int farLevel) { return SweepReach * static_cast<double>(1 << farLevel) < cutReach; };
 			float widest = 0.0f;
 			for (const auto& sweep : sweeps.Data().sweeps)
 				widest = std::max(widest, sweep.width);
-			for (auto& node : nodes)
-				node.covers = covers(0);
 			for (int farLevel = 1; current.size() > 1 && farLevel < 24; ++farLevel)
 			{
 				// a level past one that leaves everything out has nothing to add
-				if (!covers(farLevel - 1) && SweepFarDetail(farLevel - 1, false).narrowest > widest)
+				if (SweepFarDetail(farLevel - 1).narrowest > widest)
 					break;
 				std::vector<std::int32_t> parents;
 				std::vector<std::pair<std::int32_t, std::int32_t>> parentPlaces;
@@ -1597,7 +1577,6 @@ namespace gmx::client
 					{
 						SweepFarNode parent;
 						parent.level = farLevel;
-						parent.covers = covers(farLevel);
 						parent.bounds = nodes[static_cast<std::size_t>(current[k])].bounds;
 						parent.corner = {static_cast<double>(px) * SweepBlockSize * static_cast<double>(1 << farLevel),
 							static_cast<double>(py) * SweepBlockSize * static_cast<double>(1 << farLevel), nodes[static_cast<std::size_t>(current[k])].corner.z};
@@ -1724,7 +1703,7 @@ namespace gmx::client
 		}
 
 		/// How far up a far node's vertex goes to stay over the ground as it's drawn where the node is: its strips' tolerance,
-		/// and how far the ground's coarser copies in use out there rise over it. They aren't cut along the sweeps
+		/// and how far the ground's coarser copies in use out there rise over it
 		double SweepFarLift(const level::Level& level, const math::Vector3d& point, int farLevel, bool last)
 		{
 			double lift = SweepFarTolerance * static_cast<double>(1 << farLevel);
@@ -2060,8 +2039,6 @@ namespace gmx::client
 			std::vector<Vertex> vertices;
 			std::vector<std::uint16_t> indices;
 			std::vector<bool> present(static_cast<std::size_t>(n) * n);
-			// each point's blend weights, for the points of cut cells between them
-			std::vector<std::array<double, 4>> weights(static_cast<std::size_t>(n) * n);
 			for (int j = 0; j < n; ++j)
 			{
 				for (int i = 0; i < n; ++i)
@@ -2099,7 +2076,6 @@ namespace gmx::client
 						}
 						auto byte = [](double v) { return static_cast<std::uint32_t>(std::lround(std::clamp(v, 0.0, 1.0) * 255.0)); };
 						out.specular = (byte(w[3]) << 24) | (byte(w[1]) << 8) | byte(w[2]);
-						weights[static_cast<std::size_t>(j) * n + i] = w;
 					}
 					vertices.push_back(out);
 				}
@@ -2107,8 +2083,6 @@ namespace gmx::client
 			auto vertex = [n](int i, int j) { return static_cast<std::uint16_t>(j * n + i); };
 			// how far down the skirts go: as deep as the node's ground rises, at most a cell
 			double skirtDepth = std::min(std::max(cellX, cellY), node.bounds.max.z - node.bounds.min.z + 64.0);
-			// the cells drawn as their cuts' own triangles
-			std::vector<char> cutCells(static_cast<std::size_t>(n) * n, 0);
 			for (int j = 0; j + 1 < n; ++j)
 			{
 				for (int i = 0; i + 1 < n; ++i)
@@ -2119,146 +2093,17 @@ namespace gmx::client
 					auto corner00 = point(i, j);
 					if (corner00.chunk->view.levels[static_cast<std::size_t>(lod)].Hole(corner00.i, corner00.j))
 						continue;
-					// a cut cell's own triangles, each point between the cell's corners
-					if (lod == 0 && corner00.chunk->view.Cut(corner00.i, corner00.j))
-					{
-						const auto& chunk = *corner00.chunk;
-						std::size_t before = vertices.size(), indicesBefore = indices.size();
-						bool fits = true;
-						// its triangles' edges, to tell the ones along the cut: no other triangle has them
-						std::set<std::array<double, 4>> edges;
-						level.ForEachCellTriangle(chunk, corner00.i, corner00.j,
-							[&](const level::Level::GroundPoint& a, const level::Level::GroundPoint& b, const level::Level::GroundPoint& c) {
-								edges.insert({a.u, a.v, b.u, b.v});
-								edges.insert({b.u, b.v, c.u, c.v});
-								edges.insert({c.u, c.v, a.u, a.v});
-							});
-						auto alongCut = [&](const level::Level::GroundPoint& p, const level::Level::GroundPoint& q) {
-							if (edges.count({q.u, q.v, p.u, p.v}))
-								return false;
-							// the cell's own sides and its diagonal are the ground's
-							double pu = p.u - corner00.i, pv = p.v - corner00.j, qu = q.u - corner00.i, qv = q.v - corner00.j;
-							const double tiny = 1e-6;
-							auto both = [&](double a, double b, double at) { return std::abs(a - at) < tiny && std::abs(b - at) < tiny; };
-							return !both(pu, qu, 0.0) && !both(pu, qu, 1.0) && !both(pv, qv, 0.0) && !both(pv, qv, 1.0) &&
-								!(std::abs(pu - pv) < tiny && std::abs(qu - qv) < tiny);
-						};
-						level.ForEachCellTriangle(chunk, corner00.i, corner00.j,
-							[&](const level::Level::GroundPoint& a, const level::Level::GroundPoint& b, const level::Level::GroundPoint& c) {
-								if (vertices.size() + 15 + 8 * static_cast<std::size_t>(n - 1) > MeshVertexLimit)
-								{
-									fits = false;
-									return;
-								}
-								for (const auto* p : {&a, &b, &c})
-								{
-									double fu = std::clamp(p->u - corner00.i, 0.0, 1.0), fv = std::clamp(p->v - corner00.j, 0.0, 1.0);
-									const Vertex& v00 = vertices[vertex(i, j)];
-									const Vertex& v10 = vertices[vertex(i + 1, j)];
-									const Vertex& v01 = vertices[vertex(i, j + 1)];
-									const Vertex& v11 = vertices[vertex(i + 1, j + 1)];
-									auto mix = [&](float a00, float a10, float a01, float a11) {
-										return static_cast<float>((a00 * (1.0 - fu) + a10 * fu) * (1.0 - fv) + (a01 * (1.0 - fu) + a11 * fu) * fv);
-									};
-									Vertex out = v00;
-									double gu = static_cast<double>(baseX) + p->u - corner00.i + i, gv = static_cast<double>(baseY) + p->v - corner00.j + j;
-									out.position = (heightmap.Point(gu, gv, p->h) - node.corner).ToFloat();
-									out.normal = {mix(v00.normal.x, v10.normal.x, v01.normal.x, v11.normal.x),
-										mix(v00.normal.y, v10.normal.y, v01.normal.y, v11.normal.y),
-										mix(v00.normal.z, v10.normal.z, v01.normal.z, v11.normal.z)};
-									for (int k = 0; k < 2; ++k)
-									{
-										out.base[k] = mix(v00.base[k], v10.base[k], v01.base[k], v11.base[k]);
-										out.lightmap[k] = mix(v00.lightmap[k], v10.lightmap[k], v01.lightmap[k], v11.lightmap[k]);
-									}
-									if (node.slotCount > 1)
-									{
-										auto weight = [&](std::size_t k) {
-											auto w = [&](int a, int b) { return weights[static_cast<std::size_t>(b) * n + a][k]; };
-											return (w(i, j) * (1.0 - fu) + w(i + 1, j) * fu) * (1.0 - fv) + (w(i, j + 1) * (1.0 - fu) + w(i + 1, j + 1) * fu) * fv;
-										};
-										auto byte = [](double v) { return static_cast<std::uint32_t>(std::lround(std::clamp(v, 0.0, 1.0) * 255.0)); };
-										out.specular = (byte(weight(3)) << 24) | (byte(weight(1)) << 8) | byte(weight(2));
-									}
-									indices.push_back(static_cast<std::uint16_t>(vertices.size()));
-									vertices.push_back(out);
-								}
-								// a skirt from each of its edges along the node's edge: a cut's points there aren't on the line
-								// between the cell's corners, which is where the node's own skirt hangs
-								const level::Level::GroundPoint* corners[3] = {&a, &b, &c};
-								auto first = static_cast<std::uint16_t>(vertices.size() - 3);
-								for (int k = 0; k < 3; ++k)
-								{
-									const auto &p = *corners[k], &q = *corners[(k + 1) % 3];
-									double pu = p.u - corner00.i, pv = p.v - corner00.j, qu = q.u - corner00.i, qv = q.v - corner00.j;
-									bool outer = (i == 0 && pu <= 0.0 && qu <= 0.0) || (i == n - 2 && pu >= 1.0 && qu >= 1.0) ||
-										(j == 0 && pv <= 0.0 && qv <= 0.0) || (j == n - 2 && pv >= 1.0 && qv >= 1.0);
-									if (!outer)
-										continue;
-									auto top0 = static_cast<std::uint16_t>(first + k), top1 = static_cast<std::uint16_t>(first + (k + 1) % 3);
-									auto low0 = static_cast<std::uint16_t>(vertices.size());
-									for (auto from : {top0, top1})
-									{
-										auto lowered = vertices[from];
-										lowered.position.z -= static_cast<float>(skirtDepth);
-										vertices.push_back(lowered);
-									}
-									auto low1 = static_cast<std::uint16_t>(low0 + 1);
-									indices.insert(indices.end(), {top0, top1, low1, top0, low1, low0, top0, low1, top1, top0, low0, low1});
-								}
-								// a lip from each edge along the cut, down and in under what cut it. The two edges never
-								// quite meet, and sky shows through the hairline between them without it
-								auto world = [&](const level::Level::GroundPoint& p) {
-									return heightmap.Point(static_cast<double>(baseX) + p.u - corner00.i + i, static_cast<double>(baseY) + p.v - corner00.j + j, p.h);
-								};
-								for (int k = 0; k < 3; ++k)
-								{
-									const auto &p = *corners[k], &q = *corners[(k + 1) % 3], &r = *corners[(k + 2) % 3];
-									if (!alongCut(p, q))
-										continue;
-									auto from = world(p);
-									auto out = math::Cross(heightmap.axes[2], world(q) - from);
-									if (math::Dot(out, out) < 1e-12)
-										continue;
-									out = math::Normalized(out);
-									if (math::Dot(out, world(r) - from) > 0.0)
-										out = out * -1.0;
-									auto shift = ((out - heightmap.axes[2]) * CutLip).ToFloat();
-									auto top0 = static_cast<std::uint16_t>(first + k), top1 = static_cast<std::uint16_t>(first + (k + 1) % 3);
-									auto low0 = static_cast<std::uint16_t>(vertices.size());
-									for (auto top : {top0, top1})
-									{
-										auto lowered = vertices[top];
-										lowered.position.x += shift.x, lowered.position.y += shift.y, lowered.position.z += shift.z;
-										vertices.push_back(lowered);
-									}
-									auto low1 = static_cast<std::uint16_t>(low0 + 1);
-									indices.insert(indices.end(), {top0, top1, low1, top0, low1, low0, top0, low1, top1, top0, low0, low1});
-								}
-							});
-						if (fits)
-						{
-							cutCells[static_cast<std::size_t>(j) * n + i] = 1;
-							continue;
-						}
-						// too many for the mesh's indices: the cell as it is
-						indices.resize(indicesBefore);
-						vertices.resize(before);
-					}
 					// clockwise seen from above
 					indices.insert(indices.end(), {vertex(i, j), vertex(i + 1, j + 1), vertex(i + 1, j), vertex(i, j), vertex(i, j + 1),
 						vertex(i + 1, j + 1)});
 				}
 			}
-			// skirts: each edge's vertices again lower, faces both ways. Not along a cut cell, which hangs its own from where
-			// its ground is: the line between its corners can be over a road cut into a slope
+			// skirts: each edge's vertices again lower, faces both ways
 			auto skirt = [&](int i0, int j0, int di, int dj) {
 				for (int k = 0; k + 1 < n; ++k)
 				{
 					int ai = i0 + di * k, aj = j0 + dj * k, bi = ai + di, bj = aj + dj;
 					if (!present[static_cast<std::size_t>(aj) * n + ai] || !present[static_cast<std::size_t>(bj) * n + bi])
-						continue;
-					if (cutCells[static_cast<std::size_t>(std::min(aj, n - 2)) * n + std::min(ai, n - 2)])
 						continue;
 					auto top0 = vertex(ai, aj), top1 = vertex(bi, bj);
 					auto low0 = static_cast<std::uint16_t>(vertices.size());

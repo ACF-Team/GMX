@@ -66,8 +66,7 @@ namespace gmxgpu
 	};
 
 	/// By triangle id: the surface it shows (None for a surface without light, or an instance), and a mesh triangle's
-	/// vertices in the lookup vertices. A heightmap chunk's: None, then its index in SetGround's chunks. Triangles with
-	/// its id are its cut cells', read as its own ground
+	/// vertices in the lookup vertices. A heightmap chunk's: None
 	struct LookupTriangle
 	{
 		std::uint32_t surface;
@@ -132,7 +131,7 @@ namespace gmxgpu
 
 		/// The heightmap chunks in the scene, with their heights from their origins and their hole bits. Each cell is cut
 		/// from point (i, j) to (i + 1, j + 1), as the game cuts it. A ray that lands on one reads its lookup triangle's
-		/// surface where it lands. Cells that are cut along curves are holes here, and their triangles are in the scene
+		/// surface where it lands
 		virtual void SetGround( const std::vector<GroundChunk> &chunks, const std::vector<float> &heights, const std::vector<std::uint32_t> &holes ) = 0;
 
 		/// The points Gather gathers at: count of them, asked for a run at a time as they're sent up, as

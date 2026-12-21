@@ -442,24 +442,6 @@ namespace gmx::vphysics
 				{
 					if (holes && level.IsHole(chunk, i, j))
 						continue;
-					if (step == 1 && chunk.view.Cut(i, j))
-					{
-						const auto& heightmap = level.HeightmapOf(chunk);
-						const double cells = heightmap.record.chunkCells;
-						level.ForEachCellTriangle(chunk, i, j, [&](const level::Level::GroundPoint& a, const level::Level::GroundPoint& b, const level::Level::GroundPoint& c) {
-							auto at = [&](const level::Level::GroundPoint& p) {
-								auto q = heightmap.Point(chunk.record.x * cells + p.u, chunk.record.y * cells + p.v, p.h) - corner;
-								return Vector3f{static_cast<float>(q.x), static_cast<float>(q.y), static_cast<float>(q.z)};
-							};
-							const Vector3f corners[3] = {at(a), at(b), at(c)};
-							if (Sliver(corners[0], corners[1], corners[2]))
-								return;
-							Virtual<void (*)(void*, void*, const Vector3f&, const Vector3f&, const Vector3f&, int)>(collision, slots.polysoupAddTriangle)(collision,
-								soup, corners[0], corners[1], corners[2], 0);
-							++triangles;
-						});
-						continue;
-					}
 					auto i1 = std::min(i + step, last), j1 = std::min(j + step, last);
 					auto p00 = local(i, j), p10 = local(i1, j), p11 = local(i1, j1), p01 = local(i, j1);
 					// clockwise from above, as vphysics wants its triangles' fronts

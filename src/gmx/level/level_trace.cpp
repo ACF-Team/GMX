@@ -463,26 +463,9 @@ namespace gmx::level
 						auto p01 = level.PointWorld(chunk, i, j + 1);
 						double cellLow = std::min({p00.z, p10.z, p11.z, p01.z});
 						double cellHigh = std::max({p00.z, p10.z, p11.z, p01.z});
-						const auto* cut = chunk.view.Cut(i, j);
-						if (!cut && (region.max.z < cellLow - depth || region.min.z > cellHigh))
+						if (region.max.z < cellLow - depth || region.min.z > cellHigh)
 							continue;
 						auto material = CellMaterial(level, chunk, i, j);
-						if (cut)
-						{
-							const double cellsX = chunk.record.x * double(cells), cellsY = chunk.record.y * double(cells);
-							level.ForEachCellTriangle(chunk, i, j, [&](const Level::GroundPoint& a, const Level::GroundPoint& b, const Level::GroundPoint& c) {
-								std::array triangle{heightmap.Point(cellsX + a.u, cellsY + a.v, a.h), heightmap.Point(cellsX + b.u, cellsY + b.v, b.h),
-									heightmap.Point(cellsX + c.u, cellsY + c.v, c.h)};
-								double low = std::min({triangle[0].z, triangle[1].z, triangle[2].z});
-								double high = std::max({triangle[0].z, triangle[1].z, triangle[2].z});
-								if (trace.allSolid || region.max.z < low - depth || region.min.z > high)
-									return;
-								auto count = PrismPlanes(triangle, low - depth, material, !sweep.ray, planes);
-								if (count)
-									ClipToBrush(sweep, planes.data(), count, gmxmap::ContentsSolid, trace);
-							});
-							continue;
-						}
 						for (const auto& triangle : {std::array{p00, p10, p11}, std::array{p00, p11, p01}})
 						{
 							auto count = PrismPlanes(triangle, cellLow - depth, material, !sweep.ray, planes);

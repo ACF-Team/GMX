@@ -90,21 +90,6 @@ bool LandedOn(int3 cell, float3 start, float3 direction, float maxDistance, uint
 	Surface surface = surfaces[lookup.x];
 	float3 seen;
 	float3 facing;
-	uint chunkCount;
-	groundChunks.GetDimensions(chunkCount, stride);
-	// a triangle of a chunk's cut cell: its ground where it lands, in the chunk's cells
-	if (!onGround && lookup.y == NoHit && lookup.z < chunkCount)
-	{
-		onGround = true;
-		chunk = lookup.z;
-		GroundChunk g = groundChunks[chunk];
-		float3 rel = float3(cell - g.cell.xyz) * CellSize + (start + direction * distance - g.origin.xyz);
-		at = float2(dot(rel, g.x.xyz) / dot(g.x.xyz, g.x.xyz), dot(rel, g.y.xyz) / dot(g.y.xyz, g.y.xyz));
-		Tri tri = tris[hit];
-		groundFacing = normalize(cross(tri.e1.xyz, tri.e2.xyz));
-		if (dot(groundFacing, g.up.xyz) < 0.0)
-			groundFacing = -groundFacing;
-	}
 	if (onGround)
 	{
 		// the chunk's luxels from its first point to its last

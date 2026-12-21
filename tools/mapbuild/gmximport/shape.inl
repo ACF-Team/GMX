@@ -136,7 +136,8 @@
 		}
 	}
 
-	// Bridges lifted to clear the roads they cross: a bridge over a road, or over a bridge on a lower layer. The lift
+	// Bridges lifted to clear the roads they cross, the lowest layer's first: a bridge over a road or over a bridge on a
+	// lower layer, and of two on one layer the higher one. The lift
 	// is level over the road under it and falls away at RampGrade along the bridge and on along every road that meets
 	// it, so they still meet
 	void LiftBridges( std::vector<Road> &roads, const georef::Place &place )
@@ -176,6 +177,15 @@
 			double flAt, flLevel, flHigh;
 		};
 		std::vector<Lift> lifts;
+		struct Crossing
+		{
+			double flLayer;
+			uint32_t nBridge, nPoint;
+			double t;
+			uint32_t nOther, nOtherPoint;
+			double s;
+		};
+		std::vector<Crossing> crossings;
 		for ( uint32_t r = 0; r < roads.size(); r++ )
 		{
 			const Road &bridge = roads[r];
@@ -194,7 +204,7 @@
 						for ( const auto &[nOther, nPoint] : found->second )
 						{
 							const Road &other = roads[nOther];
-							if ( nOther == r || ( other.bBridge && layer( other ) >= layer( bridge ) ) )
+							if ( nOther == r || ( other.bBridge && layer( other ) > layer( bridge ) ) )
 								continue;
 							const DVector &c = other.points[nPoint], &d = other.points[nPoint + 1];
 							const double rx = b.x - a.x, ry = b.y - a.y, sx = d.x - c.x, sy = d.y - c.y;
@@ -214,31 +224,56 @@
 							}
 							if ( bMeet )
 								continue;
-							const double flOver = a.z + ( b.z - a.z ) * t - bridge.flMiddle, flUnder = c.z + ( d.z - c.z ) * s - other.flMiddle;
-							const double flHigh = flUnder + flClear - flOver;
-							if ( flHigh > 0.0 )
-								lifts.push_back( { r, along[r][k] + ( along[r][k + 1] - along[r][k] ) * t, georef::Units( place, other.rule.flWidth ) * 0.5 + georef::Units( place, DrapeMetres ) * 0.5, flHigh } );
+							if ( other.bBridge && layer( other ) == layer( bridge ) )
+							{
+								const double flOver = a.z + ( b.z - a.z ) * t - bridge.flMiddle, flUnder = c.z + ( d.z - c.z ) * s - other.flMiddle;
+								if ( flOver < flUnder || ( flOver == flUnder && r < nOther ) )
+									continue;
+							}
+							crossings.push_back( { layer( bridge ), r, k, t, nOther, nPoint, s } );
 						}
 					}
 				}
 			}
 		}
 		// each along its road, and on from every point other roads share
-		while ( !lifts.empty() )
-		{
-			const Lift from = lifts.back();
-			lifts.pop_back();
-			for ( uint32_t k = 0; k < roads[from.nRoad].points.size(); k++ )
+		auto spread = [&] {
+			while ( !lifts.empty() )
 			{
-				const double flHigh = from.flHigh - RampGrade * std::max( fabs( along[from.nRoad][k] - from.flAt ) - from.flLevel, 0.0 );
-				if ( flHigh <= lift[from.nRoad][k] + 0.5 )
-					continue;
-				lift[from.nRoad][k] = flHigh;
-				for ( const auto &[nOther, nPoint] : shared[spot( roads[from.nRoad].points[k] )] )
+				const Lift from = lifts.back();
+				lifts.pop_back();
+				for ( uint32_t k = 0; k < roads[from.nRoad].points.size(); k++ )
 				{
-					if ( nOther != from.nRoad && flHigh > lift[nOther][nPoint] + 0.5 )
-						lifts.push_back( { nOther, along[nOther][nPoint], 0.0, flHigh } );
+					const double flHigh = from.flHigh - RampGrade * std::max( fabs( along[from.nRoad][k] - from.flAt ) - from.flLevel, 0.0 );
+					if ( flHigh <= lift[from.nRoad][k] + 0.5 )
+						continue;
+					lift[from.nRoad][k] = flHigh;
+					for ( const auto &[nOther, nPoint] : shared[spot( roads[from.nRoad].points[k] )] )
+					{
+						if ( nOther != from.nRoad && flHigh > lift[nOther][nPoint] + 0.5 )
+							lifts.push_back( { nOther, along[nOther][nPoint], 0.0, flHigh } );
+					}
 				}
+			}
+		};
+		std::stable_sort( crossings.begin(), crossings.end(), []( const Crossing &a, const Crossing &b ) { return a.flLayer < b.flLayer; } );
+		auto height = [&]( uint32_t r, uint32_t k, double t ) {
+			const double a = roads[r].points[k].z + lift[r][k], b = roads[r].points[k + 1].z + lift[r][k + 1];
+			return a + ( b - a ) * t - roads[r].flMiddle;
+		};
+		// twice: a lift can carry along to a road under a bridge that's already clear
+		for ( int nPass = 0; nPass < 2; nPass++ )
+		{
+			for ( const Crossing &c : crossings )
+			{
+				const double flShort = height( c.nOther, c.nOtherPoint, c.s ) + flClear - height( c.nBridge, c.nPoint, c.t );
+				if ( flShort <= 0.5 )
+					continue;
+				const std::vector<double> &at = along[c.nBridge];
+				const double flLift = lift[c.nBridge][c.nPoint] + ( lift[c.nBridge][c.nPoint + 1] - lift[c.nBridge][c.nPoint] ) * c.t;
+				lifts.push_back( { c.nBridge, at[c.nPoint] + ( at[c.nPoint + 1] - at[c.nPoint] ) * c.t,
+					georef::Units( place, roads[c.nOther].rule.flWidth ) * 0.5 + georef::Units( place, DrapeMetres ) * 0.5, flLift + flShort } );
+				spread();
 			}
 		}
 		for ( uint32_t r = 0; r < roads.size(); r++ )
@@ -466,6 +501,7 @@
 			roadrules::Road rule;
 			bool bBridge;
 			bool bDirected;
+			bool bNamed;
 			// no wider than leaves room for the other carriageway, 0 for as wide as it is
 			double flMost;
 			std::string key;
@@ -488,11 +524,10 @@
 			c.bBridge = !bridge.empty() && bridge != "no";
 			c.flMost = side != divided.end() ? georef::Metres( place, side->second.flApart ) - MedianMetres : 0.0;
 			const std::string &name = way.Tag( "name" );
-			// unnamed ways stay apart
-			c.key = name.empty() ? "#" + std::to_string( way.id )
-								 : std::to_string( c.rule.nRule ) + "|" + name + "|" + std::to_string( (int)std::lround( c.rule.flWidth * 10 ) ) + "|" +
-									   ( c.bBridge ? "b" : "" ) + std::to_string( c.rule.nSides ) + ( c.bDirected ? "d" : "" ) +
-									   ( side != divided.end() ? side->second.side : "" ) + "|" + way.Tag( "layer" );
+			c.key = std::to_string( c.rule.nRule ) + "|" + name + "|" + std::to_string( (int)std::lround( c.rule.flWidth * 10 ) ) + "|" +
+					( c.bBridge ? "b" : "" ) + std::to_string( c.rule.nSides ) + ( c.bDirected ? "d" : "" ) +
+					( side != divided.end() ? side->second.side : "" ) + "|" + way.Tag( "layer" );
+			c.bNamed = !name.empty();
 			candidates.push_back( std::move( c ) );
 		}
 
@@ -511,6 +546,13 @@
 				ends[candidates[i].pWay->nodes.front()].push_back( i );
 				ends[candidates[i].pWay->nodes.back()].push_back( i );
 			}
+			// the way it leaves an end node, east and north
+			auto away = [&]( const osm::Way &way, int64_t node ) {
+				const osm::Node *pEnd = data.FindNode( node ), *pNext = data.FindNode( way.nodes.front() == node ? way.nodes[1] : way.nodes[way.nodes.size() - 2] );
+				if ( !pEnd || !pNext )
+					return DVector( 0, 0, 0 );
+				return DVector( ( pNext->flLongitude - pEnd->flLongitude ) * cos( pEnd->flLatitude * georef::Pi / 180.0 ), pNext->flLatitude - pEnd->flLatitude, 0 );
+			};
 			auto next = [&]( int64_t node, uint32_t from ) -> int {
 				auto it = ends.find( node );
 				if ( it == ends.end() || it->second.size() != 2 )
@@ -522,6 +564,13 @@
 				const osm::Way &a = *candidates[from].pWay, &b = *candidates[other].pWay;
 				if ( candidates[from].bDirected && !( ( a.nodes.back() == node && b.nodes.front() == node ) || ( a.nodes.front() == node && b.nodes.back() == node ) ) )
 					return -1;
+				// unnamed ones only where they carry straight on
+				if ( !candidates[from].bNamed )
+				{
+					const DVector out = away( a, node ), on = away( b, node );
+					if ( out.Dot( on ) > -0.7 * out.Length() * on.Length() )
+						return -1;
+				}
 				return (int)other;
 			};
 			// starting from ways that end a chain first, so open chains aren't started in their middle

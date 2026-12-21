@@ -66,6 +66,8 @@ namespace curvejoins
 		inline constexpr double PassOver = 64.0;
 		// roads closer than this are joined, and a gap this narrow in a join is closed
 		inline constexpr double Gap = 48.0;
+		// how far a rounded corner's straight pieces may be from its arc
+		inline constexpr double ArcTolerance = 2.0;
 		// roads closer to parallel than this make no corner
 		inline constexpr double Parallel = 0.0873;
 		inline constexpr double Pi = 3.14159265358979323846;
@@ -1036,7 +1038,7 @@ namespace curvejoins
 			}
 			if ( !disks.empty() && flRadius > 1.0 )
 			{
-				const double flArc = 0.5 * Scale;
+				const double flArc = ArcTolerance * Scale;
 				const Paths64 closed = InflatePaths( InflatePaths( deck, flRadius * Scale, JoinType::Miter, EndType::Polygon, 4.0 ), -flRadius * Scale,
 					JoinType::Round, EndType::Polygon, 2.0, flArc );
 				const Paths64 fillets = Intersect( closed, Union( disks, FillRule::NonZero ), FillRule::NonZero );
@@ -1060,7 +1062,7 @@ namespace curvejoins
 			for ( auto &[material, strips] : sideStrips )
 			{
 				const std::pair<double, double> &size = sideSizes[material];
-				const Paths64 reach = InflatePaths( deck, ( size.first * 1.05 + 2.0 ) * Scale, JoinType::Round, EndType::Polygon, 2.0, 0.5 * Scale );
+				const Paths64 reach = InflatePaths( deck, ( size.first * 1.05 + 2.0 ) * Scale, JoinType::Round, EndType::Polygon, 2.0, ArcTolerance * Scale );
 				SideArea area;
 				area.material = material;
 				area.flHeight = size.second;

@@ -227,7 +227,7 @@ namespace
 		void Face( const std::vector<FaceCorner> &corners, std::uint32_t, bool ) { faces.push_back( { corners } ); }
 	};
 
-	/// Faces as a shape: the ones facing up shaded smooth as one, the rest flat. Their area
+	/// Faces as a shape: the ones facing up shaded smooth as one, the rest with those that face nearly their way. Their area
 	double AddShape( const ShapeSink &sink, std::uint32_t material, bool collides )
 	{
 		State &state = Sweeps();
@@ -241,6 +241,8 @@ namespace
 			bool up;
 			/// The face it's cut from, counted from 1
 			std::uint32_t face;
+			/// Which of each corner's facings it's shaded with, when it doesn't face up
+			std::uint32_t facing[3] = {};
 		};
 		std::vector<Triangle> triangles;
 		std::vector<DVector> smooth( sink.positions.size(), DVector( 0, 0, 0 ) );
@@ -286,6 +288,27 @@ namespace
 		}
 		if ( triangles.empty() )
 			return 0.0;
+		// the rest are shaded smooth with those at the same place that face within 30 degrees of them: a kerb round a
+		// corner is, its ends aren't
+		struct Facing
+		{
+			DVector first, sum;
+		};
+		std::vector<std::vector<Facing>> facings( sink.positions.size() );
+		for ( Triangle &triangle : triangles )
+		{
+			for ( int c = 0; c < 3 && !triangle.up; c++ )
+			{
+				auto &groups = facings[triangle.corners[c]];
+				std::size_t group = 0;
+				while ( group < groups.size() && groups[group].first.Dot( triangle.normal ) < 0.866 )
+					group++;
+				if ( group == groups.size() )
+					groups.push_back( { triangle.normal, DVector( 0, 0, 0 ) } );
+				groups[group].sum = groups[group].sum + triangle.normal;
+				triangle.facing[c] = (std::uint32_t)group;
+			}
+		}
 		double lowU = 1e300, lowV = 1e300;
 		for ( const Triangle &triangle : triangles )
 		{
@@ -308,7 +331,7 @@ namespace
 		PendingShape shape{};
 		shape.material = material;
 		shape.collides = collides;
-		// faces share a vertex where their texels are the same: the smooth ones all together, the flat ones that face one way
+		// faces share a vertex where their texels are the same and they're shaded as one
 		std::map<std::tuple<std::uint32_t, double, double, std::uint32_t>, std::uint16_t> shared;
 		auto flush = [&] {
 			if ( !shape.indices.empty() )
@@ -333,17 +356,16 @@ namespace
 				vertex.position = sink.positions[corner];
 				vertex.uv[0] = triangle.texels[c].first - originU;
 				vertex.uv[1] = triangle.texels[c].second - originV;
-				// a flat face's with the others that face its way
-				const auto key = std::make_tuple( corner, vertex.uv[0], vertex.uv[1],
-					triangle.up ? ~0u : gmxmap::PackNormal( (float)triangle.normal.x, (float)triangle.normal.y, (float)triangle.normal.z ) );
+				const auto key = std::make_tuple( corner, vertex.uv[0], vertex.uv[1], triangle.up ? ~0u : triangle.facing[c] );
 				const auto found = shared.find( key );
 				if ( found != shared.end() )
 				{
 					shape.indices.push_back( found->second );
 					continue;
 				}
-				const double length = smooth[corner].Length();
-				vertex.normal = triangle.up && length > 1e-12 ? smooth[corner] * ( 1.0 / length ) : triangle.normal;
+				const DVector &sum = triangle.up ? smooth[corner] : facings[corner][triangle.facing[c]].sum;
+				const double length = sum.Length();
+				vertex.normal = length > 1e-12 ? sum * ( 1.0 / length ) : triangle.normal;
 				shared.emplace( key, (std::uint16_t)shape.vertices.size() );
 				shape.indices.push_back( (std::uint16_t)shape.vertices.size() );
 				shape.vertices.push_back( vertex );

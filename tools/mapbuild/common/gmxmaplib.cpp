@@ -444,7 +444,10 @@ namespace gmxmap
 			written.lumps[StockGameLump].length = static_cast<std::int32_t>(out.size() - gameStart);
 			written.lumps[StockGameLump].version = header.lumps[StockGameLump].version;
 
-			// the GMX lumps, then the pakfile last
+			// the pakfile, then the GMX lumps last: they can run on past where a stock lump's offset reaches
+			copyLump(StockPakfileLump);
+			if (out.size() > 0x7FFFFFFFu)
+				return Fail(error, "the stock lumps end at %zu bytes, past the 2 GB their offsets reach", out.size());
 			Directory directory{};
 			directory.magic = DirectoryMagic;
 			directory.version = DirectoryVersion;
@@ -472,9 +475,6 @@ namespace gmxmap
 				}
 			}
 			std::memcpy(out.data() + directoryAt, &directory, sizeof(Directory));
-			copyLump(StockPakfileLump);
-			if (out.size() > 0x7FFFFFFFu)
-				return Fail(error, "the map is %zu bytes, past the 2 GB the engine's lump offsets reach", out.size());
 			std::memcpy(out.data(), &written, sizeof(StockHeader));
 			return true;
 		}

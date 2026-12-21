@@ -56,8 +56,8 @@ namespace gmxmap
 	/// A stored lump's data, as Load reads it
 	bool Unpack(const StoredLump& stored, Bytes& out, std::string* error);
 
-	/// stock with the lumps added: its game lump gets the directory, the GMX lumps' data goes before the pakfile, which
-	/// stays last. Empty lumps aren't written
+	/// stock with the lumps added: its game lump gets the directory, and the GMX lumps' data goes last, after the pakfile:
+	/// the stock lumps' offsets are 32-bit, the directory's aren't. Empty lumps aren't written
 	bool Attach(const Bytes& stock, const std::array<Lump, LumpCount>& lumps, Bytes& out, std::string* error);
 
 	/// A GMX map with all its lumps replaced by lumps, as Attach writes them

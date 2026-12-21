@@ -86,7 +86,7 @@ TEST(GmxMap, AttachedLumpsReadBack)
 	EXPECT_TRUE(map.lumps[gmxmap::TilesLump].data.empty());
 }
 
-TEST(GmxMap, StockLumpsSurviveAndThePakfileStaysLast)
+TEST(GmxMap, StockLumpsSurviveBeforeTheGmxLumps)
 {
 	auto stub = MakeStub();
 	std::array<gmxmap::Lump, gmxmap::LumpCount> lumps{};
@@ -100,13 +100,13 @@ TEST(GmxMap, StockLumpsSurviveAndThePakfileStaysLast)
 	EXPECT_EQ(header.mapRevision, 7);
 	EXPECT_EQ(LumpText(file, 1), "planes!!");
 	EXPECT_EQ(LumpText(file, gmxmap::StockPakfileLump), "PK zip bytes");
-	EXPECT_EQ(static_cast<std::size_t>(header.lumps[gmxmap::StockPakfileLump].offset + header.lumps[gmxmap::StockPakfileLump].length),
-		file.size());
+	gmxmap::StoredLump strings;
+	ASSERT_TRUE(gmxmap::StoredLumpOf(file.data(), file.size(), gmxmap::StringsLump, strings, &error)) << error;
 	for (int i = 0; i < gmxmap::StockLumpCount; ++i)
 	{
-		if (i != gmxmap::StockPakfileLump && header.lumps[i].length > 0)
+		if (header.lumps[i].length > 0)
 		{
-			EXPECT_LT(header.lumps[i].offset, header.lumps[gmxmap::StockPakfileLump].offset) << i;
+			EXPECT_LE(static_cast<std::uint64_t>(header.lumps[i].offset + header.lumps[i].length), strings.entry.offset) << i;
 		}
 	}
 

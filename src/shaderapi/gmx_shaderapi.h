@@ -62,6 +62,15 @@ struct GmxWorldBumpVertex
 	signed char tangentT[4];
 };
 
+// Triangles of a world mesh that are left out together when they're hidden: a run of its indices, in the box they fill
+struct GmxWorldPiece
+{
+	float middle[3];			// from the mesh's origin
+	unsigned int firstIndex;	// from the first of the GmxWorldDraw it's in
+	float extent[3];			// half the box
+	unsigned int indexCount;
+};
+
 // Where a world mesh is
 struct GmxWorldMesh
 {
@@ -71,6 +80,7 @@ struct GmxWorldMesh
 	unsigned int firstIndex;
 	bool wide;					// 32 bit indices
 	bool bump;					// of GmxWorldBumpVertex
+	unsigned long long pieces;	// its GmxWorldPieces on the GPU, 0 without any
 };
 
 // A run of a world mesh's triangles, and where the mesh is from the model matrix's origin
@@ -83,6 +93,10 @@ struct GmxWorldDraw
 	bool wide;
 	bool bump;
 	float offset[3];
+	// for CullWorld: its first piece on the GPU and how many it has, and which SetWorldDraws it's drawn with
+	unsigned long long pieces;
+	unsigned int pieceCount;
+	int batch;
 };
 
 class IGmxShaderApi
@@ -125,7 +139,7 @@ public:
 
 	// Any thread: a mesh of the world's in video memory. False without a device or room
 	// bump: vertices are GmxWorldBumpVertex
-	virtual bool MakeWorldMesh( const void *vertices, int vertexCount, bool bump, const unsigned int *indices, int indexCount, GmxWorldMesh &mesh ) = 0;
+	virtual bool MakeWorldMesh( const void *vertices, int vertexCount, bool bump, const unsigned int *indices, int indexCount, const GmxWorldPiece *pieces, int pieceCount, GmxWorldMesh &mesh ) = 0;
 	// Render thread, in order with the drawing, once nothing draws it any more
 	virtual void FreeWorldMesh( const GmxWorldMesh &mesh ) = 0;
 	// Render thread, in order with the drawing: until it's called with null, a mesh drawn is these instead, with the
@@ -135,4 +149,13 @@ public:
 
 	// Render thread, in order with the drawing: the draws after it have the depth of this share of their distance nearer
 	virtual void SetDepthNearer( float share ) = 0;
+
+	// Whether CullWorld leaves out what's hidden (gmx_occlusion, and a GPU that can)
+	virtual bool CullsWorld() = 0;
+	// Render thread, in order with the drawing: all the draws a view's SetWorldDraws calls will be runs of, a batch each,
+	// and the rows taking a place from the draws' origin to clip space x, y and w. They draw what was seen the last time,
+	// and after CullWorldAgain what else isn't hidden behind all that's drawn by then. Null once they're done. draws stays
+	// the caller's
+	virtual void CullWorld( const GmxWorldDraw *draws, int count, const float *toClip ) = 0;
+	virtual void CullWorldAgain() = 0;
 };

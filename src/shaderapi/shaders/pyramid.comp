@@ -1,0 +1,42 @@
+#version 460
+// A level of the farthest depth pyramid vkcull.cpp tests boxes with, from the depth buffer or the level before.
+// Depth is reversed, so the farthest is the least
+
+layout(local_size_x = 8, local_size_y = 8) in;
+
+#if defined( FROM_SAMPLES )
+layout(set = 0, binding = 0) uniform sampler2DMS from;
+#else
+layout(set = 0, binding = 0) uniform sampler2D from;
+#endif
+layout(set = 0, binding = 1, r32f) uniform writeonly image2D to;
+
+// the view's corner in the depth buffer and its size, or of a level its size
+layout(push_constant) uniform Constants
+{
+	ivec2 corner;
+	ivec2 size;
+	int samples;
+};
+
+float at( ivec2 p )
+{
+	// past the view there's nothing to be seen behind
+	if ( p.x >= size.x || p.y >= size.y )
+		return 1.0;
+#if defined( FROM_SAMPLES )
+	float least = 1.0;
+	for ( int s = 0; s < samples; s++ )
+		least = min( least, texelFetch( from, corner + p, s ).x );
+	return least;
+#else
+	return texelFetch( from, corner + p, 0 ).x;
+#endif
+}
+
+void main()
+{
+	ivec2 p = ivec2( gl_GlobalInvocationID.xy );
+	ivec2 q = p * 2;
+	imageStore( to, p, vec4( min( min( at( q ), at( q + ivec2( 1, 0 ) ) ), min( at( q + ivec2( 0, 1 ) ), at( q + ivec2( 1, 1 ) ) ) ) ) );
+}

@@ -35,6 +35,7 @@
 #include <cstring>
 #include <execution>
 #include <format>
+#include <cfloat>
 #include <functional>
 #include <limits>
 #include <map>
@@ -43,6 +44,7 @@
 #include <numbers>
 #include <numeric>
 #include <optional>
+#include <span>
 #include <stop_token>
 #include <string_view>
 #include <thread>
@@ -371,6 +373,9 @@ namespace gmx::client
 			std::uint32_t material = 0;
 			std::uint32_t first = 0;
 			std::uint32_t count = 0;
+			/// Of the mesh's pieces
+			std::uint32_t firstPiece = 0;
+			std::uint32_t pieces = 0;
 		};
 		struct WorldCell
 		{
@@ -1468,6 +1473,73 @@ namespace gmx::client
 
 		double SweepFarLift(const level::Level& level, const math::Vector3d& point, int farLevel, bool last);
 
+		/// The least side of the squares a world mesh's triangles are cut into, a far node's are a 32nd of it
+		constexpr float PieceSize = 2048.0f;
+		/// A piece takes on the next squares' until it has this many triangles, and ends at the most
+		constexpr std::size_t PieceTriangles = 128;
+		constexpr std::size_t PieceTrianglesMost = 512;
+
+		/// Sorts triangles by the square their middle is in, and adds the pieces they're cut into. first is how many indices
+		/// their part has before them
+		void CutPieces(std::span<std::uint32_t> indices, std::uint32_t first, const std::vector<GmxWorldBumpVertex>& vertices, float size,
+			std::vector<GmxWorldPiece>& pieces)
+		{
+			struct Placed
+			{
+				std::uint32_t square, a, b, c;
+			};
+			thread_local std::vector<Placed> placed;
+			placed.clear();
+			auto position = [&](std::uint32_t i) { return vertices[i].vertex.position; };
+			auto spread = [](std::uint32_t v) {
+				v = (v | v << 8) & 0x00ff00ff;
+				v = (v | v << 4) & 0x0f0f0f0f;
+				v = (v | v << 2) & 0x33333333;
+				return (v | v << 1) & 0x55555555;
+			};
+			for (std::size_t t = 0; t + 2 < indices.size(); t += 3)
+			{
+				std::uint32_t square[2];
+				for (int axis = 0; axis < 2; ++axis)
+				{
+					float middle = (position(indices[t])[axis] + position(indices[t + 1])[axis] + position(indices[t + 2])[axis]) / 3.0f;
+					square[axis] = static_cast<std::uint32_t>(std::clamp(std::floor(middle / size) + 32768.0f, 0.0f, 65535.0f));
+				}
+				placed.push_back({spread(square[0]) | spread(square[1]) << 1, indices[t], indices[t + 1], indices[t + 2]});
+			}
+			std::ranges::stable_sort(placed, {}, &Placed::square);
+			for (std::size_t from = 0; from < placed.size();)
+			{
+				std::size_t to = from;
+				float low[3] = {FLT_MAX, FLT_MAX, FLT_MAX}, high[3] = {-FLT_MAX, -FLT_MAX, -FLT_MAX};
+				while (to < placed.size() && to - from < PieceTrianglesMost &&
+					   (to - from < PieceTriangles || placed[to].square == placed[to - 1].square))
+				{
+					const std::uint32_t corners[3] = {placed[to].a, placed[to].b, placed[to].c};
+					for (int k = 0; k < 3; ++k)
+					{
+						indices[to * 3 + k] = corners[k];
+						for (int axis = 0; axis < 3; ++axis)
+						{
+							low[axis] = std::min(low[axis], position(corners[k])[axis]);
+							high[axis] = std::max(high[axis], position(corners[k])[axis]);
+						}
+					}
+					++to;
+				}
+				GmxWorldPiece piece{};
+				for (int axis = 0; axis < 3; ++axis)
+				{
+					piece.middle[axis] = (low[axis] + high[axis]) * 0.5f;
+					piece.extent[axis] = (high[axis] - low[axis]) * 0.5f + 0.25f;
+				}
+				piece.firstIndex = first + static_cast<std::uint32_t>(from * 3);
+				piece.indexCount = static_cast<std::uint32_t>((to - from) * 3);
+				pieces.push_back(piece);
+				from = to;
+			}
+		}
+
 		/// A far node's triangles as drawn, by its place in Graphics::sweeps: its strips, or past the nodes its cells in full.
 		/// They're sorted by material and by the lightmap page of the ground under each: a triangle takes the light of the
 		/// chunk under its middle, its corners held inside that chunk. Any thread
@@ -1485,6 +1557,17 @@ namespace gmx::client
 			thread_local std::vector<GmxWorldBumpVertex> vertices;
 			thread_local std::vector<GmxWorldVertex> plain;
 			thread_local std::vector<std::uint32_t> indices, places;
+			thread_local std::vector<GmxWorldPiece> pieces;
+			float low[2] = {FLT_MAX, FLT_MAX}, high[2] = {-FLT_MAX, -FLT_MAX};
+			for (const auto& vertex : built.vertices)
+			{
+				for (int axis = 0; axis < 2; ++axis)
+				{
+					low[axis] = std::min(low[axis], vertex.position[axis]);
+					high[axis] = std::max(high[axis], vertex.position[axis]);
+				}
+			}
+			float pieceSize = std::max({PieceSize, (high[0] - low[0]) / 32.0f, (high[1] - low[1]) / 32.0f});
 			for (bool bump : {false, true})
 			{
 				WorldCell cell;
@@ -1492,6 +1575,7 @@ namespace gmx::client
 				cell.bounds = Empty;
 				vertices.clear();
 				indices.clear();
+				pieces.clear();
 				// where each of the cell's vertices went. A vertex is one material's
 				places.assign(built.vertices.size(), NoNode);
 				for (bool alphaTested : {false, true})
@@ -1546,10 +1630,17 @@ namespace gmx::client
 							}
 						}
 						auto count = static_cast<std::uint32_t>(part.indices.size());
-						if (!cell.parts.empty() && cell.parts.back().material == part.material)
+						auto firstPiece = static_cast<std::uint32_t>(pieces.size());
+						bool more = !cell.parts.empty() && cell.parts.back().material == part.material;
+						CutPieces(std::span(indices).subspan(first), more ? first - cell.parts.back().first : 0, vertices, pieceSize, pieces);
+						auto cut = static_cast<std::uint32_t>(pieces.size()) - firstPiece;
+						if (more)
+						{
 							cell.parts.back().count += count;
+							cell.parts.back().pieces += cut;
+						}
 						else
-							cell.parts.push_back({part.material, first, count});
+							cell.parts.push_back({part.material, first, count, firstPiece, cut});
 					}
 					if (!alphaTested)
 						cell.solid = static_cast<std::uint32_t>(indices.size());
@@ -1565,7 +1656,8 @@ namespace gmx::client
 					std::ranges::transform(vertices, plain.begin(), &GmxWorldBumpVertex::vertex);
 					made = plain.data();
 				}
-				if (api->MakeWorldMesh(made, static_cast<int>(vertices.size()), bump, indices.data(), static_cast<int>(indices.size()), cell.mesh))
+				if (api->MakeWorldMesh(made, static_cast<int>(vertices.size()), bump, indices.data(), static_cast<int>(indices.size()),
+						pieces.data(), static_cast<int>(pieces.size()), cell.mesh))
 					out.cells.push_back(std::move(cell));
 			}
 		}
@@ -3955,8 +4047,9 @@ namespace gmx::client
 			void Add(const WorldCell& cell, bool depthOnly)
 			{
 				auto offset = (cell.corner - eye_).ToFloat();
-				auto add = [&](std::vector<GmxWorldDraw>& draws, std::uint32_t first, std::uint32_t count) {
-					draws.push_back({cell.mesh.block, cell.mesh.vertexOffset, cell.mesh.firstIndex + first, count, cell.mesh.wide, cell.mesh.bump, {offset.x, offset.y, offset.z}});
+				auto add = [&](std::vector<GmxWorldDraw>& draws, std::uint32_t first, std::uint32_t count) -> GmxWorldDraw& {
+					return draws.emplace_back(GmxWorldDraw{cell.mesh.block, cell.mesh.vertexOffset, cell.mesh.firstIndex + first, count, cell.mesh.wide,
+						cell.mesh.bump, {offset.x, offset.y, offset.z}, 0, 0, 0});
 				};
 				if (depthOnly && cell.solid)
 					add(depth_, 0, cell.solid);
@@ -3966,8 +4059,81 @@ namespace gmx::client
 						continue;
 					if (part.material >= byMaterial_.size())
 						byMaterial_.resize(part.material + 1);
-					add(byMaterial_[part.material], part.first, part.count);
+					auto& draw = add(byMaterial_[part.material], part.first, part.count);
+					if (cell.mesh.pieces)
+					{
+						draw.pieces = cell.mesh.pieces + part.firstPiece * sizeof(GmxWorldPiece);
+						draw.pieceCount = part.pieces;
+					}
+					draw.batch = static_cast<int>(part.material);
 				}
+			}
+
+			/// Draws them and what between draws, leaving out what's hidden behind either
+			void FlushSeen(const std::function<void()>& between)
+			{
+				auto* api = platform::ShaderApi();
+				auto toFrame = CurrentViewProjection();
+				if (!api || !api->CullsWorld() || !toFrame || !depth_.empty())
+				{
+					Flush();
+					between();
+					return;
+				}
+				auto whole = std::make_shared<std::vector<GmxWorldDraw>>();
+				struct Batch
+				{
+					std::size_t material, first, count;
+				};
+				std::vector<Batch> batches;
+				for (std::size_t m = 0; m < byMaterial_.size(); ++m)
+				{
+					auto& list = byMaterial_[m];
+					if (list.empty())
+						continue;
+					std::ranges::sort(list, {}, [](const GmxWorldDraw& draw) { return std::tuple(draw.block, draw.wide, draw.bump); });
+					batches.push_back({m, whole->size(), list.size()});
+					whole->insert(whole->end(), list.begin(), list.end());
+				}
+				byMaterial_.clear();
+				// the x, y and w rows, from the eye
+				std::array<float, 12> toClip;
+				auto offset = eye_ - frame_;
+				for (std::size_t k = 0; k < 3; ++k)
+				{
+					const float* row = toFrame->data() + (k == 2 ? 12 : k * 4);
+					for (std::size_t c = 0; c < 3; ++c)
+						toClip[k * 4 + c] = row[c];
+					toClip[k * 4 + 3] = static_cast<float>(row[0] * offset.x + row[1] * offset.y + row[2] * offset.z + row[3]);
+				}
+				auto drawAll = [&] {
+					for (const auto& batch : batches)
+					{
+						const auto& material = state_.graphics->sweepMaterials[batch.material];
+						Draw(material.material, material.carrier, whole, batch.first, batch.count);
+					}
+				};
+				bool culled;
+				{
+					ProfileGpuTimer gpu(ProfilePart::GpuCull);
+					culled = QueueOnRenderThread([api, whole, toClip] { api->CullWorld(whole->data(), static_cast<int>(whole->size()), toClip.data()); });
+				}
+				{
+					ProfileGpuTimer gpu(ProfilePart::GpuSeen);
+					drawAll();
+				}
+				between();
+				if (!culled)
+					return;
+				{
+					ProfileGpuTimer gpu(ProfilePart::GpuCull);
+					QueueOnRenderThread([api] { api->CullWorldAgain(); });
+				}
+				{
+					ProfileGpuTimer gpu(ProfilePart::GpuNewlySeen);
+					drawAll();
+				}
+				QueueOnRenderThread([api, whole] { api->CullWorld(nullptr, 0, nullptr); });
 			}
 
 			/// Draws them, from the eye: their places come out as near it as they are
@@ -3993,7 +4159,12 @@ namespace gmx::client
 			void Draw(void* material, void* carrier, std::vector<GmxWorldDraw> list)
 			{
 				std::ranges::sort(list, {}, [](const GmxWorldDraw& draw) { return std::tuple(draw.block, draw.wide, draw.bump); });
-				auto draws = std::make_shared<const std::vector<GmxWorldDraw>>(std::move(list));
+				auto count = list.size();
+				Draw(material, carrier, std::make_shared<const std::vector<GmxWorldDraw>>(std::move(list)), 0, count);
+			}
+
+			void Draw(void* material, void* carrier, std::shared_ptr<const std::vector<GmxWorldDraw>> draws, std::size_t first, std::size_t count)
+			{
 				auto* c = context_;
 				Virtual<void (*)(void*, void*, void*)>(c, layout.bindSlot)(c, material, nullptr);
 				if (material != state_.writeZ)
@@ -4002,7 +4173,7 @@ namespace gmx::client
 				Virtual<void (*)(void*)>(c, layout.pushMatrixSlot)(c);
 				Virtual<void (*)(void*, float, float, float)>(c, layout.translateSlot)(c, static_cast<float>(offset.x), static_cast<float>(offset.y),
 					static_cast<float>(offset.z));
-				if (QueueOnRenderThread([draws] { platform::ShaderApi()->SetWorldDraws(draws->data(), static_cast<int>(draws->size())); }))
+				if (QueueOnRenderThread([draws, first, count] { platform::ShaderApi()->SetWorldDraws(draws->data() + first, static_cast<int>(count)); }))
 				{
 					Virtual<void (*)(void*, int, int)>(carrier, DrawSlot)(carrier, -1, 0);
 					QueueOnRenderThread([draws] { platform::ShaderApi()->SetWorldDraws(nullptr, 0); });
@@ -4219,6 +4390,13 @@ namespace gmx::client
 			};
 			bool meshes = !ProfileSkips(ProfilePart::Meshes);
 			auto drawOpaque = [&](std::optional<std::array<float, 4>> propClip, bool depthOnly) {
+				auto drawGround = [&] {
+					ProfileTimer timer(ProfilePart::Ground);
+					if (!ProfileSkips(ProfilePart::Ground))
+						DrawGround(state, c, frame, eye, visible);
+					bound = nullptr;
+				};
+				bool grounded = false;
 				{
 					ProfileTimer timer(ProfilePart::Meshes);
 					ProfileGpuTimer gpu(ProfilePart::GpuMeshes);
@@ -4260,16 +4438,19 @@ namespace gmx::client
 									ProfileAdd(ProfilePart::SweepTriangles, 0.0, cell.triangles);
 							},
 							depthOnly);
-						world.Flush();
+						// a view that isn't the player's own would only get in the way of what was seen the last time
+						if (depthOnly || waterView || !platform::ShaderApi())
+							world.Flush();
+						else
+						{
+							world.FlushSeen(drawGround);
+							grounded = true;
+						}
 						bound = nullptr;
 					}
 				}
-				{
-					ProfileTimer timer(ProfilePart::Ground);
-					if (!ProfileSkips(ProfilePart::Ground))
-						DrawGround(state, c, frame, eye, visible);
-					bound = nullptr;
-				}
+				if (!grounded)
+					drawGround();
 				{
 					ProfileTimer timer(ProfilePart::Props);
 					ProfileGpuTimer gpu(ProfilePart::GpuProps);

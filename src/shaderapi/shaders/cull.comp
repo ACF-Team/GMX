@@ -1,0 +1,140 @@
+#version 460
+#extension GL_EXT_buffer_reference : require
+#extension GL_EXT_buffer_reference2 : require
+#extension GL_EXT_buffer_reference_uvec2 : require
+// Up to 64 pieces of a world mesh into draw commands, a run of them that's all drawn into one.
+// First: the ones seen the last time. Again: what's left that isn't hidden behind those, and what's seen for next time
+
+layout(local_size_x = 64) in;
+
+const uint SEEN = 0x80000000u;
+
+// GmxWorldPiece, count with SEEN on it
+struct Piece
+{
+	float x, y, z;
+	uint first;
+	float halfX, halfY, halfZ;
+	uint count;
+};
+layout(buffer_reference, std430, buffer_reference_align = 4) buffer Pieces { Piece pieces[]; };
+
+struct Draw
+{
+	float x, y, z;
+	uint firstIndex;
+	uvec2 pieces;
+	int vertexOffset;
+	uint group;
+};
+layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer Draws { Draw draws[]; };
+
+struct Chunk
+{
+	uint draw;
+	uint first;
+	uint count;
+	uint base;		// the group's first command
+};
+layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer Chunks { Chunk chunks[]; };
+
+layout(buffer_reference, std430, buffer_reference_align = 16) buffer Counts { uint counts[]; };
+
+struct Command
+{
+	uint indexCount;
+	uint instanceCount;
+	uint firstIndex;
+	int vertexOffset;
+	uint firstInstance;
+};
+layout(buffer_reference, std430, buffer_reference_align = 16) writeonly buffer Commands { Command commands[]; };
+
+layout(set = 0, binding = 0) uniform sampler2D pyramid;
+
+layout(push_constant) uniform Constants
+{
+	vec4 clipX, clipY, clipW;	// rows taking a place from the eye to clip space
+	Chunks chunks;
+	Draws draws;
+	Counts counts;
+	Commands commands;
+	vec2 view;					// its size in pixels
+	vec2 nearRow;				// reversed depth is x + y / w
+	int again;
+	int levels;
+};
+
+shared bool drawn[64];
+shared uint counted[64];
+
+bool hidden( vec2 low, vec2 high, float leastW )
+{
+	// the pixels it can touch, one more each way
+	ivec2 from = ivec2( clamp( floor( ( low * 0.5 + 0.5 ) * view ) - 1.0, vec2( 0.0 ), view - 1.0 ) );
+	ivec2 to = ivec2( clamp( floor( ( high * 0.5 + 0.5 ) * view ) + 1.0, vec2( 0.0 ), view - 1.0 ) );
+	// the finest level it's four texels or less across
+	int level = 0;
+	while ( level + 1 < levels && any( greaterThan( ( to >> ( level + 1 ) ) - ( from >> ( level + 1 ) ), ivec2( 3 ) ) ) )
+		level++;
+	from >>= level + 1;
+	to >>= level + 1;
+	float least = 1.0;
+	for ( int y = from.y; y <= to.y; y++ )
+		for ( int x = from.x; x <= to.x; x++ )
+			least = min( least, texelFetch( pyramid, ivec2( x, y ), level ).x );
+	return ( nearRow.x + nearRow.y / leastW ) * 1.0001 < least;
+}
+
+void main()
+{
+	Chunk chunk = chunks.chunks[gl_WorkGroupID.x];
+	Draw draw = draws.draws[chunk.draw];
+	Pieces list = Pieces( draw.pieces );
+	uint i = gl_LocalInvocationIndex;
+	drawn[i] = false;
+	counted[i] = 0;
+	Piece piece;
+	if ( i < chunk.count )
+	{
+		piece = list.pieces[chunk.first + i];
+		bool seen = ( piece.count & SEEN ) != 0;
+		counted[i] = piece.count & ~SEEN;
+
+		vec3 middle = vec3( piece.x, piece.y, piece.z ) + vec3( draw.x, draw.y, draw.z );
+		vec3 extent = vec3( piece.halfX, piece.halfY, piece.halfZ );
+		vec2 low = vec2( 1e30 ), high = vec2( -1e30 );
+		float leastW = 1e30, mostW = -1e30;
+		bvec4 out_ = bvec4( true );
+		for ( int k = 0; k < 8; k++ )
+		{
+			vec4 p = vec4( middle + extent * vec3( ( k & 1 ) != 0 ? 1.0 : -1.0, ( k & 2 ) != 0 ? 1.0 : -1.0, ( k & 4 ) != 0 ? 1.0 : -1.0 ), 1.0 );
+			vec3 c = vec3( dot( clipX, p ), -dot( clipY, p ), dot( clipW, p ) );
+			out_ = bvec4( out_.x && c.x < -c.z, out_.y && c.x > c.z, out_.z && c.y < -c.z, out_.w && c.y > c.z );
+			leastW = min( leastW, c.z );
+			mostW = max( mostW, c.z );
+			vec2 at = c.xy / c.z;
+			low = min( low, at );
+			high = max( high, at );
+		}
+		bool inView = mostW > 0.0 && !any( out_ );
+		if ( again == 0 )
+			drawn[i] = seen && inView;
+		else if ( inView )
+		{
+			// up against the eye its corners say nothing
+			bool shown = leastW <= nearRow.y * 1.01 || !hidden( low, high, leastW );
+			drawn[i] = shown && !seen;
+			if ( shown != seen )
+				list.pieces[chunk.first + i].count = counted[i] | ( shown ? SEEN : 0u );
+		}
+	}
+	barrier();
+	if ( !drawn[i] || ( i > 0 && drawn[i - 1] ) )
+		return;
+	uint indices = 0;
+	for ( uint k = i; k < chunk.count && drawn[k]; k++ )
+		indices += counted[k];
+	uint at = chunk.base + atomicAdd( counts.counts[draw.group], 1 );
+	commands.commands[at] = Command( indices, 1, draw.firstIndex + piece.first, draw.vertexOffset, chunk.draw );
+}

@@ -200,6 +200,13 @@ bool CVkDevice::Init( CVkAdapters *pAdapters, UINT adapter, HWND hWnd, D3DPRESEN
 	f12.pNext = &f13;
 	f12.timelineSemaphore = VK_TRUE;
 	f12.hostQueryReset = VK_TRUE;
+	// what vkcull.cpp takes
+	VkPhysicalDeviceVulkan12Features avail12 = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES };
+	VkPhysicalDeviceFeatures2 query12 = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2 };
+	query12.pNext = &avail12;
+	vkGetPhysicalDeviceFeatures2( m_Physical, &query12 );
+	m_bCullFeatures = avail12.drawIndirectCount && avail12.bufferDeviceAddress && avail.multiDrawIndirect && avail.drawIndirectFirstInstance;
+	f12.drawIndirectCount = f12.bufferDeviceAddress = m_bCullFeatures;
 	VkPhysicalDeviceFeatures2 feats = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2 };
 	feats.pNext = &f12;
 	feats.features.samplerAnisotropy = avail.samplerAnisotropy;
@@ -214,6 +221,7 @@ bool CVkDevice::Init( CVkAdapters *pAdapters, UINT adapter, HWND hWnd, D3DPRESEN
 	feats.features.occlusionQueryPrecise = avail.occlusionQueryPrecise;
 	m_bPreciseOcclusion = avail.occlusionQueryPrecise != 0;
 	feats.features.wideLines = avail.wideLines;
+	feats.features.multiDrawIndirect = feats.features.drawIndirectFirstInstance = m_bCullFeatures;
 
 	float priority = 1.0f;
 	VkDeviceQueueCreateInfo qci = { VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO };
@@ -289,6 +297,8 @@ bool CVkDevice::Init( CVkAdapters *pAdapters, UINT adapter, HWND hWnd, D3DPRESEN
 	aci.physicalDevice = m_Physical;
 	aci.device = m_Device;
 	aci.instance = pAdapters->Instance();
+	if ( m_bCullFeatures )
+		aci.flags = VMA_ALLOCATOR_CREATE_BUFFER_DEVICE_ADDRESS_BIT;
 	// a block goes back to the driver once nothing's in it: as the player moves over a big map, small ones empty sooner
 	aci.preferredLargeHeapBlockSize = 32 << 20;
 	if ( vmaCreateAllocator( &aci, &m_Allocator ) != VK_SUCCESS )
@@ -303,6 +313,7 @@ bool CVkDevice::Init( CVkAdapters *pAdapters, UINT adapter, HWND hWnd, D3DPRESEN
 	ResetState();
 	if ( !InitDraw() || !InitQueries() )
 		return false;
+	InitCull();
 	return CreateBackBuffer( pParams );
 }
 
@@ -370,6 +381,7 @@ ULONG CVkDevice::Release()
 		vkDeviceWaitIdle( m_Device );
 		Retire();
 	}
+	ShutdownCull();
 	ShutdownDraw();
 	for ( NativeModule_t &m : m_NativeModules )
 	{
@@ -527,12 +539,12 @@ uint64_t CVkDevice::Submit( VkSemaphore wait, VkSemaphore signal )
 	VkCommandBuffer cmds[2];
 	if ( m_UploadCmd )
 	{
-		// what it copied is read from the vertex input on
+		// what it copied is read from the vertex input on, or by vkcull.cpp's shaders
 		VkMemoryBarrier2 b = { VK_STRUCTURE_TYPE_MEMORY_BARRIER_2 };
 		b.srcStageMask = VK_PIPELINE_STAGE_2_COPY_BIT;
 		b.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
-		b.dstStageMask = VK_PIPELINE_STAGE_2_VERTEX_INPUT_BIT;
-		b.dstAccessMask = VK_ACCESS_2_VERTEX_ATTRIBUTE_READ_BIT | VK_ACCESS_2_INDEX_READ_BIT;
+		b.dstStageMask = VK_PIPELINE_STAGE_2_VERTEX_INPUT_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+		b.dstAccessMask = VK_ACCESS_2_VERTEX_ATTRIBUTE_READ_BIT | VK_ACCESS_2_INDEX_READ_BIT | VK_ACCESS_2_SHADER_READ_BIT | VK_ACCESS_2_SHADER_WRITE_BIT;
 		VkDependencyInfo dep = { VK_STRUCTURE_TYPE_DEPENDENCY_INFO };
 		dep.memoryBarrierCount = 1;
 		dep.pMemoryBarriers = &b;
@@ -746,7 +758,7 @@ HRESULT CVkDevice::CreateTextureInternal( D3DRESOURCETYPE type, UINT w, UINT h, 
 	ci.samples = ms >= D3DMULTISAMPLE_2_SAMPLES ? (VkSampleCountFlagBits)ms : VK_SAMPLE_COUNT_1_BIT;
 	ci.tiling = VK_IMAGE_TILING_OPTIMAL;
 	ci.usage = VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
-	if ( ci.samples == VK_SAMPLE_COUNT_1_BIT )
+	if ( ci.samples == VK_SAMPLE_COUNT_1_BIT || pInfo->reversed )
 		ci.usage |= VK_IMAGE_USAGE_SAMPLED_BIT;
 	if ( usage & D3DUSAGE_RENDERTARGET )
 		ci.usage |= VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;

@@ -600,11 +600,16 @@ public:
 	void FreeOldShadows();
 
 	// GMX's world meshes (vkworld.cpp)
-	bool MakeWorldMesh( const void *pVertices, int nVertices, bool bBump, const unsigned int *pIndices, int nIndices, GmxWorldMesh &mesh );
+	bool MakeWorldMesh( const void *pVertices, int nVertices, bool bBump, const unsigned int *pIndices, int nIndices, const GmxWorldPiece *pPieces, int nPieces, GmxWorldMesh &mesh );
 	void FreeWorldMesh( const GmxWorldMesh &mesh );
 	void SetWorldDraws( const GmxWorldDraw *pDraws, int nDraws );
 	void DrawWorld();
 	void RetireWorld( bool bAll );
+
+	// leaves out what's hidden (vkcull.cpp)
+	bool CullsWorld() const;
+	void CullWorld( const GmxWorldDraw *pDraws, int nDraws, const float *pToClip );
+	void CullWorldAgain();
 	void GenerateMips( CVkTexture *pTex );
 	void DestroyLater( VkImage image, VmaAllocation alloc );
 	void DestroyLater( VkBuffer buffer, VmaAllocation alloc );
@@ -667,6 +672,7 @@ private:
 		VkBuffer buffer;
 		VmaAllocation alloc;
 		VmaVirtualBlock space;
+		VkDeviceAddress address;
 	};
 	struct WorldGarbage_t
 	{
@@ -688,6 +694,57 @@ private:
 	CUtlVector<WorldStaging_t> m_WorldStaging;
 	const GmxWorldDraw *m_pWorldDraws = nullptr;
 	int m_nWorldDraws = 0;
+	// culling (vkcull.cpp)
+	enum CullPass_t
+	{
+		CULL_NONE,		// no draws given
+		CULL_PLAIN,		// can't be, they're all drawn the first time
+		CULL_FIRST,
+		CULL_AGAIN,
+		CULL_DONE,		// drawn already
+	};
+	struct CullGroup_t
+	{
+		int draw;				// its first
+		uint32_t base;			// of its commands
+		uint32_t commands;		// at most
+	};
+	struct CullBuffer_t
+	{
+		VkBuffer buffer;
+		VmaAllocation alloc;
+		VkDeviceSize size;
+		VkDeviceAddress address;
+	};
+	void InitCull();
+	void ShutdownCull();
+	void FreePyramid();
+	void BuildPyramid();
+	void DispatchCull( bool bAgain );
+	void DrawCulled( int first, int count );
+	bool GrowCullBuffer( CullBuffer_t &buf, VkDeviceSize size );
+	VkPipeline CullPipeline( const uint32_t *pCode, size_t size );
+	// in m_CullOutput: a count for each group and pass, then each pass's commands
+	VkDeviceSize CullCommandsAt( bool bAgain ) const { return m_nCullCountsSize * 2 + ( bAgain ? m_nCullPieces * sizeof( VkDrawIndexedIndirectCommand ) : 0 ); }
+	bool m_bCullFeatures = false, m_bCullReady = false;
+	VkDescriptorSetLayout m_CullSetLayout = VK_NULL_HANDLE;
+	VkPipelineLayout m_CullLayout = VK_NULL_HANDLE;
+	VkSampler m_CullSampler = VK_NULL_HANDLE;
+	VkPipeline m_CullPipelines[3] = {};		// cull, pyramid, its first level from a multisampled depth buffer
+	CullPass_t m_CullPass = CULL_NONE;
+	const GmxWorldDraw *m_pCullDraws = nullptr;
+	int m_nCullDraws = 0;
+	CUtlVector<CullGroup_t> m_CullGroups;
+	CUtlVector<int> m_CullGroupOf;
+	CullBuffer_t m_CullInput = {}, m_CullOutput = {};	// draws and chunks, counts and commands
+	VkDeviceSize m_nCullChunksAt = 0, m_nCullCountsSize = 0;
+	uint32_t m_nCullPieces = 0, m_nCullChunks = 0;
+	float m_CullClip[3][4];
+	VkImage m_Pyramid = VK_NULL_HANDLE;
+	VmaAllocation m_PyramidAlloc = nullptr;
+	VkImageView m_PyramidView = VK_NULL_HANDLE;
+	CUtlVector<VkImageView> m_PyramidViews;		// a level each
+	VkExtent2D m_PyramidSize = {};
 	// the vertex streams a world draw has
 	static const uint32_t WORLD_OFFSET_STREAM = 13, WORLD_STREAM = 14;
 	friend class CVkBuffer;

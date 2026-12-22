@@ -812,10 +812,10 @@ public:
 		return bCascades;
 	}
 
-	bool MakeWorldMesh( const void *vertices, int vertexCount, bool bump, const unsigned int *indices, int indexCount, GmxWorldMesh &mesh ) override
+	bool MakeWorldMesh( const void *vertices, int vertexCount, bool bump, const unsigned int *indices, int indexCount, const GmxWorldPiece *pieces, int pieceCount, GmxWorldMesh &mesh ) override
 	{
 		mesh = {};
-		return s_pDevice && s_pDevice->MakeWorldMesh( vertices, vertexCount, bump, indices, indexCount, mesh );
+		return s_pDevice && s_pDevice->MakeWorldMesh( vertices, vertexCount, bump, indices, indexCount, pieces, pieceCount, mesh );
 	}
 
 	void FreeWorldMesh( const GmxWorldMesh &mesh ) override
@@ -834,6 +834,23 @@ public:
 	{
 		if ( s_pDevice )
 			s_pDevice->SetDepthNearer( share );
+	}
+
+	bool CullsWorld() override
+	{
+		return s_pDevice && s_pDevice->CullsWorld();
+	}
+
+	void CullWorld( const GmxWorldDraw *draws, int count, const float *toClip ) override
+	{
+		if ( s_pDevice )
+			s_pDevice->CullWorld( draws, count, toClip );
+	}
+
+	void CullWorldAgain() override
+	{
+		if ( s_pDevice )
+			s_pDevice->CullWorldAgain();
 	}
 
 	bool VideoMemory( long long *used, long long *budget ) override

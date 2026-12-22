@@ -43,6 +43,11 @@ namespace gmx::client
 		GpuMeshes,
 		GpuProps,
 		GpuCascades,
+		/// What finds the hidden pieces of roads and buildings, and drawing the ones seen the last time and the new ones,
+		/// in GpuMeshes too
+		GpuCull,
+		GpuSeen,
+		GpuNewlySeen,
 		/// gmx_shaderapi's counts a frame: draws, rendering scopes begun, image layout changes and submits
 		Draws,
 		RenderingScopes,
@@ -79,8 +84,8 @@ namespace gmx::client
 		long long started_;
 	};
 
-	/// Adds what's drawn in its lifetime to GpuGround, GpuMeshes, GpuProps or GpuCascades while profiling. Main thread, in
-	/// order with the drawing
+	/// Adds what's drawn in its lifetime to a GPU part from GpuGround on while profiling. Main thread, in order
+	/// with the drawing
 	class ProfileGpuTimer
 	{
 	public:

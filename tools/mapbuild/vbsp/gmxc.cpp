@@ -2518,11 +2518,14 @@ void GmxcCollect()
 {
 	char mapName[MAX_PATH];
 	V_FileBase( source, mapName, sizeof( mapName ) );
-	// the map's own materials, as Hammer's importers make them, go with it
-	int packed = 0;
-	PackFolder( std::string( "materials/" ) + mapName, packed );
-	if ( packed )
-		Msg( "gmxbsp: %d files of materials/%s packed\n", packed, mapName );
+	// the map's own materials and models go with it
+	for ( const char *folder : { "materials/", "models/" } )
+	{
+		int packed = 0;
+		PackFolder( folder + std::string( mapName ), packed );
+		if ( packed )
+			Msg( "gmxbsp: %d files of %s%s packed\n", packed, folder, mapName );
+	}
 	GmxcHeightmapMaterials(
 		mapName,
 		[]( const std::string &material, std::string &baseTexture, int &width, int &height, std::string &surfaceProp ) {

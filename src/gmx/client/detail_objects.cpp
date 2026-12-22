@@ -23,6 +23,7 @@
 #include <array>
 #include <cctype>
 #include <charconv>
+#include <chrono>
 #include <cmath>
 #include <cstring>
 #include <future>
@@ -115,6 +116,8 @@ namespace gmx::client
 			/// Render thread
 			IDirect3DVertexBuffer9* gpu = nullptr;
 			bool gpuTried = false;
+			/// When it was first there to draw
+			std::chrono::steady_clock::time_point since;
 		};
 
 		/// A heightmap material's detail type, -1 for none
@@ -658,9 +661,9 @@ namespace gmx::client
 
 		constexpr const char* ShaderSource = R"(
 float4 viewProjection[4] : register(c0);
-// the cell's corner, in the view's frame
+// the cell's corner, in the view's frame, and how much of it there is yet
 float4 cellCorner : register(c4);
-// the eye, in the view's frame
+// the eye, in the view's frame, and 1 when it's high over the ground
 float4 eye : register(c5);
 // x the distance all are drawn to, y the reach, z the most a sprite grows, w where they start fading
 float4 lod : register(c8);
@@ -693,10 +696,10 @@ VsOut Vs(VsIn v)
 	float distance = length(toEye);
 	float share = saturate(lod.x * lod.x / max(distance * distance, 1.0)) * saturate((lod.y - distance) / max(lod.y - lod.w, 1.0));
 	// from above they're upright cards seen by their edges: far off the ground's own colour does better
-	float above = smoothstep(0.08, 0.3, toEye.z / max(distance, 1.0)) * smoothstep(900.0, 2600.0, distance);
-	share *= 1.0 - above;
-	// over the last sixteenth of the share it's in
-	float fade = saturate((share - v.place.w) * 16.0 / max(share, 0.0001));
+	float above = eye.w * smoothstep(0.08, 0.3, toEye.z / max(distance, 1.0)) * smoothstep(900.0, 2600.0, distance);
+	share *= (1.0 - above) * cellCorner.w;
+	// over the last third of the share it's in
+	float fade = saturate((share - v.place.w) * 3.0 / max(share, 0.0001));
 	float grow = min(max(distance / lod.x, 1.0), lerp(lod.z, 1.0, above));
 	float2 flat = toEye.xy / max(length(toEye.xy), 0.001);
 	float3 right = v.turn.z > 0.5 ? float3(-flat.y, flat.x, 0) : float3(v.turn.x, v.turn.y, 0);
@@ -892,7 +895,8 @@ float4 Ps(VsOut i, float2 pixel : VPOS) : COLOR
 					++it;
 					continue;
 				}
-				state.cells[it->first] = it->second.get();
+				auto& cell = state.cells[it->first] = it->second.get();
+				cell->since = std::chrono::steady_clock::now();
 				it = state.making.erase(it);
 			}
 			auto away = [&](const CellKey& key) {
@@ -980,10 +984,12 @@ float4 Ps(VsOut i, float2 pixel : VPOS) : COLOR
 			return;
 		auto fog = ViewFogConstants();
 		auto eyeInFrame = (eye - frame).ToFloat();
+		const double over = eye.z - level->GroundHeightNear(eye.x, eye.y, eye.z).value_or(eye.z);
+		const float high = static_cast<float>(std::clamp((over - 400.0) / 1600.0, 0.0, 1.0));
 		auto groundLight = LiveGroundLight();
 		// baked light is in the sprites' colours, live light isn't
 		std::array<float, 4> live{groundLight.x, groundLight.y, groundLight.z, level->light.Baked() ? 1.0f : 0.0f};
-		OnRenderThread([drawn = std::move(drawn), live, viewProjection = *viewProjection, fog, eyeInFrame, frame, reach, fadeStart, sheet = state.sheet](IDirect3DDevice9& device) {
+		OnRenderThread([drawn = std::move(drawn), live, viewProjection = *viewProjection, fog, eyeInFrame, frame, reach, fadeStart, high, now = std::chrono::steady_clock::now(), sheet = state.sheet](IDirect3DDevice9& device) {
 			{
 				std::vector<IUnknown*> letGo;
 				{
@@ -1003,7 +1009,7 @@ float4 Ps(VsOut i, float2 pixel : VPOS) : COLOR
 			device.SetIndices(gpu.indices);
 			device.SetTexture(0, gpu.sheet);
 			device.SetVertexShaderConstantF(0, viewProjection.data(), 4);
-			const float eyeAt[4] = {eyeInFrame.x, eyeInFrame.y, eyeInFrame.z, 0.0f};
+			const float eyeAt[4] = {eyeInFrame.x, eyeInFrame.y, eyeInFrame.z, high};
 			device.SetVertexShaderConstantF(5, eyeAt, 1);
 			const float lod[4] = {static_cast<float>(DetailFullDensity), static_cast<float>(reach), MostGrowth, static_cast<float>(fadeStart)};
 			device.SetVertexShaderConstantF(8, lod, 1);
@@ -1057,7 +1063,7 @@ float4 Ps(VsOut i, float2 pixel : VPOS) : COLOR
 				if (!cell->gpu)
 					continue;
 				const float corner[4] = {static_cast<float>(static_cast<double>(cell->key.x) * cell->key.Size() - frame.x),
-					static_cast<float>(static_cast<double>(cell->key.y) * cell->key.Size() - frame.y), static_cast<float>(-frame.z), 0.0f};
+					static_cast<float>(static_cast<double>(cell->key.y) * cell->key.Size() - frame.y), static_cast<float>(-frame.z), std::clamp(std::chrono::duration<float>(now - cell->since).count() / 0.8f, 0.0f, 1.0f)};
 				device.SetVertexShaderConstantF(4, corner, 1);
 				device.SetStreamSource(1, cell->gpu, 0, sizeof(Instance));
 				device.SetStreamSourceFreq(0, D3DSTREAMSOURCE_INDEXEDDATA | static_cast<UINT>(cell->instances.size()));

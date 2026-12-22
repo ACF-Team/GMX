@@ -21,11 +21,11 @@
 // far, so far ground takes about as many sprites as near. A sprite takes the ground's baked light under it.
 // They fade out from an env_detail_controller's "fademindist" to its "fademaxdist", as Source's do, or over the last
 // quarter of DetailReach without one, both times gmx_detail_distance. Past them the ground has their colour (DetailGrowth),
-// which far ones come to as well, and which is all there is of far ones seen from above
+// which far ones come to as well, and which is all there is of far ones from high over the ground
 
 namespace gmx::client
 {
-	inline constexpr double DetailFullDensity = 1024.0;
+	inline constexpr double DetailFullDensity = 1792.0;
 	inline constexpr double DetailReach = 32768.0;
 
 	/// In a view of the map, after its opaque surfaces. eye is in the world, visible whether a box in the world is in the

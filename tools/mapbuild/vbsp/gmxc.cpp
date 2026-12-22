@@ -2457,7 +2457,9 @@ namespace
 			plant.x = (std::uint16_t)( ( x - floor( x ) ) * gmxmap::FoliagePlaces );
 			plant.y = (std::uint16_t)( ( y - floor( y ) ) * gmxmap::FoliagePlaces );
 			plant.turn = (std::uint8_t)( ( point.turn + 256u ) >> 9 & ( gmxmap::FoliageTurns - 1 ) );
-			plant.z = (float)( foliage.origin[2] + point.position[2] );
+			const DVector at( foliage.origin[0] + point.position[0], foliage.origin[1] + point.position[1], foliage.origin[2] + point.position[2] );
+			// what stands on the ground stays on it
+			plant.z = (float)( at.z + GmxcGroundMoved( at ) );
 			plant.model = model;
 			plant.size = (std::uint8_t)std::lround(
 				std::clamp( ( scale - gmxmap::FoliageLeastScale ) / gmxmap::FoliageScaleStep, 0.0f, gmxmap::FoliageSizes - 1.0f ) );
@@ -2547,6 +2549,8 @@ namespace
 	{
 		GmxcObjects &objects = GmxcMapObjects( source );
 		int faces = 0, placed = 0, bakedMeshes = 0;
+		// placed once the ground has its shape
+		std::vector<hammermesh::MeshFoliage> foliage;
 		static const std::map<std::string, GmxcBuildingStyle> styles = CollectBuildingStyles();
 		std::set<std::string> missing;
 		auto styleOf = [&]( const std::string &name ) -> const GmxcBuildingStyle * {
@@ -2573,7 +2577,7 @@ namespace
 			}
 			if ( mesh.hasFoliage )
 			{
-				AddFoliage( mesh.foliage );
+				foliage.push_back( mesh.foliage );
 				continue;
 			}
 			if ( mesh.hasBuildings )
@@ -2594,6 +2598,9 @@ namespace
 		GmxcLoadHeightmaps( source );
 		GmxcResolveCurves( objects );
 		GmxcShapeHeightmaps( source );
+		for ( const hammermesh::MeshFoliage &plants : foliage )
+			AddFoliage( plants );
+		std::vector<hammermesh::MeshFoliage>().swap( foliage );
 		GmxcSweepHooks hooks;
 		// lit live, a curve takes no light from the ground under it
 		hooks.onGround = g_Builder->lighting == gmxmap::Realtime ? []( const DVector & ) { return true; } : GmxcOnGround;

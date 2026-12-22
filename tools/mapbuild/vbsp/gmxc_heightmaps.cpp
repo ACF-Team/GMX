@@ -92,6 +92,8 @@ namespace
 		std::vector<std::string> materials;
 		std::uint32_t pointsX = 0, pointsY = 0;
 		std::vector<float> heights;
+		// as they were before the curves moved them, once they have
+		std::vector<float> unmoved;
 		// a plane per slot after the first, 0 to 255. The first has what they leave
 		std::vector<std::vector<std::uint8_t>> amounts;
 		// a cell each, from its point on x and y
@@ -135,8 +137,9 @@ namespace
 
 		// The ground's height at a local x and y, as its two triangles a cell split from (0, 0) to (1, 1) give it.
 		// False off it and in its holes
-		bool GroundAt( double lx, double ly, double &h ) const
+		bool GroundAt( double lx, double ly, double &h, bool bUnmoved = false ) const
 		{
+			const std::vector<float> &from = bUnmoved ? unmoved : heights;
 			const double u = ( lx + sizeX * 0.5 ) / stepX, v = ( ly + sizeY * 0.5 ) / stepY;
 			if ( u < 0.0 || v < 0.0 || u > pointsX - 1.0 || v > pointsY - 1.0 )
 				return false;
@@ -144,7 +147,8 @@ namespace
 			if ( Hole( i, j ) )
 				return false;
 			const double fu = u - i, fv = v - j;
-			const double h00 = Height( i, j ), h10 = Height( i + 1, j ), h01 = Height( i, j + 1 ), h11 = Height( i + 1, j + 1 );
+			const std::size_t at = (std::size_t)j * pointsX + i;
+			const double h00 = from[at], h10 = from[at + 1], h01 = from[at + pointsX], h11 = from[at + pointsX + 1];
 			h = fu >= fv ? h00 + ( h10 - h00 ) * fu + ( h11 - h10 ) * fv : h00 + ( h01 - h00 ) * fv + ( h11 - h01 ) * fu;
 			return true;
 		}
@@ -931,8 +935,27 @@ void GmxcShapeHeightmaps( const char *pszSource )
 	s_bFieldsShaped = true;
 	std::vector<Field> &fields = Fields();
 	for ( std::size_t n = 0; n < fields.size(); n++ )
+	{
+		fields[n].unmoved = fields[n].heights;
 		ShapeUnderCurves( fields, n, GmxcMapObjects( pszSource ) );
+	}
 	ResolveOverlaps( fields );
+}
+
+double GmxcGroundMoved( const DVector &point )
+{
+	const double Near = 4.0;
+	const auto &fields = Fields();
+	for ( auto f = fields.rbegin(); f != fields.rend(); ++f )
+	{
+		double before, after;
+		const V3 l = f->WorldToLocal( { point.x, point.y, point.z } );
+		if ( f->axes[2].z < 0.999 || f->unmoved.empty() || !f->GroundAt( l.x, l.y, before, true ) || !f->GroundAt( l.x, l.y, after ) )
+			continue;
+		if ( fabs( l.z - before ) <= Near )
+			return after - before;
+	}
+	return 0.0;
 }
 
 bool GmxcOnGround( const DVector &point )

@@ -51,12 +51,14 @@ float GmxGroundPatch( float weight, float noise, float patches )
 }
 
 // A layer's texture at a place on the ground. across: how wide the pixel is there, in units
-float3 GmxGroundLayer( Sampler2D s, int layer, float2 at, float2 atDx, float2 atDy, float growth )
+float3 GmxGroundLayer( Sampler2D s, int layer, float2 at, float2 atDx, float2 atDy, float across, float growth )
 {
 	float2 scale = gmx_groundTexture[layer].xy, uv = at * scale + gmx_groundTexture[layer].zw;
 	float2 uvDx = atDx * scale, uvDy = atDy * scale;
 	float3 colour;
-	if ( gmx_groundBreak[layer].x > 0.0 )
+	// with a repeat every few pixels it's its mean, wherever it's laid
+	float2 repeats = max( abs( uvDx ), abs( uvDy ) );
+	if ( gmx_groundBreak[layer].x > 0.0 && max( repeats.x, repeats.y ) < 0.5 )
 	{
 		// two of eight places on the texture, fading from one to the next as the noise goes up
 		float pick = GmxGroundOctave( at * gmx_groundBreak[layer].xy + gmx_groundBreak[layer].zw, 7u ) * 8.0;
@@ -68,7 +70,9 @@ float3 GmxGroundLayer( Sampler2D s, int layer, float2 at, float2 atDx, float2 at
 	}
 	else
 		colour = s.SampleGrad( uv, uvDx, uvDy ).rgb;
-	float along = GmxGroundNoise( at * gmx_groundTints[layer].x + gmx_groundTints[layer].zw, 17u );
+	// its finer octaves only where they're wider than a pixel
+	float2 place = at * gmx_groundTints[layer].x + gmx_groundTints[layer].zw;
+	float along = across * gmx_groundTints[layer].x < 0.06 ? GmxGroundNoise( place, 17u ) : GmxGroundOctave( place, 17u ) * 0.5 + GmxGroundOctave( place * 2.0, 18u ) * 0.25 + 0.125;
 	float3 tint = lerp( gmx_groundTint1[layer].rgb, gmx_groundTint2[layer].rgb, smoothstep( 0.25, 0.75, along ) );
 	return lerp( colour * tint, gmx_groundGrowth[layer].rgb * min( tint, 1.0 ), gmx_groundGrowth[layer].w * growth );
 }
@@ -105,8 +109,8 @@ float3 GmxGround( Sampler2D s0, Sampler2D s1, Sampler2D s2, Sampler2D s3, float4
 		left -= share;
 		if ( share < 1.0 / 512.0 )
 			continue;
-		float3 layer = k == 0 ? GmxGroundLayer( s0, 0, at, atDx, atDy, growth ) : k == 1 ? GmxGroundLayer( s1, 1, at, atDx, atDy, growth ) :
-			k == 2 ? GmxGroundLayer( s2, 2, at, atDx, atDy, growth ) : GmxGroundLayer( s3, 3, at, atDx, atDy, growth );
+		float3 layer = k == 0 ? GmxGroundLayer( s0, 0, at, atDx, atDy, across, growth ) : k == 1 ? GmxGroundLayer( s1, 1, at, atDx, atDy, across, growth ) :
+			k == 2 ? GmxGroundLayer( s2, 2, at, atDx, atDy, across, growth ) : GmxGroundLayer( s3, 3, at, atDx, atDy, across, growth );
 		colour += layer * share;
 		relief += gmx_groundTints[k].y * share;
 	}

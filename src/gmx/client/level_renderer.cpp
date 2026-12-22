@@ -572,6 +572,8 @@ namespace gmx::client
 			void* drawnMaterial = nullptr;
 			/// The surfaces of the seas its ground dips under, made and let go with its mesh
 			std::vector<WaterMesh> waters;
+			/// Its mesh's indices before the skirts'
+			int topIndices = 0;
 			/// Its mesh is never let go
 			bool kept = false;
 			/// The frames it was last drawn and last asked for
@@ -2452,6 +2454,7 @@ namespace gmx::client
 						vertex(i + 1, j + 1)});
 				}
 			}
+			node.topIndices = static_cast<int>(indices.size());
 			// skirts: each edge's vertices again lower, faces both ways
 			auto skirt = [&](int i0, int j0, int di, int dj) {
 				for (int k = 0; k + 1 < n; ++k)
@@ -3306,9 +3309,9 @@ namespace gmx::client
 
 		/// The nodes to draw from the eye: a node near enough gives way to its children once they all have meshes. Those
 		/// without one are asked for
-		/// looks: with their materials' own looks, for a view that's seen
+		/// looks: with their materials' own looks, for a view that's seen. reflection: for water's
 		void DrawGround(State& state, void* c, const math::Vector3d& frame, const math::Vector3d& eye,
-			const std::function<bool(const partition::Bounds&)>& visible, bool looks)
+			const std::function<bool(const partition::Bounds&)>& visible, bool looks, bool reflection)
 		{
 			auto* api = looks ? platform::ShaderApi() : nullptr;
 			void* lookedMaterial = nullptr;
@@ -3387,7 +3390,11 @@ namespace gmx::client
 				Virtual<void (*)(void*)>(c, layout.pushMatrixSlot)(c);
 				Virtual<void (*)(void*, float, float, float)>(c, layout.translateSlot)(c, static_cast<float>(offset.x), static_cast<float>(offset.y),
 					static_cast<float>(offset.z));
-				Virtual<void (*)(void*, int, int)>(node.mesh, DrawSlot)(node.mesh, -1, 0);
+				// a reflection's eye is under the ground, where only the skirts would show
+				if (reflection && node.topIndices > 0)
+					Virtual<void (*)(void*, int, int)>(node.mesh, DrawSlot)(node.mesh, 0, node.topIndices);
+				else
+					Virtual<void (*)(void*, int, int)>(node.mesh, DrawSlot)(node.mesh, -1, 0);
 				Virtual<void (*)(void*)>(c, layout.popMatrixSlot)(c);
 			}
 			if (lookedMaterial)
@@ -4400,7 +4407,7 @@ namespace gmx::client
 				WorldDraws world(state, c, frame, eye);
 				DrawSweeps(state, eye, within, draw, [&](const WorldCell& cell) { world.Add(cell, false); });
 				world.Flush();
-				DrawGround(state, c, frame, eye, within, false);
+				DrawGround(state, c, frame, eye, within, false, false);
 				Virtual<void (*)(void*, bool)>(c, layout.setFlashlightModeSlot)(c, false);
 				if (nearer)
 					QueueOnRenderThread([api] { api->SetDepthNearer(0.0f); });
@@ -4552,7 +4559,7 @@ namespace gmx::client
 				auto drawGround = [&] {
 					ProfileTimer timer(ProfilePart::Ground);
 					if (!ProfileSkips(ProfilePart::Ground))
-						DrawGround(state, c, frame, eye, visible, !depthOnly);
+						DrawGround(state, c, frame, eye, visible, !depthOnly, (flags & ReflectionPass) != 0);
 					bound = nullptr;
 				};
 				bool grounded = false;

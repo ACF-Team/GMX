@@ -286,6 +286,12 @@ namespace roadrules
 	}
 
 
+	double LanesPart( const Road &road, const georef::Place &place )
+	{
+		return ( road.nLanesBackward - road.nLanesForward ) * georef::Units( place, LaneMetres ) * 0.5;
+	}
+
+
 	double KerbHeight( const georef::Place &place )
 	{
 		return georef::Units( place, KerbMetres );

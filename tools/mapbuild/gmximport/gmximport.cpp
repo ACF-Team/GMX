@@ -1,5 +1,5 @@
 // gmximport <project>: OpenStreetMap roads, signs, street lamps and buildings and mapped trees into a map: a curve object a road, swept along a shared
-// profile, gmx_sign entities, and mesh objects whose faces are buildings' outlines, in the map's region files. An import
+// profile, curves for the paint across them, gmx_sign entities, and mesh objects whose faces are buildings' outlines, in the map's region files. An import
 // replaces what the one before made.
 // The project file:
 //	"import" { "map" "x.vmf"  "roadrules" "roads.txt"  "signrules" "signs.txt"  "buildingrules" "buildings.txt"  "places" "places.txt"
@@ -727,6 +727,31 @@ int main( int argc, char **argv )
 		PutCurve( profileText, curve, nProfiles, { { "generated", key } }, "" );
 		curves.push_back( std::move( curve ) );
 	}
+	// a line as wide as each marking is deep
+	std::vector<int> markingIDs( signRules.size(), 0 );
+	for ( size_t r = 0; r < signRules.size(); r++ )
+	{
+		if ( signRules[r].material.empty() )
+			continue;
+		hammermesh::Curve curve;
+		curve.id = markingIDs[r] = ++nID;
+		curve.data.materials = { "" };
+		for ( double side : { -0.5, 0.5 } )
+		{
+			hammermesh::CurvePoint point = {};
+			point.position[0] = georef::Units( place, signRules[r].flDepth ) * side;
+			point.position[2] = -2048.0;
+			point.radius = 1.0f;
+			curve.data.points.push_back( point );
+		}
+		curve.data.splines = { { 0, 2, hammermesh::PolySpline, 0, 0, 12 } };
+		curvegeometry::Settings settings;
+		curvegeometry::WriteKeys( settings, curve.settings );
+		curve.hasSettings = true;
+		curve.visgroups = { nProfiles };
+		PutCurve( profileText, curve, nProfiles, { { "generated", "marking " + signRules[r].name } }, "" );
+		curves.push_back( std::move( curve ) );
+	}
 
 	// each region's roads and signs
 	const double RegionSize = 524288.0;
@@ -884,7 +909,7 @@ int main( int argc, char **argv )
 	}
 	std::atomic<int> nSignID{ nID + 1 };
 	const std::string roadMaterial = mapName + "/road";
-	std::atomic<size_t> nNext{ 0 }, nSigns{ 0 }, nPoints{ 0 };
+	std::atomic<size_t> nNext{ 0 }, nSigns{ 0 }, nMarkings{ 0 }, nPoints{ 0 };
 	std::vector<std::thread> threads;
 	for ( unsigned t = 0; t < std::max( 1u, std::thread::hardware_concurrency() ); t++ )
 	{
@@ -1055,7 +1080,42 @@ int main( int argc, char **argv )
 					georef::ToMap( place, pNode->flLatitude, pNode->flLongitude, node.x, node.y );
 					nodes.push_back( std::move( node ) );
 				}
-				for ( const signrules::Sign &sign : signrules::Make( signRules, lines, nodes, place ) )
+				const signrules::Result made = signrules::Make( signRules, lines, nodes, place );
+				for ( const signrules::Marking &marking : made.markings )
+				{
+					const DVector middle = ( marking.from + marking.to ) * 0.5;
+					if ( middle.x < x0 || middle.x >= x0 + RegionSize || middle.y < y0 || middle.y >= y0 + RegionSize )
+						continue;
+					const signrules::Rule &rule = signRules[marking.nRule];
+					hammermesh::Curve curve;
+					curve.id = nSignID++;
+					curve.collision = hammermesh::CollisionNone;
+					curve.data.materials = { rule.material };
+					for ( const DVector &p : { marking.from, marking.to } )
+					{
+						hammermesh::CurvePoint point = {};
+						const double at[3] = { p.x, p.y, p.z };
+						for ( int axis = 0; axis < 3; axis++ )
+							point.position[axis] = point.handles[0][axis] = point.handles[1][axis] = at[axis];
+						point.tilt = (float)marking.flTilt;
+						point.radius = 1.0f;
+						curve.data.points.push_back( point );
+					}
+					curve.data.splines = { { 0, 2, hammermesh::PolySpline, 0, 0, 12 } };
+					curvegeometry::Settings settings;
+					settings.nTwistMode = curvegeometry::TwistZUp;
+					settings.nBevelMode = curvegeometry::BevelObject;
+					settings.nBevelObject = markingIDs[marking.nRule];
+					settings.nLightmapScale = 128;
+					settings.flScale[0] = (float)rule.flScale[0], settings.flScale[1] = (float)rule.flScale[1];
+					curvegeometry::WriteKeys( settings, curve.settings );
+					curve.hasSettings = true;
+					curve.visgroups = { nRoads };
+					PutCurve( text, curve, nRoads, { { "generated", "marking " + rule.name } }, "" );
+					regionCurves.push_back( std::move( curve ) );
+					nMarkings++;
+				}
+				for ( const signrules::Sign &sign : made.signs )
 				{
 					if ( sign.origin.x < x0 || sign.origin.x >= x0 + RegionSize || sign.origin.y < y0 || sign.origin.y >= y0 + RegionSize )
 						continue;
@@ -1109,7 +1169,7 @@ int main( int argc, char **argv )
 	}
 	for ( std::thread &thread : threads )
 		thread.join();
-	printf( "           %zu roads of %zu points, %zu signs, %zu profiles in %zu regions\n", roads.size(), nPoints.load(), nSigns.load(), profiles.size(), regions.size() );
+	printf( "           %zu roads of %zu points, %zu signs, %zu markings, %zu profiles in %zu regions\n", roads.size(), nPoints.load(), nSigns.load(), nMarkings.load(), profiles.size(), regions.size() );
 	size_t nPlanted = 0;
 	for ( size_t r = 0; r < treeRules.size(); r++ )
 	{

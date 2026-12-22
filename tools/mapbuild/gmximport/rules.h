@@ -129,6 +129,8 @@ namespace roadrules
 	std::string ProfileKey( const Road &road );
 	// The profile: the road's deck, a sidewalk block on the sides that have one and a side down the others
 	hammermesh::CurveData ProfileShape( const Road &road, const georef::Place &place, const LaneMaterials &lanes );
+	// Where the lanes each way part, to the right of the curve's middle, in units
+	double LanesPart( const Road &road, const georef::Place &place );
 	// The middle of a profile's height: where the sweep puts a curve's points
 	double MiddleOf( const hammermesh::CurveData &data );
 }
@@ -143,6 +145,12 @@ namespace signrules
 		PlaceWhereValueChanges,
 		// at each junction of a matching road, turned along the road
 		PlaceAtJunction,
+		// for each way traffic comes to the junction a matching node is at or just before, past the junction on its side
+		PlaceAtApproach,
+		// a marking across the road at each matching node
+		PlaceAcross,
+		// a marking across each way traffic comes to the junction a matching node is at or just before
+		PlaceAcrossApproach,
 		PlaceCount
 	};
 	extern const char *const g_PlaceNames[PlaceCount];
@@ -158,7 +166,8 @@ namespace signrules
 	struct Rule
 	{
 		std::string name;
-		// all of them hold: on a node's tags for PlaceAtNode, else on a road's
+		// all of them hold: on a road's tags for PlaceWhereValueChanges and PlaceAtJunction, else on a node's. A node's
+		// have its road's too, as road:highway, and approach:width, the metres of its lanes the way they're for
 		std::vector<roadrules::Condition> conditions;
 		int nPlace = PlaceAtNode;
 		int nSide = SideRight;
@@ -177,6 +186,15 @@ namespace signrules
 		std::string panelMaterial;
 		double flPanelWidth = 0.0;
 		double flPanelHeight = 16.0;
+		// for PlaceAtApproach: the skin after nSkin for the traffic that crosses the junction's first road
+		bool bSkinByWay = false;
+
+		// a marking's paint, how far it goes along the road in metres, and its texture's scale along the road and across it
+		std::string material;
+		double flDepth = 0.0;
+		double flScale[2] = { 0.25, 0.25 };
+		// only over the lanes that come to the junction
+		bool bLanesOnly = false;
 	};
 
 	void LoadKey( std::vector<Rule> &rules, const char *pszKey, const char *pszValue );
@@ -206,7 +224,20 @@ namespace signrules
 		// gmx_sign's keys
 		std::vector<std::pair<std::string, std::string>> values;
 	};
-	std::vector<Sign> Make( const std::vector<Rule> &rules, const std::vector<Road> &roads, const std::vector<Node> &nodes, const georef::Place &place );
+	// Paint on a road: a curve straight across it with the rule's profile
+	struct Marking
+	{
+		int nRule;
+		DVector from, to;
+		// degrees, as the road slopes along
+		double flTilt;
+	};
+	struct Result
+	{
+		std::vector<Sign> signs;
+		std::vector<Marking> markings;
+	};
+	Result Make( const std::vector<Rule> &rules, const std::vector<Road> &roads, const std::vector<Node> &nodes, const georef::Place &place );
 }
 
 #endif // RULES_H

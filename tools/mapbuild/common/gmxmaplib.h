@@ -64,7 +64,7 @@ namespace gmxmap
 	bool AttachToFile(const Bytes& stock, std::array<Lump, LumpCount>& lumps, const char* path, std::uint64_t& size, std::string* error);
 
 	/// How hard Attach and Rewrite pack lumps: Zstandard's levels
-	inline int PackLevel = 19;
+	inline int PackLevel = 12;
 
 	/// A GMX map with all its lumps replaced by lumps, as Attach writes them
 	bool Rewrite(const Bytes& map, const std::array<Lump, LumpCount>& lumps, Bytes& out, std::string* error);

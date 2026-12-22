@@ -2151,15 +2151,15 @@ namespace
 				names.push_back( entry.path().string() );
 		}
 		std::sort( names.begin(), names.end() );
-		int signs = 0;
-		for ( const std::string &name : names )
-		{
-			FILE *file = fopen( name.c_str(), "rb" );
+		using Keys = std::vector<std::pair<std::string, std::string>>;
+		std::vector<std::vector<Keys>> found( names.size() );
+		curvegeometry::detail::ForEach( names.size(), 1, [&]( std::size_t n ) {
+			FILE *file = fopen( names[n].c_str(), "rb" );
 			if ( !file )
-				continue;
+				return;
 			// a line a key and its value, a chunk's name, or a brace
 			std::vector<std::string> chunks;
-			std::vector<std::pair<std::string, std::string>> keys;
+			Keys keys;
 			std::string last;
 			char line[4096];
 			while ( fgets( line, sizeof( line ), file ) )
@@ -2175,25 +2175,9 @@ namespace
 				}
 				else if ( *at == '}' )
 				{
-					if ( chunks.size() == 2 && chunks.back() == "entity" )
-					{
-						entity_t entity = {};
-						for ( const auto &[key, value] : keys )
-							SetKeyValue( &entity, key.c_str(), value.c_str() );
-						if ( !strcmp( ValueForKey( &entity, "classname" ), "gmx_sign" ) )
-						{
-							CollectSign( &entity );
-							++signs;
-						}
-						for ( epair_t *pair = entity.epairs; pair; )
-						{
-							epair_t *next = pair->next;
-							free( pair->key );
-							free( pair->value );
-							free( pair );
-							pair = next;
-						}
-					}
+					if ( chunks.size() == 2 && chunks.back() == "entity" &&
+						std::any_of( keys.begin(), keys.end(), []( const auto &key ) { return !stricmp( key.first.c_str(), "classname" ) && key.second == "gmx_sign"; } ) )
+						found[n].push_back( std::move( keys ) );
 					if ( !chunks.empty() )
 						chunks.pop_back();
 				}
@@ -2214,6 +2198,26 @@ namespace
 				}
 			}
 			fclose( file );
+		} );
+		int signs = 0;
+		for ( const std::vector<Keys> &region : found )
+		{
+			for ( const Keys &keys : region )
+			{
+				entity_t entity = {};
+				for ( const auto &[key, value] : keys )
+					SetKeyValue( &entity, key.c_str(), value.c_str() );
+				CollectSign( &entity );
+				++signs;
+				for ( epair_t *pair = entity.epairs; pair; )
+				{
+					epair_t *next = pair->next;
+					free( pair->key );
+					free( pair->value );
+					free( pair );
+					pair = next;
+				}
+			}
 		}
 		return signs;
 	}
@@ -2247,7 +2251,8 @@ namespace
 		settings.flPanelWidth = FloatForKey( entity, "panelwidth" );
 		settings.flPanelHeight = FloatForKeyWithDefault( entity, "panelheight", 16.0f );
 		const std::string fontName = ValueForKey( entity, "fontmaterial" );
-		signgeometry::Font font;
+		static const signgeometry::Font s_NoFont;
+		const signgeometry::Font *font = &s_NoFont;
 		bool hasFont = false;
 		if ( !fontName.empty() && !settings.text.empty() )
 		{
@@ -2260,7 +2265,7 @@ namespace
 			if ( !bNew )
 			{
 				hasFont = known->second.first;
-				font = known->second.second;
+				font = &known->second.second;
 			}
 			else if ( hasFont )
 			{
@@ -2272,15 +2277,15 @@ namespace
 					return std::string( value ? value : "" );
 				};
 				const std::string grid = var( "%fontgrid" ), first = var( "%fontfirst" ), widths = var( "%fontwidths" ), cap = var( "%fontcap" );
-				font = signgeometry::ParseFont( grid.c_str(), first.c_str(), widths.c_str(), cap.c_str(), width, height );
-				known->second = { true, font };
+				known->second = { true, signgeometry::ParseFont( grid.c_str(), first.c_str(), widths.c_str(), cap.c_str(), width, height ) };
+				font = &known->second.second;
 			}
 			else
 				Warning( "gmxbsp: a gmx_sign's font material %s isn't one the game has\n", fontName.c_str() );
 		}
 		if ( !hasFont )
 			settings.text.clear();
-		const std::vector<signgeometry::Quad> quads = signgeometry::Build( settings, font );
+		const std::vector<signgeometry::Quad> quads = signgeometry::Build( settings, *font );
 		if ( quads.empty() )
 			return;
 

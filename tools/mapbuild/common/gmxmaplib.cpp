@@ -2,13 +2,16 @@
 
 #include <algorithm>
 #include <atomic>
+#include <condition_variable>
 #include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
 #include <execution>
+#include <mutex>
 #include <new>
 #include <numeric>
 #include <stdexcept>
+#include <thread>
 
 #include <zstd.h>
 
@@ -181,33 +184,84 @@ namespace gmxmap
 			return good;
 		}
 
-		/// data in LumpChunked's chunks, Zstandard frames compressed in parallel. False when a chunk doesn't compress
-		bool WriteChunked(const Bytes& data, Bytes& out)
+		/// The lumps' LumpChunked chunks as Zstandard frames, on every core, the lumps in order
+		class Packer
 		{
-			ChunkedHeader header{ChunkLength, (data.size() + ChunkLength - 1) / ChunkLength};
-			std::vector<Bytes> chunks(header.chunkCount);
-			std::vector<std::uint64_t> order(header.chunkCount);
-			std::iota(order.begin(), order.end(), std::uint64_t{0});
-			std::atomic<bool> good = true;
-			std::for_each(std::execution::par, order.begin(), order.end(), [&](std::uint64_t k) {
-				auto first = k * ChunkLength;
-				auto length = static_cast<std::size_t>(std::min<std::uint64_t>(ChunkLength, data.size() - first));
-				chunks[k].resize(ZSTD_compressBound(length));
-				auto packed = ZSTD_compress(chunks[k].data(), chunks[k].size(), data.data() + first, length, PackLevel);
-				if (ZSTD_isError(packed))
-					good = false;
-				else
-					chunks[k].resize(packed);
-			});
-			if (!good)
-				return false;
-			Append(out, header);
-			for (const auto& chunk : chunks)
-				Append(out, static_cast<std::uint64_t>(chunk.size()));
-			for (const auto& chunk : chunks)
-				out.insert(out.end(), chunk.begin(), chunk.end());
-			return true;
-		}
+		public:
+			explicit Packer(const std::array<Lump, LumpCount>& lumps) : lumps_(lumps)
+			{
+				for (int i = 0; i < LumpCount; ++i)
+				{
+					if (!lumps[i].compress)
+						continue;
+					chunks_[i].resize((lumps[i].data.size() + ChunkLength - 1) / ChunkLength);
+					left_[i] = chunks_[i].size();
+					for (std::size_t k = 0; k < chunks_[i].size(); ++k)
+						work_.push_back({i, k});
+				}
+				auto count = std::min<std::size_t>(std::max(1u, std::thread::hardware_concurrency()), work_.size());
+				for (std::size_t t = 0; t < count; ++t)
+					threads_.emplace_back([this] { Work(); });
+			}
+
+			~Packer()
+			{
+				next_ = work_.size();
+				for (auto& thread : threads_)
+					thread.join();
+			}
+
+			/// Lump i's chunks behind their header, once they're done. False when one doesn't compress
+			bool Take(int i, Bytes& out)
+			{
+				{
+					std::unique_lock lock(mutex_);
+					done_.wait(lock, [&] { return left_[i] == 0; });
+				}
+				if (failed_[i])
+					return false;
+				Append(out, ChunkedHeader{ChunkLength, chunks_[i].size()});
+				for (const auto& chunk : chunks_[i])
+					Append(out, static_cast<std::uint64_t>(chunk.size()));
+				for (auto& chunk : chunks_[i])
+				{
+					out.insert(out.end(), chunk.begin(), chunk.end());
+					Bytes().swap(chunk);
+				}
+				return true;
+			}
+
+		private:
+			void Work()
+			{
+				Bytes space(ZSTD_compressBound(ChunkLength));
+				for (std::size_t n; (n = next_++) < work_.size();)
+				{
+					auto [i, k] = work_[n];
+					const auto& data = lumps_[i].data;
+					auto first = k * ChunkLength;
+					auto length = static_cast<std::size_t>(std::min<std::uint64_t>(ChunkLength, data.size() - first));
+					auto packed = ZSTD_compress(space.data(), space.size(), data.data() + first, length, PackLevel);
+					bool failed = ZSTD_isError(packed) != 0;
+					if (!failed)
+						chunks_[i][k].assign(space.begin(), space.begin() + packed);
+					std::lock_guard lock(mutex_);
+					failed_[i] = failed_[i] || failed;
+					if (--left_[i] == 0)
+						done_.notify_all();
+				}
+			}
+
+			const std::array<Lump, LumpCount>& lumps_;
+			std::vector<std::pair<int, std::size_t>> work_;
+			std::array<std::vector<Bytes>, LumpCount> chunks_;
+			std::array<std::size_t, LumpCount> left_{};
+			std::array<bool, LumpCount> failed_{};
+			std::atomic<std::size_t> next_ = 0;
+			std::mutex mutex_;
+			std::condition_variable done_;
+			std::vector<std::thread> threads_;
+		};
 	}
 
 	namespace
@@ -460,6 +514,7 @@ namespace gmxmap
 			directory.magic = DirectoryMagic;
 			directory.version = DirectoryVersion;
 			directory.lumpCount = LumpCount;
+			Packer packer(lumps);
 			for (int i = 0; i < LumpCount; ++i)
 			{
 				auto& entry = directory.lumps[i];
@@ -473,7 +528,7 @@ namespace gmxmap
 				entry.offset = at;
 				entry.fullLength = lumps[i].data.size();
 				Bytes packed;
-				if (lumps[i].compress && WriteChunked(lumps[i].data, packed) && packed.size() < lumps[i].data.size())
+				if (lumps[i].compress && packer.Take(i, packed) && packed.size() < lumps[i].data.size())
 				{
 					entry.length = packed.size();
 					entry.flags |= LumpCompressed | LumpChunked | LumpZstd;

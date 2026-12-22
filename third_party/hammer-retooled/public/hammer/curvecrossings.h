@@ -7,6 +7,7 @@
 #pragma once
 
 #include <array>
+#include <execution>
 #include <map>
 
 namespace curvegeometry
@@ -35,12 +36,12 @@ namespace curvegeometry
 			};
 			std::vector<std::vector<At>> nodes;
 			{
-				std::unordered_map<uint64_t, std::vector<At>> places;
-				for ( uint32_t c = 0; c < curves.size(); c++ )
-				{
+				std::vector<std::vector<Road>> parts( curves.size() );
+				ForEach( curves.size(), 64, [&]( size_t nCurve ) {
+					const uint32_t c = (uint32_t)nCurve;
 					double x0, x1, y;
 					if ( !DeckExtent( *curves[c].pSettings, curves[c].pBevel, x0, x1, y ) )
-						continue;
+						return;
 					Road road;
 					road.nCurve = c;
 					road.deck0 = x0, road.deck1 = x1, road.deckY = y;
@@ -70,24 +71,49 @@ namespace curvegeometry
 						road.nSpline = s;
 						road.rows.clear();
 						MakeFrames( road.rows, samples, *curves[c].pSettings, false );
-						for ( const Row &row : road.rows )
-							places[( (uint64_t)(uint32_t)(int32_t)llround( row.position.x ) << 32 ) | (uint32_t)(int32_t)llround( row.position.y )].push_back(
-								{ (uint32_t)roads.size(), row.flDistance, row.position } );
-						roads.push_back( road );
+						parts[c].push_back( road );
+					}
+				} );
+				std::vector<size_t> firstRow;
+				size_t nRows = 0;
+				for ( std::vector<Road> &part : parts )
+				{
+					for ( Road &road : part )
+					{
+						firstRow.push_back( nRows );
+						nRows += road.rows.size();
+						roads.push_back( std::move( road ) );
 					}
 				}
-				for ( auto &[key, list] : places )
+				struct Place
 				{
+					uint64_t key;
+					At at;
+				};
+				std::vector<Place> places( nRows );
+				ForEach( roads.size(), 64, [&]( size_t n ) {
+					Place *out = &places[firstRow[n]];
+					for ( const Row &row : roads[n].rows )
+						*out++ = { ( (uint64_t)(uint32_t)(int32_t)llround( row.position.x ) << 32 ) | (uint32_t)(int32_t)llround( row.position.y ), { (uint32_t)n, row.flDistance, row.position } };
+				} );
+				std::sort( std::execution::par, places.begin(), places.end(), []( const Place &p, const Place &q ) {
+					const At &a = p.at, &b = q.at;
+					return p.key != q.key ? p.key < q.key : a.p.z != b.p.z ? a.p.z < b.p.z : a.nRoad != b.nRoad ? a.nRoad < b.nRoad : a.d < b.d;
+				} );
+				std::vector<At> level;
+				for ( size_t first = 0, last; first < places.size(); first = last )
+				{
+					for ( last = first + 1; last < places.size() && places[last].key == places[first].key; )
+						last++;
 					// those at one height there
-					std::sort( list.begin(), list.end(), []( const At &a, const At &b ) { return a.p.z != b.p.z ? a.p.z < b.p.z : a.nRoad != b.nRoad ? a.nRoad < b.nRoad : a.d < b.d; } );
-					std::vector<At> level;
 					auto finish = [&] {
 						if ( std::any_of( level.begin(), level.end(), [&]( const At &a ) { return a.nRoad != level[0].nRoad; } ) )
 							nodes.push_back( level );
 						level.clear();
 					};
-					for ( const At &at : list )
+					for ( size_t k = first; k < last; k++ )
 					{
+						const At &at = places[k].at;
 						if ( !level.empty() && at.p.z - level.back().p.z > PassOver )
 							finish();
 						level.push_back( at );
@@ -168,10 +194,8 @@ namespace curvegeometry
 			std::vector<std::array<double, 4>> box( nodes.size() );
 			auto root = [&]( uint32_t n ) { while ( parent[n] != n ) n = parent[n] = parent[parent[n]]; return n; };
 			std::vector<std::vector<std::pair<double, std::pair<uint32_t, std::array<double, 2>>>>> along( roads.size() );
-			for ( uint32_t n = 0; n < nodes.size(); n++ )
-			{
-				parent[n] = n;
-				box[n] = { nodes[n][0].p.x, nodes[n][0].p.y, nodes[n][0].p.x, nodes[n][0].p.y };
+			std::vector<std::vector<std::array<double, 2>>> outs( nodes.size() );
+			ForEach( nodes.size(), 64, [&]( size_t n ) {
 				std::vector<Arm> arms = armsOf( nodes[n] );
 				reachOf( arms );
 				for ( const At &at : nodes[n] )
@@ -180,8 +204,15 @@ namespace curvegeometry
 					for ( const Arm &arm : arms )
 						if ( arm.nRoad == at.nRoad && arm.d == at.d )
 							out[arm.nWay > 0] = arm.flOut;
-					along[at.nRoad].push_back( { at.d, { n, out } } );
+					outs[n].push_back( out );
 				}
+			} );
+			for ( uint32_t n = 0; n < nodes.size(); n++ )
+			{
+				parent[n] = n;
+				box[n] = { nodes[n][0].p.x, nodes[n][0].p.y, nodes[n][0].p.x, nodes[n][0].p.y };
+				for ( size_t k = 0; k < nodes[n].size(); k++ )
+					along[nodes[n][k].nRoad].push_back( { nodes[n][k].d, { n, outs[n][k] } } );
 			}
 			const double Biggest = 2600.0;
 			for ( auto &list : along )
@@ -205,8 +236,28 @@ namespace curvegeometry
 			for ( uint32_t n = 0; n < nodes.size(); n++ )
 				junctions[root( n )].push_back( n );
 
+			// what a junction gives the curves it's at
+			struct Made
+			{
+				struct Cut
+				{
+					uint32_t nRoad;
+					double d0, d1;
+				};
+				struct End
+				{
+					uint32_t nRoad;
+					bool bLast;
+					CurveJoins::End end;
+				};
+				std::vector<Cut> cuts;
+				std::vector<End> ends;
+				uint32_t nOwner = 0;
+				std::vector<JoinSurface> surfaces;
+			};
+
 			// one road's end on another's, straight on and as wide: they meet edge to edge with no pad
-			auto carriesOn = [&]( const std::vector<At> &node, bool bMeet ) {
+			auto carriesOn = [&]( const std::vector<At> &node, Made *pMeet ) {
 				const std::vector<Arm> arms = armsOf( node );
 				if ( node.size() != 2 || arms.size() != 2 || arms[0].nRoad == arms[1].nRoad )
 					return false;
@@ -230,31 +281,31 @@ namespace curvegeometry
 				const DVector right = Normalized( through.Cross( DVector( 0, 0, 1 ) ), DVector( 1, 0, 0 ) );
 				DVector up = ups[0] + ups[1];
 				up = Normalized( up - right * right.Dot( up ), DVector( 0, 0, 1 ) );
-				for ( int k = 0; bMeet && k < 2; k++ )
-				{
-					const Road &road = roads[arms[k].nRoad];
-					auto &ends = made[road.nCurve].ends;
-					ends.resize( std::max( ends.size(), (size_t)road.nSpline + 1 ) );
-					ends[road.nSpline][arms[k].nWay < 0] = { up.Cross( right ) * ( k ? arms[k].nWay : -arms[k].nWay ), up };
-				}
+				for ( int k = 0; pMeet && k < 2; k++ )
+					pMeet->ends.push_back( { arms[k].nRoad, arms[k].nWay < 0, { up.Cross( right ) * ( k ? arms[k].nWay : -arms[k].nWay ), up } } );
 				return true;
 			};
 
+			std::vector<const std::vector<uint32_t> *> all;
 			for ( const auto &[nRoot, members] : junctions )
-			{
-				if ( std::all_of( members.begin(), members.end(), [&]( uint32_t n ) { return carriesOn( nodes[n], false ); } ) )
+				all.push_back( &members );
+			std::vector<Made> results( all.size() );
+			ForEach( all.size(), 16, [&]( size_t nJunction ) {
+				const std::vector<uint32_t> &members = *all[nJunction];
+				Made &result = results[nJunction];
+				if ( std::all_of( members.begin(), members.end(), [&]( uint32_t n ) { return carriesOn( nodes[n], nullptr ); } ) )
 				{
 					for ( uint32_t n : members )
-						carriesOn( nodes[n], true );
-					continue;
+						carriesOn( nodes[n], &result );
+					return;
 				}
 				// each road from the first of its points here to the last: its ways out go from those
 				std::vector<std::pair<uint32_t, std::pair<double, double>>> spans;
-				std::vector<At> all;
+				std::vector<At> ats;
 				for ( uint32_t n : members )
-					all.insert( all.end(), nodes[n].begin(), nodes[n].end() );
-				std::sort( all.begin(), all.end(), []( const At &a, const At &b ) { return a.nRoad != b.nRoad ? a.nRoad < b.nRoad : a.d < b.d; } );
-				for ( const At &at : all )
+					ats.insert( ats.end(), nodes[n].begin(), nodes[n].end() );
+				std::sort( ats.begin(), ats.end(), []( const At &a, const At &b ) { return a.nRoad != b.nRoad ? a.nRoad < b.nRoad : a.d < b.d; } );
+				for ( const At &at : ats )
 				{
 					// a road that comes back round has a stretch for each time it's here
 					if ( spans.empty() || spans.back().first != at.nRoad || at.d - spans.back().second.second > Biggest * 0.6 )
@@ -282,7 +333,7 @@ namespace curvegeometry
 						arms.push_back( { nRoad, 1, span.second, high - span.second, 0.0 } );
 				}
 				if ( arms.size() < 2 )
-					continue;
+					return;
 				reachOf( arms );
 
 				// the outline round all the ways out's corners, each way out going on to where it leaves that
@@ -329,7 +380,7 @@ namespace curvegeometry
 						break;
 				}
 				if ( hull.size() < 3 )
-					continue;
+					return;
 
 				for ( const auto &[nRoad, span] : spans )
 				{
@@ -339,10 +390,7 @@ namespace curvegeometry
 						if ( arm.nRoad == nRoad && arm.d == ( arm.nWay < 0 ? span.first : span.second ) )
 							( arm.nWay < 0 ? d0 : d1 ) = arm.d + arm.nWay * arm.flOut;
 					}
-					auto &cuts = made[roads[nRoad].nCurve].cuts;
-					cuts.resize( std::max( cuts.size(), (size_t)roads[nRoad].nSpline + 1 ) );
-					if ( d1 - d0 > 1e-3 )
-						cuts[roads[nRoad].nSpline].push_back( { d0, d1 } );
+					result.cuts.push_back( { nRoad, d0, d1 } );
 				}
 
 				// the widest road's, in its plain material
@@ -422,12 +470,30 @@ namespace curvegeometry
 					std::swap( walk.triangles[nFirst + 7], walk.triangles[nFirst + 8] );
 					std::swap( walk.triangles[nFirst + 10], walk.triangles[nFirst + 11] );
 				}
-				CurveJoins &mine = made[owner.nCurve];
-				mine.surfaces.push_back( std::move( top ) );
+				result.nOwner = nOwner;
+				result.surfaces.push_back( std::move( top ) );
 				if ( !wall.triangles.empty() )
-					mine.surfaces.push_back( std::move( wall ) );
+					result.surfaces.push_back( std::move( wall ) );
 				for ( auto &[material, walk] : walks )
-					mine.surfaces.push_back( std::move( walk ) );
+					result.surfaces.push_back( std::move( walk ) );
+			} );
+			for ( Made &result : results )
+			{
+				for ( const auto &[nRoad, bLast, end] : result.ends )
+				{
+					auto &ends = made[roads[nRoad].nCurve].ends;
+					ends.resize( std::max( ends.size(), (size_t)roads[nRoad].nSpline + 1 ) );
+					ends[roads[nRoad].nSpline][bLast] = end;
+				}
+				for ( const auto &[nRoad, d0, d1] : result.cuts )
+				{
+					auto &cuts = made[roads[nRoad].nCurve].cuts;
+					cuts.resize( std::max( cuts.size(), (size_t)roads[nRoad].nSpline + 1 ) );
+					if ( d1 - d0 > 1e-3 )
+						cuts[roads[nRoad].nSpline].push_back( { d0, d1 } );
+				}
+				for ( JoinSurface &surface : result.surfaces )
+					made[roads[result.nOwner].nCurve].surfaces.push_back( std::move( surface ) );
 			}
 			for ( CurveJoins &curve : made )
 				std::stable_sort( curve.surfaces.begin(), curve.surfaces.end(), []( const JoinSurface &a, const JoinSurface &b ) { return a.nSpline < b.nSpline; } );
@@ -453,8 +519,9 @@ namespace curvegeometry
 		std::vector<std::vector<Side>> sides( curves.size() );
 		// each deck across, and how wide the road is with its sidewalks
 		std::vector<std::pair<double, double>> decks( curves.size() ), wholes( curves.size() );
+		// a curve's are one after another, from firstSpan[c]
 		std::vector<Span> spans;
-		std::unordered_map<uint64_t, std::vector<uint32_t>> grid;
+		std::vector<size_t> firstSpan( curves.size() + 1, 0 );
 		auto key = []( int64_t x, int64_t y ) { return ( (uint64_t)(uint32_t)x << 32 ) | (uint32_t)y; };
 		auto cellsOf = [&]( const Span &span, double x0, double x1, auto fn ) {
 			double lowX = DBL_MAX, lowY = DBL_MAX, highX = -DBL_MAX, highY = -DBL_MAX;
@@ -472,13 +539,14 @@ namespace curvegeometry
 					fn( key( x, y ) );
 			}
 		};
-		for ( uint32_t c = 0; c < curves.size(); c++ )
-		{
+		std::vector<std::vector<Span>> parts( curves.size() );
+		detail::ForEach( curves.size(), 64, [&]( size_t nCurve ) {
+			const uint32_t c = (uint32_t)nCurve;
 			const JoinCurve &curve = curves[c];
 			made[c].gaps.resize( curve.pData->splines.size() );
 			double flDeck;
 			if ( !DeckExtent( *curve.pSettings, curve.pBevel, decks[c].first, decks[c].second, flDeck ) )
-				continue;
+				return;
 			wholes[c] = decks[c];
 			const std::vector<Section> sections = detail::MakeSections( *curve.pSettings, curve.pBevel );
 			for ( uint32_t n = 0; n < sections.size(); n++ )
@@ -499,96 +567,109 @@ namespace curvegeometry
 					continue;
 				const std::vector<PathPoint> path = Path( *curve.pData, *curve.pSettings, s );
 				for ( size_t i = 1; i < path.size(); i++ )
-				{
-					spans.push_back( { c, s, path[i - 1], path[i] } );
-					cellsOf( spans.back(), wholes[c].first, wholes[c].second, [&]( uint64_t nCell ) { grid[nCell].push_back( (uint32_t)spans.size() - 1 ); } );
-				}
+					parts[c].push_back( { c, s, path[i - 1], path[i] } );
 			}
+		} );
+		for ( size_t c = 0; c < curves.size(); c++ )
+			firstSpan[c + 1] = firstSpan[c] + parts[c].size();
+		spans.resize( firstSpan.back() );
+		// each cell's spans, by cell
+		std::vector<std::vector<std::pair<uint64_t, uint32_t>>> cells( curves.size() );
+		detail::ForEach( curves.size(), 64, [&]( size_t c ) {
+			std::copy( parts[c].begin(), parts[c].end(), spans.begin() + firstSpan[c] );
+			for ( size_t n = firstSpan[c]; n < firstSpan[c + 1]; n++ )
+				cellsOf( spans[n], wholes[c].first, wholes[c].second, [&]( uint64_t nCell ) { cells[c].push_back( { nCell, (uint32_t)n } ); } );
+			std::vector<Span>().swap( parts[c] );
+		} );
+		std::vector<std::pair<uint64_t, uint32_t>> grid;
+		for ( auto &part : cells )
+		{
+			grid.insert( grid.end(), part.begin(), part.end() );
+			std::vector<std::pair<uint64_t, uint32_t>>().swap( part );
 		}
+		std::sort( std::execution::par, grid.begin(), grid.end() );
 
 		struct Local
 		{
 			double along, across, z;
 		};
-		std::vector<uint32_t> near;
-		std::vector<Local> polygon, clipped;
-		for ( uint32_t n = 0; n < spans.size(); n++ )
-		{
-			const Span &span = spans[n];
-			if ( sides[span.nCurve].empty() )
-				continue;
-			const double dx = span.b.position.x - span.a.position.x, dy = span.b.position.y - span.a.position.y;
-			const double flLength = sqrt( dx * dx + dy * dy );
-			if ( flLength < 1e-6 )
-				continue;
-			// across is to the curve's right
-			const double ux = dx / flLength, uy = dy / flLength;
-			const double flSign = span.a.right.x * uy - span.a.right.y * ux < 0.0 ? -1.0 : 1.0;
-			near.clear();
-			cellsOf( span, wholes[span.nCurve].first, wholes[span.nCurve].second, [&]( uint64_t nCell ) {
-				const auto it = grid.find( nCell );
-				if ( it != grid.end() )
-					near.insert( near.end(), it->second.begin(), it->second.end() );
-			} );
-			std::sort( near.begin(), near.end() );
-			near.erase( std::unique( near.begin(), near.end() ), near.end() );
-			for ( uint32_t m : near )
+		detail::ForEach( curves.size(), 16, [&]( size_t nCurve ) {
+			if ( sides[nCurve].empty() )
+				return;
+			std::vector<uint32_t> near;
+			std::vector<Local> polygon, clipped;
+			for ( size_t n = firstSpan[nCurve]; n < firstSpan[nCurve + 1]; n++ )
 			{
-				const Span &other = spans[m];
-				if ( other.nCurve == span.nCurve )
+				const Span &span = spans[n];
+				const double dx = span.b.position.x - span.a.position.x, dy = span.b.position.y - span.a.position.y;
+				const double flLength = sqrt( dx * dx + dy * dy );
+				if ( flLength < 1e-6 )
 					continue;
-				// two sidewalks on one spot: the first road's stays
-				const auto &extent = other.nCurve < span.nCurve ? wholes[other.nCurve] : decks[other.nCurve];
-				for ( const Side &side : sides[span.nCurve] )
+				// across is to the curve's right
+				const double ux = dx / flLength, uy = dy / flLength;
+				const double flSign = span.a.right.x * uy - span.a.right.y * ux < 0.0 ? -1.0 : 1.0;
+				near.clear();
+				cellsOf( span, wholes[span.nCurve].first, wholes[span.nCurve].second, [&]( uint64_t nCell ) {
+					for ( auto it = std::lower_bound( grid.begin(), grid.end(), std::make_pair( nCell, 0u ) ); it != grid.end() && it->first == nCell; ++it )
+						near.push_back( it->second );
+				} );
+				std::sort( near.begin(), near.end() );
+				near.erase( std::unique( near.begin(), near.end() ), near.end() );
+				for ( uint32_t m : near )
 				{
-					polygon.clear();
-					for ( const auto &[p, x] : { std::make_pair( &other.a, extent.first ), std::make_pair( &other.a, extent.second ),
-							  std::make_pair( &other.b, extent.second ), std::make_pair( &other.b, extent.first ) } )
+					const Span &other = spans[m];
+					if ( other.nCurve == span.nCurve )
+						continue;
+					// two sidewalks on one spot: the first road's stays
+					const auto &extent = other.nCurve < span.nCurve ? wholes[other.nCurve] : decks[other.nCurve];
+					for ( const Side &side : sides[span.nCurve] )
 					{
-						const DVector at = p->position + p->right * ( x * p->flRadius );
-						const double ex = at.x - span.a.position.x, ey = at.y - span.a.position.y;
-						polygon.push_back( { ex * ux + ey * uy, ( ex * uy - ey * ux ) * flSign, at.z } );
-					}
-					// what of it is over the sidewalk
-					const double bounds[4][3] = { { 0, 1, 0.0 }, { 0, -1, -flLength }, { 1, 1, side.x0 * span.a.flRadius + 1.0 }, { 1, -1, -side.x1 * span.a.flRadius + 1.0 } };
-					for ( const auto &bound : bounds )
-					{
-						clipped.clear();
-						auto inside = [&]( const Local &p ) { return ( bound[0] ? p.across : p.along ) * bound[1] - bound[2]; };
-						for ( size_t k = 0; k < polygon.size(); k++ )
+						polygon.clear();
+						for ( const auto &[p, x] : { std::make_pair( &other.a, extent.first ), std::make_pair( &other.a, extent.second ),
+								  std::make_pair( &other.b, extent.second ), std::make_pair( &other.b, extent.first ) } )
 						{
-							const Local &p = polygon[k], &q = polygon[( k + 1 ) % polygon.size()];
-							const double a = inside( p ), b = inside( q );
-							if ( a >= 0.0 )
-								clipped.push_back( p );
-							if ( ( a >= 0.0 ) != ( b >= 0.0 ) )
-							{
-								const double t = a / ( a - b );
-								clipped.push_back( { p.along + ( q.along - p.along ) * t, p.across + ( q.across - p.across ) * t, p.z + ( q.z - p.z ) * t } );
-							}
+							const DVector at = p->position + p->right * ( x * p->flRadius );
+							const double ex = at.x - span.a.position.x, ey = at.y - span.a.position.y;
+							polygon.push_back( { ex * ux + ey * uy, ( ex * uy - ey * ux ) * flSign, at.z } );
 						}
-						polygon.swap( clipped );
+						// what of it is over the sidewalk
+						const double bounds[4][3] = { { 0, 1, 0.0 }, { 0, -1, -flLength }, { 1, 1, side.x0 * span.a.flRadius + 1.0 }, { 1, -1, -side.x1 * span.a.flRadius + 1.0 } };
+						for ( const auto &bound : bounds )
+						{
+							clipped.clear();
+							auto inside = [&]( const Local &p ) { return ( bound[0] ? p.across : p.along ) * bound[1] - bound[2]; };
+							for ( size_t k = 0; k < polygon.size(); k++ )
+							{
+								const Local &p = polygon[k], &q = polygon[( k + 1 ) % polygon.size()];
+								const double a = inside( p ), b = inside( q );
+								if ( a >= 0.0 )
+									clipped.push_back( p );
+								if ( ( a >= 0.0 ) != ( b >= 0.0 ) )
+								{
+									const double t = a / ( a - b );
+									clipped.push_back( { p.along + ( q.along - p.along ) * t, p.across + ( q.across - p.across ) * t, p.z + ( q.z - p.z ) * t } );
+								}
+							}
+							polygon.swap( clipped );
+							if ( polygon.size() < 3 )
+								break;
+						}
 						if ( polygon.size() < 3 )
-							break;
+							continue;
+						double flLow = DBL_MAX, flHigh = -DBL_MAX, flZ = 0.0;
+						for ( const Local &p : polygon )
+							flLow = std::min( flLow, p.along ), flHigh = std::max( flHigh, p.along ), flZ += p.z / polygon.size();
+						const double t = ( flLow + flHigh ) * 0.5 / flLength;
+						if ( fabs( span.a.position.z + ( span.b.position.z - span.a.position.z ) * t - flZ ) > PassOver )
+							continue;
+						const double flSpan = span.b.flDistance - span.a.flDistance;
+						made[span.nCurve].gaps[span.nSpline].push_back(
+							{ side.nSection, span.a.flDistance + flSpan * flLow / flLength, span.a.flDistance + flSpan * flHigh / flLength } );
 					}
-					if ( polygon.size() < 3 )
-						continue;
-					double flLow = DBL_MAX, flHigh = -DBL_MAX, flZ = 0.0;
-					for ( const Local &p : polygon )
-						flLow = std::min( flLow, p.along ), flHigh = std::max( flHigh, p.along ), flZ += p.z / polygon.size();
-					const double t = ( flLow + flHigh ) * 0.5 / flLength;
-					if ( fabs( span.a.position.z + ( span.b.position.z - span.a.position.z ) * t - flZ ) > PassOver )
-						continue;
-					const double flSpan = span.b.flDistance - span.a.flDistance;
-					made[span.nCurve].gaps[span.nSpline].push_back(
-						{ side.nSection, span.a.flDistance + flSpan * flLow / flLength, span.a.flDistance + flSpan * flHigh / flLength } );
 				}
 			}
-		}
-		// in order, with those that touch as one
-		for ( CurveJoins &curve : made )
-		{
-			for ( std::vector<CurveJoins::Gap> &gaps : curve.gaps )
+			// in order, with those that touch as one
+			for ( std::vector<CurveJoins::Gap> &gaps : made[nCurve].gaps )
 			{
 				std::sort( gaps.begin(), gaps.end(), []( const auto &a, const auto &b ) { return a.nSection != b.nSection ? a.nSection < b.nSection : a.d0 < b.d0; } );
 				std::vector<CurveJoins::Gap> merged;
@@ -601,7 +682,7 @@ namespace curvegeometry
 				}
 				gaps.swap( merged );
 			}
-		}
+		} );
 		detail::MakePads( curves, made );
 		return made;
 	}

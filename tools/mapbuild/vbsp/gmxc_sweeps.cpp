@@ -3,7 +3,6 @@
 
 #include <atomic>
 #include <memory_resource>
-#include <thread>
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -17,6 +16,8 @@ namespace
 
 	/// How far the game's vertices may be from the editor's
 	const double MatchTolerance = 0.25;
+	/// One cell in this many is checked for it
+	const std::size_t CheckEvery = 16;
 	/// Texels a texture coordinate is kept under: every texture's size goes into it
 	const double TexelWrap = 4096.0;
 
@@ -73,10 +74,47 @@ namespace
 		}
 	};
 
+	/// By y, then x
+	using Cells = std::map<std::pair<int, int>, PendingCell>;
+
+	struct Profile
+	{
+		std::vector<gmxmap::SweepSection> sections;
+		std::vector<gmxmap::SweepPoint> points;
+
+		std::string Key() const
+		{
+			std::string key( (const char *)sections.data(), sections.size() * sizeof( sections[0] ) );
+			key.append( (const char *)points.data(), points.size() * sizeof( points[0] ) );
+			return key;
+		}
+	};
+
+	/// What one curve makes. Its materials and profiles are by where they are in its own lists, until Merge
+	struct Sorted
+	{
+		Cells cells;
+		std::vector<std::string> materials;
+		std::vector<Profile> profiles;
+		std::map<std::string, std::uint32_t> profileKeys;
+		std::vector<std::pair<hammermesh::MeshData, bool>> baked;
+		/// Surface made in the game, baked as set, baked off the ground
+		double area[3] = {};
+		bool counts = false;
+
+		std::uint32_t Material( const std::string &name )
+		{
+			const auto found = std::find( materials.begin(), materials.end(), name );
+			if ( found != materials.end() )
+				return (std::uint32_t)( found - materials.begin() );
+			materials.push_back( name );
+			return (std::uint32_t)materials.size() - 1;
+		}
+	};
+
 	struct State
 	{
-		/// By y, then x
-		std::map<std::pair<int, int>, PendingCell> cells;
+		Cells cells;
 		std::map<std::string, std::uint32_t> profiles;
 		gmxsweep::Data data;
 		/// Surface made in the game, baked as set, baked off the ground
@@ -101,39 +139,74 @@ namespace
 		return { (int)floor( p.y / gmxmap::SweepCellSize ), (int)floor( p.x / gmxmap::SweepCellSize ) };
 	}
 
-	/// The sections as a profile of the lumps, the same ones stored once
-	std::uint32_t ProfileOf( const std::vector<Section> &sections, double offset, const GmxcSweepHooks &hooks )
+	/// The sections as a profile of a curve's, the same ones once
+	std::uint32_t ProfileOf( const std::vector<Section> &sections, double offset, Sorted &sorted )
 	{
-		State &state = Sweeps();
-		std::vector<gmxmap::SweepSection> records;
-		std::vector<gmxmap::SweepPoint> points;
+		Profile profile;
 		for ( const Section &section : sections )
 		{
 			gmxmap::SweepSection record{};
-			record.material = section.material.empty() ? gmxmap::NoIndex : hooks.material( section.material );
-			record.pointFirst = (std::uint32_t)points.size();
+			record.material = section.material.empty() ? gmxmap::NoIndex : sorted.Material( section.material );
+			record.pointFirst = (std::uint32_t)profile.points.size();
 			record.pointCount = (std::uint32_t)section.points.size();
 			record.flags = section.bClosed ? gmxmap::SectionClosed : 0;
-			records.push_back( record );
+			profile.sections.push_back( record );
 			for ( const ProfilePoint &p : section.points )
-				points.push_back( { (float)( p.x + offset ), (float)p.y } );
+				profile.points.push_back( { (float)( p.x + offset ), (float)p.y } );
 		}
-		std::string key( (const char *)records.data(), records.size() * sizeof( records[0] ) );
-		key.append( (const char *)points.data(), points.size() * sizeof( points[0] ) );
-		const auto found = state.profiles.find( key );
-		if ( found != state.profiles.end() )
-			return found->second;
+		const auto [found, added] = sorted.profileKeys.emplace( profile.Key(), (std::uint32_t)sorted.profiles.size() );
+		if ( added )
+			sorted.profiles.push_back( std::move( profile ) );
+		return found->second;
+	}
+
+	/// What a curve makes, into the map's. In the curves' order, so the lumps are the same every time
+	void Merge( Sorted &sorted, const GmxcSweepHooks &hooks )
+	{
+		State &state = Sweeps();
 		gmxsweep::Data &data = state.data;
-		const auto index = (std::uint32_t)data.profiles.size();
-		data.profiles.push_back( { (std::uint32_t)data.sections.size(), (std::uint32_t)records.size() } );
-		for ( gmxmap::SweepSection record : records )
+		std::vector<std::uint32_t> materials, profiles;
+		for ( const std::string &name : sorted.materials )
+			materials.push_back( hooks.material( name ) );
+		auto materialOf = [&]( std::uint32_t index ) { return index == gmxmap::NoIndex ? index : materials[index]; };
+		for ( Profile &profile : sorted.profiles )
 		{
-			record.pointFirst += (std::uint32_t)data.points.size();
-			data.sections.push_back( record );
+			for ( gmxmap::SweepSection &section : profile.sections )
+				section.material = materialOf( section.material );
+			const auto [found, added] = state.profiles.emplace( profile.Key(), (std::uint32_t)data.profiles.size() );
+			profiles.push_back( found->second );
+			if ( !added )
+				continue;
+			data.profiles.push_back( { (std::uint32_t)data.sections.size(), (std::uint32_t)profile.sections.size() } );
+			for ( gmxmap::SweepSection section : profile.sections )
+			{
+				section.pointFirst += (std::uint32_t)data.points.size();
+				data.sections.push_back( section );
+			}
+			data.points.insert( data.points.end(), profile.points.begin(), profile.points.end() );
 		}
-		data.points.insert( data.points.end(), points.begin(), points.end() );
-		state.profiles.emplace( std::move( key ), index );
-		return index;
+		for ( auto &[key, cell] : sorted.cells )
+		{
+			PendingCell &into = state.cells[key];
+			for ( PendingSweep &sweep : cell.sweeps )
+			{
+				sweep.material = materialOf( sweep.material );
+				sweep.profile = profiles[sweep.profile];
+				into.sweeps.push_back( std::move( sweep ) );
+			}
+			for ( PendingShape &shape : cell.shapes )
+			{
+				shape.material = materialOf( shape.material );
+				into.shapes.push_back( std::move( shape ) );
+			}
+			into.mins = into.mins.Min( cell.mins );
+			into.maxs = into.maxs.Max( cell.maxs );
+		}
+		for ( const auto &[mesh, collides] : sorted.baked )
+			hooks.bake( mesh, collides );
+		for ( int k = 0; k < 3; k++ )
+			state.area[k] += sorted.area[k];
+		state.curves += sorted.counts;
 	}
 
 	DVector SectionPoint( const Row &row, double radius, const ProfilePoint &p, double offset )
@@ -162,9 +235,8 @@ namespace
 
 	/// A run of a piece's rows into the cells its rows are in, cut where it goes from one to the next
 	void AddSweep( const SweptPiece &piece, std::size_t first, std::size_t last, bool closes, const std::vector<Section> &sections, std::uint32_t profile,
-		std::uint32_t material, const Settings &settings, bool collides )
+		std::uint32_t material, const Settings &settings, bool collides, Cells &cells )
 	{
-		State &state = Sweeps();
 		double low = 1e300, high = -1e300;
 		for ( const Section &section : sections )
 		{
@@ -190,7 +262,7 @@ namespace
 			const auto here = CellOf( row.position );
 			if ( here == cell && i + 1 < count )
 				continue;
-			PendingCell &into = state.cells[cell];
+			PendingCell &into = cells[cell];
 			PendingSweep sweep{};
 			sweep.profile = profile;
 			sweep.material = material;
@@ -244,9 +316,8 @@ namespace
 	};
 
 	/// Faces as a shape: the ones facing up shaded smooth as one, the rest with those that face nearly their way. Their area
-	double AddShape( const ShapeSink &sink, std::uint32_t material, bool collides )
+	double AddShape( const ShapeSink &sink, std::uint32_t material, bool collides, Cells &cells )
 	{
-		State &state = Sweeps();
 		if ( sink.faces.empty() )
 			return 0.0;
 		struct Triangle
@@ -358,7 +429,7 @@ namespace
 		};
 		for ( const Triangle &triangle : triangles )
 		{
-			PendingCell *cell = &state.cells[CellOf( ( sink.positions[triangle.corners[0]] + sink.positions[triangle.corners[1]] + sink.positions[triangle.corners[2]] ) * ( 1.0 / 3.0 ) )];
+			PendingCell *cell = &cells[CellOf( ( sink.positions[triangle.corners[0]] + sink.positions[triangle.corners[1]] + sink.positions[triangle.corners[2]] ) * ( 1.0 / 3.0 ) )];
 			if ( cell != into || shape.vertices.size() + 3 > 65536 )
 			{
 				if ( into )
@@ -409,21 +480,20 @@ namespace
 		return area;
 	}
 
-	void SortCurve( const hammermesh::Curve &curve, const FileCurve &file, bool bakeAll, const GmxcSweepHooks &hooks )
+	void SortCurve( const hammermesh::Curve &curve, const FileCurve &file, bool bakeAll, const GmxcSweepHooks &hooks, Sorted &sorted )
 	{
-		State &state = Sweeps();
 		const Resolved &resolved = file.resolved;
 		const Settings &settings = file.settings;
 		const bool collides = curve.collision != hammermesh::CollisionNone;
 		if ( resolved.pieces.empty() && resolved.joins.empty() && resolved.fills.empty() )
 			return;
-		state.curves++;
+		sorted.counts = true;
 		// the game makes sweeps, their caps and joins' surfaces: a curve with fills is baked whole
 		if ( bakeAll || curve.lighting == hammermesh::CurveLightingBaked || !resolved.fills.empty() )
 		{
-			const hammermesh::MeshData mesh = Build( resolved, settings );
-			state.area[curve.lighting == hammermesh::CurveLightingBaked ? 1 : 2] += MeshArea( mesh );
-			hooks.bake( mesh, collides );
+			hammermesh::MeshData mesh = Build( resolved, settings );
+			sorted.area[curve.lighting == hammermesh::CurveLightingBaked ? 1 : 2] += MeshArea( mesh );
+			sorted.baked.emplace_back( std::move( mesh ), collides );
 			return;
 		}
 
@@ -439,18 +509,18 @@ namespace
 			{
 				const double before = MeshArea( baked.mesh );
 				EmitJoin( surface, spline, settings, baked );
-				state.area[2] += MeshArea( baked.mesh ) - before;
+				sorted.area[2] += MeshArea( baked.mesh ) - before;
 				continue;
 			}
 			ShapeSink sink;
 			EmitJoin( surface, spline, settings, sink );
-			state.area[0] += AddShape( sink, hooks.material( surface.material.empty() ? spline.material : surface.material ), collides );
+			sorted.area[0] += AddShape( sink, sorted.Material( surface.material.empty() ? spline.material : surface.material ), collides, sorted.cells );
 		}
 		for ( const SweptPiece &piece : resolved.pieces )
 		{
 			const ResolvedSpline &spline = resolved.splines[piece.nSpline];
 			const std::vector<Section> &sections = piece.sections.empty() ? resolved.sections : piece.sections;
-			const std::uint32_t profile = ProfileOf( sections, settings.flOffset, hooks );
+			const std::uint32_t profile = ProfileOf( sections, settings.flOffset, sorted );
 			// the whole road's, though a sidewalk's stretches are pieces of their own
 			const ProfilePoint under = UndersideMiddle( resolved.sections, settings.flOffset );
 			const std::size_t rows = piece.rows.size();
@@ -462,11 +532,11 @@ namespace
 			// its own material, or a section's when they all have one
 			std::uint32_t material = gmxmap::NoIndex;
 			if ( !spline.material.empty() )
-				material = hooks.material( spline.material );
+				material = sorted.Material( spline.material );
 			for ( const Section &section : sections )
 			{
 				if ( material == gmxmap::NoIndex )
-					material = hooks.material( section.material.empty() ? spline.material : section.material );
+					material = sorted.Material( section.material.empty() ? spline.material : section.material );
 			}
 			const bool closes = spline.bCyclic && rows > 2;
 			if ( closes )
@@ -474,14 +544,14 @@ namespace
 				// a cyclic one whole
 				if ( std::find( ground.begin(), ground.end(), 0 ) == ground.end() )
 				{
-					AddSweep( piece, 0, rows - 1, true, sections, profile, material, settings, collides );
-					state.area[0] += SweptArea( piece, 0, rows - 1, sections );
+					AddSweep( piece, 0, rows - 1, true, sections, profile, material, settings, collides, sorted.cells );
+					sorted.area[0] += SweptArea( piece, 0, rows - 1, sections );
 				}
 				else
 				{
 					for ( const Section &section : sections )
 						EmitSweep( piece, section, spline, settings, baked );
-					state.area[2] += SweptArea( piece, 0, rows - 1, sections );
+					sorted.area[2] += SweptArea( piece, 0, rows - 1, sections );
 				}
 				continue;
 			}
@@ -493,7 +563,7 @@ namespace
 				while ( last + 1 < rows && ( ground[last] && ground[last + 1] ) == on )
 					last++;
 				if ( on )
-					AddSweep( piece, first, last, false, sections, profile, material, settings, collides );
+					AddSweep( piece, first, last, false, sections, profile, material, settings, collides, sorted.cells );
 				else
 				{
 					SweptPiece part;
@@ -504,7 +574,7 @@ namespace
 					for ( const Section &section : sections )
 						EmitSweep( part, section, spline, uncapped, baked );
 				}
-				state.area[on ? 0 : 2] += SweptArea( piece, first, last, sections );
+				sorted.area[on ? 0 : 2] += SweptArea( piece, first, last, sections );
 				first = last;
 			}
 			// the caps at its own two ends, with the run each end is in
@@ -520,14 +590,14 @@ namespace
 					}
 					ShapeSink sink;
 					EmitCap( piece, end != 0, section, spline, settings, sink );
-					state.area[0] += AddShape( sink, hooks.material( section.material.empty() ? spline.material : section.material ), collides );
+					sorted.area[0] += AddShape( sink, sorted.Material( section.material.empty() ? spline.material : section.material ), collides, sorted.cells );
 				}
 			}
 		}
 		if ( baked.mesh.FaceCount() )
 		{
 			hammermesh::RebuildEdges( baked.mesh );
-			hooks.bake( baked.mesh, collides );
+			sorted.baked.emplace_back( std::move( baked.mesh ), collides );
 		}
 	}
 
@@ -536,24 +606,7 @@ namespace
 		return (std::int16_t)std::clamp( llround( value * 32767.0 ), -32767ll, 32767ll );
 	}
 
-	/// fn( i ) for each i under n, on every core
-	template <class Fn>
-	void ForEach( std::size_t n, Fn fn )
-	{
-		std::atomic<std::size_t> next{ 0 };
-		std::vector<std::thread> pool;
-		for ( std::size_t t = 0; t < std::min<std::size_t>( std::max( 1u, std::thread::hardware_concurrency() ), n ); t++ )
-		{
-			pool.emplace_back( [&] {
-				for ( std::size_t i; ( i = next++ ) < n; )
-					fn( i );
-			} );
-		}
-		for ( std::thread &thread : pool )
-			thread.join();
-	}
-
-	/// Each cell as the game makes it, against where the editor's vertices are: every one of either within
+	/// One in CheckEvery cells as the game makes it, against where the editor's vertices are: every one of either within
 	/// MatchTolerance of one of the other. The cells' records are data's from first on
 	void Check( const std::vector<PendingCell *> &cells, std::size_t first )
 	{
@@ -590,7 +643,7 @@ namespace
 		};
 		std::vector<double> off( cells.size(), 0.0 );
 		std::atomic<std::size_t> vertices{ 0 }, triangles{ 0 };
-		ForEach( cells.size(), [&]( std::size_t c ) {
+		curvegeometry::detail::ForEach( cells.size(), 1, [&]( std::size_t c ) {
 			const PendingCell &cell = *cells[c];
 			const gmxmap::SweepCell &record = data.cells[first + c];
 			double &worst = off[c];
@@ -599,9 +652,9 @@ namespace
 			for ( const gmxsweep::Part &part : built.parts )
 				triangles += part.indices.size() / 3;
 			vertices += built.vertices.size();
-			if ( g_bGMXFast )
+			if ( g_bGMXFast || ( first + c ) % CheckEvery )
 				return;
-			// in a block its thread keeps: the tools' allocator is slow with every core in it at once
+			// in a block its thread keeps
 			thread_local std::vector<std::byte> block( 32u << 20 );
 			std::pmr::monotonic_buffer_resource memory( block.data(), block.size() );
 			const DVector corner( record.index[0] * gmxmap::SweepCellSize, record.index[1] * gmxmap::SweepCellSize, record.base );
@@ -670,7 +723,7 @@ namespace
 		std::size_t waiting = 0;
 		auto pack = [&] {
 			std::vector<std::vector<std::uint8_t>> packed( blocks.size() );
-			ForEach( blocks.size(), [&]( std::size_t n ) {
+			curvegeometry::detail::ForEach( blocks.size(), 1, [&]( std::size_t n ) {
 				const std::vector<std::uint8_t> &block = blocks[n].second;
 				thread_local std::vector<std::uint8_t> space;
 				if ( space.size() < ZSTD_compressBound( block.size() ) )
@@ -849,7 +902,7 @@ namespace
 				out |= ( ( ( colour >> shift ) & 255u ) * ( ( tint >> shift ) & 255u ) / 255u ) << shift;
 			return out;
 		};
-		ForEach( cells.size(), [&]( std::size_t c ) {
+		curvegeometry::detail::ForEach( cells.size(), 1, [&]( std::size_t c ) {
 			const auto &[key, cell] = *cells[c];
 			std::vector<gmxbuilding::Point> outline;
 			for ( const gmxmap::Building &building : cell.buildings )
@@ -915,7 +968,7 @@ namespace
 				list.push_back( &entry );
 			std::vector<gmxmap::BuildingFar> records( list.size() );
 			std::vector<std::vector<std::uint8_t>> packed( list.size() );
-			ForEach( list.size(), [&]( std::size_t n ) {
+			curvegeometry::detail::ForEach( list.size(), 1, [&]( std::size_t n ) {
 				const auto &[key, members] = *list[n];
 				gmxmap::BuildingFar &record = records[n];
 				record.index[0] = key.second, record.index[1] = key.first;
@@ -1028,21 +1081,28 @@ void GmxcAddSweepQuads( const std::vector<DVector> &corners, const std::vector<s
 			face.push_back( { sink.Vertex( corners[k] ), texels[k] } );
 		sink.Face( face, 0, false );
 	}
-	AddShape( sink, material, collides );
+	AddShape( sink, material, collides, state.cells );
 }
 
 void GmxcSortCurves( GmxcObjects &objects, bool bakeAll, const GmxcSweepHooks &hooks )
 {
 	State &state = Sweeps();
-	for ( std::size_t c = 0; c < objects.curves.size(); c++ )
+	const std::size_t AtOnce = 16384;
+	for ( std::size_t first = 0; first < objects.curves.size(); first += AtOnce )
 	{
-		const hammermesh::Curve &curve = objects.curves[c];
-		if ( objects.file[c].bResolved )
-			SortCurve( curve, objects.file[c], bakeAll, hooks );
-		else if ( !curve.baked.Empty() )
-			hooks.bake( curve.baked, curve.collision != hammermesh::CollisionNone );
-		objects.file[c].resolved = {};
-		objects.curves[c].baked = {};
+		std::vector<Sorted> sorted( std::min( AtOnce, objects.curves.size() - first ) );
+		curvegeometry::detail::ForEach( sorted.size(), 16, [&]( std::size_t n ) {
+			hammermesh::Curve &curve = objects.curves[first + n];
+			FileCurve &file = objects.file[first + n];
+			if ( file.bResolved )
+				SortCurve( curve, file, bakeAll, hooks, sorted[n] );
+			else if ( !curve.baked.Empty() )
+				sorted[n].baked.emplace_back( std::move( curve.baked ), curve.collision != hammermesh::CollisionNone );
+			file.resolved = {};
+			curve.baked = {};
+		} );
+		for ( Sorted &one : sorted )
+			Merge( one, hooks );
 	}
 	const double total = std::max( state.area[0] + state.area[1] + state.area[2], 1e-9 );
 	if ( state.curves )

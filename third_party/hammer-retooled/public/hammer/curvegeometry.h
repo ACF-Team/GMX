@@ -12,6 +12,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cctype>
 #include <cfloat>
 #include <cmath>
@@ -20,6 +21,7 @@
 #include <cstdlib>
 #include <functional>
 #include <string>
+#include <thread>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -400,6 +402,29 @@ namespace curvegeometry
 
 	// What meeting others does to a curve: the stretches cut out of each spline, by its rows' distances, and the pads'
 	// surfaces it makes
+	namespace detail
+	{
+		// fn( i ) for each i under n on every core, a run of nRun at a time
+		template <class Fn>
+		void ForEach( size_t n, size_t nRun, Fn fn )
+		{
+			std::atomic<size_t> next{ 0 };
+			auto work = [&] {
+				for ( size_t first; ( first = next.fetch_add( nRun ) ) < n; )
+				{
+					for ( size_t i = first; i < std::min( n, first + nRun ); i++ )
+						fn( i );
+				}
+			};
+			std::vector<std::thread> pool;
+			for ( size_t t = 1; t < std::min<size_t>( std::max( 1u, std::thread::hardware_concurrency() ), ( n + nRun - 1 ) / nRun ); t++ )
+				pool.emplace_back( work );
+			work();
+			for ( std::thread &thread : pool )
+				thread.join();
+		}
+	}
+
 	struct CurveJoins
 	{
 		// a cross-section left out from one distance to another
@@ -1569,12 +1594,12 @@ namespace curvegeometry
 		std::vector<FileCurve> file( curves.size() );
 		std::unordered_map<int32_t, size_t> byId;
 		for ( size_t c = 0; c < curves.size(); c++ )
-		{
+			byId[curves[c].id] = c;
+		detail::ForEach( curves.size(), 64, [&]( size_t c ) {
 			file[c].pCurve = &curves[c];
 			for ( const auto &[key, value] : curves[c].settings )
 				ReadKey( file[c].settings, key.c_str(), value.c_str() );
-			byId[curves[c].id] = c;
-		}
+		} );
 		auto find = [&]( size_t nFrom, int nID ) -> const hammermesh::Curve * {
 			auto it = nID ? byId.find( nID ) : byId.end();
 			return it != byId.end() && it->second != nFrom ? &curves[it->second] : nullptr;
@@ -1607,19 +1632,18 @@ namespace curvegeometry
 			joins[roadCurve[k]] = &file[roadCurve[k]].joins;
 		}
 
-		for ( size_t c = 0; c < curves.size(); c++ )
-		{
+		detail::ForEach( curves.size(), 16, [&]( size_t c ) {
 			FileCurve &curve = file[c];
 			if ( !curves[c].hasSettings || curves[c].hasBaked )
-				continue;
+				return;
 			curve.bResolved = true;
 			if ( !MakesGeometry( curve.settings ) )
-				continue;
+				return;
 			curve.resolved = Resolve( curves[c].data, curve.settings, curve.pBevel ? &curve.pBevel->data : nullptr,
 				curve.pTaper ? &curve.pTaper->data : nullptr, joins[c] );
 			if ( !bKeepJoins )
 				curve.joins = {};
-		}
+		} );
 		return file;
 	}
 

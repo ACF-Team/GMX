@@ -2,12 +2,10 @@
 #include "gmxc_curves.h"
 
 #include <algorithm>
-#include <atomic>
 #include <cstdio>
 #include <filesystem>
 #include <iterator>
 #include <string>
-#include <thread>
 
 static GmxcObjects &Objects()
 {
@@ -63,20 +61,7 @@ GmxcObjects &GmxcMapObjects( const char *pszSource )
 		if ( !whole || !hammermesh::Read( bytes.data(), bytes.size(), meshes, curves, parts[n].heightmaps, &error ) )
 			parts[n].error = whole ? error : "can't be read";
 	};
-	{
-		// a few at a time: the tools' allocator is slow with every core in it at once
-		std::atomic<size_t> next{ 0 };
-		std::vector<std::thread> pool;
-		for ( size_t t = 0; t < std::min<size_t>( 4, names.size() ); t++ )
-		{
-			pool.emplace_back( [&] {
-				for ( size_t n; ( n = next++ ) < names.size(); )
-					readPart( n );
-			} );
-		}
-		for ( std::thread &thread : pool )
-			thread.join();
-	}
+	curvegeometry::detail::ForEach( names.size(), 1, readPart );
 	for ( size_t n = 0; n < parts.size(); n++ )
 	{
 		if ( !parts[n].error.empty() )

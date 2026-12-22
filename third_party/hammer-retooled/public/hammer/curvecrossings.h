@@ -669,7 +669,17 @@ namespace curvegeometry
 					}
 					const double flSlope = flWalk > 0.0 || !bSlanted ? Slope : 0.0;
 					low = std::min( low - flSlope, -flTaper ), high = std::max( high + flSlope, flTaper );
-					// one that bends away along it is no driveway
+					// one that bends right away is no driveway
+					if ( !bSlanted )
+					{
+						const DVector across = Normalized( DVector( arm.corner[1].x - arm.corner[0].x, arm.corner[1].y - arm.corner[0].y, 0 ), DVector( 1, 0, 0 ) );
+						Arm start = arm;
+						start.flOut = 0.0;
+						place( start );
+						const DVector before = Normalized( DVector( start.corner[1].x - start.corner[0].x, start.corner[1].y - start.corner[0].y, 0 ), DVector( 1, 0, 0 ) );
+						if ( across.Dot( before ) < 0.985 )
+							return false;
+					}
 					if ( low < -room[0] || high > room[1] || high - low > LongestJoin || ( flWalk > 0.0 && high - low > ( Slope + half( road ) * 2.0 + flWalk ) * 2.0 ) )
 						return false;
 					reached[0] = std::max( reached[0], -low ), reached[1] = std::max( reached[1], high );
@@ -1059,16 +1069,52 @@ namespace curvegeometry
 					}
 					stop( stretches[s].d1 );
 					Row last = RowAt( road.rows, stops[0] );
-					auto point = [&]( const Row &row, double x ) { return row.position + ( row.right * x + row.up * road.deckY ) * row.flRadius; };
+					auto point = [&]( const Row &row, const DVector &right, double x ) { return row.position + ( right * x + row.up * road.deckY ) * row.flRadius; };
+					// across the way it goes, where it turns too sharply for one frame to do for both sides of that
+					auto across = [&]( const Row &row, const DVector &way ) {
+						if ( fabs( row.right.x * way.x + row.right.y * way.y ) < 0.34 )
+							return row.right;
+						const DVector right( way.y, -way.x, 0 );
+						return right * ( roads[stretches[s].nRoad].rows[0].right.Dot( DVector( roads[stretches[s].nRoad].rows[0].tangent.y, -roads[stretches[s].nRoad].rows[0].tangent.x, 0 ) ) < 0.0 ? -1.0 : 1.0 );
+					};
+					DVector turned( 0, 0, 0 );
 					for ( size_t k = 1; k < stops.size(); k++ )
 					{
 						const Row row = RowAt( road.rows, stops[k] );
-						const DVector p[4] = { point( last, road.deck0 ), point( last, road.deck1 ), point( row, road.deck1 ), point( row, road.deck0 ) };
-						lines.push_back( { stretches[s].nRoad, point( last, ( road.deck0 + road.deck1 ) * 0.5 ), point( row, ( road.deck0 + road.deck1 ) * 0.5 ) } );
+						const DVector way = Normalized( DVector( row.position.x - last.position.x, row.position.y - last.position.y, 0 ), DVector( 1, 0, 0 ) );
+						const DVector rightA = k > 1 ? across( last, way ) : last.right, rightB = k + 1 < stops.size() ? across( row, way ) : row.right;
+						// round the outside of a sharp turn
+						if ( k > 1 && turned.Dot( rightA ) < 0.98 )
+						{
+							for ( int nSide = 0; nSide < 2; nSide++ )
+							{
+								const double x = nSide ? road.deck1 : road.deck0, w = nSide ? road.wide[1] : road.wide[0];
+								if ( ( rightA - turned ).Dot( way ) * x > 0.0 )
+									continue;
+								const double flTurn = atan2( turned.x * rightA.y - turned.y * rightA.x, turned.Dot( rightA ) );
+								const int nParts = std::max( 1, (int)ceil( fabs( flTurn ) / 0.4 ) );
+								const DVector middle = point( last, turned, 0.0 );
+								DVector before = turned;
+								for ( int part = 1; part <= nParts; part++ )
+								{
+									const double a = flTurn * part / nParts;
+									const DVector after( turned.x * cos( a ) - turned.y * sin( a ), turned.x * sin( a ) + turned.y * cos( a ), 0 );
+									const double out = x + ( nSide ? w : -w );
+									const uint32_t nFlat = (uint32_t)decks.size();
+									addFlat( decks, { middle, middle + before * x, middle + after * x } );
+									if ( decks.size() > nFlat )
+										kerbs.push_back( { middle + before * x, middle + after * x, middle + before * out, middle + after * out, w > 0.0, ~0u, nFlat, 0.0, 0.0 } );
+									before = after;
+								}
+							}
+						}
+						turned = rightB;
+						const DVector p[4] = { point( last, rightA, road.deck0 ), point( last, rightA, road.deck1 ), point( row, rightB, road.deck1 ), point( row, rightB, road.deck0 ) };
+						lines.push_back( { stretches[s].nRoad, point( last, rightA, ( road.deck0 + road.deck1 ) * 0.5 ), point( row, rightB, ( road.deck0 + road.deck1 ) * 0.5 ) } );
 						const uint32_t nFlat = (uint32_t)decks.size();
 						addFlat( decks, { p[0], p[1], p[2], p[3] } );
-						kerbs.push_back( { p[0], p[3], point( last, road.deck0 - road.wide[0] ), point( row, road.deck0 - road.wide[0] ), road.wide[0] > 0.0, s, nFlat, stops[k - 1], stops[k] } );
-						kerbs.push_back( { p[1], p[2], point( last, road.deck1 + road.wide[1] ), point( row, road.deck1 + road.wide[1] ), road.wide[1] > 0.0, s, nFlat, stops[k - 1], stops[k] } );
+						kerbs.push_back( { p[0], p[3], point( last, rightA, road.deck0 - road.wide[0] ), point( row, rightB, road.deck0 - road.wide[0] ), road.wide[0] > 0.0, s, nFlat, stops[k - 1], stops[k] } );
+						kerbs.push_back( { p[1], p[2], point( last, rightA, road.deck1 + road.wide[1] ), point( row, rightB, road.deck1 + road.wide[1] ), road.wide[1] > 0.0, s, nFlat, stops[k - 1], stops[k] } );
 						last = row;
 					}
 				}
@@ -1110,68 +1156,68 @@ namespace curvegeometry
 					return false;
 				};
 
-				// where the widest road at a node ends there, its end's corners go round to the next road's kerb each way, with a
-				// slope to a narrower one's
+				// where a road ends at a node its end's corners go round to the next road's kerb each way, with a slope to a
+				// narrower one's
 				for ( uint32_t n : members )
 				{
 					std::vector<Arm> arms = armsOf( nodes[n] );
-					uint32_t nWidest = 0;
-					for ( uint32_t k = 1; k < arms.size(); k++ )
-					{
-						if ( half( roads[arms[k].nRoad] ) > half( roads[arms[nWidest].nRoad] ) + 0.5 )
-							nWidest = k;
-					}
 					if ( arms.size() < 2 )
 						continue;
-					Arm widest = arms[nWidest];
-					if ( std::any_of( arms.begin(), arms.end(), [&]( const Arm &other ) { return other.nWay != widest.nWay && other.nRoad == widest.nRoad && other.d == widest.d; } ) )
-						continue;
-					widest.flOut = 0.0;
-					place( widest );
-					const DVector middle = ( widest.corner[0] + widest.corner[1] ) * 0.5, way = wayOut( widest );
-					const double r = half( roads[widest.nRoad] );
-					for ( int k = 0; k < 2; k++ )
+					for ( uint32_t nWidest = 0; nWidest < arms.size(); nWidest++ )
 					{
-						// the next road round from its left, or from its right
-						const double flSign = k ? -1.0 : 1.0;
-						double flNext = 10.0;
-						const Arm *pNext = nullptr;
-						for ( const Arm &other : arms )
-						{
-							if ( &other == &arms[nWidest] )
-								continue;
-							const DVector to = wayOut( other );
-							double flAngle = atan2( way.x * to.y - way.y * to.x, way.Dot( to ) ) * flSign;
-							if ( flAngle < 0.0 )
-								flAngle += Pi * 2.0;
-							if ( flAngle < flNext )
-								flNext = flAngle, pNext = &other;
-						}
-						if ( flNext < Pi * 0.8 )
+						Arm widest = arms[nWidest];
+						if ( std::any_of( arms.begin(), arms.end(), [&]( const Arm &other ) { return other.nWay != widest.nWay && other.nRoad == widest.nRoad && other.d == widest.d; } ) )
 							continue;
-						Arm next = *pNext;
-						const double flNarrower = r - half( roads[next.nRoad] );
-						next.flOut = std::clamp( flNarrower * 2.0, 0.0, std::min( next.flLimit, 600.0 ) );
-						place( next );
-						const DVector first = widest.corner[k] - middle;
-						const double flTurn = std::max( flNext - Pi, 0.0 ), flWide = ( widest.outer[k] - widest.corner[k] ).Length(), flNextWide = ( next.outer[1 - k] - next.corner[1 - k] ).Length();
-						const bool bWalk = flWide > 1.0 && flNextWide > 1.0;
-						std::vector<std::pair<DVector, DVector>> round = { { widest.corner[k], widest.outer[k] } };
-						const int nParts = (int)ceil( flTurn / 0.4 );
-						for ( int part = 1; part <= nParts; part++ )
+						widest.flOut = 0.0;
+						place( widest );
+						const DVector middle = ( widest.corner[0] + widest.corner[1] ) * 0.5, way = wayOut( widest );
+						const double r = half( roads[widest.nRoad] );
+						for ( int k = 0; k < 2; k++ )
 						{
-							const double a = flTurn * part / nParts * flSign;
-							const DVector out = DVector( first.x * cos( a ) - first.y * sin( a ), first.x * sin( a ) + first.y * cos( a ), 0 );
-							round.push_back( { middle + out, middle + out * ( ( r + flWide ) / r ) } );
-						}
-						if ( flNarrower > 2.0 )
-							round.push_back( { next.corner[1 - k], next.outer[1 - k] } );
-						for ( size_t part = 1; part < round.size(); part++ )
-						{
-							const uint32_t nFlat = (uint32_t)decks.size();
-							addFlat( decks, { middle, round[part - 1].first, round[part].first } );
-							if ( decks.size() > nFlat )
-								kerbs.push_back( { round[part - 1].first, round[part].first, round[part - 1].second, round[part].second, bWalk, ~0u, nFlat, 0.0, 0.0 } );
+							// the next road round from its left, or from its right
+							const double flSign = k ? -1.0 : 1.0;
+							double flNext = 10.0;
+							const Arm *pNext = nullptr;
+							for ( const Arm &other : arms )
+							{
+								if ( &other == &arms[nWidest] )
+									continue;
+								const DVector to = wayOut( other );
+								double flAngle = atan2( way.x * to.y - way.y * to.x, way.Dot( to ) ) * flSign;
+								if ( flAngle < 0.0 )
+									flAngle += Pi * 2.0;
+								if ( flAngle < flNext )
+									flNext = flAngle, pNext = &other;
+							}
+							if ( flNext < Pi * 0.8 )
+								continue;
+							Arm next = *pNext;
+							// once for the two of them
+							const double flNarrower = r - half( roads[next.nRoad] );
+							if ( flNarrower < -0.5 || ( flNarrower < 0.5 && k ) )
+								continue;
+							next.flOut = std::clamp( flNarrower * 2.0, 0.0, std::min( next.flLimit, 600.0 ) );
+							place( next );
+							const DVector first = widest.corner[k] - middle;
+							const double flTurn = std::max( flNext - Pi, 0.0 ), flWide = ( widest.outer[k] - widest.corner[k] ).Length(), flNextWide = ( next.outer[1 - k] - next.corner[1 - k] ).Length();
+							const bool bWalk = flWide > 1.0 && flNextWide > 1.0;
+							std::vector<std::pair<DVector, DVector>> round = { { widest.corner[k], widest.outer[k] } };
+							const int nParts = (int)ceil( flTurn / 0.4 );
+							for ( int part = 1; part <= nParts; part++ )
+							{
+								const double a = flTurn * part / nParts * flSign;
+								const DVector out = DVector( first.x * cos( a ) - first.y * sin( a ), first.x * sin( a ) + first.y * cos( a ), 0 );
+								round.push_back( { middle + out, middle + out * ( ( r + flWide ) / r ) } );
+							}
+							if ( flNarrower > 2.0 )
+								round.push_back( { next.corner[1 - k], next.outer[1 - k] } );
+							for ( size_t part = 1; part < round.size(); part++ )
+							{
+								const uint32_t nFlat = (uint32_t)decks.size();
+								addFlat( decks, { middle, round[part - 1].first, round[part].first } );
+								if ( decks.size() > nFlat )
+									kerbs.push_back( { round[part - 1].first, round[part].first, round[part - 1].second, round[part].second, bWalk, ~0u, nFlat, 0.0, 0.0 } );
+							}
 						}
 					}
 				}
@@ -1183,7 +1229,7 @@ namespace curvegeometry
 					for ( uint32_t j = i + 1; j < nKerbs; j++ )
 					{
 						const Kerb one = kerbs[i], two = kerbs[j];
-						if ( one.nFlat == two.nFlat || ( one.nStretch == two.nStretch && one.nStretch != ~0u ) )
+						if ( one.nFlat == two.nFlat || ( one.nStretch == two.nStretch && one.nStretch != ~0u && ( one.b - one.a ).Dot( two.b - two.a ) > 0.0 ) )
 							continue;
 						const double a0 = turn( two.a, two.b, one.a ), a1 = turn( two.a, two.b, one.b ), b0 = turn( one.a, one.b, two.a ), b1 = turn( one.a, one.b, two.b );
 						if ( ( a0 > 0.0 ) == ( a1 > 0.0 ) || ( b0 > 0.0 ) == ( b1 > 0.0 ) )
@@ -1518,6 +1564,7 @@ namespace curvegeometry
 		std::vector<std::vector<Side>> sides( curves.size() );
 		// each deck across, and how wide the road is with its sidewalks
 		std::vector<std::pair<double, double>> decks( curves.size() ), wholes( curves.size() );
+		std::vector<double> deckHeights( curves.size(), 0.0 );
 		// a curve's are one after another, from firstSpan[c]
 		std::vector<Span> spans;
 		std::vector<size_t> firstSpan( curves.size() + 1, 0 );
@@ -1547,6 +1594,7 @@ namespace curvegeometry
 			if ( !DeckExtent( *curve.pSettings, curve.pBevel, decks[c].first, decks[c].second, flDeck ) )
 				return;
 			wholes[c] = decks[c];
+			deckHeights[c] = flDeck;
 			const std::vector<Section> sections = detail::MakeSections( *curve.pSettings, curve.pBevel );
 			for ( uint32_t n = 0; n < sections.size(); n++ )
 			{
@@ -1772,8 +1820,10 @@ namespace curvegeometry
 			{
 				const Span &span = spans[n];
 				const auto &deck = decks[span.nCurve];
-				const DVector p[4] = { span.a.position + span.a.right * ( deck.first * span.a.flRadius ), span.a.position + span.a.right * ( deck.second * span.a.flRadius ),
-					span.b.position + span.b.right * ( deck.second * span.b.flRadius ), span.b.position + span.b.right * ( deck.first * span.b.flRadius ) };
+				auto at = [&]( const PathPoint &point, double x ) {
+					return point.position + point.right * ( x * point.flRadius ) + DVector( 0, 0, deckHeights[span.nCurve] * point.flRadius );
+				};
+				const DVector p[4] = { at( span.a, deck.first ), at( span.a, deck.second ), at( span.b, deck.second ), at( span.b, deck.first ) };
 				fn( p );
 			}
 		}, made );

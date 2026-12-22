@@ -136,3 +136,30 @@ TEST(GmxBuilding, FarBoxesAreClosed)
 	square.dataLength += 1;
 	EXPECT_FALSE(gmxsweep::BuildFarBuildings(data, square, 3, cell));
 }
+
+TEST(GmxBuilding, ALittleWayOffSmallOnesAreBoxesAndBigOnesKeepTheirOutline)
+{
+	gmxsweep::Data data;
+	gmxmap::BuildingStyle style{};
+	style.wall = style.roofFlat = style.roofPitched = 1, style.ground = gmxmap::NoIndex, style.flat = 9;
+	style.wallTiles = style.groundTiles = 1, style.storeyHeight = 160.0f, style.bayWidth = 200.0f, style.roofScale = 1.0f;
+	style.wallColour = 0xFF808080u, style.flatColour = 0xFF404040u;
+	data.buildingStyles.push_back(style);
+	auto materialsOf = [&](std::int16_t side) {
+		gmxsweep::CellShapes shapes;
+		shapes.buildingPoints = {{0, 0}, {side, 0}, {side, 400}, {0, 400}};
+		gmxmap::Building building{};
+		building.eave = 300.0f, building.pointCount = 4;
+		shapes.buildings.push_back(building);
+		gmxsweep::Cell cell;
+		gmxsweep::AddPlainBuildings(data, shapes, cell);
+		float high = 0.0f, wide = 0.0f;
+		for (const auto& vertex : cell.vertices)
+			high = std::max(high, vertex.position[2]), wide = std::max(wide, vertex.position[0]);
+		EXPECT_NEAR(high, 300.0f, 0.1f);
+		EXPECT_NEAR(wide, static_cast<float>(side), 0.5f);
+		return cell.parts.empty() ? 0u : cell.parts[0].material;
+	};
+	EXPECT_EQ(materialsOf(600), 9u);
+	EXPECT_EQ(materialsOf(2000), 1u);
+}

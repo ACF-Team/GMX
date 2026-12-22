@@ -434,6 +434,72 @@ namespace gmxsweep
 		}
 	}
 
+	/// A building as a box from low to high, l by s to each side of its middle, its long side going along ax ay, in two
+	/// colours. rise: a pitched roof's
+	struct Box
+	{
+		float cx, cy, ax, ay, low, high, l, s, rise;
+		std::uint32_t wall, roof;
+	};
+
+	inline void AddBox(const Box& box, std::uint32_t material, Cell& out)
+	{
+		auto& part = detail::PartOf(out, material, false);
+		const auto [cx, cy, ax, ay, low, high, l, s, rise, wall, roof] = box;
+		auto face = [&](const float (&at)[4][3], float nx, float ny, float nz, std::uint32_t colour) {
+			const auto base = static_cast<std::uint32_t>(out.vertices.size());
+			const auto normal = gmxmap::PackNormal(nx, ny, nz);
+			for (const auto& p : at)
+				out.vertices.push_back({{cx + ax * p[0] - ay * p[1], cy + ay * p[0] + ax * p[1], p[2]}, normal, {0, 0}, colour});
+			for (auto i : {0u, 1u, 2u, 0u, 2u, 3u})
+				part.indices.push_back(base + i);
+		};
+		// clockwise seen from outside
+		face({{-l, -s, high}, {l, -s, high}, {l, -s, low}, {-l, -s, low}}, ay, -ax, 0, wall);
+		face({{l, s, high}, {-l, s, high}, {-l, s, low}, {l, s, low}}, -ay, ax, 0, wall);
+		face({{l, -s, high}, {l, s, high}, {l, s, low}, {l, -s, low}}, ax, ay, 0, wall);
+		face({{-l, s, high}, {-l, -s, high}, {-l, -s, low}, {-l, s, low}}, -ax, -ay, 0, wall);
+		if (rise <= 0.0f)
+		{
+			face({{-l, s, high}, {l, s, high}, {l, -s, high}, {-l, -s, high}}, 0, 0, 1, roof);
+			return;
+		}
+		// two slopes to a ridge along it, their ends in with it
+		const float ridge = l > s ? l - s : 0.0f, slant = std::sqrt(s * s + rise * rise), up = s / slant, out1 = rise / slant;
+		face({{-ridge, 0, high + rise}, {ridge, 0, high + rise}, {l, -s, high}, {-l, -s, high}}, ay * out1, -ax * out1, up, roof);
+		face({{ridge, 0, high + rise}, {-ridge, 0, high + rise}, {-l, s, high}, {l, s, high}}, -ay * out1, ax * out1, up, roof);
+		face({{ridge, 0, high + rise}, {ridge, 0, high + rise}, {l, s, high}, {l, -s, high}}, ax * out1, ay * out1, up, roof);
+		face({{-ridge, 0, high + rise}, {-ridge, 0, high + rise}, {-l, -s, high}, {-l, s, high}}, -ax * out1, -ay * out1, up, roof);
+	}
+
+	/// The box for where it's a pixel or two: its walls share their corners, which face outwards, under a flat roof
+	inline void AddTinyBox(const Box& box, std::uint32_t material, Cell& out)
+	{
+		auto& part = detail::PartOf(out, material, false);
+		const auto base = static_cast<std::uint32_t>(out.vertices.size());
+		const float top = box.high + box.rise * 0.5f;
+		// anticlockwise from above
+		const float xs[4] = {-1, 1, 1, -1}, ys[4] = {-1, -1, 1, 1};
+		const auto up = gmxmap::PackNormal(0, 0, 1);
+		for (int ring = 0; ring < 3; ++ring)
+		{
+			for (int k = 0; k < 4; ++k)
+			{
+				const float x = xs[k] * box.l, y = ys[k] * box.s, nx = xs[k] * 0.7071068f, ny = ys[k] * 0.7071068f;
+				out.vertices.push_back({{box.cx + box.ax * x - box.ay * y, box.cy + box.ay * x + box.ax * y, ring == 0 ? box.low : top},
+					ring == 2 ? up : gmxmap::PackNormal(box.ax * nx - box.ay * ny, box.ay * nx + box.ax * ny, 0), {0, 0}, ring == 2 ? box.roof : box.wall});
+			}
+		}
+		for (std::uint32_t k = 0; k < 4; ++k)
+		{
+			const std::uint32_t next = (k + 1) % 4;
+			for (auto i : {4 + k, 4 + next, next, 4 + k, next, k})
+				part.indices.push_back(base + i);
+		}
+		for (auto i : {11u, 10u, 9u, 11u, 9u, 8u})
+			part.indices.push_back(base + i);
+	}
+
 	/// A far square's boxes, from its corner at its base. False when they can't be read
 	inline bool BuildFarBuildings(const Data& data, const gmxmap::BuildingFar& square, std::uint32_t material, Cell& out)
 	{
@@ -441,42 +507,66 @@ namespace gmxsweep
 		if (!square.count || !Unpack(data, square.data, square.dataLength, std::size_t{square.count} * sizeof(gmxmap::BuildingBox), block))
 			return square.count == 0;
 		const float step = static_cast<float>(gmxmap::SweepCellSize * gmxmap::BuildingFarCells * static_cast<double>(1u << square.level) / 65536.0);
-		auto& part = detail::PartOf(out, material, false);
-		out.vertices.reserve(out.vertices.size() + std::size_t{square.count} * 20);
-		part.indices.reserve(part.indices.size() + std::size_t{square.count} * 30);
+		out.vertices.reserve(out.vertices.size() + std::size_t{square.count} * 12);
+		detail::PartOf(out, material, false).indices.reserve(std::size_t{square.count} * 30);
 		for (std::uint32_t b = 0; b < square.count; ++b)
 		{
 			gmxmap::BuildingBox box;
 			std::memcpy(&box, block.data() + std::size_t{b} * sizeof(box), sizeof(box));
-			const float angle = static_cast<float>(box.turn) * 3.14159265f / 256.0f, ax = std::cos(angle), ay = std::sin(angle);
-			const float cx = static_cast<float>(box.x) * step, cy = static_cast<float>(box.y) * step, low = box.bottom, high = low + static_cast<float>(box.height);
-			const float l = box.halfLong, s = box.halfShort, rise = static_cast<float>(box.rise) * 4.0f;
-			auto face = [&](const float (&at)[4][3], float nx, float ny, float nz, std::uint32_t colour) {
-				const auto base = static_cast<std::uint32_t>(out.vertices.size());
-				const auto normal = gmxmap::PackNormal(nx, ny, nz);
-				for (const auto& p : at)
-					out.vertices.push_back({{cx + ax * p[0] - ay * p[1], cy + ay * p[0] + ax * p[1], p[2]}, normal, {0, 0}, colour});
-				for (auto i : {0u, 1u, 2u, 0u, 2u, 3u})
-					part.indices.push_back(base + i);
-			};
-			// clockwise seen from outside
-			face({{-l, -s, high}, {l, -s, high}, {l, -s, low}, {-l, -s, low}}, ay, -ax, 0, box.wall);
-			face({{l, s, high}, {-l, s, high}, {-l, s, low}, {l, s, low}}, -ay, ax, 0, box.wall);
-			face({{l, -s, high}, {l, s, high}, {l, s, low}, {l, -s, low}}, ax, ay, 0, box.wall);
-			face({{-l, s, high}, {-l, -s, high}, {-l, -s, low}, {-l, s, low}}, -ax, -ay, 0, box.wall);
-			if (rise <= 0.0f)
-			{
-				face({{-l, s, high}, {l, s, high}, {l, -s, high}, {-l, -s, high}}, 0, 0, 1, box.roof);
-				continue;
-			}
-			// two slopes to a ridge along it, their ends in with it
-			const float ridge = l > s ? l - s : 0.0f, slant = std::sqrt(s * s + rise * rise), up = s / slant, out1 = rise / slant;
-			face({{-ridge, 0, high + rise}, {ridge, 0, high + rise}, {l, -s, high}, {-l, -s, high}}, ay * out1, -ax * out1, up, box.roof);
-			face({{ridge, 0, high + rise}, {-ridge, 0, high + rise}, {-l, s, high}, {l, s, high}}, -ay * out1, ax * out1, up, box.roof);
-			face({{ridge, 0, high + rise}, {ridge, 0, high + rise}, {l, s, high}, {l, -s, high}}, ax * out1, ay * out1, up, box.roof);
-			face({{-ridge, 0, high + rise}, {-ridge, 0, high + rise}, {-l, -s, high}, {-l, s, high}}, -ax * out1, -ay * out1, up, box.roof);
+			const float angle = static_cast<float>(box.turn) * 3.14159265f / 256.0f, low = box.bottom;
+			AddTinyBox({static_cast<float>(box.x) * step, static_cast<float>(box.y) * step, std::cos(angle), std::sin(angle), low, low + static_cast<float>(box.height),
+				static_cast<float>(box.halfLong), static_cast<float>(box.halfShort), static_cast<float>(box.rise) * 4.0f, box.wall, box.roof}, material, out);
 		}
 		return true;
+	}
+
+	/// A cell's buildings for a little way off: the big ones' walls and roofs alone, the rest boxes
+	inline void AddPlainBuildings(const Data& data, const CellShapes& shapes, Cell& out)
+	{
+		CellShapes big;
+		std::vector<gmxbuilding::Point> outline;
+		for (const auto& building : shapes.buildings)
+		{
+			if (building.style >= data.buildingStyles.size() || std::uint64_t{building.pointFirst} + building.pointCount > shapes.buildingPoints.size())
+				continue;
+			const auto& style = data.buildingStyles[building.style];
+			outline.clear();
+			for (std::uint32_t p = 0; p < building.pointCount; ++p)
+				outline.push_back({static_cast<float>(shapes.buildingPoints[building.pointFirst + p].x), static_cast<float>(shapes.buildingPoints[building.pointFirst + p].y)});
+			gmxbuilding::Point middle{}, along{1, 0};
+			Box box{};
+			if (outline.size() >= 3)
+				gmxbuilding::Rectangle(outline, middle, along, box.l, box.s);
+			if (box.l > 700.0f || building.eave - building.ground > 1500.0f)
+			{
+				big.buildings.push_back(building);
+				continue;
+			}
+			// as much ground as the outline covers
+			float area = 0.0f;
+			for (std::size_t p = 0; p < outline.size(); ++p)
+			{
+				const auto &a = outline[p], &b = outline[(p + 1) % outline.size()];
+				area += ((a.x - middle.x) * (b.y - middle.y) - (b.x - middle.x) * (a.y - middle.y)) * 0.5f;
+			}
+			const float share = area / (box.l * box.s * 4.0f > 1.0f ? box.l * box.s * 4.0f : 1.0f);
+			const float by = std::sqrt(share < 0.1f ? 0.1f : share > 1.0f ? 1.0f : share);
+			const bool pitched = building.roof != gmxmap::RoofFlat;
+			box.cx = middle.x, box.cy = middle.y, box.ax = along.x, box.ay = along.y;
+			box.l *= by, box.s *= by;
+			box.low = building.ground, box.high = building.eave;
+			box.rise = pitched ? std::min(box.s * style.pitch, gmxmap::BuildingMostRoof) : 0.0f;
+			const auto tint = style.tintCount ? style.tints[building.seed % std::min(style.tintCount, gmxmap::BuildingTints)] : 0xFFFFFFFFu;
+			box.wall = 0xFF000000u;
+			for (int shift = 0; shift < 24; shift += 8)
+				box.wall |= (((style.wallColour >> shift) & 255u) * ((tint >> shift) & 255u) / 255u) << shift;
+			box.roof = pitched ? style.pitchedColour : style.flatColour;
+			AddBox(box, style.flat, out);
+		}
+		if (big.buildings.empty())
+			return;
+		big.buildingPoints = shapes.buildingPoints;
+		AddBuildings(data, big, false, out);
 	}
 
 	/// How much of a cell is left for drawing it far off
@@ -490,7 +580,7 @@ namespace gmxsweep
 		float narrowest = 0.0f;
 		/// Shapes that face up are kept
 		bool shapes = true;
-		/// Buildings are kept, their walls and roofs alone
+		/// Buildings are kept, big ones' walls and roofs alone and the rest as boxes
 		bool buildings = false;
 	};
 
@@ -637,7 +727,7 @@ namespace gmxsweep
 		if (!UnpackShapes(data, cell, shapes))
 			return;
 		if (level.buildings)
-			AddBuildings(data, shapes, false, out);
+			AddPlainBuildings(data, shapes, out);
 		if (!level.shapes)
 			return;
 		for (std::uint32_t s = cell.shapeFirst; s < cell.shapeFirst + cell.shapeCount; ++s)

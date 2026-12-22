@@ -4,8 +4,10 @@
 	const double MergeLeastMetres = 25.0;
 	// a road moved over for another's lanes is back on its own line after this
 	const double MergeShiftMetres = 150.0;
-	// how far a ramp's followed along the road it leaves, and how far before the next junction it's back on its line
-	const double MergeFollowMetres = 700.0, MergeFadeMetres = 60.0;
+	// how far a ramp's followed along the road it leaves
+	const double MergeFollowMetres = 700.0;
+	// how far roads go along for each metre they move over, and how gently a ramp turns off
+	const double MergeSlope = 15.0, MergeSoftMetres = 4.0;
 	// a point this often along both there
 	const double MergeStepMetres = 10.0;
 	// the ground between two decks before a ramp can be at another height, and how fast it gets there
@@ -58,7 +60,7 @@
 			std::vector<std::vector<Spot>> mains, ramps, besides;
 			for ( const Split &split : m_Splits )
 			{
-				mains.push_back( Walk( split.main, Units( MergeShiftMetres ) ) );
+				mains.push_back( Walk( split.main, Units( MergeShiftMetres ), true ) );
 				besides.push_back( split.ramp.nWay ? Walk( split.main, Units( MergeFollowMetres ), true ) : std::vector<Spot>() );
 				ramps.push_back( split.ramp.nWay ? Walk( split.ramp, Units( MergeFollowMetres ) ) : std::vector<Spot>() );
 			}
@@ -170,10 +172,12 @@
 					if ( found == m_Nodes.end() || ( found->second.points.size() == 1 && !found->second.bOther ) )
 						continue;
 					const bool bEnd = k == 0 || k + 1 == (int64_t)points.size();
-					if ( bMain && !bEnd )
+					if ( bMain && !found->second.bOther && m_At.count( found->first ) )
+					{
+						if ( bEnd )
+							break;
 						continue;
-					if ( bMain && m_At.count( found->first ) )
-						break;
+					}
 					const std::vector<Arm> arms = ArmsOf( found->second );
 					if ( found->second.bOther || !bEnd || arms.size() != 2 || arms[0].nRoad == arms[1].nRoad || m_Changes.count( found->first ) || spots.size() > 100000 )
 						return spots;
@@ -311,8 +315,7 @@
 				split.single = isOut( arms[0] ) ? arms[1] : arms[0], split.main = isOut( arms[0] ) ? arms[0] : arms[1];
 				const Road &from = m_Roads[split.single.nRoad], &to = m_Roads[split.main.nRoad];
 				const int nLess = LanesOf( from ) - LanesOf( to );
-				// a bridge's walls go round where it's narrower
-				if ( !nLess || from.bBridge || to.bBridge || WayOf( split.single, flLeast ).Dot( WayOf( split.main, flLeast ) ) > -0.9 || Walk( split.main, flLeast * 2.0 ).back().d < flLeast )
+				if ( !nLess || WayOf( split.single, flLeast ).Dot( WayOf( split.main, flLeast ) ) > -0.9 || Walk( split.main, flLeast * 2.0 ).back().d < flLeast )
 					return false;
 				split.flMain = nLess * -0.5 * l;
 				split.flSide = split.flApart = 0.0;
@@ -381,45 +384,85 @@
 		}
 
 		// A ramp kept beside the main road until its own line's further off
-		void Follow( const Split &split, const std::vector<Spot> &ramp, const std::vector<Spot> &main )
+		void Follow( const Split &split, std::vector<Spot> ramp, const std::vector<Spot> &main )
 		{
-			const double flSoft = Units( 1.0 ), flLevel = Units( MergeLevelMetres );
-			const double flEnd = ramp.back().d, flFade = std::min( Units( MergeFadeMetres ), flEnd * 0.5 );
-			const bool bToJunction = flEnd < Units( MergeFollowMetres - MergeStepMetres * 2.0 );
+			struct Move
+			{
+				Beside beside;
+				double flPush = 0.0, d = 0.0;
+				bool bBeside = false;
+			};
+			// until it's well off or turned away: it can come back under the road it left
+			for ( size_t i = 1; i < ramp.size(); i++ )
+			{
+				const Beside beside = BesideOf( main, m_Roads[ramp[i].nRoad].points[ramp[i].nPoint] );
+				const double d = beside.flRight * split.flSide, flAlong = beside.right.Dot( RightOf( ramp[i] ) );
+				if ( ramp[i].d < Units( 80.0 ) || ( d < split.flApart + Units( 25.0 ) && d > Units( -6.0 ) && flAlong > 0.6 ) )
+					continue;
+				ramp.resize( i + 1 );
+				break;
+			}
+			std::vector<Move> moves( ramp.size() );
+			const double flEnd = ramp.back().d, l = Units( roadrules::LaneMetres );
+			double flApart = split.flApart;
+			for ( size_t i = 0; i < ramp.size(); i++ )
+			{
+				Move &move = moves[i];
+				move.beside = BesideOf( main, m_Roads[ramp[i].nRoad].points[ramp[i].nPoint] );
+				move.d = move.beside.flRight * split.flSide;
+				// past the end of what it's beside there's nothing to keep off
+				move.bBeside = move.beside.d < main.back().d - 1.0;
+				if ( !move.bBeside )
+					continue;
+				// with a lane more or less it's that much further off
+				const double flTo = split.flApart + ( LanesOf( m_Roads[move.beside.nRoad] ) - LanesOf( m_Roads[split.main.nRoad] ) ) * 0.5 * l;
+				const double flMost = i ? ( ramp[i].d - ramp[i - 1].d ) / MergeSlope : 0.0;
+				flApart += std::clamp( flTo - flApart, -flMost, flMost );
+				const double flSoft = Units( MergeSoftMetres ) * std::min( ramp[i].d / Units( 40.0 ), 1.0 );
+				move.flPush = 0.5 * ( flApart - move.d + sqrt( ( move.d - flApart ) * ( move.d - flApart ) + flSoft * flSoft ) );
+				if ( move.flPush < 1.0 )
+					move.flPush = 0.0;
+			}
+			// back on its own line for the junction it ends at
+			const double flLast = moves.back().flPush, flFade = std::min( flLast * MergeSlope, flEnd * 0.9 );
+			for ( size_t i = 0; i < ramp.size() && flLast > 0.0; i++ )
+			{
+				const double t = std::clamp( ( flEnd - ramp[i].d ) / std::max( flFade, 1.0 ), 0.0, 1.0 );
+				moves[i].flPush *= t * t * ( 3.0 - 2.0 * t );
+			}
+			// evened out along it but for its ends
+			for ( int nPass = 0; nPass < 8; nPass++ )
+			{
+				double flBefore = moves[0].flPush;
+				for ( size_t i = 1; i + 1 < moves.size(); i++ )
+				{
+					const double flWas = moves[i].flPush;
+					moves[i].flPush = ( flBefore + flWas * 2.0 + moves[i + 1].flPush ) * 0.25;
+					flBefore = flWas;
+				}
+			}
+			const double flLevel = Units( MergeLevelMetres );
 			double flOff = 0.0, flOffFrom = 0.0;
 			bool bClear = false;
-			for ( const Spot &spot : ramp )
+			for ( size_t i = 0; i < ramp.size(); i++ )
 			{
-				DVector &p = m_Roads[spot.nRoad].points[spot.nPoint];
-				const Road &road = m_Roads[spot.nRoad];
-				const Beside beside = BesideOf( main, p );
-				const double d = beside.flRight * split.flSide;
-				// with a lane more or less it's that much further off
-				const double flApart = split.flApart + ( LanesOf( m_Roads[beside.nRoad] ) - LanesOf( m_Roads[split.main.nRoad] ) ) * 0.5 * Units( roadrules::LaneMetres );
-				const double flFar = 0.5 * ( d + flApart + sqrt( ( d - flApart ) * ( d - flApart ) + ( spot.d > 0.0 ? flSoft * flSoft : 0.0 ) ) );
+				const Move &move = moves[i];
+				const Road &road = m_Roads[ramp[i].nRoad];
+				DVector &p = m_Roads[ramp[i].nRoad].points[ramp[i].nPoint];
+				p = p + move.beside.right * ( split.flSide * move.flPush );
+				// as high as what it's beside, and from there back to its own height
 				double f = 1.0;
-				if ( spot.d > flEnd - flFade && ( bToJunction || flFar - d > 1.0 ) )
+				if ( flLast > 0.0 )
+					f = std::clamp( ( flEnd - ramp[i].d ) / std::max( flFade, 1.0 ), 0.0, 1.0 );
+				if ( move.bBeside && !bClear && move.d + move.flPush - ( WideOf( road ) + WideOf( m_Roads[move.beside.nRoad] ) ) * 0.5 < flLevel )
 				{
-					const double t = std::clamp( ( flEnd - spot.d ) / std::max( flFade, 1.0 ), 0.0, 1.0 );
-					f = t * t * ( 3.0 - 2.0 * t );
-				}
-				// past the end of what it's beside there's nothing to keep off
-				const bool bBeside = beside.d < main.back().d - 1.0;
-				if ( bBeside && flFar - d > 1.0 )
-					p = p + beside.right * ( split.flSide * ( flFar - d ) * f );
-				const double flBetween = std::max( d, flFar ) - ( WideOf( road ) + WideOf( m_Roads[beside.nRoad] ) ) * 0.5;
-				if ( bBeside && !bClear && flBetween < flLevel )
-				{
-					const double z = beside.flTop + road.flMiddle;
-					flOff = ( z - p.z ) * f, flOffFrom = spot.d;
+					flOff = ( move.beside.flTop + road.flMiddle - p.z ) * f, flOffFrom = ramp[i].d;
 					p.z += flOff;
 					continue;
 				}
 				bClear = true;
-				const double flLeft = std::max( 0.0, fabs( flOff ) - ( spot.d - flOffFrom ) * MergeGrade ) * std::min( f, 1.0 );
+				const double flLeft = std::max( 0.0, fabs( flOff ) - ( ramp[i].d - flOffFrom ) * MergeGrade ) * f;
 				p.z += flOff < 0.0 ? -flLeft : flLeft;
-				if ( flLeft <= 0.0 && flFar - d <= 1.0 )
-					break;
 			}
 		}
 

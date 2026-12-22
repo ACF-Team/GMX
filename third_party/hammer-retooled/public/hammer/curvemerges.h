@@ -40,6 +40,15 @@ namespace curvegeometry
 				std::vector<Strip> strips;
 				std::vector<std::string> materials;
 				double x0, x1, deckY, down;
+				// the sidewalk or wall beside each side, and a bridge's underside
+				struct Side
+				{
+					uint32_t nSection = ~0u;
+					std::vector<ProfilePoint> points;
+				};
+				Side sides[2];
+				uint32_t nUnder = ~0u;
+				double underY = 0.0;
 			};
 			struct Road
 			{
@@ -71,7 +80,19 @@ namespace curvegeometry
 						const auto &points = sections[n].points;
 						profile.materials.push_back( sections[n].material );
 						if ( sections[n].bClosed )
+						{
+							double low = DBL_MAX, high = -DBL_MAX;
+							for ( const ProfilePoint &p : points )
+								low = std::min( low, p.x + settings.flOffset ), high = std::max( high, p.x + settings.flOffset );
+							if ( !sections[n].material.empty() && ( low >= profile.x1 - 1.0 || high <= profile.x0 + 1.0 ) )
+								profile.sides[low >= profile.x1 - 1.0] = { n, points };
 							continue;
+						}
+						for ( size_t k = 1; k < points.size(); k++ )
+						{
+							if ( !sections[n].material.empty() && fabs( points[k].y - points[k - 1].y ) < 1e-6 && points[k].y < profile.deckY - 8.0 && fabs( points[k].x - points[k - 1].x ) > profile.x1 - profile.x0 - 1.0 )
+								profile.nUnder = n, profile.underY = points[k].y;
+						}
 						// the deck's have their points at its height, others are left be
 						std::vector<Strip> strips;
 						bool bDeck = false;
@@ -109,8 +130,7 @@ namespace curvegeometry
 							const CurveJoins::End &end = made[c].ends[s][k];
 							if ( end.up.Length() == 0.0 )
 								continue;
-							Row &row = k ? road.rows.back() : road.rows.front();
-							row.tangent = end.tangent, row.up = end.up, row.right = end.tangent.Cross( end.up );
+							TurnEnd( k ? road.rows.back() : road.rows.front(), end, k == 1 );
 						}
 						parts[c].push_back( std::move( road ) );
 					}
@@ -217,21 +237,26 @@ namespace curvegeometry
 					for ( uint32_t other : across[n] )
 						meeting.through = meeting.through - ends[other].way * ( 1.0 / across[n].size() );
 					meeting.through = Normalized( meeting.through, ends[n].way );
-					auto straighten = [&]( uint32_t nEnd, const DVector &way ) {
+					// the decks' edges on one line, whatever slopes they come at. pLine is a point of it
+					auto straighten = [&]( uint32_t nEnd, const DVector &way, const DVector *pLine ) {
 						Road &road = roads[ends[nEnd].nRoad];
 						Row &row = ends[nEnd].bLast ? road.rows.back() : road.rows.front();
 						const DVector along = way * ( ends[nEnd].bLast ? 1.0 : -1.0 );
 						const double flLevel = std::hypot( row.tangent.x, row.tangent.y );
-						row.tangent = Normalized( DVector( along.x * flLevel, along.y * flLevel, row.tangent.z ), row.tangent );
-						row.up = Normalized( DVector( 0, 0, 1 ) - row.tangent * row.tangent.z, DVector( 0, 0, 1 ) );
-						row.right = row.tangent.Cross( row.up );
+						const DVector tangent = Normalized( DVector( along.x * flLevel, along.y * flLevel, row.tangent.z ), row.tangent );
+						CurveJoins::End end = { tangent, Normalized( DVector( 0, 0, 1 ) - tangent * tangent.z, DVector( 0, 0, 1 ) ) };
+						const DVector deck = row.position + end.up * ( road.profile.deckY * row.flRadius );
+						if ( pLine )
+							end.move = way * ( ( pLine->x - deck.x ) * way.x + ( pLine->y - deck.y ) * way.y );
+						TurnEnd( row, end, ends[nEnd].bLast );
 						auto &into = made[road.nCurve].ends;
 						into.resize( std::max( into.size(), (size_t)road.nSpline + 1 ) );
-						into[road.nSpline][ends[nEnd].bLast] = { row.tangent, row.up };
+						into[road.nSpline][ends[nEnd].bLast] = end;
+						return deck;
 					};
-					straighten( n, meeting.through );
+					const DVector line = straighten( n, meeting.through, nullptr );
 					for ( uint32_t other : across[n] )
-						straighten( other, meeting.through * -1.0 );
+						straighten( other, meeting.through * -1.0, &line );
 					meetings.push_back( std::move( meeting ) );
 				}
 			}
@@ -637,6 +662,49 @@ namespace curvegeometry
 							stops.push_back( d );
 					}
 					stops.push_back( flLong );
+					// not between two roads
+					const bool bOutside = fabs( x0 - wide.profile.x0 ) < 1.0 || fabs( x1 - wide.profile.x1 ) < 1.0;
+					const auto side = bOutside ? road.profile.sides[bHigh] : Profile::Side();
+					auto rowAt = [&]( double d ) { return RowAt( road.rows, bLast ? road.rows.back().flDistance - d : road.rows.front().flDistance + d ); };
+					if ( side.nSection != ~0u )
+					{
+						const double d0 = bLast ? road.rows.back().flDistance - flLong : road.rows.front().flDistance;
+						given[nRoad].gaps.push_back( { side.nSection, d0, d0 + flLong } );
+						for ( size_t k = 1; k < stops.size(); k++ )
+						{
+							// in the road's own order, as it's swept
+							const double dA = bLast ? stops[k] : stops[k - 1], dB = bLast ? stops[k - 1] : stops[k];
+							const Row a = rowAt( dA ), b = rowAt( dB );
+							// but not over another road
+							auto outside = [&]( const Row &row, double d ) {
+								const double flOut = flWide * ( 1.0 - d / flLong ) + 4.0;
+								return pointAt( road, row, bHigh ? road.profile.x1 + flOut : road.profile.x0 - flOut, road.profile.deckY );
+							};
+							const DVector lineA = outside( a, dA ), lineB = outside( b, dB );
+							std::vector<Other> others;
+							beside( nRoad, { lineA, lineA, lineB, lineB }, meeting.through, true, others );
+							std::vector<std::pair<double, double>> parts = { { 0.0, 1.0 } };
+							for ( const Other &other : others )
+								takeLine( parts, lineA, lineB, other.whole );
+							double u = 0.0;
+							for ( size_t c = 0; c < side.points.size(); c++ )
+							{
+								const ProfilePoint &p = side.points[c], &q = side.points[( c + 1 ) % side.points.size()];
+								const double flSide = sqrt( ( q.x - p.x ) * ( q.x - p.x ) + ( q.y - p.y ) * ( q.y - p.y ) );
+								auto at = [&]( const Row &row, double d, const ProfilePoint &point, double flAcross ) {
+									const double flOut = flWide * ( 1.0 - d / flLong ) * ( bHigh ? 1.0 : -1.0 );
+									return Point{ pointAt( road, row, point.x + curves[road.nCurve].pSettings->flOffset + flOut, point.y ), flAcross * row.flRadius, row.flDistance };
+								};
+								for ( const auto &[t0, t1] : parts )
+								{
+									auto between = []( const Point &m, const Point &n, double t ) { return Point{ m.p + ( n.p - m.p ) * t, m.u + ( n.u - m.u ) * t, m.v + ( n.v - m.v ) * t }; };
+									const Point pA = at( a, dA, p, u ), qA = at( a, dA, q, u + flSide ), qB = at( b, dB, q, u + flSide ), pB = at( b, dB, p, u );
+									layWall( surfaceOf( given[nRoad].laid, road, road.profile.materials[side.nSection], false, a.position ), { between( pA, pB, t0 ), between( qA, qB, t0 ), between( qA, qB, t1 ), between( pA, pB, t1 ) } );
+								}
+								u += flSide;
+							}
+						}
+					}
 					for ( size_t k = 1; k < stops.size(); k++ )
 					{
 						auto edge = [&]( double d, bool bOut ) {
@@ -663,9 +731,22 @@ namespace curvegeometry
 								settle( point.p, others );
 							layPiece( surfaceOf( given[nRoad].laid, road, "", true, piece[0].p ), piece );
 						}
+						if ( road.profile.nUnder != ~0u )
+						{
+							// seen from below
+							const DVector under( 0, 0, road.profile.underY - road.profile.deckY );
+							std::array<Point, 4> face = { a, b, c, d };
+							for ( Point &point : face )
+								point.p = point.p + under;
+							if ( !bTurned )
+								std::reverse( face.begin(), face.end() );
+							layWall( surfaceOf( given[nRoad].laid, road, road.profile.materials[road.profile.nUnder], false, a.p ), face );
+						}
 						std::vector<std::pair<double, double>> parts = { { 0.0, 1.0 } };
 						for ( const Other &other : others )
 							takeLine( parts, b.p, c.p, other.in );
+						if ( side.nSection != ~0u )
+							parts.clear();
 						const DVector down( 0, 0, road.profile.down );
 						for ( const auto &[t0, t1] : parts )
 						{

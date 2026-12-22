@@ -442,6 +442,8 @@ namespace curvegeometry
 		struct End
 		{
 			DVector tangent = DVector( 0, 0, 0 ), up = DVector( 0, 0, 0 );
+			// on to the line the other's end is on
+			DVector move = DVector( 0, 0, 0 );
 		};
 		std::vector<std::array<End, 2>> ends;
 		std::vector<JoinSurface> surfaces;
@@ -1027,6 +1029,16 @@ namespace curvegeometry
 	namespace detail
 	{
 		// The row at a distance along a spline's rows
+		// A piece of road goes this far on over the next, or there'd be a hair between them once they're rounded
+		inline constexpr double EndLap = 0.25;
+
+		// A road's end as it meets another's: turned to their frame, and lapped over it
+		inline void TurnEnd( Row &row, const CurveJoins::End &end, bool bLast )
+		{
+			row.tangent = end.tangent, row.up = end.up, row.right = end.tangent.Cross( end.up );
+			row.position = row.position + end.move + end.tangent * ( bLast ? EndLap : -EndLap );
+		}
+
 		inline Row RowAt( const std::vector<Row> &rows, double flDistance )
 		{
 			if ( flDistance <= rows.front().flDistance )
@@ -1129,8 +1141,7 @@ namespace curvegeometry
 					const CurveJoins::End &end = pJoins->ends[s][k];
 					if ( end.up.Length() == 0.0 )
 						continue;
-					Row &row = k ? trimmed.back() : trimmed.front();
-					row.tangent = end.tangent, row.up = end.up, row.right = end.tangent.Cross( end.up );
+					TurnEnd( k ? trimmed.back() : trimmed.front(), end, k == 1 );
 				}
 			}
 
@@ -1165,6 +1176,11 @@ namespace curvegeometry
 							rows.push_back( row );
 					}
 					rows.push_back( RowAt( trimmed, d1 ) );
+					// over the junctions' edges
+					if ( d0 > trimmed.front().flDistance + 1e-6 )
+						rows.front().position = rows.front().position - rows.front().tangent * EndLap;
+					if ( d1 < trimmed.back().flDistance - 1e-6 )
+						rows.back().position = rows.back().position + rows.back().tangent * EndLap;
 					pieces.push_back( std::move( rows ) );
 				};
 				for ( const auto &[d0, d1] : cuts )

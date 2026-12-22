@@ -347,8 +347,30 @@ namespace curvegeometry
 				DVector up = ups[0] + ups[1];
 				up = Normalized( up - right * right.Dot( up ), DVector( 0, 0, 1 ) );
 				for ( int k = 0; pMeet && k < 2; k++ )
-					pMeet->ends.push_back( { arms[k].nRoad, arms[k].nWay < 0, { up.Cross( right ) * ( k ? arms[k].nWay : -arms[k].nWay ), up } } );
+				{
+					// the second's deck to the first's edge
+					const DVector move = through * ( k ? up.Dot( through ) * ( a.deckY - b.deckY ) : 0.0 );
+					pMeet->ends.push_back( { arms[k].nRoad, arms[k].nWay < 0, { up.Cross( right ) * ( k ? arms[k].nWay : -arms[k].nWay ), up, move } } );
+				}
 				return true;
+			};
+
+			// straight on into one of another width, with no sidewalks to bring round: that tapers with no pad
+			auto tapers = [&]( const std::vector<At> &node ) {
+				const std::vector<Arm> arms = armsOf( node );
+				if ( node.size() != 2 || arms.size() != 2 || arms[0].nRoad == arms[1].nRoad )
+					return false;
+				DVector ways[2];
+				for ( int k = 0; k < 2; k++ )
+				{
+					const Road &road = roads[arms[k].nRoad];
+					// a wall is higher than any kerb
+					if ( std::max( road.wide[0], road.wide[1] ) > 0.0 && road.high < 24.0 )
+						return false;
+					const DVector &t = ( arms[k].nWay > 0 ? road.rows.front() : road.rows.back() ).tangent;
+					ways[k] = Normalized( DVector( t.x, t.y, 0 ) * arms[k].nWay, DVector( 1, 0, 0 ) );
+				}
+				return ways[0].Dot( ways[1] ) < -0.96 && fabs( node[0].p.z + roads[node[0].nRoad].deckY - node[1].p.z - roads[node[1].nRoad].deckY ) < 1.0;
 			};
 
 			// what a junction is made of from above: convex pieces, anticlockwise
@@ -987,7 +1009,7 @@ namespace curvegeometry
 					joinsSide( nodes[members[0]], nullptr, &result );
 					return;
 				}
-				if ( std::all_of( members.begin(), members.end(), [&]( uint32_t n ) { return carriesOn( nodes[n], nullptr ); } ) )
+				if ( std::all_of( members.begin(), members.end(), [&]( uint32_t n ) { return carriesOn( nodes[n], nullptr ) || tapers( nodes[n] ); } ) )
 				{
 					for ( uint32_t n : members )
 						carriesOn( nodes[n], &result );

@@ -87,6 +87,16 @@ namespace roadrules
 		bool bMarkings = false;
 		// a lane for turning at a junction goes on to the next, or is as long as its way
 		int nTurnLanes = TurnLanesFromTag;
+		// what the lane textures' names start with, "" for the map's
+		std::string lanes;
+		// the material's size, 0 for the usual
+		double flTextureScale = 0.0;
+		// round its bends rather than straight from point to point
+		bool bSmooth = false;
+		// walls along a bridge's sides
+		bool bBridgeWalls = false;
+		// metres between a bridge's pillars, 0 for none
+		double flPillars = 0.0;
 	};
 	typedef std::vector<Rule> Rules;
 
@@ -115,6 +125,10 @@ namespace roadrules
 		int nLanesForward = 0, nLanesBackward = 0;
 		// a lane between those for turning left from either, with a yellow line on each side
 		bool bTurnLane = false;
+		std::string lanes;
+		double flTextureScale = 0.0;
+		bool bSmooth = false, bBridgeWalls = false;
+		double flPillars = 0.0;
 	};
 	Road Evaluate( const Rules &rules, const Tags &tags );
 	// How many marked lanes a road this wide has each way. Only for one with some already
@@ -143,6 +157,9 @@ namespace roadrules
 	hammermesh::CurveData ProfileShape( const Road &road, const georef::Place &place, const LaneMaterials &lanes );
 	// Where the lanes going the curve's way start and those against it end, to the right of its middle, in units
 	void LanesPart( const Road &road, const georef::Place &place, double &flForward, double &flBackward );
+	// A bridge's thickness, deck to underside, in units
+	double BridgeSlab( const georef::Place &place );
+	extern const char *const g_BridgeMaterial;
 	// The middle of a profile's height: where the sweep puts a curve's points
 	double MiddleOf( const hammermesh::CurveData &data );
 }

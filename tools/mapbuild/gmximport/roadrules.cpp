@@ -18,6 +18,7 @@ namespace roadrules
 	const char *const g_WidthNames[WidthCount] = { "From Tag", "Fixed" };
 	const char *const g_TurnLaneNames[TurnLanesCount] = { "From Tag", "Whole Block" };
 	const char *const g_SidewalkNames[SidewalksCount] = { "From Tag or Both", "From Tag or None", "Both", "None" };
+	const char *const g_BridgeMaterial = "concrete/concretewall004a";
 	static const char *const s_LightingNames[] = { "Auto", "Baked", "From Ground" };
 
 	namespace
@@ -31,6 +32,8 @@ namespace roadrules
 		const double BesideLanesMetres = 2.5;
 		// how thick a bridge is, deck to underside
 		const double BridgeSlabMetres = 1.2;
+		// a bridge's walls
+		const double WallMetres = 0.35, WallHeightMetres = 0.85;
 		// a sidewalk's top over the road
 		const double KerbMetres = 0.15;
 		// road widths that share a generated profile
@@ -39,7 +42,6 @@ namespace roadrules
 		const double EdgeMetres = 1.0;
 		const double MarginMetres = 0.05;
 
-		const char *const s_BridgeMaterial = "concrete/concretewall004a";
 		const char *const s_SidewalkMaterial = "concrete/concretefloor019a";
 
 		std::vector<std::string> Split( const std::string &text, char cBetween )
@@ -183,7 +185,7 @@ namespace roadrules
 		// and a sidewalk block (kerb, top, skirt) in the sidewalk material on each that has. A bridge's has a slab's
 		// sides and underside below those, in the bridge material
 		hammermesh::CurveData GeneratedShape( double flWidthMetres, int nSides, bool bBridge, const georef::Place &place, int nForward = 0, int nBackward = 0,
-			bool bTurn = false, const LaneMaterials *pLanes = nullptr )
+			bool bTurn = false, const LaneMaterials *pLanes = nullptr, bool bWalls = false )
 		{
 			hammermesh::CurveData curve;
 			auto add = [&]( const std::vector<std::pair<double, double>> & points, uint32_t nFlags, uint32_t nMaterial ) {
@@ -205,8 +207,9 @@ namespace roadrules
 			const bool bLow = nSides != SidesLeft && nSides != SidesNone, bHigh = nSides != SidesRight && nSides != SidesNone;
 			if ( bBridge )
 			{
-				curve.materials = { "", s_SidewalkMaterial, s_BridgeMaterial };
-				const double t = -georef::Units( place, BridgeSlabMetres ), x0 = bLow ? -o : -w, x1 = bHigh ? o : w;
+				curve.materials = { "", s_SidewalkMaterial, g_BridgeMaterial };
+				const double t = -georef::Units( place, BridgeSlabMetres ), flWall = bWalls ? georef::Units( place, WallMetres ) : 0.0;
+				const double x0 = ( bLow ? -o : -w ) - flWall, x1 = ( bHigh ? o : w ) + flWall;
 				add( { { x1, d }, { x1, t }, { x0, t }, { x0, d } }, 0, 2 );
 			}
 			if ( nSides != SidesNone && curve.materials.empty() )
@@ -270,6 +273,22 @@ namespace roadrules
 				if ( i + 1 == strips.size() && !bHigh )
 					deck.push_back( { w, d } );
 				add( deck, 0, strips[i].nMaterial );
+			}
+			if ( bBridge && bWalls )
+			{
+				// past a sidewalk it's open below: closed sections are sidewalks to the junctions, and without those it's one to them
+				const double h = georef::Units( place, WallHeightMetres ), t = georef::Units( place, WallMetres );
+				if ( nSides == SidesNone )
+				{
+					add( { { -w - t, d }, { -w - t, h }, { -w, h }, { -w, d } }, hammermesh::SplineCyclic, 2 );
+					add( { { w, d }, { w, h }, { w + t, h }, { w + t, d } }, hammermesh::SplineCyclic, 2 );
+				}
+				else
+				{
+					const double x0 = bLow ? -o : -w, x1 = bHigh ? o : w;
+					add( { { x0 - t, d }, { x0 - t, h }, { x0, h }, { x0, 0.0 } }, 0, 2 );
+					add( { { x1, 0.0 }, { x1, h }, { x1 + t, h }, { x1 + t, d } }, 0, 2 );
+				}
 			}
 			if ( nSides == SidesNone )
 				return curve;
@@ -380,8 +399,13 @@ namespace roadrules
 		road.material = rule.material;
 		road.nLighting = rule.nLighting;
 		road.bBridge = IsBridge( tags );
-		// the lane textures are the road material's asphalt
-		if ( rule.bMarkings && rule.material.empty() )
+		road.lanes = rule.lanes;
+		road.flTextureScale = rule.flTextureScale;
+		road.bSmooth = rule.bSmooth;
+		road.bBridgeWalls = rule.bBridgeWalls;
+		road.flPillars = rule.flPillars;
+		// the map's lane textures are on its road material
+		if ( rule.bMarkings && ( rule.material.empty() || !rule.lanes.empty() ) )
 			LanesOf( tags, road.flWidth, road.nLanesForward, road.nLanesBackward, road.bTurnLane );
 		return road;
 	}
@@ -444,6 +468,16 @@ namespace roadrules
 			rule.bMarkings = atoi( pszValue ) != 0;
 		else if ( !_stricmp( pszKey, "turnlanes" ) )
 			rule.nTurnLanes = Choice( pszValue, g_TurnLaneNames, TurnLanesCount );
+		else if ( !_stricmp( pszKey, "lanes" ) )
+			rule.lanes = pszValue;
+		else if ( !_stricmp( pszKey, "texturescale" ) )
+			rule.flTextureScale = std::max( atof( pszValue ), 0.0 );
+		else if ( !_stricmp( pszKey, "smooth" ) )
+			rule.bSmooth = atoi( pszValue ) != 0;
+		else if ( !_stricmp( pszKey, "bridgewalls" ) )
+			rule.bBridgeWalls = atoi( pszValue ) != 0;
+		else if ( !_stricmp( pszKey, "bridgepillars" ) )
+			rule.flPillars = std::max( atof( pszValue ), 0.0 );
 	}
 
 
@@ -457,14 +491,25 @@ namespace roadrules
 
 	std::string ProfileKey( const Road &road )
 	{
-		return GeneratedKey( road.flWidth, road.nSides, road.bBridge, road.nLanesForward, road.nLanesBackward, road.bTurnLane );
+		std::string key = GeneratedKey( road.flWidth, road.nSides, road.bBridge, road.nLanesForward, road.nLanesBackward, road.bTurnLane );
+		if ( road.bBridge && road.bBridgeWalls )
+			key += " walls";
+		if ( road.nLanesForward + road.nLanesBackward > 0 && !road.lanes.empty() )
+			key += " " + road.lanes;
+		return key;
 	}
 
 
 	hammermesh::CurveData ProfileShape( const Road &road, const georef::Place &place, const LaneMaterials &lanes )
 	{
 		const bool bLanes = !lanes.dash[0].empty();
-		return GeneratedShape( road.flWidth, road.nSides, road.bBridge, place, bLanes ? road.nLanesForward : 0, bLanes ? road.nLanesBackward : 0, bLanes && road.bTurnLane, bLanes ? &lanes : nullptr );
+		return GeneratedShape( road.flWidth, road.nSides, road.bBridge, place, bLanes ? road.nLanesForward : 0, bLanes ? road.nLanesBackward : 0, bLanes && road.bTurnLane, bLanes ? &lanes : nullptr, road.bBridgeWalls );
+	}
+
+
+	double BridgeSlab( const georef::Place &place )
+	{
+		return georef::Units( place, BridgeSlabMetres );
 	}
 
 

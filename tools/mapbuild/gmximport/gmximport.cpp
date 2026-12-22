@@ -453,6 +453,7 @@ namespace
 #include "trees.inl"
 #include "lamps.inl"
 #include "ground.inl"
+#include "pillars.inl"
 }
 
 int main( int argc, char **argv )
@@ -674,8 +675,10 @@ int main( int argc, char **argv )
 	done( "OpenStreetMap read" );
 
 	// roads, laid on the ground
-	const roadrules::LaneMaterials lanes = { { mapName + "/road_lane_dash", mapName + "/road_lane_dash_m" }, { mapName + "/road_lane_yellow", mapName + "/road_lane_yellow_m" },
-		{ mapName + "/road_edge", mapName + "/road_edge_m" }, mapName + "/road_lane_turn" };
+	auto lanesOf = []( const std::string &name ) {
+		return roadrules::LaneMaterials{ { name + "_lane_dash", name + "_lane_dash_m" }, { name + "_lane_yellow", name + "_lane_yellow_m" }, { name + "_edge", name + "_edge_m" }, name + "_lane_turn" };
+	};
+	const roadrules::LaneMaterials lanes = lanesOf( mapName + "/road" );
 	std::vector<Road> roads = JoinRoads( data, roadRules, DividedWays( data, place ), place );
 	done( "ways joined" );
 	std::map<std::string, std::pair<hammermesh::CurveData, double>> profiles;
@@ -684,15 +687,18 @@ int main( int argc, char **argv )
 		auto [it, bNew] = profiles.insert( { roadrules::ProfileKey( road.rule ), {} } );
 		if ( bNew )
 		{
-			it->second.first = roadrules::ProfileShape( road.rule, place, lanes );
+			const std::string &own = road.rule.lanes;
+			it->second.first = roadrules::ProfileShape( road.rule, place, own.empty() ? lanes : lanesOf( own ) );
 			it->second.second = roadrules::MiddleOf( it->second.first );
 		}
 		road.flMiddle = it->second.second;
 	}
 	const double flStep = georef::Units( place, DrapeMetres );
+	const SmoothWays smooth( roads, data, place );
 	ParallelFor( roads.size(), [&]( size_t i ) {
 		Road &road = roads[i];
 		std::vector<DVector> at;
+		std::vector<int64_t> ids;
 		for ( int64_t id : road.nodes )
 		{
 			const osm::Node *pNode = data.FindNode( id );
@@ -701,17 +707,42 @@ int main( int argc, char **argv )
 			double x, y;
 			georef::ToMap( place, pNode->flLatitude, pNode->flLongitude, x, y );
 			if ( at.empty() || ( DVector( x, y, 0 ) - at.back() ).Length() > 0.5 )
+			{
 				at.push_back( DVector( x, y, 0 ) );
+				ids.push_back( id );
+			}
 		}
 		if ( at.size() < 2 )
 			return;
+		auto wayOf = [&]( size_t k ) { return ( at[k + 1] - at[k] ) * ( 1.0 / ( at[k + 1] - at[k] ).Length() ); };
+		auto through = [&]( size_t k ) {
+			return smooth.Through( ids[k], k ? wayOf( k - 1 ) : DVector( 0, 0, 0 ), k + 1 < at.size() ? wayOf( k ) : DVector( 0, 0, 0 ) );
+		};
 		// its points, and more between them where they're far apart
 		for ( size_t k = 0; k < at.size(); k++ )
 		{
 			road.points.push_back( at[k] );
 			if ( k + 1 == at.size() )
 				break;
-			const int nExtra = (int)std::floor( ( at[k + 1] - at[k] ).Length() / flStep );
+			const double flSpan = ( at[k + 1] - at[k] ).Length();
+			int nExtra = (int)std::floor( flSpan / flStep );
+			if ( road.rule.bSmooth )
+			{
+				const DVector way = wayOf( k );
+				DVector from = through( k ), to = through( k + 1 );
+				if ( from.Length() < 0.5 )
+					from = way;
+				if ( to.Length() < 0.5 )
+					to = way;
+				const double flTurn = ( acos( std::clamp( from.Dot( way ), -1.0, 1.0 ) ) + acos( std::clamp( to.Dot( way ), -1.0, 1.0 ) ) ) * 180.0 / georef::Pi;
+				nExtra = std::max( nExtra, std::min( (int)std::ceil( flTurn / SmoothDegrees ), (int)( flSpan / georef::Units( place, SmoothMetres ) ) ) - 1 );
+				for ( int e = 1; e <= nExtra; e++ )
+				{
+					const double t = (double)e / ( nExtra + 1 ), t2 = t * t, t3 = t2 * t;
+					road.points.push_back( at[k] * ( 2 * t3 - 3 * t2 + 1 ) + from * ( flSpan * ( t3 - 2 * t2 + t ) ) + at[k + 1] * ( 3 * t2 - 2 * t3 ) + to * ( flSpan * ( t3 - t2 ) ) );
+				}
+				continue;
+			}
 			for ( int e = 1; e <= nExtra; e++ )
 				road.points.push_back( at[k] + ( at[k + 1] - at[k] ) * ( (double)e / ( nExtra + 1 ) ) );
 		}
@@ -780,6 +811,32 @@ int main( int argc, char **argv )
 		curves.push_back( std::move( curve ) );
 	}
 
+	// a bridge's pillars, and what they hold it up with: boxes
+	const double flPillar = georef::Units( place, 1.3 ), flCap = georef::Units( place, 1.4 );
+	int nPillarProfile = 0, nCapProfile = 0;
+	if ( std::any_of( roads.begin(), roads.end(), []( const Road &road ) { return road.bBridge && road.rule.flPillars > 0.0; } ) )
+	{
+		for ( const auto &[pID, flWide, flTall, pszName] : { std::make_tuple( &nPillarProfile, flPillar, flPillar, "pillar" ), std::make_tuple( &nCapProfile, flCap, flCap * 0.7, "pillar cap" ) } )
+		{
+			hammermesh::Curve curve;
+			curve.id = *pID = ++nID;
+			curve.data.materials = { "" };
+			for ( const auto &[x, y] : { std::make_pair( -0.5, -0.5 ), std::make_pair( -0.5, 0.5 ), std::make_pair( 0.5, 0.5 ), std::make_pair( 0.5, -0.5 ) } )
+			{
+				hammermesh::CurvePoint point = {};
+				point.position[0] = x * flWide, point.position[1] = y * flTall, point.position[2] = -2048.0;
+				point.radius = 1.0f;
+				curve.data.points.push_back( point );
+			}
+			curve.data.splines = { { 0, 4, hammermesh::PolySpline, hammermesh::SplineCyclic, 0, 12 } };
+			curvegeometry::Settings settings;
+			curvegeometry::WriteKeys( settings, curve.settings );
+			curve.hasSettings = true;
+			curve.visgroups = { nProfiles };
+			PutCurve( profileText, curve, nProfiles, { { "generated", pszName } }, "" );
+			curves.push_back( std::move( curve ) );
+		}
+	}
 	// each region's roads and signs
 	const double RegionSize = 524288.0;
 	std::map<std::pair<int, int>, std::vector<hammermesh::Mesh>> buildingMeshes;
@@ -993,7 +1050,7 @@ int main( int argc, char **argv )
 		return settings;
 	};
 	const bool bPaint = std::any_of( signRules.begin(), signRules.end(), []( const signrules::Rule &rule ) { return !rule.material.empty(); } );
-	std::atomic<size_t> nNext{ 0 }, nSigns{ 0 }, nMarkings{ 0 }, nPoints{ 0 };
+	std::atomic<size_t> nNext{ 0 }, nSigns{ 0 }, nMarkings{ 0 }, nPoints{ 0 }, nPillars{ 0 };
 	std::vector<std::thread> threads;
 	for ( unsigned t = 0; t < std::max( 1u, std::thread::hardware_concurrency() ); t++ )
 	{
@@ -1041,7 +1098,7 @@ int main( int argc, char **argv )
 					settings.nLightmapScale = 128;
 					settings.nLighting = road.rule.nLighting;
 					// the road material's asphalt is finer than most
-					settings.flScale[0] = settings.flScale[1] = material == roadMaterial ? 0.5f : 0.25f;
+					settings.flScale[0] = settings.flScale[1] = road.rule.flTextureScale > 0.0 ? (float)road.rule.flTextureScale : material == roadMaterial ? 0.5f : 0.25f;
 					curvegeometry::WriteKeys( settings, curve.settings );
 					curve.hasSettings = true;
 					const int nGroup = road.bBridge ? nBridges : nRoads;
@@ -1051,6 +1108,41 @@ int main( int argc, char **argv )
 						ways += ( ways.empty() ? "" : " " ) + std::to_string( way );
 					PutCurve( text, curve, nGroup, road.tags, ways );
 					regionCurves.push_back( std::move( curve ) );
+				}
+
+				if ( nPillarProfile )
+				{
+					auto box = [&]( const DVector &a, const DVector &b, int nProfile, int nTwist ) {
+						hammermesh::Curve curve;
+						curve.id = nSignID++;
+						curve.data.materials = { roadrules::g_BridgeMaterial };
+						for ( const DVector &p : { a, b } )
+						{
+							hammermesh::CurvePoint point = {};
+							const double at[3] = { p.x, p.y, p.z };
+							for ( int axis = 0; axis < 3; axis++ )
+								point.position[axis] = point.handles[0][axis] = point.handles[1][axis] = at[axis];
+							point.radius = 1.0f;
+							curve.data.points.push_back( point );
+						}
+						curve.data.splines = { { 0, 2, hammermesh::PolySpline, 0, 0, 12 } };
+						curvegeometry::Settings settings;
+						settings.nTwistMode = nTwist;
+						settings.nBevelMode = curvegeometry::BevelObject;
+						settings.nBevelObject = nProfile;
+						settings.bFillCaps = true;
+						settings.nLightmapScale = 128;
+						settings.flScale[0] = settings.flScale[1] = 0.25f;
+						curvegeometry::WriteKeys( settings, curve.settings );
+						curve.hasSettings = true;
+						curve.visgroups = { nBridges };
+						PutCurve( text, curve, nBridges, { { "generated", "pillar" } }, "" );
+						regionCurves.push_back( std::move( curve ) );
+						nPillars++;
+					};
+					PutPillars( roads, boxes, pRegion->roads, grounds, place, flPillar, flCap * 0.7, [&]( const DVector &a, const DVector &b, bool bCap ) {
+						box( a, b, bCap ? nCapProfile : nPillarProfile, bCap ? curvegeometry::TwistZUp : curvegeometry::TwistMinimum );
+					} );
 				}
 
 				const auto standing = treeTops.find( key );
@@ -1262,7 +1354,7 @@ int main( int argc, char **argv )
 	}
 	for ( std::thread &thread : threads )
 		thread.join();
-	printf( "           %zu roads of %zu points, %zu signs, %zu markings, %zu profiles in %zu regions\n", roads.size(), nPoints.load(), nSigns.load(), nMarkings.load(), profiles.size(), regions.size() );
+	printf( "           %zu roads of %zu points, %zu signs, %zu markings, %zu pillars, %zu profiles in %zu regions\n", roads.size(), nPoints.load(), nSigns.load(), nMarkings.load(), nPillars.load(), profiles.size(), regions.size() );
 	size_t nPlanted = 0;
 	for ( size_t r = 0; r < treeRules.size(); r++ )
 	{

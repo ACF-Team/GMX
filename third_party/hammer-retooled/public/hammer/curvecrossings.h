@@ -326,7 +326,7 @@ namespace curvegeometry
 					return false;
 				const Road &a = roads[arms[0].nRoad], &b = roads[arms[1].nRoad];
 				const bool bSame = arms[0].nWay != arms[1].nWay;
-				if ( fabs( a.deck0 - ( bSame ? b.deck0 : -b.deck1 ) ) > 1.0 || fabs( a.deck1 - ( bSame ? b.deck1 : -b.deck0 ) ) > 1.0 || fabs( a.deckY - b.deckY ) > 1.0 )
+				if ( fabs( a.deck0 - ( bSame ? b.deck0 : -b.deck1 ) ) > 1.0 || fabs( a.deck1 - ( bSame ? b.deck1 : -b.deck0 ) ) > 1.0 || fabs( node[0].p.z + a.deckY - node[1].p.z - b.deckY ) > 1.0 )
 					return false;
 				DVector ways[2], ups[2];
 				for ( int k = 0; k < 2; k++ )

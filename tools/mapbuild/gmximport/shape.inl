@@ -16,6 +16,11 @@
 	const double DividedMetres = 40.0;
 	// what's left between two
 	const double MedianMetres = 0.6;
+	// no road goes under bridges for longer than this
+	const double UnderpassMetres = 250.0;
+	// a smooth road turns no more than this from one point to the next, and not at all at a corner sharper than that. Its
+	// points are no nearer than so many metres
+	const double SmoothDegrees = 3.0, CornerDegrees = 45.0, SmoothMetres = 4.0;
 
 
 	// Runs fn( i ) for i in [0, n) on every core
@@ -392,7 +397,7 @@
 		}
 	}
 
-	// Draped roads' heights smoothed along each road. Points roads share and roads' ends get one height, the roads'
+	// Draped roads' heights smoothed along each road. Points roads share and roads' ends get one height for their tops, the roads'
 	// smoothed heights there averaged, and each road bends to meet them; bridges then run straight between their ends
 	void SmoothRoads( std::vector<Road> &roads, const georef::Place &place )
 	{
@@ -457,9 +462,9 @@
 					continue;
 				Pin &pin = pins[key( roads[r].points[k] )];
 				if ( roads[r].bBridge )
-					pin.flBridgeSum += smoothed[r][k], pin.nBridges++;
+					pin.flBridgeSum += smoothed[r][k] - roads[r].flMiddle, pin.nBridges++;
 				else
-					pin.flSum += smoothed[r][k], pin.nCount++;
+					pin.flSum += smoothed[r][k] - roads[r].flMiddle, pin.nCount++;
 			}
 		}
 
@@ -476,19 +481,19 @@
 			}
 			if ( road.bBridge )
 			{
-				const double z0 = pins[key( road.points.front() )].Height(), z1 = pins[key( road.points.back() )].Height();
+				const double z0 = pins[key( road.points.front() )].Height() + road.flMiddle, z1 = pins[key( road.points.back() )].Height() + road.flMiddle;
 				for ( size_t k = 0; k < n; k++ )
 					road.points[k].z = z0 + ( z1 - z0 ) * ( along.back() > 0.0 ? along[k] / along.back() : 0.0 );
 				continue;
 			}
 			// the smoothed heights moved to meet the pins, the move blended along between them
 			size_t nLast = 0;
-			double flLastMove = pins[key( road.points[0] )].Height() - smoothed[r][0];
+			double flLastMove = pins[key( road.points[0] )].Height() + road.flMiddle - smoothed[r][0];
 			for ( size_t k = 1; k < n; k++ )
 			{
 				if ( !pinned( road, k ) )
 					continue;
-				const double flMove = pins[key( road.points[k] )].Height() - smoothed[r][k];
+				const double flMove = pins[key( road.points[k] )].Height() + road.flMiddle - smoothed[r][k];
 				for ( size_t j = nLast; j <= k; j++ )
 				{
 					const double t = along[k] > along[nLast] ? ( along[j] - along[nLast] ) / ( along[k] - along[nLast] ) : 1.0;
@@ -591,11 +596,104 @@
 		return divided;
 	}
 
-	// What the rules make of a way that's a road, nRule -1 for other ways. Buildings and tunnels aren't roads
-	roadrules::Road RoadOf( const roadrules::Rules &rules, const osm::Way &way )
+	bool IsUnderground( const osm::Way &way )
 	{
-		if ( way.nodes.size() < 2 || !way.Tag( "building" ).empty() || way.Tag( "tunnel" ) == "yes" ||
-			( !way.Tag( "layer" ).empty() && roadrules::Number( way.Tag( "layer" ) ) < 0 && way.Tag( "layer" )[0] == '-' ) )
+		return way.Tag( "tunnel" ) == "yes" || ( !way.Tag( "layer" ).empty() && way.Tag( "layer" )[0] == '-' );
+	}
+
+	// The ways tagged as underground that are on it: short ones under nothing but bridges, or with nothing over them
+	std::unordered_set<int64_t> Underpasses( const osm::Data &data, const georef::Place &place )
+	{
+		const double flLongest = georef::Units( place, UnderpassMetres ), flCell = 4096.0;
+		struct Under
+		{
+			const osm::Way *pWay;
+			std::vector<DVector> points;
+			bool bCrossed = false, bBlocked = false;
+		};
+		auto points = [&]( const osm::Way &way ) {
+			std::vector<DVector> out;
+			for ( int64_t id : way.nodes )
+			{
+				double x, y;
+				if ( const osm::Node *pNode = data.FindNode( id ) )
+				{
+					georef::ToMap( place, pNode->flLatitude, pNode->flLongitude, x, y );
+					out.push_back( DVector( x, y, 0 ) );
+				}
+			}
+			return out;
+		};
+		auto cells = [&]( const DVector &a, const DVector &b, auto fn ) {
+			for ( int64_t y = (int64_t)floor( std::min( a.y, b.y ) / flCell ); y <= (int64_t)floor( std::max( a.y, b.y ) / flCell ); y++ )
+			{
+				for ( int64_t x = (int64_t)floor( std::min( a.x, b.x ) / flCell ); x <= (int64_t)floor( std::max( a.x, b.x ) / flCell ); x++ )
+					fn( ( (uint64_t)(uint32_t)x << 32 ) | (uint32_t)y );
+			}
+		};
+		std::vector<Under> under;
+		std::unordered_map<uint64_t, std::vector<std::pair<uint32_t, uint32_t>>> grid;
+		for ( const osm::Way &way : data.ways )
+		{
+			if ( way.Tag( "highway" ).empty() || !IsUnderground( way ) )
+				continue;
+			Under one = { &way, points( way ) };
+			double flLength = 0.0;
+			for ( size_t k = 1; k < one.points.size(); k++ )
+				flLength += ( one.points[k] - one.points[k - 1] ).Length();
+			if ( one.points.size() < 2 || flLength > flLongest )
+				continue;
+			for ( uint32_t k = 0; k + 1 < one.points.size(); k++ )
+				cells( one.points[k], one.points[k + 1], [&]( uint64_t cell ) { grid[cell].push_back( { (uint32_t)under.size(), k } ); } );
+			under.push_back( std::move( one ) );
+		}
+		for ( const osm::Way &way : data.ways )
+		{
+			if ( under.empty() || ( way.Tag( "highway" ).empty() && way.Tag( "railway" ).empty() ) )
+				continue;
+			const std::vector<DVector> over = points( way );
+			const bool bBridge = !way.Tag( "bridge" ).empty() && way.Tag( "bridge" ) != "no";
+			for ( size_t i = 0; i + 1 < over.size(); i++ )
+			{
+				const DVector &a = over[i], &b = over[i + 1];
+				cells( a, b, [&]( uint64_t cell ) {
+					const auto found = grid.find( cell );
+					if ( found == grid.end() )
+						return;
+					for ( const auto &[nUnder, k] : found->second )
+					{
+						Under &one = under[nUnder];
+						const DVector &c = one.points[k], &d = one.points[k + 1];
+						if ( one.pWay == &way )
+							continue;
+						const double flCross = ( b.x - a.x ) * ( d.y - c.y ) - ( b.y - a.y ) * ( d.x - c.x );
+						if ( fabs( flCross ) < 1e-9 )
+							continue;
+						const double t = ( ( c.x - a.x ) * ( d.y - c.y ) - ( c.y - a.y ) * ( d.x - c.x ) ) / flCross, u = ( ( c.x - a.x ) * ( b.y - a.y ) - ( c.y - a.y ) * ( b.x - a.x ) ) / flCross;
+						if ( t < 0.0 || t > 1.0 || u < 0.0 || u > 1.0 )
+							continue;
+						// the road it goes on as
+						if ( std::any_of( way.nodes.begin(), way.nodes.end(), [&]( int64_t id ) { return id == one.pWay->nodes.front() || id == one.pWay->nodes.back(); } ) )
+							continue;
+						one.bCrossed = true;
+						one.bBlocked = one.bBlocked || !bBridge;
+					}
+				} );
+			}
+		}
+		std::unordered_set<int64_t> on;
+		for ( const Under &one : under )
+		{
+			if ( !one.bBlocked && ( one.bCrossed || one.pWay->Tag( "tunnel" ) != "yes" ) )
+				on.insert( one.pWay->id );
+		}
+		return on;
+	}
+
+	// What the rules make of a way that's a road, nRule -1 for other ways. Buildings and tunnels aren't roads
+	roadrules::Road RoadOf( const roadrules::Rules &rules, const osm::Way &way, const std::unordered_set<int64_t> &underpasses )
+	{
+		if ( way.nodes.size() < 2 || !way.Tag( "building" ).empty() || ( IsUnderground( way ) && !underpasses.count( way.id ) ) )
 			return roadrules::Road();
 		return roadrules::Evaluate( rules, way.tags );
 	}
@@ -702,6 +800,7 @@
 	std::vector<Road> JoinRoads( const osm::Data &data, const roadrules::Rules &rules, const std::unordered_map<int64_t, Divided> &divided, const georef::Place &place )
 	{
 		std::vector<Candidate> candidates;
+		const std::unordered_set<int64_t> underpasses = Underpasses( data, place );
 		for ( const osm::Way &way : data.ways )
 		{
 			Candidate c;
@@ -709,7 +808,7 @@
 			auto side = divided.find( way.id );
 			if ( side != divided.end() )
 				tagged.tags.push_back( { "divided", side->second.side } );
-			c.rule = RoadOf( rules, tagged );
+			c.rule = RoadOf( rules, tagged, underpasses );
 			if ( c.rule.nRule < 0 )
 				continue;
 			c.pWay = &way;
@@ -835,3 +934,66 @@
 		return roads;
 	}
 
+	// The points of the smooth roads, by node: the way each goes through, level. None at a corner
+	class SmoothWays
+	{
+	public:
+		SmoothWays( const std::vector<Road> &roads, const osm::Data &data, const georef::Place &place )
+		{
+			auto at = [&]( int64_t id, DVector &p ) {
+				const osm::Node *pNode = data.FindNode( id );
+				if ( !pNode )
+					return false;
+				p = DVector( 0, 0, 0 );
+				georef::ToMap( place, pNode->flLatitude, pNode->flLongitude, p.x, p.y );
+				return true;
+			};
+			for ( const Road &road : roads )
+			{
+				if ( !road.rule.bSmooth )
+					continue;
+				DVector a, b;
+				for ( size_t k = 0; k + 1 < road.nodes.size(); k++ )
+				{
+					if ( !at( road.nodes[k], a ) || !at( road.nodes[k + 1], b ) || ( b - a ).Length() < 1.0 )
+						continue;
+					const DVector way = ( b - a ) * ( 1.0 / ( b - a ).Length() );
+					m_Out[road.nodes[k]].push_back( way );
+					m_Out[road.nodes[k + 1]].push_back( way * -1.0 );
+				}
+			}
+		}
+
+		// Through a node along a road coming to it one way and leaving another, 0 long for its end
+		DVector Through( int64_t node, const DVector &in, const DVector &out ) const
+		{
+			const double flCorner = cos( CornerDegrees * georef::Pi / 180.0 );
+			DVector from = in, to = out;
+			for ( DVector *pMissing : { &from, &to } )
+			{
+				if ( pMissing->Length() > 0.5 )
+					continue;
+				// the straightest of the others there
+				const DVector has = pMissing == &from ? to : from;
+				double flBest = flCorner;
+				const auto others = m_Out.find( node );
+				if ( others == m_Out.end() )
+					return has;
+				for ( const DVector &other : others->second )
+				{
+					const DVector way = pMissing == &from ? other * -1.0 : other;
+					if ( way.Dot( has ) > flBest && way.Dot( has ) < 1.0 - 1e-9 )
+						flBest = way.Dot( has ), *pMissing = way;
+				}
+				if ( pMissing->Length() < 0.5 )
+					return has;
+			}
+			if ( from.Dot( to ) < flCorner )
+				return DVector( 0, 0, 0 );
+			const DVector through = from + to;
+			return through * ( 1.0 / through.Length() );
+		}
+
+	private:
+		std::unordered_map<int64_t, std::vector<DVector>> m_Out;
+	};

@@ -49,6 +49,16 @@ file(GLOB GMX_ZSTD_SOURCES ${zstd_SOURCE_DIR}/lib/common/*.c ${zstd_SOURCE_DIR}/
 set(GMX_ZSTD_SOURCES ${GMX_ZSTD_SOURCES} PARENT_SCOPE)
 set(GMX_ZSTD_DIR ${zstd_SOURCE_DIR}/lib PARENT_SCOPE)
 
+# gmxbsp's new and delete. Its one source file includes the rest
+FetchContent_Declare(
+	mimalloc
+	GIT_REPOSITORY https://github.com/microsoft/mimalloc.git
+	GIT_TAG 20b6189728baa066d555ab39982275c861b27994
+	SOURCE_SUBDIR do-not-use-upstream-cmake
+)
+FetchContent_MakeAvailable(mimalloc)
+set(GMX_MIMALLOC_DIR ${mimalloc_SOURCE_DIR} PARENT_SCOPE)
+
 # Zip reading for the updater
 FetchContent_Declare(
 	miniz

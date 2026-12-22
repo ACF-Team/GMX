@@ -57,6 +57,8 @@ CVkDevice::CVkDevice()
 	memset( &m_Scissor, 0, sizeof( m_Scissor ) );
 	memset( m_RenderStates, 0, sizeof( m_RenderStates ) );
 	memset( m_SamplerStates, 0, sizeof( m_SamplerStates ) );
+	memset( m_SlotSamplers, 0, sizeof( m_SlotSamplers ) );
+	m_bStateLost = true;
 	memset( m_TextureStageStates, 0, sizeof( m_TextureStageStates ) );
 	memset( m_pTextures, 0, sizeof( m_pTextures ) );
 	m_pVertexShader = m_pPixelShader = nullptr;
@@ -159,6 +161,7 @@ void CVkDevice::ResetState()
 	for ( auto &d : s_Defaults )
 		m_RenderStates[d.state] = d.value;
 
+	memset( m_SlotSamplers, 0, sizeof( m_SlotSamplers ) );
 	for ( auto &s : m_SamplerStates )
 	{
 		s[D3DSAMP_ADDRESSU] = s[D3DSAMP_ADDRESSV] = s[D3DSAMP_ADDRESSW] = D3DTADDRESS_WRAP;
@@ -463,7 +466,10 @@ VkCommandBuffer CVkDevice::Cmd()
 {
 	VK_LOCK();
 	if ( !m_Cmd )
+	{
 		m_Cmd = NewCmd();
+		m_bStateLost = true;
+	}
 	return m_Cmd;
 }
 
@@ -607,6 +613,19 @@ void CVkDevice::WaitSubmission( uint64_t n )
 	{
 		if ( s.n <= n )
 			vkWaitForFences( m_Device, 1, &s.fence, VK_TRUE, UINT64_MAX );
+	}
+	Retire();
+}
+
+void CVkDevice::WaitSubmission( uint64_t n, uint64_t nanoseconds )
+{
+	VK_LOCK();
+	if ( n >= m_nSubmission )
+		Submit();
+	for ( Submission_t &s : m_InFlight )
+	{
+		if ( s.n == n )
+			vkWaitForFences( m_Device, 1, &s.fence, VK_TRUE, nanoseconds );
 	}
 	Retire();
 }
@@ -1481,7 +1500,10 @@ HRESULT CVkDevice::SetSamplerState( DWORD sampler, D3DSAMPLERSTATETYPE type, DWO
 	int slot = SamplerSlot( sampler );
 	if ( slot < 0 || (UINT)type >= 14 )
 		return D3DERR_INVALIDCALL;
+	if ( m_SamplerStates[slot][type] == value )
+		return D3D_OK;
 	m_SamplerStates[slot][type] = value;
+	memset( m_SlotSamplers[slot], 0, sizeof( m_SlotSamplers[slot] ) );
 	return D3D_OK;
 }
 
@@ -1734,6 +1756,7 @@ void CVkDevice::RestoreState( const SavedState_t &state )
 	VK_LOCK();
 	memcpy( m_RenderStates, state.renderStates, sizeof( m_RenderStates ) );
 	memcpy( m_SamplerStates, state.samplerStates, sizeof( m_SamplerStates ) );
+	memset( m_SlotSamplers, 0, sizeof( m_SlotSamplers ) );
 	for ( int i = 0; i < 20; i++ )
 		SafeAssign( m_pTextures[i], state.pTextures[i] );
 	SafeAssign( m_pVertexShader, state.pVertexShader );

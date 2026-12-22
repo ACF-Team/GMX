@@ -349,6 +349,7 @@ class CVkQuery : public CVkResource
 public:
 	HRESULT Issue( DWORD flags );
 	HRESULT GetData( void *pData, DWORD size, DWORD flags );
+	void Wait( uint64_t nanoseconds );	// for the submission it finishes with, that long at most
 	D3DQUERYTYPE GetType() const { return m_Type; }
 
 private:
@@ -566,6 +567,7 @@ public:
 	// submits what's recorded, returns the submission number
 	uint64_t Submit( VkSemaphore wait = VK_NULL_HANDLE, VkSemaphore signal = VK_NULL_HANDLE );
 	void WaitSubmission( uint64_t n );
+	void WaitSubmission( uint64_t n, uint64_t nanoseconds );
 	bool IsSubmissionDone( uint64_t n );
 	uint64_t CurrentSubmission() const { return m_nSubmission; }
 
@@ -647,6 +649,7 @@ private:
 	// d3d9 state as d3d9 sees it
 	DWORD m_RenderStates[256];
 	DWORD m_SamplerStates[20][14];
+	VkSampler m_SlotSamplers[20][4];	// what Sampler gave for a slot's states, by compare and cube, until they change
 	DWORD m_TextureStageStates[8][33];
 	CVkTexture *m_pTextures[20];
 	CVkShader *m_pVertexShader, *m_pPixelShader;
@@ -786,6 +789,7 @@ private:
 	CVkTexture *DummyTexture( DxsoSamplerType_t type );
 
 	DrawCache_t *m_pDrawCache;
+	bool m_bStateLost;				// the command buffer doesn't have what DrawCache_t says was set
 	VkDescriptorSetLayout m_SetLayout;
 	VkPipelineLayout m_PipelineLayout;
 	VkPipelineCache m_PipelineCache;

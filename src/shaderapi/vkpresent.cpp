@@ -461,6 +461,7 @@ bool CVkDevice::PresentGamma( VkCommandBuffer cmd, CVkTexture *pBB, uint32_t ind
 	vkCmdSetScissor( cmd, 0, 1, &scissor );
 	vkCmdDraw( cmd, 3, 1, 0, 0 );
 	vkCmdEndRendering( cmd );
+	m_bStateLost = true;
 	return true;
 }
 

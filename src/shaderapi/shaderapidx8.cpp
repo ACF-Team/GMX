@@ -4049,13 +4049,8 @@ void CShaderAPIDx8::UpdateFrameSyncQuery( int queryIndex, bool bIssue )
 			// don't wait more than 200ms (5fps) for these
 			if ( flCurrTime - flStartTime > 0.200f )
 				break;
-			// Avoid burning a full core while waiting for the query. Spinning can actually harm performance
-			// because there might be driver threads that are trying to do work that end up starved, and the
-			// power drawn by the CPU may take away from the power available to the integrated graphics chip.
-			// A sleep of one millisecond should never be long enough to affect performance, especially since
-			// this should only trigger when the CPU is already ahead of the GPU.
-			// On L4D2/TF2 in GL mode this spinning was causing slowdowns.
-			ThreadSleep( 1 );
+			// on its fence, in short waits: others need the device in between
+			m_pFrameSyncQueryObject[queryIndex]->Wait( 200 * 1000 );
 		}
 		m_bQueryIssued[queryIndex] = false;
 		Assert(hr == S_OK || hr == D3DERR_DEVICELOST);

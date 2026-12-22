@@ -716,6 +716,13 @@ HRESULT CVkQuery::Issue( DWORD flags )
 	return D3D_OK;
 }
 
+void CVkQuery::Wait( uint64_t nanoseconds )
+{
+	VK_LOCK();
+	if ( m_bIssued )
+		m_pDevice->WaitSubmission( m_nSubmission, nanoseconds );
+}
+
 HRESULT CVkQuery::GetData( void *pData, DWORD size, DWORD flags )
 {
 	VK_LOCK();

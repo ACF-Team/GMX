@@ -1,11 +1,11 @@
-// gmximport <project>: OpenStreetMap roads, signs, street lamps and buildings and mapped trees into a map: a curve object a road, swept along a shared
+// gmximport <project>: OpenStreetMap roads, signs, street lamps and buildings, mapped trees and what the ground is in towns into a map: a curve object a road, swept along a shared
 // profile, curves for the paint across them, gmx_sign entities, and mesh objects whose faces are buildings' outlines, in the map's region files. An import
 // replaces what the one before made.
 // The project file:
 //	"import" { "map" "x.vmf"  "roadrules" "roads.txt"  "signrules" "signs.txt"  "buildingrules" "buildings.txt"  "places" "places.txt"
 //		"osm" { "file" "a.osm" } ...  "buildings" { "file" "b.osm" } ...
 //		"treerules" "trees.txt"  "canopy" { "file" "c.tif" } ...
-//		"lamprules" "lamps.txt"  "lamps" { "file" "d.osm" } ... }
+//		"lamprules" "lamps.txt"  "lamps" { "file" "d.osm" } ...  "groundrules" "ground.txt" }
 // The building rules' file has a gmx_building_style for each of its "style" chunks too, which goes into the map,
 // and the tree and lamp rules' a gmx_foliage for each of their "foliage" chunks
 
@@ -451,6 +451,7 @@ namespace
 #include "buildings.inl"
 #include "trees.inl"
 #include "lamps.inl"
+#include "ground.inl"
 }
 
 int main( int argc, char **argv )
@@ -544,6 +545,13 @@ int main( int argc, char **argv )
 					treeKinds.push_back( kind );
 			}
 		}
+	}
+	std::vector<GroundRule> groundRules;
+	if ( !pProject->Value( "groundrules" ).empty() )
+	{
+		const Chunk rules = ReadChunks( resolve( pProject->Value( "groundrules" ) ) );
+		if ( const Chunk *pRules = rules.Child( "groundrules" ) )
+			groundRules = LoadGroundRules( *pRules );
 	}
 	std::vector<LampRule> lampRules;
 	std::vector<std::string> lampKinds;
@@ -797,6 +805,25 @@ int main( int argc, char **argv )
 		} );
 		printf( "           %zu buildings in %zu files\n", nCount, buildingFiles.size() );
 		done( "buildings read" );
+	}
+	if ( !groundRules.empty() )
+	{
+		std::vector<std::pair<double, double>> houses;
+		for ( const auto &[key, made] : buildingMeshes )
+		{
+			for ( const hammermesh::Mesh &mesh : made )
+			{
+				for ( size_t f = 0; f < mesh.data.FaceCount(); f++ )
+				{
+					const auto &p = mesh.data.positions[mesh.data.cornerVerts[mesh.data.faceFirst[f]]];
+					houses.push_back( { p.x, p.y } );
+				}
+			}
+		}
+		const std::vector<size_t> counts = MixGround( *pWorld, heightmaps, groundRules, places, houses, georef::Units( place, 45.0 ) );
+		for ( size_t r = 0; r < groundRules.size(); r++ )
+			printf( "           %8zu %s\n", counts[r], groundRules[r].name.c_str() );
+		done( "ground mixed" );
 	}
 	TreeTops treeTops;
 	if ( !canopyFiles.empty() )

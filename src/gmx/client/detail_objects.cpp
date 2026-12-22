@@ -39,11 +39,13 @@ namespace gmx::client
 {
 	namespace
 	{
+		/// The first band's cells
 		constexpr double CellSize = 1024.0;
+		constexpr int MostBands = 8;
 		/// How much bigger a far sprite gets at most, standing in for the ones left out around it
-		constexpr float MostGrowth = 2.0f;
+		constexpr float MostGrowth = 3.0f;
 		/// Cells being made at once
-		constexpr int CellsInFlight = 4;
+		constexpr int CellsInFlight = 8;
 		/// Spots tried in a cell at most
 		constexpr int MostSpots = 65536;
 		/// How far over a spot the map's meshes are looked for
@@ -76,6 +78,18 @@ namespace gmx::client
 		{
 			double density = 0.0;
 			std::vector<Group> groups;
+			Growth growth;
+		};
+
+		/// A square of a band's cells
+		struct CellKey
+		{
+			int band = 0;
+			std::int64_t x = 0;
+			std::int64_t y = 0;
+			auto operator<=>(const CellKey&) const = default;
+
+			double Size() const { return std::ldexp(CellSize, band); }
 		};
 
 		/// A sprite as the vertex shader takes it
@@ -95,8 +109,7 @@ namespace gmx::client
 		{
 			~Cell();
 
-			std::int64_t x = 0;
-			std::int64_t y = 0;
+			CellKey key;
 			partition::Bounds bounds{};
 			std::vector<Instance> instances;
 			/// Render thread
@@ -131,8 +144,11 @@ namespace gmx::client
 			std::unordered_map<std::uint32_t, GroundDetails> grounds;
 			double mostDensity = 0.0;
 			std::shared_ptr<world::Texture> sheet;
-			std::map<std::pair<std::int64_t, std::int64_t>, std::shared_ptr<Cell>> cells;
-			std::map<std::pair<std::int64_t, std::int64_t>, std::future<std::shared_ptr<Cell>>> making;
+			std::map<CellKey, std::shared_ptr<Cell>> cells;
+			std::map<CellKey, std::future<std::shared_ptr<Cell>>> making;
+			/// Where they start fading and are gone, before the player's gmx_detail_distance
+			double fadeStart = DetailReach * 0.75;
+			double reach = DetailReach;
 			int resets = 0;
 		};
 
@@ -347,20 +363,23 @@ namespace gmx::client
 
 		/// A cell's sprites. Worker thread: everything it reads stays as it is while the level is held
 		std::shared_ptr<Cell> MakeCell(std::shared_ptr<const level::Level> level, const std::vector<DetailType>& types,
-			const std::unordered_map<std::uint32_t, GroundDetails>& grounds, double mostDensity, std::int64_t cx, std::int64_t cy)
+			const std::unordered_map<std::uint32_t, GroundDetails>& grounds, double mostDensity, CellKey key)
 		{
 			auto cell = std::make_shared<Cell>();
-			cell->x = cx;
-			cell->y = cy;
-			double x0 = static_cast<double>(cx) * CellSize, y0 = static_cast<double>(cy) * CellSize;
-			cell->bounds = {{x0, y0, 1e300}, {x0 + CellSize, y0 + CellSize, -1e300}};
-			Random random{static_cast<std::uint64_t>(cx) * 0x9E3779B97F4A7C15ull ^ static_cast<std::uint64_t>(cy) * 0xC2B2AE3D27D4EB4Full ^ 0x5bd1e995u};
-			auto spots = static_cast<int>(std::min<double>(MostSpots, mostDensity * CellSize * CellSize * 0.000001));
+			cell->key = key;
+			const double size = key.Size();
+			double x0 = static_cast<double>(key.x) * size, y0 = static_cast<double>(key.y) * size;
+			cell->bounds = {{x0, y0, 1e300}, {x0 + size, y0 + size, -1e300}};
+			// ranks from a quarter of the band's most up, all the way down for the last
+			const double topRank = std::ldexp(1.0, -2 * key.band), lowRank = key.band + 1 < MostBands ? topRank * 0.25 : 0.0;
+			Random random{static_cast<std::uint64_t>(key.x) * 0x9E3779B97F4A7C15ull ^ static_cast<std::uint64_t>(key.y) * 0xC2B2AE3D27D4EB4Full ^
+				static_cast<std::uint64_t>(key.band) * 0x165667B19E3779F9ull ^ 0x5bd1e995u};
+			auto spots = static_cast<int>(std::min<double>(MostSpots, mostDensity * size * size * (topRank - lowRank) * 0.000001));
 			double step = 0.0;
 			for (int s = 0; s < spots; ++s)
 			{
-				double x = x0 + random.Unit() * CellSize, y = y0 + random.Unit() * CellSize;
-				double pick = random.Unit(), keep = random.Unit(), rank = random.Unit(), yaw = random.Unit() * 2.0 * std::numbers::pi;
+				double x = x0 + random.Unit() * size, y = y0 + random.Unit() * size;
+				double pick = random.Unit(), keep = random.Unit(), rank = std::lerp(lowRank, topRank, random.Unit()), yaw = random.Unit() * 2.0 * std::numbers::pi;
 				// a sprite on each heightmap there
 				for (const auto* chunk : level->ChunksAt(x, y))
 				{
@@ -494,6 +513,35 @@ namespace gmx::client
 			return std::nullopt;
 		}
 
+		/// What a type's sprites come to from far off, by the area each has
+		Growth GrowthOf(const DetailType& type, const world::Texture& sheet)
+		{
+			Growth out;
+			double cover = 0.0;
+			std::array<double, 3> colour{};
+			for (const auto& group : type.groups)
+			{
+				float before = 0.0f;
+				for (const auto& sprite : group.sprites)
+				{
+					auto mean = world::MeanColour(sheet, sprite.uv[0], sprite.uv[1], sprite.uv[2], sprite.uv[3]);
+					double area = (sprite.amount - before) * (sprite.extent[1] - sprite.extent[0]) * (sprite.extent[3] - sprite.extent[2]) * mean[3] /
+						static_cast<double>(type.groups.size());
+					before = sprite.amount;
+					cover += area;
+					for (std::size_t channel = 0; channel < 3; ++channel)
+						colour[channel] += mean[channel] * area;
+				}
+			}
+			if (cover <= 0.0)
+				return out;
+			// darker down among the rest, as the shader has it
+			for (std::size_t channel = 0; channel < 3; ++channel)
+				out.colour[channel] = static_cast<float>(colour[channel] / cover * 0.9);
+			out.cover = static_cast<float>(1.0 - std::exp(-cover * type.density * 0.000001));
+			return out;
+		}
+
 		/// The detail types the ground's materials name, the sprite sheet, and the cells let go
 		void Setup(State& state, std::shared_ptr<const level::Level> level)
 		{
@@ -506,6 +554,20 @@ namespace gmx::client
 			state.held = level;
 			if (!level || level->chunks.empty())
 				return;
+
+			state.fadeStart = DetailReach * 0.75;
+			state.reach = DetailReach;
+			for (const auto& block : world::ParseKeyValueBlocks(level->entities))
+			{
+				if (block.Get("classname") != std::optional<std::string_view>("env_detail_controller"))
+					continue;
+				auto distance = [&](std::string_view key, double fallback) {
+					auto numbers = world::NumbersIn(block.Get(key).value_or(""));
+					return numbers.empty() ? fallback : std::max(numbers[0], 0.0);
+				};
+				state.reach = distance("fademaxdist", 1200.0);
+				state.fadeStart = std::min(distance("fademindist", 400.0), state.reach);
+			}
 
 			auto file = WorldspawnKey(*level, "detailvbsp").value_or("detail.vbsp");
 			auto bytes = ReadGameFile(file);
@@ -584,7 +646,12 @@ namespace gmx::client
 						Log::Warning("detail objects: sprite sheet {}: {}", *base, image.error());
 				}
 			}
-			Log::Info("map {}: {} detail types from {}", level->name, state.types.size(), file);
+			if (state.sheet)
+			{
+				for (auto& type : state.types)
+					type.growth = GrowthOf(type, *state.sheet);
+			}
+			Log::Info("map {}: {} detail types from {}, drawn to {:.0f} units", level->name, state.types.size(), file, state.reach);
 		}
 
 		constexpr const char* ShaderSource = R"(
@@ -593,7 +660,7 @@ float4 viewProjection[4] : register(c0);
 float4 cellCorner : register(c4);
 // the eye, in the view's frame
 float4 eye : register(c5);
-// x the distance all are drawn to, y the reach, z the most a sprite grows
+// x the distance all are drawn to, y the reach, z the most a sprite grows, w where they start fading
 float4 lod : register(c8);
 
 struct VsIn
@@ -620,8 +687,9 @@ VsOut Vs(VsIn v)
 	float3 base = cellCorner.xyz + v.place.xyz;
 	float3 toEye = eye.xyz - base;
 	float distance = length(toEye);
-	float share = saturate(lod.x * lod.x / max(distance * distance, 1.0)) * saturate((lod.y - distance) / (lod.y * 0.25));
-	float fade = saturate((share - v.place.w) * 16.0);
+	float share = saturate(lod.x * lod.x / max(distance * distance, 1.0)) * saturate((lod.y - distance) / max(lod.y - lod.w, 1.0));
+	// over the last sixteenth of the share it's in
+	float fade = saturate((share - v.place.w) * 16.0 / max(share, 0.0001));
 	float grow = min(rsqrt(max(share, 0.0001)), lod.z);
 	float2 flat = toEye.xy / max(length(toEye.xy), 0.001);
 	float3 right = v.turn.z > 0.5 ? float3(-flat.y, flat.x, 0) : float3(v.turn.x, v.turn.y, 0);
@@ -634,7 +702,7 @@ VsOut Vs(VsIn v)
 		o.position = float4(0, 0, -1, 1);
 	o.uvFog = float4(lerp(v.uv.x, v.uv.z, v.corner.x), lerp(v.uv.w, v.uv.y, v.corner.y), o.position.z, world.z);
 	// darker down among the rest
-	float3 colour = v.colour.rgb * lerp(0.55, 1.0, sqrt(v.corner.y));
+	float3 colour = v.colour.rgb * lerp(lerp(0.55, 0.85, saturate(distance / 3072.0)), 1.0, sqrt(v.corner.y));
 	o.colourFade = float4(colour, fade);
 	o.place = world.xyz;
 	return o;
@@ -801,8 +869,10 @@ float4 Ps(VsOut i, float2 pixel : VPOS) : COLOR
 		}
 
 		/// The cells near the eye there and being made, those far away let go
-		void UpdateCells(State& state, const math::Vector3d& eye)
+		void UpdateCells(State& state, const math::Vector3d& eye, double reach)
 		{
+			// how far a band's lowest rank is drawn
+			auto bandReach = [reach](int band) { return band + 1 < MostBands ? std::min(reach, std::ldexp(DetailFullDensity, band + 1)) : reach; };
 			for (auto it = state.making.begin(); it != state.making.end();)
 			{
 				if (it->second.wait_for(std::chrono::seconds(0)) != std::future_status::ready)
@@ -813,35 +883,27 @@ float4 Ps(VsOut i, float2 pixel : VPOS) : COLOR
 				state.cells[it->first] = it->second.get();
 				it = state.making.erase(it);
 			}
-			double keepReach = DetailReach + CellSize * 2.0;
-			for (auto it = state.cells.begin(); it != state.cells.end();)
-			{
-				const auto& bounds = it->second->bounds;
-				double dx = std::max({bounds.min.x - eye.x, 0.0, eye.x - bounds.max.x});
-				double dy = std::max({bounds.min.y - eye.y, 0.0, eye.y - bounds.max.y});
-				if (dx * dx + dy * dy > keepReach * keepReach)
-					it = state.cells.erase(it);
-				else
-					++it;
-			}
+			auto away = [&](const CellKey& key) {
+				const double size = key.Size();
+				double x = std::clamp(eye.x, static_cast<double>(key.x) * size, static_cast<double>(key.x + 1) * size);
+				double y = std::clamp(eye.y, static_cast<double>(key.y) * size, static_cast<double>(key.y + 1) * size);
+				return std::hypot(x - eye.x, y - eye.y);
+			};
+			std::erase_if(state.cells, [&](const auto& entry) { return away(entry.first) > bandReach(entry.first.band) + entry.first.Size(); });
 			// nearest first
-			auto lowX = static_cast<std::int64_t>(std::floor((eye.x - DetailReach) / CellSize));
-			auto highX = static_cast<std::int64_t>(std::floor((eye.x + DetailReach) / CellSize));
-			auto lowY = static_cast<std::int64_t>(std::floor((eye.y - DetailReach) / CellSize));
-			auto highY = static_cast<std::int64_t>(std::floor((eye.y + DetailReach) / CellSize));
-			std::vector<std::pair<double, std::pair<std::int64_t, std::int64_t>>> wanted;
-			for (auto y = lowY; y <= highY; ++y)
+			std::vector<std::pair<double, CellKey>> wanted;
+			for (int band = 0; band < MostBands && (band == 0 || bandReach(band - 1) < reach); ++band)
 			{
-				for (auto x = lowX; x <= highX; ++x)
+				const double size = std::ldexp(CellSize, band), bandFar = bandReach(band);
+				auto cellAt = [size](double v) { return static_cast<std::int64_t>(std::floor(v / size)); };
+				for (auto y = cellAt(eye.y - bandFar); y <= cellAt(eye.y + bandFar); ++y)
 				{
-					auto key = std::pair{x, y};
-					if (state.cells.contains(key) || state.making.contains(key))
-						continue;
-					double cx = std::clamp(eye.x, static_cast<double>(x) * CellSize, static_cast<double>(x + 1) * CellSize);
-					double cy = std::clamp(eye.y, static_cast<double>(y) * CellSize, static_cast<double>(y + 1) * CellSize);
-					double distance = std::hypot(cx - eye.x, cy - eye.y);
-					if (distance <= DetailReach)
-						wanted.push_back({distance, key});
+					for (auto x = cellAt(eye.x - bandFar); x <= cellAt(eye.x + bandFar); ++x)
+					{
+						CellKey key{band, x, y};
+						if (double distance = away(key); distance <= bandFar && !state.cells.contains(key) && !state.making.contains(key))
+							wanted.push_back({distance / bandFar, key});
+					}
 				}
 			}
 			std::ranges::sort(wanted);
@@ -850,9 +912,21 @@ float4 Ps(VsOut i, float2 pixel : VPOS) : COLOR
 				if (static_cast<int>(state.making.size()) >= CellsInFlight)
 					break;
 				state.making.emplace(key, std::async(std::launch::async, MakeCell, state.held, std::cref(state.types), std::cref(state.grounds),
-					state.mostDensity, key.first, key.second));
+					state.mostDensity, key));
 			}
 		}
+	}
+
+	std::optional<Growth> DetailGrowth(std::uint32_t material)
+	{
+		const auto& state = Current();
+		auto found = state.grounds.find(material);
+		if (found == state.grounds.end() || found->second.type < 0)
+			return std::nullopt;
+		auto growth = state.types[static_cast<std::size_t>(found->second.type)].growth;
+		for (std::size_t channel = 0; channel < 3; ++channel)
+			growth.colour[channel] *= found->second.look.detailTint[channel];
+		return growth;
 	}
 
 	void ReleaseDetailObjects()
@@ -874,7 +948,12 @@ float4 Ps(VsOut i, float2 pixel : VPOS) : COLOR
 			RetireCells(state);
 			OnRenderThread([](IDirect3DDevice9&) { ReleaseShared(GpuNow()); });
 		}
-		UpdateCells(state, eye);
+		auto* shaderApi = platform::ShaderApi();
+		const double share = shaderApi ? shaderApi->DetailDistance() : 1.0;
+		const double reach = state.reach * share, fadeStart = state.fadeStart * share;
+		if (reach <= 0.0)
+			return;
+		UpdateCells(state, eye, reach);
 
 		std::vector<std::shared_ptr<Cell>> drawn;
 		for (const auto& [key, cell] : state.cells)
@@ -892,7 +971,7 @@ float4 Ps(VsOut i, float2 pixel : VPOS) : COLOR
 		auto groundLight = LiveGroundLight();
 		// baked light is in the sprites' colours, live light isn't
 		std::array<float, 4> live{groundLight.x, groundLight.y, groundLight.z, level->light.Baked() ? 1.0f : 0.0f};
-		OnRenderThread([drawn = std::move(drawn), live, viewProjection = *viewProjection, fog, eyeInFrame, frame, sheet = state.sheet](IDirect3DDevice9& device) {
+		OnRenderThread([drawn = std::move(drawn), live, viewProjection = *viewProjection, fog, eyeInFrame, frame, reach, fadeStart, sheet = state.sheet](IDirect3DDevice9& device) {
 			{
 				std::vector<IUnknown*> letGo;
 				{
@@ -914,7 +993,7 @@ float4 Ps(VsOut i, float2 pixel : VPOS) : COLOR
 			device.SetVertexShaderConstantF(0, viewProjection.data(), 4);
 			const float eyeAt[4] = {eyeInFrame.x, eyeInFrame.y, eyeInFrame.z, 0.0f};
 			device.SetVertexShaderConstantF(5, eyeAt, 1);
-			const float lod[4] = {static_cast<float>(DetailFullDensity), static_cast<float>(DetailReach), MostGrowth, 0.0f};
+			const float lod[4] = {static_cast<float>(DetailFullDensity), static_cast<float>(reach), MostGrowth, static_cast<float>(fadeStart)};
 			device.SetVertexShaderConstantF(8, lod, 1);
 			device.SetPixelShaderConstantF(2, fog.data(), 3);
 			device.SetPixelShaderConstantF(5, live.data(), 1);
@@ -965,8 +1044,8 @@ float4 Ps(VsOut i, float2 pixel : VPOS) : COLOR
 				}
 				if (!cell->gpu)
 					continue;
-				const float corner[4] = {static_cast<float>(static_cast<double>(cell->x) * CellSize - frame.x),
-					static_cast<float>(static_cast<double>(cell->y) * CellSize - frame.y), static_cast<float>(-frame.z), 0.0f};
+				const float corner[4] = {static_cast<float>(static_cast<double>(cell->key.x) * cell->key.Size() - frame.x),
+					static_cast<float>(static_cast<double>(cell->key.y) * cell->key.Size() - frame.y), static_cast<float>(-frame.z), 0.0f};
 				device.SetVertexShaderConstantF(4, corner, 1);
 				device.SetStreamSource(1, cell->gpu, 0, sizeof(Instance));
 				device.SetStreamSourceFreq(0, D3DSTREAMSOURCE_INDEXEDDATA | static_cast<UINT>(cell->instances.size()));

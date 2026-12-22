@@ -46,6 +46,7 @@ add_executable(gmx_tests
 	world/sky_light_tests.cpp
 	world/sun_path_tests.cpp
 	world/triangle_mesh_tests.cpp
+	world/vtf_tests.cpp
 )
 
 if(WIN32)

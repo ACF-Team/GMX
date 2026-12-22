@@ -15,6 +15,8 @@
 	float4 gmx_groundTints[4];		// to the tints' noise: scale, relief in units, offset
 	float4 gmx_groundTint1[4];		// w its slot in the heightmap
 	float4 gmx_groundTint2[4];
+	float4 gmx_groundGrowth[4];		// rgb the layer's grass from far off, w how much of it that covers
+	float4 gmx_groundGrowthFade;	// xy how far from the eye that comes in from and is all there
 };
 
 float GmxGroundHash( uint2 cell, uint seed )
@@ -49,7 +51,7 @@ float GmxGroundPatch( float weight, float noise, float patches )
 }
 
 // A layer's texture at a place on the ground. across: how wide the pixel is there, in units
-float3 GmxGroundLayer( Sampler2D s, int layer, float2 at, float2 atDx, float2 atDy )
+float3 GmxGroundLayer( Sampler2D s, int layer, float2 at, float2 atDx, float2 atDy, float growth )
 {
 	float2 scale = gmx_groundTexture[layer].xy, uv = at * scale + gmx_groundTexture[layer].zw;
 	float2 uvDx = atDx * scale, uvDy = atDy * scale;
@@ -67,11 +69,12 @@ float3 GmxGroundLayer( Sampler2D s, int layer, float2 at, float2 atDx, float2 at
 	else
 		colour = s.SampleGrad( uv, uvDx, uvDy ).rgb;
 	float along = GmxGroundNoise( at * gmx_groundTints[layer].x + gmx_groundTints[layer].zw, 17u );
-	return colour * lerp( gmx_groundTint1[layer].rgb, gmx_groundTint2[layer].rgb, smoothstep( 0.25, 0.75, along ) );
+	float3 tint = lerp( gmx_groundTint1[layer].rgb, gmx_groundTint2[layer].rgb, smoothstep( 0.25, 0.75, along ) );
+	return lerp( colour * tint, gmx_groundGrowth[layer].rgb * min( tint, 1.0 ), gmx_groundGrowth[layer].w * growth );
 }
 
 // The layers over each other by their weights (y z w for the second on), and the normal with their relief on it
-float3 GmxGround( Sampler2D s0, Sampler2D s1, Sampler2D s2, Sampler2D s3, float4 weights, float3 position, inout float3 normal )
+float3 GmxGround( Sampler2D s0, Sampler2D s1, Sampler2D s2, Sampler2D s3, float4 weights, float3 position, float3 eye, inout float3 normal )
 {
 	float2 at = float2( dot( position, gmx_groundAxisX.xyz ), dot( position, gmx_groundAxisY.xyz ) );
 	float2 atDx = ddx( at ), atDy = ddy( at );
@@ -91,6 +94,8 @@ float3 GmxGround( Sampler2D s0, Sampler2D s1, Sampler2D s2, Sampler2D s3, float4
 		if ( ragged > 0.0 && w[k] > 0.0 && w[k] < 1.0 )
 			w[k] = GmxGroundPatch( w[k], GmxGroundNoise( at * patches.x + patches.zw, 23u + uint( gmx_groundTint1[k].w ) ), ragged );
 	}
+	// the grass itself is most of what's seen up close
+	float growth = smoothstep( gmx_groundGrowthFade.x, gmx_groundGrowthFade.y, distance( position, eye ) );
 	// how much of each is left once those over it are on
 	float left = 1.0, relief = 0.0;
 	float3 colour = float3( 0, 0, 0 );
@@ -100,8 +105,8 @@ float3 GmxGround( Sampler2D s0, Sampler2D s1, Sampler2D s2, Sampler2D s3, float4
 		left -= share;
 		if ( share < 1.0 / 512.0 )
 			continue;
-		float3 layer = k == 0 ? GmxGroundLayer( s0, 0, at, atDx, atDy ) : k == 1 ? GmxGroundLayer( s1, 1, at, atDx, atDy ) :
-			k == 2 ? GmxGroundLayer( s2, 2, at, atDx, atDy ) : GmxGroundLayer( s3, 3, at, atDx, atDy );
+		float3 layer = k == 0 ? GmxGroundLayer( s0, 0, at, atDx, atDy, growth ) : k == 1 ? GmxGroundLayer( s1, 1, at, atDx, atDy, growth ) :
+			k == 2 ? GmxGroundLayer( s2, 2, at, atDx, atDy, growth ) : GmxGroundLayer( s3, 3, at, atDx, atDy, growth );
 		colour += layer * share;
 		relief += gmx_groundTints[k].y * share;
 	}

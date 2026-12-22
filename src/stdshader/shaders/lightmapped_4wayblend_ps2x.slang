@@ -305,7 +305,7 @@ float4 main( PS_INPUT i ) : SV_Target
 	if ( gmx_groundAxisX.w > 0.5 )
 	{
 		worldSpaceNormal = normalize( worldSpaceNormal );
-		albedo.xyz = GmxGround( BaseTextureSampler, BaseTextureSampler2, BaseTextureSampler3, BaseTextureSampler4, i.vertexBlend, i.worldPos_projPosZ.xyz, worldSpaceNormal );
+		albedo.xyz = GmxGround( BaseTextureSampler, BaseTextureSampler2, BaseTextureSampler3, BaseTextureSampler4, i.vertexBlend, i.worldPos_projPosZ.xyz, g_EyePos, worldSpaceNormal );
 	}
 
 	if ( gmx_sky.w > 0.5 )

@@ -1,5 +1,7 @@
 #include "gmx/world/vtf.h"
 
+#include <cmath>
+#include <array>
 #include <algorithm>
 #include <cstring>
 #include <format>
@@ -163,6 +165,81 @@ namespace gmx::world
 		}
 		for (auto it = smallestFirst.rbegin(); it != smallestFirst.rend(); ++it)
 			out.mips.push_back(std::move(*it));
+		return out;
+	}
+
+	std::array<float, 4> MeanColour(const Texture& texture, float u0, float v0, float u1, float v1)
+	{
+		std::array<float, 4> out{};
+		if (texture.mips.empty() || texture.width < 4 || texture.height < 4)
+			return out;
+		const auto& bytes = texture.mips[0];
+		const bool plain = texture.format == TexelFormat::Bgra8;
+		const auto blockBytes = texture.format == TexelFormat::Dxt1 ? 8u : 16u;
+		const auto across = static_cast<std::size_t>((texture.width + 3) / 4);
+		auto texel = [&](int x, int y) -> std::array<int, 4> {
+			if (plain)
+			{
+				const auto* at = bytes.data() + (static_cast<std::size_t>(y) * static_cast<std::size_t>(texture.width) + static_cast<std::size_t>(x)) * 4;
+				return {at[2], at[1], at[0], at[3]};
+			}
+			const auto* block = bytes.data() + (static_cast<std::size_t>(y / 4) * across + static_cast<std::size_t>(x / 4)) * blockBytes;
+			const int i = y % 4 * 4 + x % 4;
+			int alpha = 255;
+			if (texture.format == TexelFormat::Dxt3)
+				alpha = ((block[i / 2] >> (i % 2 * 4)) & 15) * 17;
+			else if (texture.format == TexelFormat::Dxt5)
+			{
+				std::uint64_t bits = 0;
+				for (int k = 0; k < 6; ++k)
+					bits |= static_cast<std::uint64_t>(block[2 + k]) << (8 * k);
+				const int code = static_cast<int>((bits >> (3 * i)) & 7), a = block[0], b = block[1];
+				if (code < 2)
+					alpha = code ? b : a;
+				else if (a > b)
+					alpha = ((8 - code) * a + (code - 1) * b) / 7;
+				else
+					alpha = code == 6 ? 0 : code == 7 ? 255 : ((6 - code) * a + (code - 1) * b) / 5;
+			}
+			const auto* colours = block + blockBytes - 8;
+			const int c0 = colours[0] | colours[1] << 8, c1 = colours[2] | colours[3] << 8;
+			const int code = (colours[4 + i / 4] >> (i % 4 * 2)) & 3;
+			auto channel = [](int c, int k) { return k == 0 ? (c >> 11) * 255 / 31 : k == 1 ? ((c >> 5) & 63) * 255 / 63 : (c & 31) * 255 / 31; };
+			std::array<int, 4> colour{0, 0, 0, alpha};
+			for (int k = 0; k < 3; ++k)
+			{
+				const int a = channel(c0, k), b = channel(c1, k);
+				const bool four = texture.format != TexelFormat::Dxt1 || c0 > c1;
+				colour[static_cast<std::size_t>(k)] = code == 0 ? a : code == 1 ? b : code == 2 ? (four ? (2 * a + b) / 3 : (a + b) / 2) : four ? (a + 2 * b) / 3 : 0;
+				if (code == 3 && !four)
+					colour[3] = 0;
+			}
+			return colour;
+		};
+		const int x0 = std::clamp(static_cast<int>(u0 * static_cast<float>(texture.width)), 0, texture.width - 1);
+		const int x1 = std::clamp(static_cast<int>(u1 * static_cast<float>(texture.width)), x0 + 1, texture.width);
+		const int y0 = std::clamp(static_cast<int>(v0 * static_cast<float>(texture.height)), 0, texture.height - 1);
+		const int y1 = std::clamp(static_cast<int>(v1 * static_cast<float>(texture.height)), y0 + 1, texture.height);
+		double opaque = 0.0;
+		std::array<double, 3> sum{};
+		for (int y = y0; y < y1; ++y)
+		{
+			for (int x = x0; x < x1; ++x)
+			{
+				auto colour = texel(x, y);
+				if (colour[3] < 128)
+					continue;
+				opaque += 1.0;
+				for (std::size_t k = 0; k < 3; ++k)
+				{
+					const double c = colour[k] / 255.0;
+					sum[k] += c <= 0.04045 ? c / 12.92 : std::pow((c + 0.055) / 1.055, 2.4);
+				}
+			}
+		}
+		for (std::size_t k = 0; k < 3 && opaque > 0.0; ++k)
+			out[k] = static_cast<float>(sum[k] / opaque);
+		out[3] = static_cast<float>(opaque / ((x1 - x0) * static_cast<double>(y1 - y0)));
 		return out;
 	}
 }

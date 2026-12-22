@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <expected>
 #include <span>
@@ -31,6 +32,9 @@ namespace gmx::world
 	};
 
 	std::expected<Texture, std::string> ParseVtf(std::span<const std::uint8_t> vtf);
+
+	/// A rectangle of it, 0 to 1 across: its mean linear colour where it's opaque (half or more), and how much of it is
+	std::array<float, 4> MeanColour(const Texture& texture, float u0, float v0, float u1, float v1);
 
 	/// Bytes in one mip of width by height
 	std::size_t MipBytes(TexelFormat format, int width, int height);

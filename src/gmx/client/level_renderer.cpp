@@ -3296,7 +3296,11 @@ namespace gmx::client
 				put(out.tints[k], 1.0 / look.tintSize, look.relief, world::GroundNoisePlace(fx, look.tintSize), world::GroundNoisePlace(fy, look.tintSize));
 				put(out.tint1[k], look.tints[0][0], look.tints[0][1], look.tints[0][2], static_cast<double>(s));
 				put(out.tint2[k], look.tints[1][0], look.tints[1][1], look.tints[1][2], 0.0);
+				if (auto growth = DetailGrowth(heightmap.slots[s]))
+					put(out.growth[k], growth->colour[0], growth->colour[1], growth->colour[2], growth->cover);
 			}
+			out.growthFade[0] = static_cast<float>(DetailFullDensity * 0.25);
+			out.growthFade[1] = static_cast<float>(DetailFullDensity * 3.0);
 			return out;
 		}
 

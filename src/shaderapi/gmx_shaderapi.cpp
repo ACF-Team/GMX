@@ -749,6 +749,9 @@ static ConVar gmx_sun_quality( "gmx_sun_quality", "2", FCVAR_ARCHIVE,
 	"The sun's shadows on GMX maps with realtime lighting: 0 none, 1 low (1024, near cascades, 4 taps), 2 medium (2048, 12 taps, far ground shadows), 3 high (4096)",
 	true, 0.0f, true, 3.0f );
 
+static ConVar gmx_detail_distance( "gmx_detail_distance", "1", FCVAR_ARCHIVE,
+	"How far a GMX map's grass is drawn, times the map's own distance. 0 draws none", true, 0.0f, true, 4.0f );
+
 class CGmxShaderApi : public IGmxShaderApi
 {
 public:
@@ -800,6 +803,11 @@ public:
 	{
 		if ( s_pDevice )
 			s_pDevice->SetGmxGround( ground );
+	}
+
+	float DetailDistance() override
+	{
+		return gmx_detail_distance.GetFloat();
 	}
 
 	int SunQuality() override

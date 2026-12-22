@@ -30,6 +30,8 @@ struct GmxGroundConstants
 	float tints[4][4];
 	float tint1[4][4];
 	float tint2[4][4];
+	float growth[4][4];			// rgb what grows on it, from far off, w how much of it that covers
+	float growthFade[4];		// from the first of these distances from the eye to the second
 };
 
 // Stretches of a frame gmx.dll times on the GPU, its own numbering
@@ -221,4 +223,7 @@ public:
 
 	// Render thread, in order with the drawing: the draws after it are ground with these, or not with null
 	virtual void SetGround( const GmxGroundConstants *ground ) = 0;
+
+	// gmx_detail_distance
+	virtual float DetailDistance() = 0;
 };

@@ -141,6 +141,9 @@ void CVkDevice::ShutdownCull()
 		vkDestroyPipeline( m_Device, p, nullptr );
 		p = VK_NULL_HANDLE;
 	}
+	if ( m_pPlantAlphaShader )
+		m_pPlantAlphaShader->Release();
+	m_pPlantAlphaShader = nullptr;
 	vkDestroyPipeline( m_Device, m_PlantPipeline, nullptr );
 	m_PlantPipeline = VK_NULL_HANDLE;
 	vkDestroySampler( m_Device, m_CullSampler, nullptr );

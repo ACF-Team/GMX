@@ -20,7 +20,7 @@ namespace gmx::client
 	namespace
 	{
 		/// The least a plant's high, in pixels, for each level of detail before the last, and where the last thins out
-		constexpr float LevelPixels[4] = {300.0f, 150.0f, 72.0f, 3.0f};
+		constexpr float LevelPixels[4] = {300.0f, 150.0f, 36.0f, 3.0f};
 		/// Past this they're too small to see
 		constexpr double Reach = 196608.0;
 		/// A square is let go this much further off than it's drawn

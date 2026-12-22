@@ -756,6 +756,8 @@ private:
 	VkExtent2D m_PyramidSize = {};
 	bool m_bPyramidKept = false;	// it's of the view being drawn
 	bool InitPlants();
+	void DrawPlantBatch();
+	CVkShader *m_pPlantAlphaShader = nullptr;
 	VkPipeline m_PlantPipeline = VK_NULL_HANDLE;
 	CUtlVector<GmxPlantModel> m_PlantModels;
 	CUtlVector<GmxPlantPart> m_PlantParts;			// a batch's together

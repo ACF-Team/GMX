@@ -165,10 +165,50 @@ void CVkDevice::SetPlantDraws( int nBatch )
 	m_nPlantBatch = nBatch;
 }
 
-// In place of the mesh the material system draws: its state and shaders, the batch's plants
+// The base texture alone, for its alpha: ps_2_0, texld r0, t0, s0 and mov oC0, r0
+static const DWORD s_AlphaOnly[] = { 0xFFFF0200, 0x0200001F, 0x80000000, 0xB0030000, 0x0200001F, 0x90000000, 0xA00F0800, 0x03000042, 0x800F0000, 0xB0E40000, 0xA0E40800,
+	0x02000001, 0x800F0800, 0x80E40000, 0x0000FFFF };
+
+// In place of the mesh the material system draws: its state and shaders, the batch's plants. Leaves cover each other many
+// times over, so their depth goes in first, and only what's nearest is lit
 void CVkDevice::DrawPlants()
 {
-	if ( !m_nPlants || !PrepareDraw( D3DPT_TRIANGLELIST ) )
+	if ( !m_nPlants )
+		return;
+	if ( !m_pPlantAlphaShader && FAILED( CreatePixelShader( s_AlphaOnly, &m_pPlantAlphaShader ) ) )
+		return;
+	DWORD *rs = m_RenderStates;
+	const DWORD colour = rs[D3DRS_COLORWRITEENABLE], func = rs[D3DRS_ZFUNC], write = rs[D3DRS_ZWRITEENABLE], alphaTest = rs[D3DRS_ALPHATESTENABLE];
+	CVkShader *pLit = m_pPixelShader;
+	const bool bFirst = write && rs[D3DRS_ZENABLE] != D3DZB_FALSE && !rs[D3DRS_ALPHABLENDENABLE];
+	if ( bFirst )
+	{
+		rs[D3DRS_COLORWRITEENABLE] = 0;
+		m_pPixelShader = alphaTest ? m_pPlantAlphaShader : nullptr;
+		DrawPlantBatch();
+		rs[D3DRS_COLORWRITEENABLE] = colour;
+		m_pPixelShader = pLit;
+	}
+	// a cascade only has depth
+	if ( !bFirst || !IsGmxCascadeTarget() )
+	{
+		if ( bFirst )
+		{
+			rs[D3DRS_ZFUNC] = D3DCMP_EQUAL;
+			rs[D3DRS_ZWRITEENABLE] = FALSE;
+			rs[D3DRS_ALPHATESTENABLE] = FALSE;
+		}
+		DrawPlantBatch();
+		rs[D3DRS_ZFUNC] = func;
+		rs[D3DRS_ZWRITEENABLE] = write;
+		rs[D3DRS_ALPHATESTENABLE] = alphaTest;
+	}
+	DrawRecorded();
+}
+
+void CVkDevice::DrawPlantBatch()
+{
+	if ( !PrepareDraw( D3DPT_TRIANGLELIST ) )
 		return;
 	VkCommandBuffer cmd = Cmd();
 	VkDeviceSize stride = sizeof( float ) * 4;
@@ -188,5 +228,4 @@ void CVkDevice::DrawPlants()
 		}
 		i = n;
 	}
-	DrawRecorded();
 }

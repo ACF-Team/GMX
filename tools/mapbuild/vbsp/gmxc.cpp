@@ -9,6 +9,7 @@
 #include "builddisp.h"
 #include "utilmatlib.h"
 #include "gmxmaplib.h"
+#include "map_utils.h"
 #include "gmxbsplib.h"
 #include "gmxc_triangles.h"
 #include "gmxc_heightmaps.h"
@@ -85,6 +86,8 @@ namespace
 	/// The white material far LOD meshes are drawn with (LodFlatLevel), in the map's pakfile
 	const char *const LodFlatMaterial = "gmx/lod_flat";
 	const char *const LodFlatVmt = "\"LightmappedGeneric\"\n{\n\t\"$basetexture\" \"lights/white\"\n}\n";
+	/// Lit live, it takes the vertices' colours itself: there's no lightmap to have them
+	const char *const LodFlatLiveVmt = "\"LightmappedGeneric\"\n{\n\t\"$basetexture\" \"lights/white\"\n\t\"$vertexcolor\" \"1\"\n}\n";
 
 	struct MeshBuild
 	{
@@ -232,7 +235,7 @@ namespace
 		/// The world's water brushes that are boxes
 		std::vector<gmxmap::Sea> waterBoxes;
 		/// gmx_map's lighting, worldgen and light_compression
-		gmxmap::LightingMode lighting = gmxmap::RealtimeSun;
+		gmxmap::LightingMode lighting = gmxmap::Realtime;
 		gmxmap::WorldGeneration worldGeneration = gmxmap::VbspGeneration;
 		gmxmap::LightCompression lightCompression = gmxmap::LzmaLight;
 		/// gmx_map's import: a compiled map brought in, moved by importOrigin
@@ -1148,7 +1151,7 @@ namespace
 
 		const char *lighting = ValueForKey( settings, "lighting" );
 		if ( !*lighting || !stricmp( lighting, "realtime" ) )
-			builder.lighting = gmxmap::RealtimeSun;
+			builder.lighting = gmxmap::Realtime;
 		else if ( !stricmp( lighting, "baked" ) || !stricmp( lighting, "lightmapped" ) )
 			builder.lighting = gmxmap::Lightmapped;
 		else
@@ -2359,7 +2362,8 @@ namespace
 		int bakedCurves = 0;
 		GmxcLoadHeightmaps( source );
 		GmxcSweepHooks hooks;
-		hooks.onGround = GmxcOnGround;
+		// lit live, a curve takes no light from the ground under it
+		hooks.onGround = g_Builder->lighting == gmxmap::Realtime ? []( const DVector & ) { return true; } : GmxcOnGround;
 		hooks.material = []( const std::string &name ) { return MaterialOf( name ).index; };
 		hooks.bake = [&]( const hammermesh::MeshData &mesh, bool collides ) {
 			AddMeshData( mesh, collides );
@@ -2417,7 +2421,6 @@ static void PackFolder( const std::string &folder, int &packed )
 
 void GmxcCollect()
 {
-	AddBufferToPak( GetPakFile(), ( std::string( "materials/" ) + LodFlatMaterial + ".vmt" ).c_str(), (void *)LodFlatVmt, (int)strlen( LodFlatVmt ), true );
 	char mapName[MAX_PATH];
 	V_FileBase( source, mapName, sizeof( mapName ) );
 	// the map's own materials, as Hammer's importers make them, go with it
@@ -2458,6 +2461,8 @@ void GmxcCollect()
 	if ( !settings )
 		settings = AddEntity( gmxmap::MapEntity );
 	ReadSettings( settings );
+	const char *flatVmt = g_Builder->lighting == gmxmap::Realtime ? LodFlatLiveVmt : LodFlatVmt;
+	AddBufferToPak( GetPakFile(), ( std::string( "materials/" ) + LodFlatMaterial + ".vmt" ).c_str(), (void *)flatVmt, (int)strlen( flatVmt ), true );
 
 	entity_t *world = &entities[0];
 	for ( int i = 0; i < world->numbrushes; ++i )
@@ -2569,6 +2574,13 @@ namespace
 			}
 			record.vertexCount = (std::uint32_t)vertices.size() - record.vertexFirst;
 			record.indexCount = (std::uint32_t)indices.size() - record.indexFirst;
+			if ( builder.lighting == gmxmap::Realtime )
+			{
+				for ( std::uint32_t v = record.vertexFirst; v < vertices.size(); v++ )
+					vertices[v].luxel[0] = vertices[v].luxel[1] = 0.0f;
+				meshes.push_back( record );
+				continue;
+			}
 
 			// its own chart, of the faces it has
 			std::vector<std::size_t> faces;
@@ -3104,6 +3116,76 @@ namespace
 	}
 }
 
+namespace
+{
+	/// A light key's colour and brightness as vrad reads them, over 255: its HDR half when there's one and hdr. False without
+	/// the key
+	bool LightKey( entity_t *entity, const char *key, bool hdr, Vector &light )
+	{
+		double v[8] = {};
+		int count = sscanf( ValueForKey( entity, (char *)key ), "%lf %lf %lf %lf %lf %lf %lf %lf", &v[0], &v[1], &v[2], &v[3], &v[4], &v[5], &v[6], &v[7] );
+		const double *from = count == 8 && hdr ? v + 4 : v;
+		if ( ( count != 1 && count != 3 && count != 4 && count != 8 ) || from[0] < 0.0 || from[1] < 0.0 || from[2] < 0.0 || from[3] < 0.0 )
+			return false;
+		const double scale = count >= 4 ? from[3] / 255.0 : 1.0;
+		for ( int i = 0; i < 3; i++ )
+			light[i] = (float)( pow( from[count == 1 ? 0 : i] / 255.0, 2.2 ) * scale );
+		return true;
+	}
+
+	/// A Realtime map's sun and sky, from its first light_environment
+	std::vector<gmxmap::WorldLight> LiveLights( bool hdr )
+	{
+		std::vector<gmxmap::WorldLight> lights;
+		int others = 0;
+		for ( int e = 0; e < num_entities; e++ )
+		{
+			entity_t *entity = &entities[e];
+			const char *name = ValueForKey( entity, "classname" );
+			others += !stricmp( name, "light" ) || !stricmp( name, "light_spot" ) || !stricmp( name, "light_point" ) || !stricmp( name, "light_directional" );
+			if ( stricmp( name, "light_environment" ) || !lights.empty() )
+				continue;
+			Vector sun( 0, 0, 0 ), sky( 0, 0, 0 );
+			if ( !hdr || !LightKey( entity, "_lightHDR", true, sun ) )
+				LightKey( entity, "_light", hdr, sun );
+			if ( !( hdr && LightKey( entity, "_ambientHDR", true, sky ) ) && !LightKey( entity, "_ambient", hdr, sky ) )
+				sky = sun * 0.5f;
+			if ( hdr )
+			{
+				sun *= *ValueForKey( entity, "_lightscaleHDR" ) ? FloatForKey( entity, "_lightscaleHDR" ) : 1.0f;
+				sky *= *ValueForKey( entity, "_AmbientScaleHDR" ) ? FloatForKey( entity, "_AmbientScaleHDR" ) : 1.0f;
+			}
+			DVector origin, angles;
+			GetDVectorForKey( entity, "origin", origin );
+			GetDVectorForKey( entity, "angles", angles );
+			gmxmap::WorldLight light{};
+			for ( int i = 0; i < 3; i++ )
+			{
+				light.origin[i] = origin[i];
+				light.intensity[i] = sun[i];
+			}
+			Vector normal;
+			SetupLightNormalFromProps( QAngle( (float)angles.x, (float)angles.y, (float)angles.z ), FloatForKey( entity, "angle" ), FloatForKey( entity, "pitch" ), normal );
+			for ( int i = 0; i < 3; i++ )
+				light.normal[i] = normal[i];
+			light.type = emit_skylight;
+			lights.push_back( light );
+			for ( int i = 0; i < 3; i++ )
+			{
+				light.intensity[i] = sky[i];
+				light.normal[i] = 0.0f;
+			}
+			light.type = emit_skyambient;
+			lights.push_back( light );
+		}
+		if ( lights.empty() )
+			Warning( "gmxbsp: no light_environment, a Realtime map without one is drawn fullbright\n" );
+		if ( others && !hdr )
+			Warning( "gmxbsp: %d lights besides light_environment: Realtime lighting only has the sun and the sky\n", others );
+		return lights;
+	}
+}
+
 void GmxcWrite()
 {
 	auto &builder = *g_Builder;
@@ -3213,6 +3295,11 @@ void GmxcWrite()
 	lumps[gmxmap::SweepShapeDataLump].data = sweeps.shapeData;
 	lumps[gmxmap::SweepQuadMaterialsLump].data = gmxmap::BytesOf( sweeps.quadMaterials );
 	lumps[gmxmap::MaterialsLump].data = gmxmap::BytesOf( builder.materials );
+	if ( builder.lighting == gmxmap::Realtime )
+	{
+		lumps[gmxmap::WorldLightsLump].data = gmxmap::BytesOf( LiveLights( false ) );
+		lumps[gmxmap::WorldLightsHdrLump].data = gmxmap::BytesOf( LiveLights( true ) );
+	}
 	// last: MaterialOf adds strings
 	lumps[gmxmap::StringsLump].data = builder.strings.Write();
 	// Zstandard where it's smaller

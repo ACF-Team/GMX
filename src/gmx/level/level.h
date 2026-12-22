@@ -90,7 +90,7 @@ namespace gmx::level
 		std::uint32_t normal;
 	};
 
-	/// The light vrad baked into a map, in one range
+	/// The light a map has, in one range: what vrad baked, or a Realtime map's sun and sky
 	struct Light
 	{
 		LightRange range = LightRange::None;
@@ -107,7 +107,12 @@ namespace gmx::level
 		/// Whether the map has any: lightmaps for its heightmap chunks and meshes
 		bool baked = false;
 
+		/// The game lights it live (gmxmap::Realtime): only worldLights is read
+		bool live = false;
+
 		bool Baked() const { return baked; }
+		/// Whether there's light to draw it by, an unlit map being fullbright
+		bool Lit() const { return baked || (live && !worldLights.empty()); }
 
 		/// The meshes' lightmaps, out of lightmaps the first time and from stored after, read again by reread when it has no
 		/// data. Empty when stored doesn't read. Main thread

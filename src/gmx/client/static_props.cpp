@@ -672,6 +672,9 @@ float4 sunColour : register(c17);
 float4 sunCascades[12] : register(c18);
 float4 sunTexel : register(c30);
 float4 sunTerms : register(c31);
+// the sky's light on a face turned up and the ground's on one turned down, 0 when the cubes have the ambient light
+float4 skyLight : register(c32);
+float4 groundLight : register(c33);
 sampler2D sunCascade0 : register(s8);
 sampler2D sunCascade1 : register(s9);
 sampler2D sunCascade2 : register(s10);
@@ -699,6 +702,11 @@ float SunTaps(sampler2D map, float3 uvd)
 	lit += step(uvd.z, tex2Dlod(map, float4(uvd.xy + float2(0.6, 0.2) * reach, 0, 0)).r);
 	lit += step(uvd.z, tex2Dlod(map, float4(uvd.xy + float2(-0.2, 0.6) * reach, 0, 0)).r);
 	return lit * 0.25;
+}
+
+float3 SkyLight(float3 normal)
+{
+	return lerp(groundLight.rgb, skyLight.rgb, normal.z * 0.5 + 0.5);
 }
 
 // The sun's light on a point of the view's frame, by the nearest cascade that has it. Nothing when the baked light
@@ -777,11 +785,11 @@ float4 Ps(VsOut i, float2 pixel : VPOS) : COLOR
 	float lampLength = length(i.lampDirection);
 	if (lampLength > 0)
 		light += i.light.rgb * Facing(turned, i.lampDirection / lampLength, detailAndAlpha.w);
-	light += SunLight(float3(i.cube[4].zw, i.uvFog.w), turned);
+	light += SkyLight(turned) + SunLight(float3(i.cube[4].zw, i.uvFog.w), turned);
 #else
 	float3 light = i.light.rgb;
 #ifndef UNLIT
-	light += SunLight(float3(i.at.xy, i.uvFog.w), normalize(i.facing));
+	light += SkyLight(normalize(i.facing)) + SunLight(float3(i.at.xy, i.uvFog.w), normalize(i.facing));
 #endif
 #endif
 	float3 colour = albedo.rgb * light;
@@ -941,7 +949,7 @@ float4 ImpostorPs(ImpostorOut i, float2 pixel : VPOS) : COLOR
 		float3 mean = (cube[0] + cube[1] + cube[2] + cube[3] + cube[4] + cube[5]) / 6.0;
 		light = i.light.rgb * min(light / max(mean, 0.0001), 2.0);
 	}
-	light += SunLight(float3(i.cube[4].zw, i.uvFog.w), normal);
+	light += SkyLight(normal) + SunLight(float3(i.cube[4].zw, i.uvFog.w), normal);
 	light = lerp(light, float3(1, 1, 1), saturate(packed.a));
 	return float4(Fogged(albedo.rgb * light * eyeAndScale.y, i.uvFog), 1.0);
 }
@@ -2730,7 +2738,7 @@ CaptureTargets CapturePs(CaptureOut i)
 			device.SetPixelShaderConstantF(10, eyeAt, 1);
 			{
 				// the sun and its shadow maps, as the world's shaders get them. Not while a shadow map is drawn
-				float constants[16][4]{};
+				float constants[18][4]{};
 				GmxSunConstants sun{};
 				auto* api = platform::ShaderApi();
 				bool cascades = api && !depthOnly && api->SunForShaders(sun, 8);
@@ -2744,8 +2752,10 @@ CaptureTargets CapturePs(CaptureOut i)
 					constants[15][0] = sun.quality[0];
 					constants[15][1] = sun.quality[2];
 					constants[15][2] = sun.mode[1];
+					std::memcpy(constants[16], sun.sky, sizeof(sun.sky));
+					std::memcpy(constants[17], sun.ground, sizeof(sun.ground));
 				}
-				device.SetPixelShaderConstantF(16, constants[0], 16);
+				device.SetPixelShaderConstantF(16, constants[0], 18);
 				static bool said = false;
 				if (cascades && sun.mode[1] > 0.5f && !said)
 				{

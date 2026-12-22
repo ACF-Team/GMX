@@ -148,3 +148,19 @@ TEST(LevelLight, LoadsLeaveTheOtherRangeUnread)
 	EXPECT_TRUE(none[gmxmap::AmbientLump]);
 	EXPECT_FALSE(none[gmxmap::WorldLump]);
 }
+
+TEST(LevelLight, LiveMapsReadOnlyTheirLights)
+{
+	auto map = LitMap();
+	auto world = gmxmap::RecordsOf<gmxmap::World>(map.lumps[gmxmap::WorldLump].data);
+	ASSERT_EQ(world.size(), 1u);
+	world[0].lighting = gmxmap::Realtime;
+	map.lumps[gmxmap::WorldLump].data = gmxmap::BytesOf(world);
+	auto live = gmx::level::Level::Load("test", std::move(map), LightRange::Ldr);
+	ASSERT_TRUE(live) << live.error();
+	EXPECT_TRUE((*live)->light.live);
+	EXPECT_TRUE((*live)->light.Lit());
+	EXPECT_FALSE((*live)->light.Baked());
+	EXPECT_TRUE((*live)->light.lightmaps.chunks.empty());
+	EXPECT_EQ((*live)->light.worldLights.size(), 1u);
+}

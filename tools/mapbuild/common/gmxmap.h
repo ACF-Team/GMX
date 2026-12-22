@@ -177,8 +177,9 @@ namespace gmxmap
 	{
 		/// Light baked by vrad into the lighting lumps
 		Lightmapped = 0,
-		/// The sun drawn live, with its shadows: the lighting lumps have everything but the sun's direct light
-		RealtimeSun = 1,
+		/// Lit live, the sun with its shadows and the sky: of the lighting lumps only WORLDLIGHTS has anything, those two,
+		/// from gmxbsp
+		Realtime = 1,
 	};
 
 	enum WorldGeneration : std::uint32_t

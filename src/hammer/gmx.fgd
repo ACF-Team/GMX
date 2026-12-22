@@ -6,7 +6,7 @@
 [
 	tilesize(integer) : "Tile Size" : 8192 : "The size of the world's tiles in units. A power of two, 1024 or more."
 
-	lighting(choices) : "Lighting" : "realtime" : "Realtime: the sun is drawn live with its shadows and can move, and the lightmaps hold the sky's light and the light that bounces. Baked: the sun is in the lightmaps, as in any Source map." =
+	lighting(choices) : "Lighting" : "realtime" : "Realtime: light_environment's sun, its shadows and the sky's light are drawn live and can change, with no lightmaps. Baked: everything is in the lightmaps, as in any Source map." =
 	[
 		"realtime" : "Realtime"
 		"baked" : "Baked"

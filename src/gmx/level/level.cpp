@@ -216,6 +216,13 @@ namespace gmx::level
 				return {};
 			bool hdr = range == LightRange::Hdr;
 			std::string error;
+			light.live = level.world.lighting == gmxmap::Realtime;
+			if (light.live)
+			{
+				if (!Read(lumps, hdr ? gmxmap::WorldLightsHdrLump : gmxmap::WorldLightsLump, light.worldLights, error))
+					return std::unexpected(error);
+				return {};
+			}
 			int lightmaps = hdr ? gmxmap::LightmapsHdrLump : gmxmap::LightmapsLump;
 			int instances = hdr ? gmxmap::InstanceLightHdrLump : gmxmap::InstanceLightLump;
 			int ambient = hdr ? gmxmap::AmbientHdrLump : gmxmap::AmbientLump;

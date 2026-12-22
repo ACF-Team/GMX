@@ -1134,9 +1134,6 @@ namespace
 
 	// ---- direct light
 
-	// While the lightmaps are lit for a RealtimeSun map: the game draws the sun's direct light itself
-	bool g_bSkipDirectSun = false;
-
 	// Adds the lights' light on up to four of a surface's samples, all in one frame
 	void LightSamples( Surface &surface, const int *samples, int count, int iThread )
 	{
@@ -1159,8 +1156,6 @@ namespace
 
 		for ( directlight_t *dl = activelights; dl != NULL; dl = dl->next )
 		{
-			if ( g_bSkipDirectSun && dl->light.type == emit_skylight )
-				continue;
 			SSE_sampleLightOutput_t out;
 			GatherSampleLightSSE( frame, out, dl, -1, position, fourNormals, maps, iThread, 0, -1, 0.0f );
 			auto &light = surface.direct[dl->light.style];
@@ -1583,11 +1578,7 @@ namespace
 		auto flush = [&]() {
 			for ( const auto &style : gpu.lights )
 			{
-				std::vector<gmxgpu::Light> lights = style.second;
-				if ( g_bSkipDirectSun )
-					lights.erase( std::remove_if( lights.begin(), lights.end(), []( const gmxgpu::Light &light ) { return light.type == gmxgpu::LightType::Sun; } ),
-						lights.end() );
-				gpu.tracer->SetLights( lights, gpu.directions[style.first] );
+				gpu.tracer->SetLights( style.second, gpu.directions[style.first] );
 				auto lit = gpu.tracer->Direct( samples, g_bSoftenCosine, EQUAL_EPSILON, DIST_EPSILON );
 				for ( std::size_t i = 0; i < placed.size(); i++ )
 				{
@@ -1785,15 +1776,13 @@ namespace
 	}
 
 	// As ComputeDirectLightingAtPoint: the lights without a style, each from a point pushed toward it, through the
-	// instance's own triangles as through a static prop's. A RealtimeSun map's sun stays out
+	// instance's own triangles as through a static prop's
 	Vector InstanceDirect( const DVector &frame, const Vector &position, const Vector &normal, int iThread, std::uint32_t instance )
 	{
 		Vector color( 0, 0, 0 );
 		for ( directlight_t *dl = activelights; dl != NULL; dl = dl->next )
 		{
 			if ( dl->light.style )
-				continue;
-			if ( dl->light.type == emit_skylight && g_pWorld->world.lighting == gmxmap::RealtimeSun )
 				continue;
 			Vector adjusted = position;
 			if ( dl->light.type == emit_skyambient )
@@ -2626,7 +2615,12 @@ bool GmxLoadMap( const char *pFilename )
 	if ( worlds.size() != 1 )
 		Error( "GMX: %s has no WORLD record\n", pFilename );
 	world.world = worlds[0];
-	if ( world.world.lighting != gmxmap::Lightmapped && world.world.lighting != gmxmap::RealtimeSun )
+	if ( world.world.lighting == gmxmap::Realtime )
+	{
+		Msg( "GMX: %s has Realtime lighting, there's nothing to bake\n", pFilename );
+		exit( 0 );
+	}
+	if ( world.world.lighting != gmxmap::Lightmapped )
 		Error( "GMX: %s has lighting %u, which this vrad doesn't know\n", pFilename, world.world.lighting );
 	if ( !gmxmap::ReadStrings( world.map.lumps[gmxmap::StringsLump].data, world.strings, &error ) )
 		Error( "GMX: %s: %s\n", pFilename, error.c_str() );
@@ -2933,9 +2927,6 @@ void GmxLightAndWrite()
 	gmxmap::Lightmaps lightmaps;
 	lightmaps.chunks.resize( world.chunks.size() );
 	lightmaps.meshes.resize( world.meshes.size() );
-	g_bSkipDirectSun = world.world.lighting == gmxmap::RealtimeSun;
-	if ( g_bSkipDirectSun )
-		Msg( "GMX: the lightmaps leave out the sun's direct light, the game draws it\n" );
 	InBatches( "Lightmaps:", [&gpu, &lightmaps]( std::size_t first, std::size_t last ) {
 		DirectBatch( first, last, gpu );
 		for ( std::size_t s = first; s < last; s++ )

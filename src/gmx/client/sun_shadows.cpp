@@ -49,6 +49,8 @@ namespace gmx::client
 		constexpr unsigned TextureFlags = 0x4 | 0x8 | 0x100 | 0x200;
 		/// emittype_t's emit_skylight
 		constexpr int SkyLight = 3;
+		/// emit_skyambient
+		constexpr int SkyAmbient = 5;
 		/// CONTENTS_SOLID
 		constexpr std::uint32_t Solid = 1;
 
@@ -156,6 +158,9 @@ namespace gmx::client
 			/// This frame's sun, the way its light goes, and how much of its light is left above the horizon
 			std::optional<math::Vector3d> sun;
 			double sunScale = 1.0;
+			/// The sun's light now, and the sky's on a map that's lit live
+			math::Vector3d sunlight;
+			std::optional<world::SkyLight> sky;
 			/// The day cycle's hour, while there's one
 			std::optional<double> sunHour;
 			/// The cascades as last drawn, which the textures hold
@@ -220,6 +225,8 @@ namespace gmx::client
 			state.sunScale = 1.0;
 			state.sunHour.reset();
 			state.sun = state.sunOverride ? state.sunOverride : SunDirection(level);
+			if (state.sunOverride)
+				state.sunScale = world::SunBrightness(-state.sun->z);
 			if (state.sunOverride || !state.sun)
 				return;
 			if (state.keys.dayCycle > 0.0 && state.globals && *state.globals)
@@ -230,8 +237,7 @@ namespace gmx::client
 				state.sunHour = std::fmod(hour, 24.0);
 				auto toward = math::Normalized(world::DayCycleSun(-*state.sun, *state.sunHour));
 				state.sun = -toward;
-				// faded out over the last 3 degrees above the horizon
-				state.sunScale = std::clamp(toward.z / std::sin(3.0 * std::numbers::pi / 180.0), 0.0, 1.0);
+				state.sunScale = world::SunBrightness(toward.z);
 				return;
 			}
 			auto* sun = state.keys.followsEnvSun && state.getSun ? state.getSun() : nullptr;
@@ -241,7 +247,32 @@ namespace gmx::client
 			std::memcpy(way, sun + state.sunDirection, sizeof(way));
 			math::Vector3d toward{way[0], way[1], way[2]};
 			if (math::Length(toward) > 0.5)
+			{
 				state.sun = -math::Normalized(toward);
+				state.sunScale = world::SunBrightness(-state.sun->z);
+			}
+		}
+
+		/// The light of the sun UpdateSun found and of the sky around it
+		void UpdateLight(State& state, const level::Level& level)
+		{
+			state.sunlight = {};
+			state.sky.reset();
+			auto mapSun = SunDirection(level);
+			if (!state.sun || !mapSun)
+				return;
+			math::Vector3d ambient;
+			for (const auto& light : level.light.worldLights)
+			{
+				// vrad's intensity is already over 255, like the luxels
+				math::Vector3d intensity{light.intensity[0], light.intensity[1], light.intensity[2]};
+				if (light.type == SkyLight && math::Dot(state.sunlight, state.sunlight) == 0.0)
+					state.sunlight = intensity * state.sunScale;
+				else if (light.type == SkyAmbient)
+					ambient += intensity;
+			}
+			if (level.light.live)
+				state.sky = world::SkyLightOf(ambient, -*mapSun, -*state.sun, state.sunlight);
 		}
 
 		std::optional<math::Vector3d> Sun(const State& state)
@@ -450,12 +481,20 @@ namespace gmx::client
 				{
 					// vrad's intensity is already over 255, like the luxels
 					for (int i = 0; i < 3; ++i)
-					{
-						constants.colour[i] = static_cast<float>(light.intensity[i] * state.sunScale);
 						constants.engineSun[i] = light.normal[i];
-					}
 					break;
 				}
+			}
+			for (std::size_t i = 0; i < 3; ++i)
+				constants.colour[i] = static_cast<float>(state.sunlight[i]);
+			if (state.sky)
+			{
+				for (std::size_t i = 0; i < 3; ++i)
+				{
+					constants.sky[i] = static_cast<float>(state.sky->sky[i]);
+					constants.ground[i] = static_cast<float>(state.sky->ground[i]);
+				}
+				constants.sky[3] = 1.0f;
 			}
 			for (int c = 0; c < SunCascades; ++c)
 			{
@@ -480,7 +519,7 @@ namespace gmx::client
 			int hdr = CurrentHdrType();
 			constants.colour[3] = hdr == 1 ? 1.0f / 16.0f : hdr == 2 ? 1.0f : static_cast<float>(1.0 / std::pow(2.0, 2.2));
 			constants.mode[0] = state.debugMode;
-			constants.mode[1] = level.world.lighting == gmxmap::RealtimeSun ? 1.0f : 0.0f;
+			constants.mode[1] = level.world.lighting == gmxmap::Realtime ? 1.0f : 0.0f;
 			return constants;
 		}
 
@@ -508,6 +547,7 @@ namespace gmx::client
 			if (!state.bound)
 				return;
 			state.bound = false;
+			state.sky.reset();
 			state.kept = {};
 			auto* api = platform::ShaderApi();
 			QueueOnRenderThread([api] { api->SetSun(GmxSunConstants{}, nullptr); });
@@ -541,9 +581,10 @@ namespace gmx::client
 			auto level = level::CurrentLevel();
 			auto frame = engine::ClientFrame();
 			// a baked map's lightmaps have the sun: its cascades are only for the debug views
-			if (!level || !frame || !platform::VulkanRenderer() || (level->world.lighting != gmxmap::RealtimeSun && state.debugMode == 0.0f))
+			if (!level || !frame || !platform::VulkanRenderer() || (level->world.lighting != gmxmap::Realtime && state.debugMode == 0.0f))
 				return Unbind(state);
 			UpdateSun(state, *level);
+			UpdateLight(state, *level);
 			auto sun = Sun(state);
 			if (!sun)
 			{
@@ -555,7 +596,12 @@ namespace gmx::client
 			auto* api = platform::ShaderApi();
 			auto quality = Quality(api->SunQuality());
 			if (!state.view || !MakeTextures(state, quality.resolution))
+			{
+				// no shadows, the light still
+				QueueOnRenderThread([api, constants = Constants(state, {}, *frame, *sun, *level)] { api->SetSun(constants, nullptr); });
+				state.bound = true;
 				return;
+			}
 			ViewSetupFields fields;
 			std::memcpy(&fields, mainView, sizeof(fields));
 			auto cascades = FitCascades(fields, *frame, *sun, quality.resolution);
@@ -1083,6 +1129,19 @@ namespace gmx::client
 	std::optional<math::Vector3d> SunShadowPassEye()
 	{
 		return Current().passEye;
+	}
+
+	std::optional<world::SkyLight> CurrentSkyLight()
+	{
+		return Current().sky;
+	}
+
+	math::Vector3f LiveGroundLight()
+	{
+		const auto& state = Current();
+		if (!state.sky || !state.sun)
+			return {};
+		return (state.sky->sky + state.sunlight * std::max(-state.sun->z, 0.0)).ToFloat();
 	}
 
 	std::optional<std::array<SunCascade, SunCascades>> CurrentSunCascades()

@@ -13,6 +13,8 @@
 	float4 gmx_sunMode;				// x: 0 lit, 1 visibility only, 2 visibility tinted by cascade, 3 N.L; y: 1 when the lightmaps leave the sun out
 	float4 gmx_sunEngineSun;		// the engine's own sun, for the shader API
 	float4 gmx_sunQuality;			// x 1 / the cascades' resolution, y the taps each lookup takes, z the cascades drawn
+	float4 gmx_sky;					// rgb the sky's light on a surface facing up, in the lightmaps' units, w 1 where it's in place of the lightmaps
+	float4 gmx_ground;				// rgb the light on one facing down
 };
 
 [[vk::binding( 24, 0 )]] Sampler2DShadow gmx_sunCascade0;
@@ -86,6 +88,14 @@ float GmxSunVisibility( float3 position, float3 normal, out int cascade )
 		return lit / float( taps );
 	}
 	return 1.0;
+}
+
+// The sky's light and the ground's on a surface with that normal, in the lightmaps' units
+float3 GmxSkyLight( float3 normal )
+{
+	float length2 = dot( normal, normal );
+	float up = length2 > 1e-6 ? normal.z * rsqrt( length2 ) : 1.0;
+	return lerp( gmx_ground.rgb, gmx_sky.rgb, up * 0.5 + 0.5 );
 }
 
 // The sun's direct light on a surface with that normal, in the lightmaps' units, 0 when the lightmaps have it already.

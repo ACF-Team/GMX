@@ -1469,7 +1469,8 @@ namespace gmx::client
 						const auto& position = built->vertices[part.indices[t + k]].position;
 						corners[k] = built->corner + math::Vector3d{position[0], position[1], position[2]};
 					}
-					under = level::GroundLightAt(level, (corners[0] + corners[1] + corners[2]) / 3.0, under).chunk;
+					if (!graphics.pages.empty())
+						under = level::GroundLightAt(level, (corners[0] + corners[1] + corners[2]) / 3.0, under).chunk;
 					level::LightPlace place;
 					if (under < graphics.light.chunks.size())
 						place = graphics.light.chunks[under];
@@ -2637,7 +2638,7 @@ namespace gmx::client
 				ground.keptMeshes += node.mesh ? 1 : 0;
 			}
 
-			// the instances, a set of static props per tile at its corner, lit by the baked ambient light, or fullbright as the
+			// the instances, a set of static props per tile at its corner, lit by the baked ambient light or live, or fullbright as the
 			// engine draws models on an unlit map
 			// each model loaded first, then the tiles' props made on all threads
 			std::vector<bool> used(level.models.size());
@@ -2692,7 +2693,10 @@ namespace gmx::client
 				auto ambientAt = [&](const math::Vector3d& point) {
 					world::LightCube cube;
 					cube.faces.fill({1.0f, 1.0f, 1.0f});
-					if (auto baked = light.Baked() ? level.AmbientAt(point + corner) : std::nullopt)
+					// the shaders add a live map's
+					if (light.Lit() && !light.Baked())
+						cube.faces.fill({});
+					else if (auto baked = light.Baked() ? level.AmbientAt(point + corner) : std::nullopt)
 						std::copy(baked->begin(), baked->end(), cube.faces.begin());
 					return cube;
 				};
@@ -4023,7 +4027,7 @@ namespace gmx::client
 		if (level)
 			Build(state, *level);
 		// the engine set mat_fullbright for the unlit stub, a world with light turns it off
-		state.firstDraw = state.graphics && level->light.Baked();
+		state.firstDraw = state.graphics && level->light.Lit();
 	}
 
 	std::optional<ViewClearance> LastViewClearance()

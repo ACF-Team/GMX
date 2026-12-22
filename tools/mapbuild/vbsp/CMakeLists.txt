@@ -15,6 +15,7 @@ set(VBSP_SOURCES
 	${MB}/common/public/chunkfile.cpp
 	${MB}/common/public/disp_common.cpp
 	${MB}/common/public/disp_powerinfo.cpp
+	${MB}/common/public/map_utils.cpp
 )
 add_executable(vbsp ${VBSP_SOURCES})
 mb_tool(vbsp)

@@ -448,6 +448,8 @@ float4 main( PS_INPUT i ) : SV_Target
 
 	float3 worldSpaceNormal = TangentToWorld( i, vNormal.xyz );
 
+	if ( gmx_sky.w > 0.5 )
+		diffuseLighting = GmxSkyLight( worldSpaceNormal ) * g_TintValuesAndLightmapScale.rgb * gmx_sunColour.w;
 	diffuseLighting += GmxSunLight( i.worldPos_projPosZ.xyz, worldSpaceNormal, g_EyePos ) * g_TintValuesAndLightmapScale.rgb * gmx_sunColour.w;
 
 	float3 diffuseComponent = albedo.xyz * diffuseLighting;

@@ -417,7 +417,8 @@ namespace gmx::engine
 						return vphysics::Virtual<vphysics::GetSurfaceIndexFn>(props, vphysics::PhysicsSlots().getSurfaceIndex)(props, surface);
 					});
 				}
-				const char* light = range == level::LightRange::None ? "no light read" : !loaded->light.Baked() ? "no light baked"
+				const char* light = range == level::LightRange::None ? "no light read" : loaded->light.live ? loaded->light.Lit() ? "lit live" : "no sun or sky"
+					: !loaded->light.Baked() ? "no light baked"
 					: range == level::LightRange::Hdr ? "HDR light" : "LDR light";
 				Log::Info("map {}: GMX map, {} tiles, {} heightmap chunks, {} instances, {}, {:.1f} MB, read in {:.2f} s", name, loaded->tiles.size(),
 					loaded->chunks.size(), loaded->instances.size(), light, loaded->Bytes() / 1048576.0,

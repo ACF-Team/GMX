@@ -2,6 +2,7 @@
 
 #include "gmx/math/vector.h"
 #include "gmx/patching/patch.h"
+#include "gmx/world/sky_light.h"
 
 #include <array>
 #include <optional>
@@ -54,6 +55,11 @@ namespace gmx::client
 
 	/// While a cascade is rendering, the main view's eye in the frame: the world chooses its detail by it. Main thread
 	std::optional<math::Vector3d> SunShadowPassEye();
+
+	/// The sky's light in the last main view, on a map that's lit live (level::Light::live). Main thread
+	std::optional<world::SkyLight> CurrentSkyLight();
+	/// The light on open ground with it, the sun's too, or 0. Main thread
+	math::Vector3f LiveGroundLight();
 
 	/// The cascades the last main view rendered, empty before any. Main thread
 	std::optional<std::array<SunCascade, SunCascades>> CurrentSunCascades();

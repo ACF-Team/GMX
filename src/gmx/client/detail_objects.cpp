@@ -2,6 +2,7 @@
 
 #include "gmx/client/game_files.h"
 #include "gmx/client/render_thread.h"
+#include "gmx/client/sun_shadows.h"
 #include "gmx/client/render_space.h"
 #include "gmx/client/static_props.h"
 #include "gmx/level/level.h"
@@ -611,6 +612,8 @@ float4 fogParams : register(c2);
 float4 fogColour : register(c3);
 // x the eye's height, y the tone mapping scale
 float4 eyeAndScale : register(c4);
+// the light on open ground now, on a map that's lit live
+float4 liveLight : register(c5);
 
 // common_ps_fxc.h's CalcPixelFogFactor and BlendPixelFog
 float3 Fogged(float3 colour, float4 uvFog)
@@ -639,7 +642,7 @@ float4 Ps(VsOut i, float2 pixel : VPOS) : COLOR
 	clip(i.colourFade.w - Dither(pixel));
 	float4 albedo = tex2D(sheet, i.uvFog.xy);
 	clip(albedo.a - 0.5);
-	return float4(Fogged(albedo.rgb * i.colourFade.rgb * eyeAndScale.y, i.uvFog), 1.0);
+	return float4(Fogged(albedo.rgb * (i.colourFade.rgb + liveLight.rgb) * eyeAndScale.y, i.uvFog), 1.0);
 }
 )";
 
@@ -849,7 +852,9 @@ float4 Ps(VsOut i, float2 pixel : VPOS) : COLOR
 			return;
 		auto fog = ViewFogConstants();
 		auto eyeInFrame = (eye - frame).ToFloat();
-		OnRenderThread([drawn = std::move(drawn), viewProjection = *viewProjection, fog, eyeInFrame, frame, sheet = state.sheet](IDirect3DDevice9& device) {
+		auto groundLight = LiveGroundLight();
+		std::array<float, 4> live{groundLight.x, groundLight.y, groundLight.z, 0.0f};
+		OnRenderThread([drawn = std::move(drawn), live, viewProjection = *viewProjection, fog, eyeInFrame, frame, sheet = state.sheet](IDirect3DDevice9& device) {
 			{
 				std::vector<IUnknown*> letGo;
 				{
@@ -874,6 +879,7 @@ float4 Ps(VsOut i, float2 pixel : VPOS) : COLOR
 			const float lod[4] = {static_cast<float>(DetailFullDensity), static_cast<float>(DetailReach), MostGrowth, 0.0f};
 			device.SetVertexShaderConstantF(8, lod, 1);
 			device.SetPixelShaderConstantF(2, fog.data(), 3);
+			device.SetPixelShaderConstantF(5, live.data(), 1);
 			device.SetRenderState(D3DRS_ZENABLE, D3DZB_TRUE);
 			device.SetRenderState(D3DRS_ZWRITEENABLE, TRUE);
 			device.SetRenderState(D3DRS_ZFUNC, D3DCMP_LESSEQUAL);

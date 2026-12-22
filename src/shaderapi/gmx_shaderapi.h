@@ -15,6 +15,8 @@ struct GmxSunConstants
 	float mode[4];				// x: 0 lit, 1 the sun's visibility only, 2 that tinted by cascade; y: 1 while the shaders draw the sun
 	float engineSun[4];			// xyz the way the engine's own sun light goes, which the shaders draw in its place
 	float quality[4];			// x 1 / the cascades' resolution, y the taps each lookup takes, z the cascades drawn
+	float sky[4];				// rgb the sky's light on a surface facing up, w 1 where it's in place of the lightmaps
+	float ground[4];			// rgb the light on one facing down
 };
 
 // Stretches of a frame gmx.dll times on the GPU, its own numbering

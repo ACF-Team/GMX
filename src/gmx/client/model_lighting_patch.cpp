@@ -1,12 +1,14 @@
 #include "gmx/client/model_lighting_patch.h"
 
 #include "gmx/client/model_lighting_sites.h"
+#include "gmx/client/sun_shadows.h"
 #include "gmx/engine/double_queries.h"
 #include "gmx/engine/trace_patch.h"
 #include "gmx/hooking/detour.h"
 #include "gmx/level/level.h"
 #include "gmx/world/model_lighting.h"
 
+#include <algorithm>
 #include <atomic>
 #include <cstring>
 #include <deque>
@@ -52,8 +54,10 @@ namespace gmx::client
 		struct Snapshot
 		{
 			math::Vector3d frame;
-			/// A GMX map with baked light, and its world lights as the engine's, in the frame
+			/// A GMX map with light, and its world lights as the engine's, in the frame
 			std::shared_ptr<const level::Level> level;
+			/// The ambient light everywhere, on a map that's lit live
+			std::optional<level::Level::Cube> live;
 			std::vector<EngineLight> lights;
 		};
 
@@ -85,6 +89,7 @@ namespace gmx::client
 			bool keyed = false;
 			std::optional<math::Vector3d> frame;
 			std::shared_ptr<const level::Level> keyLevel;
+			std::optional<world::SkyLight> keySky;
 			std::deque<std::pair<std::shared_ptr<const Snapshot>, int>> retired;
 		};
 
@@ -136,13 +141,13 @@ namespace gmx::client
 			return lightingState;
 		}
 
-		/// A model on a GMX map with baked light: the ambient samples around it, then the world lights without a light
+		/// A model on a GMX map with light: the ambient samples around it or the live sky, then the world lights without a light
 		/// style whose radius reaches it, and the sun, the engine choosing the brightest and checking each gets there
 		const std::byte* LightOnLevel(State& state, const Snapshot& snapshot, std::byte* cache, const float* origin, const std::byte* vis,
 			bool staticProp)
 		{
 			auto at = math::Vector3d{origin[0], origin[1], origin[2]} + snapshot.frame;
-			auto cube = snapshot.level->AmbientAt(at);
+			auto cube = snapshot.live ? snapshot.live : snapshot.level->AmbientAt(at);
 			if (!cube)
 				return vis;
 			auto* lightingState = SetAmbient(state.layout, cache, *cube, staticProp);
@@ -267,13 +272,20 @@ namespace gmx::client
 		auto frame = engine::ClientFrame().value_or(math::Vector3d{});
 		auto level = level::CurrentLevel();
 		// nothing that goes into the key changed
-		if (state.keyed && state.frame == frame && level == state.keyLevel)
+		auto sky = level && level->light.live ? CurrentSkyLight() : std::nullopt;
+		// a sky that changes less than this share of itself is the same one
+		constexpr double Same = 0.02;
+		auto close = [](const math::Vector3d& a, const math::Vector3d& b) { return math::Distance(a, b) <= Same * std::max(math::Length(a), math::Length(b)); };
+		bool sameSky = sky.has_value() == state.keySky.has_value() && (!sky || (close(sky->sky, state.keySky->sky) && close(sky->ground, state.keySky->ground)));
+		if (state.keyed && state.frame == frame && level == state.keyLevel && sameSky)
 			return;
 
 		auto snapshot = std::make_shared<Snapshot>();
 		snapshot->frame = frame;
-		if (level && level->light.Baked())
+		if (level && (level->light.Baked() || sky))
 		{
+			if (sky)
+				snapshot->live = sky->Cube();
 			snapshot->level = level;
 			for (const auto& light : level->light.worldLights)
 				snapshot->lights.push_back(Placed(light, frame));
@@ -283,6 +295,7 @@ namespace gmx::client
 		state.keyed = true;
 		state.frame = frame;
 		state.keyLevel = level;
+		state.keySky = sky;
 		// its entries are keyed by frame-relative position, and hold the old lights
 		state.initCache();
 	}

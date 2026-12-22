@@ -16,6 +16,7 @@ namespace roadrules
 {
 	const char *const g_OpNames[OpCount] = { "is", "is not", "at least", "at most", "has" };
 	const char *const g_WidthNames[WidthCount] = { "From Tag", "Fixed" };
+	const char *const g_TurnLaneNames[TurnLanesCount] = { "From Tag", "Whole Block" };
 	const char *const g_SidewalkNames[SidewalksCount] = { "From Tag or Both", "From Tag or None", "Both", "None" };
 	static const char *const s_LightingNames[] = { "Auto", "Baked", "From Ground" };
 
@@ -117,12 +118,23 @@ namespace roadrules
 			return nLeft > 0 ? ( nRight > 0 ? SidesBoth : SidesLeft ) : nRight > 0 ? SidesRight : SidesNone;
 		}
 
+		// Metres, from those or feet and inches: "9", "9 m", "30'6\"", "30 ft". Below zero without one
+		double LengthOf( const std::string &text )
+		{
+			const double v = Number( text );
+			const size_t nFeet = text.find( '\'' );
+			if ( v < 0 || ( nFeet == std::string::npos && text.find( "ft" ) == std::string::npos ) )
+				return v;
+			const double flInches = nFeet == std::string::npos ? 0.0 : Number( text.substr( nFeet + 1 ) );
+			return ( v * 12.0 + std::max( flInches, 0.0 ) ) * georef::UnitMetres;
+		}
+
 		int Steps( double flWidthMetres )
 		{
 			return std::max( (int)std::lround( flWidthMetres / ProfileStepMetres ), 1 );
 		}
 
-		std::string GeneratedKey( double flWidthMetres, int nSides, bool bBridge, int nForward, int nBackward )
+		std::string GeneratedKey( double flWidthMetres, int nSides, bool bBridge, int nForward, int nBackward, bool bTurn )
 		{
 			static const char *const s_Sides[] = { "", " sidewalks", " sidewalk left", " sidewalk right" };
 			char szKey[96];
@@ -130,7 +142,7 @@ namespace roadrules
 			if ( nForward + nBackward > 0 )
 			{
 				char szLanes[32];
-				snprintf( szLanes, sizeof( szLanes ), " lanes %d+%d", nForward, nBackward );
+				snprintf( szLanes, sizeof( szLanes ), " lanes %d+%s%d", nForward, bTurn ? "turn+" : "", nBackward );
 				strncat( szKey, szLanes, sizeof( szKey ) - strlen( szKey ) - 1 );
 			}
 			return szKey;
@@ -138,9 +150,10 @@ namespace roadrules
 
 		// How many marked lanes a road has each way, from its lanes tags or what its width holds. None on one too
 		// narrow for a lane and its edge lines
-		void LanesOf( const Tags &tags, double flWidthMetres, int &nForward, int &nBackward )
+		void LanesOf( const Tags &tags, double flWidthMetres, int &nForward, int &nBackward, bool &bTurn )
 		{
 			nForward = nBackward = 0;
+			bTurn = false;
 			const double flRoom = Steps( flWidthMetres ) * ProfileStepMetres - ( EdgeMetres + MarginMetres ) * 2.0;
 			const int nMost = (int)std::floor( flRoom / LaneMetres + 1e-6 );
 			const std::string &oneway = TagOf( tags, "oneway" );
@@ -158,8 +171,11 @@ namespace roadrules
 			}
 			if ( nLanes < 2 )
 				return;
-			const double flBackward = Number( TagOf( tags, "lanes:backward" ) );
-			nBackward = flBackward >= 1 ? std::min( (int)flBackward, nLanes - 1 ) : nLanes / 2;
+			const double flBackward = Number( TagOf( tags, "lanes:backward" ) ), flForward = Number( TagOf( tags, "lanes:forward" ) );
+			// an odd one out is for turning, unless the tags say whose it is
+			bTurn = nLanes >= 3 && ( Number( TagOf( tags, "lanes:both_ways" ) ) >= 1 || ( nLanes % 2 && flBackward < 0 && flForward < 0 ) );
+			nLanes -= bTurn;
+			nBackward = flBackward >= 1 ? std::min( (int)flBackward, nLanes - 1 ) : flForward >= 1 ? std::max( nLanes - (int)flForward, 1 ) : nLanes / 2;
 			nForward = nLanes - nBackward;
 		}
 
@@ -167,7 +183,7 @@ namespace roadrules
 		// and a sidewalk block (kerb, top, skirt) in the sidewalk material on each that has. A bridge's has a slab's
 		// sides and underside below those, in the bridge material
 		hammermesh::CurveData GeneratedShape( double flWidthMetres, int nSides, bool bBridge, const georef::Place &place, int nForward = 0, int nBackward = 0,
-			const LaneMaterials *pLanes = nullptr )
+			bool bTurn = false, const LaneMaterials *pLanes = nullptr )
 		{
 			hammermesh::CurveData curve;
 			auto add = [&]( const std::vector<std::pair<double, double>> & points, uint32_t nFlags, uint32_t nMaterial ) {
@@ -218,7 +234,7 @@ namespace roadrules
 				// dashes on the rest. A solid white line runs along the right of the outermost each way. The
 				// outsides stay in the road's own material: its deck is known by that
 				const double l = georef::Units( place, LaneMetres ), e = georef::Units( place, EdgeMetres );
-				double x = -( nForward + nBackward ) * l * 0.5;
+				double x = -( nForward + nBackward + bTurn ) * l * 0.5;
 				if ( nForward > 0 )
 				{
 					strips.push_back( { -w, x - e, 0 } );
@@ -228,6 +244,11 @@ namespace roadrules
 					strips.push_back( { -w, x, 0 } );
 				for ( int i = nForward - 1; i >= 0; i--, x += l )
 					strips.push_back( { x, x + l, material( i == 0 ? pLanes->yellow[1] : pLanes->dash[1] ) } );
+				if ( bTurn )
+				{
+					strips.push_back( { x, x + l, 0 } );
+					x += l;
+				}
 				for ( int i = 0; i < nBackward; i++, x += l )
 					strips.push_back( { x, x + l, material( i == 0 ? pLanes->yellow[0] : pLanes->dash[0] ) } );
 				if ( nBackward > 0 )
@@ -286,9 +307,11 @@ namespace roadrules
 	}
 
 
-	double LanesPart( const Road &road, const georef::Place &place )
+	void LanesPart( const Road &road, const georef::Place &place, double &flForward, double &flBackward )
 	{
-		return ( road.nLanesBackward - road.nLanesForward ) * georef::Units( place, LaneMetres ) * 0.5;
+		const double l = georef::Units( place, LaneMetres ), flMiddle = ( road.nLanesBackward - road.nLanesForward ) * l * 0.5;
+		flForward = flMiddle + ( road.bTurnLane ? l * 0.5 : 0.0 );
+		flBackward = flMiddle - ( road.bTurnLane ? l * 0.5 : 0.0 );
 	}
 
 
@@ -345,8 +368,8 @@ namespace roadrules
 		if ( rule.nWidth == WidthFromTag )
 		{
 			// as wide as its lanes and what's beside them, or half the two-way width as a divided road's carriageway
-			if ( Number( TagOf( tags, "width" ) ) > 0 )
-				road.flWidth = Number( TagOf( tags, "width" ) );
+			if ( LengthOf( TagOf( tags, "width" ) ) > 0 )
+				road.flWidth = LengthOf( TagOf( tags, "width" ) );
 			else if ( Number( TagOf( tags, "lanes" ) ) >= 1 )
 				road.flWidth = Number( TagOf( tags, "lanes" ) ) * LaneMetres + BesideLanesMetres;
 			else if ( !TagOf( tags, "divided" ).empty() )
@@ -359,7 +382,7 @@ namespace roadrules
 		road.bBridge = IsBridge( tags );
 		// the lane textures are the road material's asphalt
 		if ( rule.bMarkings && rule.material.empty() )
-			LanesOf( tags, road.flWidth, road.nLanesForward, road.nLanesBackward );
+			LanesOf( tags, road.flWidth, road.nLanesForward, road.nLanesBackward, road.bTurnLane );
 		return road;
 	}
 
@@ -419,6 +442,8 @@ namespace roadrules
 			rule.nLighting = Choice( pszValue, s_LightingNames, 3 );
 		else if ( !_stricmp( pszKey, "markings" ) )
 			rule.bMarkings = atoi( pszValue ) != 0;
+		else if ( !_stricmp( pszKey, "turnlanes" ) )
+			rule.nTurnLanes = Choice( pszValue, g_TurnLaneNames, TurnLanesCount );
 	}
 
 
@@ -426,20 +451,20 @@ namespace roadrules
 	{
 		road.flWidth = flWidthMetres;
 		if ( road.nLanesForward + road.nLanesBackward > 0 )
-			LanesOf( tags, road.flWidth, road.nLanesForward, road.nLanesBackward );
+			LanesOf( tags, road.flWidth, road.nLanesForward, road.nLanesBackward, road.bTurnLane );
 	}
 
 
 	std::string ProfileKey( const Road &road )
 	{
-		return GeneratedKey( road.flWidth, road.nSides, road.bBridge, road.nLanesForward, road.nLanesBackward );
+		return GeneratedKey( road.flWidth, road.nSides, road.bBridge, road.nLanesForward, road.nLanesBackward, road.bTurnLane );
 	}
 
 
 	hammermesh::CurveData ProfileShape( const Road &road, const georef::Place &place, const LaneMaterials &lanes )
 	{
 		const bool bLanes = !lanes.dash[0].empty();
-		return GeneratedShape( road.flWidth, road.nSides, road.bBridge, place, bLanes ? road.nLanesForward : 0, bLanes ? road.nLanesBackward : 0, bLanes ? &lanes : nullptr );
+		return GeneratedShape( road.flWidth, road.nSides, road.bBridge, place, bLanes ? road.nLanesForward : 0, bLanes ? road.nLanesBackward : 0, bLanes && road.bTurnLane, bLanes ? &lanes : nullptr );
 	}
 
 

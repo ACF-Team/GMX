@@ -599,22 +599,108 @@
 			return roadrules::Road();
 		return roadrules::Evaluate( rules, way.tags );
 	}
-	// Ways joined into roads: those with the same rule, name, width, bridge and sidewalks, end to end where only two of them meet. A divided road's carriageways get a divided tag,
-	// and ways with a side to them (one-way, or a sidewalk on one side) are joined only the way they're drawn
+	// A way that's a road
+	struct Candidate
+	{
+		const osm::Way *pWay;
+		std::vector<std::pair<std::string, std::string>> tags;
+		roadrules::Road rule;
+		bool bBridge;
+		bool bDirected;
+		bool bNamed;
+		// no wider than leaves room for the other carriageway, 0 for as wide as it is
+		double flMost;
+		std::string side, key;
+	};
+
+	// Where a street has one lane more one way, for turning at a junction, the rest of the block between that junction
+	// and the next gets a turning lane in its middle, for the rules that say so: its lanes and kerbs run on straight. A
+	// way that goes past the block is cut in two there, the new ones go in pieces
+	void RunTurnLanes( std::vector<Candidate> &candidates, const roadrules::Rules &rules, std::deque<osm::Way> &pieces )
+	{
+		auto isStreet = []( const Candidate &c ) { return c.bNamed || c.rule.nLanesForward + c.rule.nLanesBackward > 0 || c.rule.nSides != roadrules::SidesNone; };
+		// how many ways out along streets a node has, and the streets that end there
+		std::unordered_map<int64_t, int> arms;
+		std::unordered_map<int64_t, std::vector<uint32_t>> ends;
+		for ( uint32_t i = 0; i < candidates.size(); i++ )
+		{
+			if ( !isStreet( candidates[i] ) )
+				continue;
+			const std::vector<int64_t> &nodes = candidates[i].pWay->nodes;
+			for ( size_t k = 0; k < nodes.size(); k++ )
+				arms[nodes[k]] += k && k + 1 < nodes.size() ? 2 : 1;
+			ends[nodes.front()].push_back( i );
+			ends[nodes.back()].push_back( i );
+		}
+		const uint32_t nCount = (uint32_t)candidates.size();
+		for ( uint32_t i = 0; i < nCount; i++ )
+		{
+			const roadrules::Road turning = candidates[i].rule;
+			if ( rules[turning.nRule].nTurnLanes != roadrules::TurnLanesWholeBlock || turning.bTurnLane || !turning.nLanesForward || !turning.nLanesBackward ||
+				 abs( turning.nLanesForward - turning.nLanesBackward ) != 1 )
+				continue;
+			const int nEach = std::min( turning.nLanesForward, turning.nLanesBackward );
+			for ( int nEnd = 0; nEnd < 2; nEnd++ )
+			{
+				uint32_t at = i;
+				int64_t node = nEnd ? candidates[i].pWay->nodes.back() : candidates[i].pWay->nodes.front();
+				while ( arms[node] == 2 )
+				{
+					const std::vector<uint32_t> &here = ends[node];
+					if ( here.size() != 2 || here[0] == here[1] )
+						break;
+					const uint32_t next = here[0] == at ? here[1] : here[0];
+					const Candidate &from = candidates[next];
+					if ( from.rule.nRule != turning.nRule || from.rule.bTurnLane || from.rule.nLanesForward != nEach || from.rule.nLanesBackward != nEach ||
+						 from.pWay->Tag( "name" ) != candidates[i].pWay->Tag( "name" ) )
+						break;
+					// up to the next junction
+					std::vector<int64_t> nodes = from.pWay->nodes;
+					const bool bBack = nodes.front() != node;
+					if ( bBack )
+						std::reverse( nodes.begin(), nodes.end() );
+					size_t nLast = 1;
+					while ( nLast + 1 < nodes.size() && arms[nodes[nLast]] <= 2 )
+						nLast++;
+					if ( nLast + 1 < nodes.size() )
+					{
+						Candidate rest = from;
+						std::vector<int64_t> on( nodes.begin() + nLast, nodes.end() );
+						nodes.resize( nLast + 1 );
+						if ( bBack )
+						{
+							std::reverse( on.begin(), on.end() );
+							std::reverse( nodes.begin(), nodes.end() );
+						}
+						const int64_t nFar = bBack ? on.front() : on.back();
+						const osm::Way &whole = *from.pWay;
+						pieces.push_back( whole );
+						pieces.back().nodes = std::move( on );
+						rest.pWay = &pieces.back();
+						pieces.push_back( whole );
+						pieces.back().nodes = nodes;
+						candidates[next].pWay = &pieces.back();
+						const uint32_t nRest = (uint32_t)candidates.size();
+						std::replace( ends[nFar].begin(), ends[nFar].end(), next, nRest );
+						const int64_t nCut = bBack ? nodes.front() : nodes.back();
+						ends[nCut].push_back( next );
+						ends[nCut].push_back( nRest );
+						candidates.push_back( std::move( rest ) );
+					}
+					Candidate &made = candidates[next];
+					made.rule.bTurnLane = true;
+					made.rule.flWidth = turning.flWidth;
+					node = made.pWay->nodes.front() == node ? made.pWay->nodes.back() : made.pWay->nodes.front();
+					at = next;
+				}
+			}
+		}
+	}
+
+	// Ways joined into roads: those with the same rule, name, width, lanes, bridge and sidewalks, end to end where only two of them meet. A divided road's carriageways get a divided tag,
+	// and ways with a side to them (one-way, a sidewalk on one side, or more lanes one way) are joined only the way they're drawn
 	std::vector<Road> JoinRoads( const osm::Data &data, const roadrules::Rules &rules, const std::unordered_map<int64_t, Divided> &divided, const georef::Place &place )
 	{
-		struct Candidate
-		{
-			const osm::Way *pWay;
-			std::vector<std::pair<std::string, std::string>> tags;
-			roadrules::Road rule;
-			bool bBridge;
-			bool bDirected;
-			bool bNamed;
-			// no wider than leaves room for the other carriageway, 0 for as wide as it is
-			double flMost;
-			std::string key;
-		};
 		std::vector<Candidate> candidates;
 		for ( const osm::Way &way : data.ways )
 		{
@@ -628,16 +714,22 @@
 				continue;
 			c.pWay = &way;
 			c.tags = std::move( tagged.tags );
-			c.bDirected = IsOneWay( way ) || side != divided.end() || c.rule.nSides == roadrules::SidesLeft || c.rule.nSides == roadrules::SidesRight;
 			const std::string &bridge = way.Tag( "bridge" );
 			c.bBridge = !bridge.empty() && bridge != "no";
+			c.side = side != divided.end() ? side->second.side : "";
 			c.flMost = side != divided.end() ? georef::Metres( place, side->second.flApart ) - MedianMetres : 0.0;
-			const std::string &name = way.Tag( "name" );
-			c.key = std::to_string( c.rule.nRule ) + "|" + name + "|" + std::to_string( (int)std::lround( c.rule.flWidth * 10 ) ) + "|" +
-					( c.bBridge ? "b" : "" ) + std::to_string( c.rule.nSides ) + ( c.bDirected ? "d" : "" ) +
-					( side != divided.end() ? side->second.side : "" ) + "|" + way.Tag( "layer" );
-			c.bNamed = !name.empty();
+			c.bNamed = !way.Tag( "name" ).empty();
 			candidates.push_back( std::move( c ) );
+		}
+		std::deque<osm::Way> pieces;
+		RunTurnLanes( candidates, rules, pieces );
+		for ( Candidate &c : candidates )
+		{
+			c.bDirected = IsOneWay( *c.pWay ) || !c.side.empty() || c.rule.nSides == roadrules::SidesLeft || c.rule.nSides == roadrules::SidesRight ||
+						  c.rule.nLanesForward != c.rule.nLanesBackward;
+			c.key = std::to_string( c.rule.nRule ) + "|" + c.pWay->Tag( "name" ) + "|" + std::to_string( (int)std::lround( c.rule.flWidth * 10 ) ) + "|" + std::to_string( c.rule.nLanesForward ) +
+					( c.rule.bTurnLane ? "+t+" : "+" ) + std::to_string( c.rule.nLanesBackward ) + "|" + ( c.bBridge ? "b" : "" ) + std::to_string( c.rule.nSides ) + ( c.bDirected ? "d" : "" ) + c.side + "|" +
+					c.pWay->Tag( "layer" );
 		}
 
 		std::unordered_map<std::string, std::vector<uint32_t>> alike;

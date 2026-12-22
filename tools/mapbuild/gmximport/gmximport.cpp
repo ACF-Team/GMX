@@ -20,6 +20,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <deque>
 #include <filesystem>
 #include <functional>
 #include <map>
@@ -647,7 +648,25 @@ int main( int argc, char **argv )
 		std::sort( data.nodes.begin(), data.nodes.end(), []( const osm::Node &a, const osm::Node &b ) { return a.id < b.id; } );
 		data.nodes.erase( std::unique( data.nodes.begin(), data.nodes.end(), []( const osm::Node &a, const osm::Node &b ) { return a.id == b.id; } ), data.nodes.end() );
 		std::stable_sort( data.nodeTags.begin(), data.nodeTags.end(), []( const auto &a, const auto &b ) { return a.first < b.first; } );
-		data.nodeTags.erase( std::unique( data.nodeTags.begin(), data.nodeTags.end(), []( const auto &a, const auto &b ) { return a.first == b.first; } ), data.nodeTags.end() );
+		// a node in several files has all their tags, the first file's where they differ
+		size_t nKept = 0;
+		for ( size_t i = 0; i < data.nodeTags.size(); i++ )
+		{
+			if ( !nKept || data.nodeTags[nKept - 1].first != data.nodeTags[i].first )
+			{
+				if ( nKept != i )
+					data.nodeTags[nKept] = std::move( data.nodeTags[i] );
+				nKept++;
+				continue;
+			}
+			osm::Tags &tags = data.nodeTags[nKept - 1].second;
+			for ( auto &tag : data.nodeTags[i].second )
+			{
+				if ( std::none_of( tags.begin(), tags.end(), [&]( const auto &has ) { return has.first == tag.first; } ) )
+					tags.push_back( std::move( tag ) );
+			}
+		}
+		data.nodeTags.resize( nKept );
 		std::stable_sort( data.ways.begin(), data.ways.end(), []( const osm::Way &a, const osm::Way &b ) { return a.id < b.id; } );
 		data.ways.erase( std::unique( data.ways.begin(), data.ways.end(), []( const osm::Way &a, const osm::Way &b ) { return a.id == b.id; } ), data.ways.end() );
 	}

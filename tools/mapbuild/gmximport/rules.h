@@ -42,6 +42,14 @@ namespace roadrules
 
 	enum
 	{
+		TurnLanesFromTag,
+		TurnLanesWholeBlock,
+		TurnLanesCount
+	};
+	extern const char *const g_TurnLaneNames[TurnLanesCount];
+
+	enum
+	{
 		SidewalksFromTagOrBoth,
 		SidewalksFromTagOrNone,
 		SidewalksBoth,
@@ -77,6 +85,8 @@ namespace roadrules
 		int nLighting = 0;
 		// lane lines on the generated profile's deck, in the map's lane textures
 		bool bMarkings = false;
+		// a lane for turning at a junction goes on to the next, or is as long as its way
+		int nTurnLanes = TurnLanesFromTag;
 	};
 	typedef std::vector<Rule> Rules;
 
@@ -103,6 +113,8 @@ namespace roadrules
 		bool bBridge = false;
 		// marked lanes going the curve's way and against it. None without lane markings
 		int nLanesForward = 0, nLanesBackward = 0;
+		// a lane between those for turning left from either, with a yellow line on each side
+		bool bTurnLane = false;
 	};
 	Road Evaluate( const Rules &rules, const Tags &tags );
 	// How many marked lanes a road this wide has each way. Only for one with some already
@@ -129,8 +141,8 @@ namespace roadrules
 	std::string ProfileKey( const Road &road );
 	// The profile: the road's deck, a sidewalk block on the sides that have one and a side down the others
 	hammermesh::CurveData ProfileShape( const Road &road, const georef::Place &place, const LaneMaterials &lanes );
-	// Where the lanes each way part, to the right of the curve's middle, in units
-	double LanesPart( const Road &road, const georef::Place &place );
+	// Where the lanes going the curve's way start and those against it end, to the right of its middle, in units
+	void LanesPart( const Road &road, const georef::Place &place, double &flForward, double &flBackward );
 	// The middle of a profile's height: where the sweep puts a curve's points
 	double MiddleOf( const hammermesh::CurveData &data );
 }
@@ -147,6 +159,8 @@ namespace signrules
 		PlaceAtJunction,
 		// for each way traffic comes to the junction a matching node is at or just before, past the junction on its side
 		PlaceAtApproach,
+		// the same ways, short of the junction
+		PlaceBeforeJunction,
 		// a marking across the road at each matching node
 		PlaceAcross,
 		// a marking across each way traffic comes to the junction a matching node is at or just before

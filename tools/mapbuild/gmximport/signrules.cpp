@@ -15,7 +15,7 @@
 
 namespace signrules
 {
-	const char *const g_PlaceNames[PlaceCount] = { "At Node", "Where Value Changes", "At Junction", "At Approach", "Across Road", "Across Approach" };
+	const char *const g_PlaceNames[PlaceCount] = { "At Node", "Where Value Changes", "At Junction", "At Approach", "Before Junction", "Across Road", "Across Approach" };
 	const char *const g_SideNames[SideCount] = { "Right Side", "Left Side" };
 
 	namespace
@@ -192,7 +192,7 @@ namespace signrules
 				{
 					if ( rule.nPlace == PlaceAtNode )
 						AtNodes( rule, signs );
-					else if ( rule.nPlace == PlaceAtApproach )
+					else if ( rule.nPlace == PlaceAtApproach || rule.nPlace == PlaceBeforeJunction )
 						AtApproaches( rule, signs );
 					else if ( rule.nPlace == PlaceAcross || rule.nPlace == PlaceAcrossApproach )
 						Across( rule, result.markings );
@@ -458,9 +458,11 @@ namespace signrules
 			// How far the lanes a way go to each side of the road's middle, to the right of the curve
 			void LanesOf( const RoadLine &road, int nWay, double &flFrom, double &flTo ) const
 			{
-				const double flPart = road.nOneWay ? -road.flHalf * nWay : roadrules::LanesPart( road.road, m_Place );
-				flFrom = nWay > 0 ? flPart : -road.flHalf;
-				flTo = nWay > 0 ? road.flHalf : flPart;
+				double flForward = -road.flHalf, flBackward = road.flHalf;
+				if ( !road.nOneWay )
+					roadrules::LanesPart( road.road, m_Place, flForward, flBackward );
+				flFrom = nWay > 0 ? flForward : -road.flHalf;
+				flTo = nWay > 0 ? road.flHalf : flBackward;
 			}
 
 			Tags TagsAt( const Node &node, const RoadLine &road, int nWay ) const
@@ -554,7 +556,7 @@ namespace signrules
 					const double flBeside = ( rule.nSide == SideRight ? 1.0 : -1.0 ) * ( road.flHalf + georef::Units( m_Place, rule.flOffset ) );
 					Made made;
 					bool bFound = false;
-					for ( double flPast = flEdge; !bFound && flPast < georef::Units( m_Place, ApproachMetres ); flPast += flStep )
+					for ( double flPast = flEdge; !bFound && rule.nPlace == PlaceAtApproach && flPast < georef::Units( m_Place, ApproachMetres ); flPast += flStep )
 					{
 						made.origin = at + travel * flPast + right * flBeside;
 						bFound = Clear( made.origin );

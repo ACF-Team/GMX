@@ -66,6 +66,8 @@ namespace
 	// a chunk gets a luxel a cell, or in one that something can shade, luxels about this far apart: what the importers
 	// give roads and buildings
 	const double ShadedLuxelSize = 128.0;
+	// luxels on all the chunks at most, shaded ones' twice as far apart until they fit
+	const std::size_t MostGroundLuxels = 1u << 28;
 	// how far past a chunk something can shade it at most
 	const double ShadowReach = 2048.0;
 	// luxels on a chunk lightmap's side at most
@@ -453,16 +455,23 @@ namespace
 		return total > 0.0 ? sum * (float)( 1.0 / total ) : ReflectivityOf( None );
 	}
 
-	// A luxel a cell, or about ShadedLuxelSize apart when shaded. A luxel with only holes around it gets no sample
-	Surface ChunkSurface( std::uint32_t c, bool shaded )
+	// How many luxels a chunk has along a cell: one, or more for them to be about size apart
+	int LuxelsPerCell( const gmxmap::Heightmap &h, double size )
+	{
+		int perCell = 1;
+		while ( (std::max)( h.spacing[0], h.spacing[1] ) / perCell > size * 1.5 && (int)h.chunkCells * perCell * 2 + 1 <= MostChunkLuxels )
+			perCell *= 2;
+		return perCell;
+	}
+
+	// A luxel with only holes around it gets no sample
+	Surface ChunkSurface( std::uint32_t c, int perCell )
 	{
 		const auto &h = HeightmapOf( c );
 		Surface surface;
 		surface.chunk = true;
 		surface.index = c;
-		int cells = (int)h.chunkCells, perCell = 1;
-		while ( shaded && (std::max)( h.spacing[0], h.spacing[1] ) / perCell > ShadedLuxelSize * 1.5 && cells * perCell * 2 + 1 <= MostChunkLuxels )
-			perCell *= 2;
+		int cells = (int)h.chunkCells;
 		surface.width = surface.height = cells * perCell + 1;
 		surface.cellsPerLuxel = 1.0 / perCell;
 		surface.reflectivity = ChunkReflectivity( c );
@@ -2718,12 +2727,32 @@ void GmxAddRayTraceGeometry()
 	world.chunkTriangle.assign( world.chunks.size(), None );
 	world.meshSurface.assign( world.meshes.size(), None );
 	auto shaded = ShadedChunks();
+	std::vector<int> perCell( world.chunks.size(), 1 );
+	double luxelSize = ShadedLuxelSize;
+	for ( ;; luxelSize *= 2.0 )
+	{
+		std::size_t luxels = 0;
+		bool finer = false;
+		for ( std::uint32_t c = 0; c < world.chunks.size(); c++ )
+		{
+			if ( world.chunkViews[c].levels.empty() )
+				continue;
+			perCell[c] = shaded[c] ? LuxelsPerCell( HeightmapOf( c ), luxelSize ) : 1;
+			finer = finer || perCell[c] > 1;
+			std::size_t side = (std::size_t)HeightmapOf( c ).chunkCells * perCell[c] + 1;
+			luxels += side * side;
+		}
+		if ( luxels <= MostGroundLuxels || !finer )
+			break;
+	}
+	if ( luxelSize > ShadedLuxelSize )
+		Msg( "GMX: shaded ground has luxels %.0f units apart, for %zu at most in all\n", luxelSize, MostGroundLuxels );
 	for ( std::uint32_t c = 0; c < world.chunks.size(); c++ )
 	{
 		if ( world.chunkViews[c].levels.empty() )
 			continue;
 		world.chunkSurface[c] = (std::uint32_t)world.surfaces.size();
-		world.surfaces.push_back( ChunkSurface( c, shaded[c] != 0 ) );
+		world.surfaces.push_back( ChunkSurface( c, perCell[c] ) );
 	}
 	for ( std::uint32_t m = 0; m < world.meshes.size(); m++ )
 	{

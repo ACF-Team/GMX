@@ -131,11 +131,11 @@ namespace roadrules
 	// A key of a rules file
 	void LoadKey( Rules &rules, const char *pszKey, const char *pszValue );
 
-	// The map's lane textures as materials, each with the line at the strip's low side across and mirrored. Empty
-	// names without lane markings
+	// The map's lane textures as materials, each with the line at the strip's low side across and mirrored, and a
+	// turning lane with its own on both. Empty names without lane markings
 	struct LaneMaterials
 	{
-		std::string dash[2], yellow[2], edge[2];
+		std::string dash[2], yellow[2], edge[2], turn;
 	};
 	// What roads this wide with these sides and lanes share a profile by
 	std::string ProfileKey( const Road &road );

@@ -391,6 +391,8 @@ namespace curvegeometry
 		std::string material;
 		// faces up
 		bool bTop = false;
+		// how high over the road it is
+		double flRaised = 0.0;
 		// a point of its pad's underside: where that's on the ground the compilers have the game make the pad
 		DVector ground;
 		std::vector<DVector> vertices;

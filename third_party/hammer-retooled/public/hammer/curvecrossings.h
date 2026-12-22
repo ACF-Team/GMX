@@ -516,14 +516,16 @@ namespace curvegeometry
 					side.bTop = false;
 					if ( flWalk > 0.0 )
 						side.material = roads[here.nRoad].sideMaterial;
-					const DVector from = edgeAt( low, 0.0 );
+					// the slopes up to the sidewalk are outside of it
+					const double flIn = flWalk > 0.0 ? flSlope : 0.0, flat0 = low + flIn, flat1 = high - flIn;
+					const DVector from = edgeAt( flat0, 0.0 );
 					// along the bigger road's edge, as it bends
-					const int nParts = std::max( 1, (int)ceil( ( high - low ) / 256.0 ) );
+					const int nParts = std::max( 1, (int)ceil( ( flat1 - flat0 ) / 256.0 ) );
 					// from its far corner
 					const bool bFrom = ( corner[1] - from ).Dot( out ) > ( corner[0] - from ).Dot( out );
 					std::vector<DVector> kerb;
 					for ( int k = 0; k <= nParts; k++ )
-						kerb.push_back( edgeAt( low + ( high - low ) * k / nParts, 0.0 ) );
+						kerb.push_back( edgeAt( flat0 + ( flat1 - flat0 ) * k / nParts, 0.0 ) );
 					for ( int k = 0; k < nParts; k++ )
 						face( top, { corner[bFrom], kerb[k], kerb[k + 1] }, up, from, here.along, out );
 					face( top, { corner[bFrom], bFrom ? kerb.front() : kerb.back(), corner[!bFrom] }, up, from, here.along, out );
@@ -536,9 +538,9 @@ namespace curvegeometry
 								face( side, { kerbEnd, corner[k], corner[k] + down, kerbEnd + down }, away, from, here.along, up );
 							continue;
 						}
-						const DVector outer = edgeAt( k ? high : low, flWalk ), kerbUp = here.up * here.high;
-						face( side, { kerbEnd + kerbUp, outer + kerbUp, corner[k] }, up, from, here.along, out );
-						face( side, { kerbEnd + kerbUp, kerbEnd, corner[k] }, away * -1.0, from, out, up );
+						const DVector edge = edgeAt( k ? high : low, 0.0 ), outer = edgeAt( k ? high : low, flWalk ), kerbUp = here.up * here.high;
+						face( side, { edge + kerbUp, outer + kerbUp, corner[k], kerbEnd }, up, from, here.along, out );
+						face( side, { edge + kerbUp, edge, kerbEnd }, out * -1.0, from, here.along, up );
 						face( side, { outer + kerbUp, corner[k], corner[k] + down, outer + down }, out, from, here.along, up );
 					}
 					made.surfaces.push_back( std::move( top ) );
@@ -567,6 +569,7 @@ namespace curvegeometry
 					JoinSurface wall = top, walk = top;
 					wall.bTop = false;
 					walk.material = roads[here.nRoad].sideMaterial;
+					walk.flRaised = here.high;
 					face( top, { from, pointOf( 1, 0, 0.0, 0.0 ), pointOf( 1, 1, 0.0, 0.0 ), pointOf( 0, 1, 0.0, 0.0 ) }, up, from, here.along, here.right );
 					for ( int nSide = 0; nSide < 2; nSide++ )
 					{
@@ -903,7 +906,10 @@ namespace curvegeometry
 					const std::string &material = bA ? ra.sideMaterial : rb.sideMaterial;
 					auto it = walks.find( material );
 					if ( it == walks.end() )
+					{
 						it = walks.insert( { material, surface( material, true ) } ).first;
+						it->second.flRaised = std::max( ra.high, rb.high );
+					}
 					// that slopes down to nothing where one has none
 					if ( !bA || !bB )
 					{

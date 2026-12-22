@@ -642,7 +642,7 @@ static void ShapeUnderCurves( std::vector<Field> &fields, std::size_t nField, co
 {
 	Field &f = fields[nField];
 	// how far under a road the ground can be before it's filled, and how far under it's filled to
-	const double Dip = 64.0, Filled = 24.0;
+	const double Dip = 10.0, Filled = 5.0;
 	const double Under = 4.0, Step = 64.0;
 	// ground this far over a road is over it, not in its way
 	const double Over = 4096.0;
@@ -865,7 +865,7 @@ static void ShapeUnderCurves( std::vector<Field> &fields, std::size_t nField, co
 			{
 				DVector corners[3];
 				for ( int i = 0; i < 3; i++ )
-					corners[i] = surface.vertices[surface.triangles[t + i]] - DVector( 0, 0, surface.material.empty() ? 0.0 : 8.0 );
+					corners[i] = surface.vertices[surface.triangles[t + i]] - DVector( 0, 0, surface.flRaised );
 				const DVector ab = corners[1] - corners[0], ac = corners[2] - corners[0];
 				if ( fabs( ab.x * ac.y - ab.y * ac.x ) >= 1.0 )
 					pressFlat( corners, 3 );

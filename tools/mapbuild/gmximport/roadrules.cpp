@@ -246,7 +246,7 @@ namespace roadrules
 					strips.push_back( { x, x + l, material( i == 0 ? pLanes->yellow[1] : pLanes->dash[1] ) } );
 				if ( bTurn )
 				{
-					strips.push_back( { x, x + l, 0 } );
+					strips.push_back( { x, x + l, material( pLanes->turn ) } );
 					x += l;
 				}
 				for ( int i = 0; i < nBackward; i++, x += l )

@@ -675,7 +675,7 @@ int main( int argc, char **argv )
 
 	// roads, laid on the ground
 	const roadrules::LaneMaterials lanes = { { mapName + "/road_lane_dash", mapName + "/road_lane_dash_m" }, { mapName + "/road_lane_yellow", mapName + "/road_lane_yellow_m" },
-		{ mapName + "/road_edge", mapName + "/road_edge_m" } };
+		{ mapName + "/road_edge", mapName + "/road_edge_m" }, mapName + "/road_lane_turn" };
 	std::vector<Road> roads = JoinRoads( data, roadRules, DividedWays( data, place ), place );
 	done( "ways joined" );
 	std::map<std::string, std::pair<hammermesh::CurveData, double>> profiles;

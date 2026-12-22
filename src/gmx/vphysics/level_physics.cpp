@@ -27,6 +27,7 @@
 #include <deque>
 #include <format>
 #include <functional>
+#include <future>
 #include <map>
 #include <mutex>
 #include <set>
@@ -123,6 +124,16 @@ namespace gmx::vphysics
 		constexpr double SeaPiece = 32768.0;
 		constexpr int MaxSeaBoxes = 65536;
 
+		/// A sweep cell's triangles become placements a square this wide at a time as something comes near, a quarter of that
+		/// where there are more than SweepSquareTriangles, down to SweepSquareLeast: each is made in a few milliseconds
+		constexpr double SweepSquare = 4096.0;
+		constexpr double SweepSquareLeast = 1024.0;
+		constexpr std::size_t SweepSquareTriangles = 1000;
+		/// Nothing is made for players and objects all this far over it
+		constexpr double HighOver = 8192.0;
+		/// Sweep cells being cut into squares at once
+		constexpr std::size_t SweepJobs = 3;
+
 		/// Solid instances become placements a square this wide at a time, as something comes near
 		constexpr double InstancePiece = 32768.0;
 
@@ -183,6 +194,9 @@ namespace gmx::vphysics
 			/// Its extent on x and y, in the world
 			double min[2]{};
 			double max[2]{};
+			/// On z, where it's known
+			double low = -1e300;
+			double high = 1e300;
 			/// The sea it's the water of, else -1
 			int sea = -1;
 			void* object = nullptr;
@@ -225,6 +239,30 @@ namespace gmx::vphysics
 			std::shared_ptr<const InstanceShapes> shapes;
 		};
 
+		/// Some of a sweep cell's triangles: those of a surface whose middles are in a square of its own, from its corner
+		struct SweepPiece
+		{
+			int surface = 0;
+			double size = 0.0;
+			int x = 0;
+			int y = 0;
+			/// In the world
+			partition::Bounds bounds{{1e300, 1e300, 1e300}, {-1e300, -1e300, -1e300}};
+
+			bool Has(const Vector3f& a, const Vector3f& b, const Vector3f& c) const
+			{
+				return static_cast<int>(std::floor((a.x + b.x + c.x) / 3.0 / size)) == x && static_cast<int>(std::floor((a.y + b.y + c.y) / 3.0 / size)) == y;
+			}
+		};
+
+		/// A cell something is over, and how high that is in HighOver / 2 steps
+		struct Centre
+		{
+			CellKey cell;
+			std::int32_t height = 0;
+			auto operator<=>(const Centre&) const = default;
+		};
+
 		struct State
 		{
 			/// The client's, else the server's
@@ -260,7 +298,17 @@ namespace gmx::vphysics
 			/// Cells whose placements stay
 			std::unordered_set<CellKey, CellHash> kept;
 			/// The players' and awake objects' cells they're for
-			std::vector<CellKey> centres;
+			std::vector<Centre> centres;
+			/// By wanted cell, how low the lowest of those it's for is
+			std::unordered_map<CellKey, double, CellHash> lowest;
+			/// Placements that are wanted but for being too far down
+			std::vector<std::size_t> below;
+			/// The sweep cells by the cells they're in, those cut into placements, and those being
+			PlacementCells sweepCells;
+			std::unordered_set<std::uint32_t> sweepsCut;
+			std::map<std::uint32_t, std::future<std::vector<SweepPiece>>> sweepsCutting;
+			/// To cut, the next at the back
+			std::vector<std::uint32_t> sweepsQueued;
 			/// Placements to let go, before pending is placed
 			std::vector<std::size_t> going;
 			/// Cells placed at once before a step
@@ -476,8 +524,8 @@ namespace gmx::vphysics
 			return collide;
 		}
 
-		/// A sweep cell's colliding triangles of one surface, relative to its corner
-		void* SweepsCollide(void* collision, const level::Level& level, std::uint32_t cell, int surface, std::size_t& cost)
+		/// A sweep cell's colliding triangles of one surface, relative to its corner. piece: only its own
+		void* SweepsCollide(void* collision, const level::Level& level, std::uint32_t cell, int surface, const SweepPiece* piece, std::size_t& cost)
 		{
 			const auto& slots = *KnownSlots();
 			auto* soup = Virtual<void* (*)(void*)>(collision, slots.polysoupCreate)(collision);
@@ -496,7 +544,7 @@ namespace gmx::vphysics
 				for (std::size_t t = 0; t + 2 < part.indices.size(); t += 3)
 				{
 					auto a = point(t), b = point(t + 1), c = point(t + 2);
-					if (Sliver(a, b, c))
+					if (Sliver(a, b, c) || (piece && !piece->Has(a, b, c)))
 						continue;
 					Virtual<void (*)(void*, void*, const Vector3f&, const Vector3f&, const Vector3f&, int)>(collision, slots.polysoupAddTriangle)(
 						collision, soup, a, b, c, 0);
@@ -509,6 +557,64 @@ namespace gmx::vphysics
 			Virtual<void (*)(void*, void*)>(collision, slots.polysoupDestroy)(collision, soup);
 			cost = static_cast<std::size_t>(triangles);
 			return collide;
+		}
+
+		/// A sweep cell's colliding triangles in squares. Any thread
+		std::vector<SweepPiece> CutSweeps(const level::Level& level, std::uint32_t cell)
+		{
+			auto built = level.sweeps.Built(cell);
+			const auto corner = level.sweeps.CornerOf(cell);
+			using Triangle = std::array<Vector3f, 3>;
+			std::map<std::tuple<int, int, int>, std::vector<Triangle>> squares;
+			auto square = [](const Triangle& t, double size) {
+				return std::pair{static_cast<int>(std::floor((t[0].x + t[1].x + t[2].x) / 3.0 / size)),
+					static_cast<int>(std::floor((t[0].y + t[1].y + t[2].y) / 3.0 / size))};
+			};
+			for (const auto& part : built->parts)
+			{
+				if (!part.collides)
+					continue;
+				const int surface = SurfaceOf(level, part.material);
+				for (std::size_t t = 0; t + 2 < part.indices.size(); t += 3)
+				{
+					Triangle triangle;
+					for (std::size_t k = 0; k < 3; ++k)
+					{
+						const auto& position = built->vertices[part.indices[t + k]].position;
+						triangle[k] = {position[0], position[1], position[2]};
+					}
+					if (Sliver(triangle[0], triangle[1], triangle[2]))
+						continue;
+					auto [x, y] = square(triangle, SweepSquare);
+					squares[{surface, x, y}].push_back(triangle);
+				}
+			}
+			std::vector<SweepPiece> pieces;
+			auto cut = [&](auto& self, int surface, double size, int x, int y, const std::vector<Triangle>& triangles) -> void {
+				if (triangles.size() > SweepSquareTriangles && size > SweepSquareLeast)
+				{
+					std::map<std::pair<int, int>, std::vector<Triangle>> quarters;
+					for (const auto& triangle : triangles)
+						quarters[square(triangle, size * 0.5)].push_back(triangle);
+					for (const auto& [at, own] : quarters)
+						self(self, surface, size * 0.5, at.first, at.second, own);
+					return;
+				}
+				SweepPiece piece{surface, size, x, y};
+				for (const auto& triangle : triangles)
+				{
+					for (const auto& point : triangle)
+					{
+						auto at = corner + math::Vector3d(math::Vector3f{point.x, point.y, point.z});
+						piece.bounds.min = {std::min(piece.bounds.min.x, at.x), std::min(piece.bounds.min.y, at.y), std::min(piece.bounds.min.z, at.z)};
+						piece.bounds.max = {std::max(piece.bounds.max.x, at.x), std::max(piece.bounds.max.y, at.y), std::max(piece.bounds.max.z, at.z)};
+					}
+				}
+				pieces.push_back(piece);
+			};
+			for (const auto& [key, triangles] : squares)
+				cut(cut, std::get<0>(key), SweepSquare, std::get<1>(key), std::get<2>(key), triangles);
+			return pieces;
 		}
 
 		/// A sea's fluid as vbsp writes a water volume's (water surface, damping 0.01, no current), filled in by vphysics' own
@@ -832,6 +938,42 @@ namespace gmx::vphysics
 			return made;
 		}
 
+		/// All the sweep cells' triangles, an object per surface each has
+		void MakeSweeps(State& state, const level::Level& level)
+		{
+			for (std::uint32_t cell = 0; cell < level.sweeps.CellCount(); ++cell)
+			{
+				std::vector<int> surfaces;
+				auto add = [&](std::uint32_t material) {
+					auto surface = SurfaceOf(level, material);
+					if (std::ranges::find(surfaces, surface) == surfaces.end())
+						surfaces.push_back(surface);
+				};
+				for (const auto& [material, collides] : level.sweeps.MaterialsOf(cell))
+				{
+					if (collides)
+						add(material);
+				}
+				// its buildings' are only known once it's made: any of the map's, those it hasn't come to nothing
+				for (const auto& style : level.sweeps.Data().buildingStyles)
+				{
+					for (auto material : {style.wall, style.ground, style.roofFlat, style.roofPitched, style.flat})
+					{
+						if (material != gmxmap::NoIndex)
+							add(material);
+					}
+				}
+				const auto& bounds = level.sweeps.BoundsOf(cell);
+				auto corner = level.sweeps.CornerOf(cell);
+				for (auto surface : surfaces)
+				{
+					AddLater(state,
+						[&level, cell, surface](std::size_t& cost) { return SweepsCollide(PhysicsInterfaces().collision, level, cell, surface, nullptr, cost); },
+						surface, gmxmap::ContentsSolid, corner, bounds.min.x, bounds.min.y, bounds.max.x, bounds.max.y, "gmx sweep");
+				}
+			}
+		}
+
 		void Make(State& state, const level::Level& level)
 		{
 			auto start = std::chrono::steady_clock::now();
@@ -889,27 +1031,6 @@ namespace gmx::vphysics
 					meshCount += static_cast<int>(group.meshes.size());
 				}
 			}
-			// a sweep cell's triangles, an object per surface they have
-			int sweepCells = 0;
-			for (std::uint32_t cell = 0; cell < level.sweeps.CellCount(); ++cell)
-			{
-				std::vector<int> surfaces;
-				for (const auto& [material, collides] : level.sweeps.MaterialsOf(cell))
-				{
-					auto surface = SurfaceOf(level, material);
-					if (collides && std::ranges::find(surfaces, surface) == surfaces.end())
-						surfaces.push_back(surface);
-				}
-				const auto& bounds = level.sweeps.BoundsOf(cell);
-				auto corner = level.sweeps.CornerOf(cell);
-				for (auto surface : surfaces)
-				{
-					AddLater(state,
-						[&level, cell, surface](std::size_t& cost) { return SweepsCollide(PhysicsInterfaces().collision, level, cell, surface, cost); },
-						surface, gmxmap::ContentsSolid, corner, bounds.min.x, bounds.min.y, bounds.max.x, bounds.max.y, "gmx sweep");
-				}
-				sweepCells += surfaces.empty() ? 0 : 1;
-			}
 			int chunks = 0;
 			for (const auto& chunk : level.chunks)
 			{
@@ -926,8 +1047,8 @@ namespace gmx::vphysics
 			}
 			state.instancePieces.clear();
 			int seas = MakeSeas(state, level);
-			Log::Info("map {}: {} hulls, {} meshes, {} sweep cells, {} ground chunks and {} seas in {} static objects, in {:.0f} ms",
-				level.name, hullCount, meshCount, sweepCells, chunks, seas, state.placements.size(),
+			Log::Info("map {}: {} hulls, {} meshes, {} ground chunks and {} seas in {} static objects, in {:.0f} ms",
+				level.name, hullCount, meshCount, chunks, seas, state.placements.size(),
 				std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count());
 		}
 
@@ -1072,13 +1193,99 @@ namespace gmx::vphysics
 			}
 		}
 
-		/// The players' cells and the awake objects', each once
-		std::vector<CellKey> Centres(State& state, std::span<const math::Vector3d> players)
+		/// Starts cutting a sweep cell on a worker
+		std::future<std::vector<SweepPiece>> StartCut(State& state, std::uint32_t cell)
 		{
-			std::vector<CellKey> centres;
+			return std::async(std::launch::async, [level = state.level, cell] { return CutSweeps(*level, cell); });
+		}
+
+		/// A cut cell's squares as placements, queued where they're wanted
+		void AddCut(State& state, std::uint32_t cell, const std::vector<SweepPiece>& pieces)
+		{
+			state.sweepsCut.insert(cell);
+			const auto& level = *state.level;
+			const bool all = state.wantedOf == state.placements.size();
+			for (const auto& piece : pieces)
+			{
+				const auto& b = piece.bounds;
+				AddLater(state,
+					[&level, cell, piece](std::size_t& cost) { return SweepsCollide(PhysicsInterfaces().collision, level, cell, piece.surface, &piece, cost); },
+					piece.surface, gmxmap::ContentsSolid, level.sweeps.CornerOf(cell), b.min.x, b.min.y, b.max.x, b.max.y, "gmx sweep");
+				state.placements.back().low = b.min.z;
+				state.placements.back().high = b.max.z;
+				IndexPlacement(state, state.placements.size() - 1);
+				if (InAny(state.placements.back(), state.wanted))
+					state.pending.push_back(state.placements.size() - 1);
+			}
+			if (all)
+				state.wantedOf = state.placements.size();
+		}
+
+		/// Every sweep cell a box is in cut by the time it's back
+		void CutSweepsNow(State& state, const partition::Bounds& box)
+		{
+			for (auto y = CellIndex(box.min.y); y <= CellIndex(box.max.y); ++y)
+			{
+				for (auto x = CellIndex(box.min.x); x <= CellIndex(box.max.x); ++x)
+				{
+					std::vector<std::uint32_t> cells;
+					state.sweepCells.AnyAt({x, y}, [&](std::uint32_t cell) {
+						if (!state.sweepsCut.contains(cell))
+							cells.push_back(cell);
+						return false;
+					});
+					for (auto cell : cells)
+					{
+						auto cutting = state.sweepsCutting.find(cell);
+						auto pieces = cutting != state.sweepsCutting.end() ? cutting->second.get() : StartCut(state, cell).get();
+						if (cutting != state.sweepsCutting.end())
+							state.sweepsCutting.erase(cutting);
+						AddCut(state, cell, pieces);
+					}
+				}
+			}
+		}
+
+		/// Puts the queue in order, nearest last, and what's too far down aside
+		void SortPending(State& state)
+		{
+			state.pending.insert(state.pending.end(), state.below.begin(), state.below.end());
+			state.below.clear();
+			std::ranges::sort(state.pending);
+			auto [from, to] = std::ranges::unique(state.pending);
+			state.pending.erase(from, to);
+			std::vector<std::pair<int, std::size_t>> queued;
+			for (auto index : state.pending)
+			{
+				const auto& placement = state.placements[index];
+				int nearest = std::numeric_limits<int>::max();
+				double lowest = 1e300;
+				placement.cells.AnyOf(state.wanted, [&](const auto& entry) {
+					nearest = std::min(nearest, entry.second);
+					if (auto low = state.lowest.find(entry.first); low != state.lowest.end())
+						lowest = std::min(lowest, low->second);
+					return false;
+				});
+				if (nearest == std::numeric_limits<int>::max() || Done(placement))
+					continue;
+				if (lowest > placement.high + HighOver)
+					state.below.push_back(index);
+				else
+					queued.emplace_back(nearest, index);
+			}
+			std::ranges::sort(queued, std::greater{});
+			state.pending.clear();
+			for (const auto& [distance, index] : queued)
+				state.pending.push_back(index);
+		}
+
+		/// The players' cells and the awake objects', each once
+		std::vector<Centre> Centres(State& state, std::span<const math::Vector3d> players)
+		{
+			std::vector<Centre> centres;
 			auto add = [&](const math::Vector3d& at) {
-				if (std::isfinite(at.x) && std::isfinite(at.y))
-					centres.push_back({CellIndex(at.x), CellIndex(at.y)});
+				if (std::isfinite(at.x) && std::isfinite(at.y) && std::isfinite(at.z))
+					centres.push_back({{CellIndex(at.x), CellIndex(at.y)}, static_cast<std::int32_t>(std::clamp(std::floor(at.z / (HighOver * 0.5)), -1e8, 1e8))});
 			};
 			for (const auto& player : players)
 				add(player);
@@ -1094,9 +1301,11 @@ namespace gmx::vphysics
 
 		/// The cells to place and keep around centres: what comes into reach is queued, nearest last, and what goes out of
 		/// keeping is let go
-		void Reach(State& state, std::vector<CellKey> centres)
+		void Reach(State& state, std::vector<Centre> centres)
 		{
-			for (const auto& centre : centres)
+			state.sweepsQueued.clear();
+			std::map<std::uint32_t, int> cutting;
+			for (const auto& [centre, height] : centres)
 			{
 				double low[2] = {(centre.x - KeepCells) * CellSize, (centre.y - KeepCells) * CellSize};
 				double high[2] = {(centre.x + KeepCells + 1) * CellSize, (centre.y + KeepCells + 1) * CellSize};
@@ -1106,22 +1315,37 @@ namespace gmx::vphysics
 			}
 			std::unordered_map<CellKey, int, CellHash> wanted;
 			std::unordered_set<CellKey, CellHash> kept;
-			for (const auto& centre : centres)
+			std::unordered_map<CellKey, double, CellHash> lowest;
+			for (const auto& [centre, height] : centres)
 			{
 				for (int dy = -KeepCells; dy <= KeepCells; ++dy)
 				{
 					for (int dx = -KeepCells; dx <= KeepCells; ++dx)
 					{
 						CellKey key{centre.x + dx, centre.y + dy};
+						const int away = std::max(std::abs(dx), std::abs(dy));
+						if (away <= ReachCells)
+						{
+							auto [low, first] = lowest.try_emplace(key, height * HighOver * 0.5);
+							low->second = std::min(low->second, height * HighOver * 0.5);
+							state.sweepCells.AnyAt(key, [&](std::uint32_t cell) {
+								if (!state.sweepsCut.contains(cell) && !state.sweepsCutting.contains(cell) &&
+									height * HighOver * 0.5 <= state.level->sweeps.BoundsOf(cell).max.z + HighOver)
+								{
+									auto [at, added] = cutting.try_emplace(cell, away);
+									at->second = std::min(at->second, away);
+								}
+								return false;
+							});
+						}
 						if (!state.cells.AnyAt(key, [](std::uint32_t) { return true; }))
 							continue;
 						kept.insert(key);
-						int distance = std::max(std::abs(dx), std::abs(dy));
-						if (distance > ReachCells)
+						if (away > ReachCells)
 							continue;
-						auto [at, added] = wanted.try_emplace(key, distance);
+						auto [at, added] = wanted.try_emplace(key, away);
 						if (!added)
-							at->second = std::min(at->second, distance);
+							at->second = std::min(at->second, away);
 					}
 				}
 			}
@@ -1158,25 +1382,43 @@ namespace gmx::vphysics
 			state.wantedOf = state.placements.size();
 			state.kept = std::move(kept);
 			state.centres = std::move(centres);
+			state.lowest = std::move(lowest);
+			SortPending(state);
+			std::vector<std::pair<int, std::uint32_t>> order;
+			for (const auto& [cell, away] : cutting)
+				order.emplace_back(away, cell);
+			std::ranges::sort(order, std::greater{});
+			for (const auto& [away, cell] : order)
+				state.sweepsQueued.push_back(cell);
+		}
 
-			std::ranges::sort(state.pending);
-			auto [from, to] = std::ranges::unique(state.pending);
-			state.pending.erase(from, to);
-			std::vector<std::pair<int, std::size_t>> queued;
-			for (auto index : state.pending)
+		/// Sweep cells to be cut started, and those that are done taken in. first: all of them now
+		void UpdateCuts(State& state, bool first)
+		{
+			bool added = false;
+			do
 			{
-				int nearest = std::numeric_limits<int>::max();
-				state.placements[index].cells.AnyOf(state.wanted, [&](const auto& entry) {
-					nearest = std::min(nearest, entry.second);
-					return false;
-				});
-				if (nearest != std::numeric_limits<int>::max() && !Done(state.placements[index]))
-					queued.emplace_back(nearest, index);
-			}
-			std::ranges::sort(queued, std::greater{});
-			state.pending.clear();
-			for (const auto& [distance, index] : queued)
-				state.pending.push_back(index);
+				while (!state.sweepsQueued.empty() && (first || state.sweepsCutting.size() < SweepJobs))
+				{
+					auto cell = state.sweepsQueued.back();
+					state.sweepsQueued.pop_back();
+					if (!state.sweepsCut.contains(cell) && !state.sweepsCutting.contains(cell))
+						state.sweepsCutting.emplace(cell, StartCut(state, cell));
+				}
+				for (auto it = state.sweepsCutting.begin(); it != state.sweepsCutting.end();)
+				{
+					if (!first && it->second.wait_for(std::chrono::seconds(0)) != std::future_status::ready)
+					{
+						++it;
+						continue;
+					}
+					AddCut(state, it->first, it->second.get());
+					it = state.sweepsCutting.erase(it);
+					added = true;
+				}
+			} while (first && !state.sweepsQueued.empty());
+			if (added)
+				SortPending(state);
 		}
 
 		/// Placements around players and awake objects, a few a tick or frame. The first time all at once
@@ -1187,6 +1429,7 @@ namespace gmx::vphysics
 			auto centres = Centres(state, players);
 			if (first || centres != state.centres || !state.forced.empty())
 				Reach(state, std::move(centres));
+			UpdateCuts(state, first);
 			auto started = Clock::now();
 			int done = 0;
 			auto inTime = [&] { return first || done == 0 || Clock::now() - started < ServerPlaceTime; };
@@ -1293,18 +1536,21 @@ namespace gmx::vphysics
 				partition::Bounds box{{low[0], low[1], 0.0}, {high[0], high[1], 0.0}};
 				SeasAround(state, *state.level, box);
 				InstancesAround(state, box);
+				CutSweepsNow(state, box);
+				// well before it gets there: vphysics can miss what's made right in front of a fast one
+				const double ahead = std::max(HighOver, reach * 16.0);
 				for (auto y = CellIndex(low[1]); y <= CellIndex(high[1]); ++y)
 				{
 					for (auto x = CellIndex(low[0]); x <= CellIndex(high[0]); ++x)
 					{
 						// all it has is placed
-						if (state.pending.empty() && state.wantedOf == state.placements.size() && state.wanted.contains({x, y}))
+						if (state.pending.empty() && state.below.empty() && state.wantedOf == state.placements.size() && state.wanted.contains({x, y}))
 							continue;
 						bool any = false;
 						state.cells.AnyAt({x, y}, [&](std::uint32_t index) {
 							const auto& placement = state.placements[index];
 							if (Done(placement) || placement.max[0] < low[0] || placement.min[0] > high[0] || placement.max[1] < low[1] ||
-								placement.min[1] > high[1])
+								placement.min[1] > high[1] || placement.high < at.z - ahead || placement.low > at.z + ahead)
 								return false;
 							if (!started)
 								started = Clock::now();
@@ -1390,6 +1636,12 @@ namespace gmx::vphysics
 			state.forced.clear();
 			state.idle.clear();
 			state.idleCost = 0;
+			state.lowest.clear();
+			state.below.clear();
+			state.sweepCells.Clear();
+			state.sweepsCut.clear();
+			state.sweepsQueued.clear();
+			state.sweepsCutting.clear();
 		}
 
 		/// Places around players and awake objects unless -gmx_all_collision, or where this build's vphysics
@@ -1406,6 +1658,11 @@ namespace gmx::vphysics
 				return;
 			}
 			IndexCells(state);
+			for (std::uint32_t cell = 0; cell < state.level->sweeps.CellCount(); ++cell)
+			{
+				const auto& b = state.level->sweeps.BoundsOf(cell);
+				state.sweepCells.Add(cell, {{CellIndex(b.min.x), CellIndex(b.min.y)}, {CellIndex(b.max.x), CellIndex(b.max.y)}});
+			}
 			state.aroundActivity = true;
 			Log::Info("map {}: the {}'s objects are made around players and awake objects, in {} cells", state.level->name,
 				state.client ? "client" : "server", state.cells.CellCount());
@@ -1542,6 +1799,7 @@ namespace gmx::vphysics
 			PlaceAroundActivity(state, near);
 		else
 		{
+			MakeSweeps(state, *level);
 			for (const auto& instance : level->instances)
 			{
 				if (state.shapes && (instance.flags & gmxmap::InstanceSolid) && state.shapes->Collide(instance.model))

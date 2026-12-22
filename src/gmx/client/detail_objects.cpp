@@ -478,6 +478,8 @@ namespace gmx::client
 					along = along * along * (3.0f - 2.0f * along);
 					for (std::size_t channel = 0; channel < 3; ++channel)
 						instance.colour[channel] = light[channel] * look.detailTint[channel] * std::min(std::lerp(look.tints[0][channel], look.tints[1][channel], along), 1.0f);
+					for (float channel : type.growth.colour)
+						instance.colour[3] = instance.colour[3] * 256.0f + std::round(std::sqrt(std::clamp(channel, 0.0f, 1.0f)) * 255.0f);
 					instance.turn[0] = static_cast<float>(std::cos(yaw));
 					instance.turn[1] = static_cast<float>(std::sin(yaw));
 					instance.turn[2] = static_cast<float>(sprite->orientation);
@@ -679,6 +681,8 @@ struct VsOut
 	float4 uvFog : TEXCOORD0;
 	float4 colourFade : TEXCOORD1;
 	float3 place : TEXCOORD2;
+	// all the type's sprites' mean colour, and how much of that it has
+	float4 mean : TEXCOORD3;
 };
 
 VsOut Vs(VsIn v)
@@ -688,9 +692,12 @@ VsOut Vs(VsIn v)
 	float3 toEye = eye.xyz - base;
 	float distance = length(toEye);
 	float share = saturate(lod.x * lod.x / max(distance * distance, 1.0)) * saturate((lod.y - distance) / max(lod.y - lod.w, 1.0));
+	// from above they're upright cards seen by their edges: far off the ground's own colour does better
+	float above = smoothstep(0.08, 0.3, toEye.z / max(distance, 1.0)) * smoothstep(900.0, 2600.0, distance);
+	share *= 1.0 - above;
 	// over the last sixteenth of the share it's in
 	float fade = saturate((share - v.place.w) * 16.0 / max(share, 0.0001));
-	float grow = min(rsqrt(max(share, 0.0001)), lod.z);
+	float grow = min(max(distance / lod.x, 1.0), lerp(lod.z, 1.0, above));
 	float2 flat = toEye.xy / max(length(toEye.xy), 0.001);
 	float3 right = v.turn.z > 0.5 ? float3(-flat.y, flat.x, 0) : float3(v.turn.x, v.turn.y, 0);
 	// far ones grow wider more than taller
@@ -705,6 +712,9 @@ VsOut Vs(VsIn v)
 	float3 colour = v.colour.rgb * lerp(lerp(0.55, 0.85, saturate(distance / 3072.0)), 1.0, sqrt(v.corner.y));
 	o.colourFade = float4(colour, fade);
 	o.place = world.xyz;
+	// a byte each, square roots
+	float3 mean = fmod(floor(v.colour.w / float3(65536.0, 256.0, 1.0)), 256.0) / 255.0;
+	o.mean = float4(mean * mean, 0.85 * smoothstep(500.0, 2800.0, distance));
 	return o;
 }
 
@@ -744,6 +754,8 @@ float4 Ps(VsOut i, float2 pixel : VPOS) : COLOR
 	clip(i.colourFade.w - Dither(pixel));
 	float4 albedo = tex2D(sheet, i.uvFog.xy);
 	clip(albedo.a - 0.5);
+	// one like another far off, as the ground under them is there
+	albedo.rgb = lerp(albedo.rgb, i.mean.rgb, i.mean.w);
 	// as the ground it's on is
 	const float3 up = float3(0, 0, 1);
 	float3 light = sunTerms.z > 0.5 ? SkyLight(up) + SunLight(i.place, up) : liveLight.rgb + liveLight.w;

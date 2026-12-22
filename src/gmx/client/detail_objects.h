@@ -20,7 +20,8 @@
 // distance's share fade out dithered. The ranks go in bands, a quarter as many each, in cells twice as wide drawn twice as
 // far, so far ground takes about as many sprites as near. A sprite takes the ground's baked light under it.
 // They fade out from an env_detail_controller's "fademindist" to its "fademaxdist", as Source's do, or over the last
-// quarter of DetailReach without one, both times gmx_detail_distance. Past them the ground has their colour (DetailGrowth)
+// quarter of DetailReach without one, both times gmx_detail_distance. Past them the ground has their colour (DetailGrowth),
+// which far ones come to as well, and which is all there is of far ones seen from above
 
 namespace gmx::client
 {

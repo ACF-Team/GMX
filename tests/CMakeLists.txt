@@ -24,6 +24,7 @@ add_executable(gmx_tests
 	mapbuild/gmxbsp_layout_tests.cpp
 	mapbuild/gmxmap_tests.cpp
 	mapbuild/gmxbuilding_tests.cpp
+	mapbuild/gmxfoliage_tests.cpp
 	mapbuild/gmxsweep_tests.cpp
 	math/agreement_tests.cpp
 	math/convention_tests.cpp
@@ -73,6 +74,8 @@ target_link_libraries(gmx_tests PRIVATE gmx gmx_bsp gmx_update miniz sdk_referen
 # the map tools' simplifier, which gmx.dll doesn't have
 target_sources(gmx_tests PRIVATE ${PROJECT_SOURCE_DIR}/src/gmx/world/mesh_simplify.cpp ${GMX_MESHOPT_DIR}/simplifier.cpp ${GMX_MESHOPT_DIR}/allocator.cpp)
 target_include_directories(gmx_tests PRIVATE ${GMX_MESHOPT_DIR})
+# the mesh file the map tools share with the editor
+target_include_directories(gmx_tests SYSTEM PRIVATE ${PROJECT_SOURCE_DIR}/third_party/hammer-retooled/public ${GMX_ZSTD_DIR})
 gmx_configure_target(gmx_tests)
 
 # Something for the module watcher to see get loaded

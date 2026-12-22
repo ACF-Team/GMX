@@ -331,7 +331,6 @@ namespace gmx::engine
 			auto traceSolid = [&](const vphysics::InstanceShapes::Solid& solid) {
 				if (Get<bool>(trace, Offsets().traceAllSolid))
 					return;
-				const auto& instance = level.instances[solid.instance];
 				math::Vector3d origin{solid.origin[0], solid.origin[1], solid.origin[2]};
 				double radius = solid.radius;
 				// its sphere against the whole sweep
@@ -343,7 +342,7 @@ namespace gmx::engine
 				RayFrom(ray, start - origin, delta, local);
 				alignas(16) std::byte hit[TraceSize]{};
 				Put(hit, Offsets().traceFraction, 1.0f);
-				vphysics::TraceCollide(local, shapes->Collide(instance.model), level::InstanceAngles(instance), hit);
+				vphysics::TraceCollide(local, shapes->Collide(solid.model), solid.angles, hit);
 				bool startSolid = Get<bool>(hit, Offsets().traceStartSolid);
 				bool allSolid = Get<bool>(hit, Offsets().traceAllSolid);
 				if (startSolid)
@@ -360,7 +359,7 @@ namespace gmx::engine
 				Put(trace, Offsets().traceContents, ContentsSolid);
 				Put(trace, Offsets().traceFractionLeftSolid, Get<float>(hit, Offsets().traceFractionLeftSolid));
 				Put(trace, Offsets().traceSurfaceName, static_cast<const char*>("**studio**"));
-				Put(trace, Offsets().traceSurfaceProps, static_cast<std::int16_t>(shapes->Surface(instance.model)));
+				Put(trace, Offsets().traceSurfaceProps, static_cast<std::int16_t>(shapes->Surface(solid.model)));
 				Put(trace, Offsets().traceSurfaceFlags, std::uint16_t{0});
 				PutTrace(trace, startPos, delta, math::Dot(normal, origin));
 			};

@@ -48,6 +48,8 @@ namespace gmx::client
 		GpuCull,
 		GpuSeen,
 		GpuNewlySeen,
+		/// Trees and bushes, picking them too
+		GpuPlants,
 		/// gmx_shaderapi's counts a frame: draws, rendering scopes begun, image layout changes and submits
 		Draws,
 		RenderingScopes,

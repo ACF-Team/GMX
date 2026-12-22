@@ -9,6 +9,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <string>
 
 namespace gmxmap
 {
@@ -81,6 +82,11 @@ namespace gmxmap
 		BuildingStylesLump = 38,
 		/// Squares of buildings as boxes, for far off. Their boxes are in SWEEP_SHAPE_DATA
 		BuildingFarLump = 39,
+		/// What FOLIAGE is: a FoliageModel each, 256 at most
+		FoliageModelsLump = 40,
+		/// Squares of FOLIAGE, sorted by y then x
+		FoliageCellsLump = 41,
+		FoliageLump = 42,
 	};
 
 	/// The stock lump_t of version 20
@@ -784,6 +790,68 @@ namespace gmxmap
 	};
 	static_assert(sizeof(BuildingFar) == 48);
 	inline constexpr int BuildingFarCells = 4;
+
+	/// FOLIAGE_MODELS
+	struct FoliageModel
+	{
+		/// MODELS
+		std::uint32_t model;
+		/// InstanceSolid and InstanceCastsShadows
+		std::uint32_t flags;
+	};
+	static_assert(sizeof(FoliageModel) == 8);
+
+	inline constexpr double FoliageCellSize = 16384.0;
+
+	/// The world material foliage with the model material is drawn with, under materials/
+	inline std::string FoliageMaterial(const std::string& map, const std::string& material)
+	{
+		return "maps/" + map + "/foliage/" + material;
+	}
+
+	/// FOLIAGE_CELLS: a square's plants
+	struct FoliageCell
+	{
+		/// Its corner is index times FoliageCellSize
+		std::int32_t index[2];
+		/// FOLIAGE
+		std::uint32_t first, count;
+		/// A plant's height is low and its z times step
+		float low, step;
+	};
+	static_assert(sizeof(FoliageCell) == 24);
+
+	/// FOLIAGE: a tree or a bush
+	struct Foliage
+	{
+		/// In 65536ths of its cell from its corner, and up
+		std::uint16_t x, y, z;
+		/// FOLIAGE_MODELS
+		std::uint8_t model;
+		/// FoliageScale
+		std::uint8_t size;
+	};
+	static_assert(sizeof(Foliage) == 8);
+
+	inline constexpr float FoliageLeastScale = 0.25f, FoliageMostScale = 2.25f;
+
+	inline float FoliageScale(const Foliage& plant)
+	{
+		return FoliageLeastScale + static_cast<float>(plant.size) * ((FoliageMostScale - FoliageLeastScale) / 255.0f);
+	}
+
+	/// Its turn in 256ths, by where it is
+	inline std::uint32_t FoliageTurn(const Foliage& plant)
+	{
+		return ((plant.x * 73856093u) ^ (plant.y * 19349663u)) >> 11 & 255u;
+	}
+
+	inline void FoliageOrigin(const FoliageCell& cell, const Foliage& plant, double (&origin)[3])
+	{
+		origin[0] = (cell.index[0] + (plant.x + 0.5) / 65536.0) * FoliageCellSize;
+		origin[1] = (cell.index[1] + (plant.y + 0.5) / 65536.0) * FoliageCellSize;
+		origin[2] = static_cast<double>(cell.low) + static_cast<double>(plant.z) * static_cast<double>(cell.step);
+	}
 
 	struct BuildingBox
 	{

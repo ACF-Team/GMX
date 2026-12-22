@@ -99,6 +99,44 @@ struct GmxWorldDraw
 	int batch;
 };
 
+// A kind of plant, at its natural size
+struct GmxPlantModel
+{
+	float middle, radius;		// the sphere it's in, on the line up from its origin
+	float height;
+	int levels;					// of detail, 4 at most
+};
+
+// A run of triangles of a plant's at a level of detail, in a world mesh
+struct GmxPlantPart
+{
+	int model, level;
+	int batch;					// which SetPlantDraws it's drawn with
+	int block;					// a GmxWorldMesh's
+	bool wide;
+	int vertexOffset;
+	unsigned int firstIndex;
+	unsigned int indexCount;
+};
+
+// A square of plants, gmxmap::Foliage in a world mesh's pieces
+struct GmxPlantCell
+{
+	float corner[3];			// from the eye, up to its lowest one's height
+	float step;					// gmxmap::FoliageCell's
+	unsigned long long plants;
+	unsigned int count;
+};
+
+struct GmxPlantView
+{
+	float toClip[12];			// as CullWorld's
+	float levelPixels[4];		// a level is for plants at least this high, in pixels. Under the last they thin out
+	float pixels;				// how high a unit is, one away, over the view's height
+	int leastLevel;				// none is drawn in more detail
+	bool hides;					// leave out what's hidden in the view CullWorldAgain was last for
+};
+
 class IGmxShaderApi
 {
 public:
@@ -158,4 +196,13 @@ public:
 	// the caller's
 	virtual void CullWorld( const GmxWorldDraw *draws, int count, const float *toClip ) = 0;
 	virtual void CullWorldAgain() = 0;
+
+	// Whether plants can be drawn. The rest are for the render thread, in order with the drawing
+	virtual bool PlantsReady() = 0;
+	// What the map's plants are, parts of a batch together
+	virtual void SetPlantModels( const GmxPlantModel *models, int modelCount, const GmxPlantPart *parts, int partCount ) = 0;
+	// Picks a view's plants for the SetPlantDraws after it
+	virtual void CullPlants( const GmxPlantCell *cells, int count, const GmxPlantView &view ) = 0;
+	// Until it's called with -1, a mesh drawn is a batch's plants instead, as with SetWorldDraws
+	virtual void SetPlantDraws( int batch ) = 0;
 };

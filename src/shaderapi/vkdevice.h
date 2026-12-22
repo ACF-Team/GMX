@@ -610,6 +610,13 @@ public:
 	bool CullsWorld() const;
 	void CullWorld( const GmxWorldDraw *pDraws, int nDraws, const float *pToClip );
 	void CullWorldAgain();
+
+	// GMX's trees and bushes (vkplants.cpp)
+	bool PlantsReady() const { return m_bCullReady; }
+	void SetPlantModels( const GmxPlantModel *pModels, int nModels, const GmxPlantPart *pParts, int nParts );
+	void CullPlants( const GmxPlantCell *pCells, int nCells, const GmxPlantView &view );
+	void SetPlantDraws( int nBatch );
+	void DrawPlants();
 	void GenerateMips( CVkTexture *pTex );
 	void DestroyLater( VkImage image, VmaAllocation alloc );
 	void DestroyLater( VkBuffer buffer, VmaAllocation alloc );
@@ -716,6 +723,8 @@ private:
 		VkDeviceSize size;
 		VkDeviceAddress address;
 	};
+	void FullBarrier();
+	void PushPyramid();
 	void InitCull();
 	void ShutdownCull();
 	void FreePyramid();
@@ -745,6 +754,15 @@ private:
 	VkImageView m_PyramidView = VK_NULL_HANDLE;
 	CUtlVector<VkImageView> m_PyramidViews;		// a level each
 	VkExtent2D m_PyramidSize = {};
+	bool m_bPyramidKept = false;	// it's of the view being drawn
+	bool InitPlants();
+	VkPipeline m_PlantPipeline = VK_NULL_HANDLE;
+	CUtlVector<GmxPlantModel> m_PlantModels;
+	CUtlVector<GmxPlantPart> m_PlantParts;			// a batch's together
+	CullBuffer_t m_PlantInput = {}, m_PlantOutput = {};
+	VkDeviceSize m_nPlantCommandsAt = 0, m_nPlantInstancesAt = 0;
+	uint32_t m_nPlants = 0;		// CullPlants was given, 0 for none to draw
+	int m_nPlantBatch = -1;		// what's drawn in a mesh's place, or -1
 	// the vertex streams a world draw has
 	static const uint32_t WORLD_OFFSET_STREAM = 13, WORLD_STREAM = 14;
 	friend class CVkBuffer;

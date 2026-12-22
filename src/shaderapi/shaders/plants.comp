@@ -1,0 +1,193 @@
+#version 460
+#extension GL_EXT_buffer_reference : require
+#extension GL_EXT_buffer_reference2 : require
+#extension GL_EXT_buffer_reference_uvec2 : require
+// A view's plants into instances, a run for each model at each level of detail, and the draw commands for them.
+// Three passes: pick each one's level and count them, sum the counts into where each run starts, write them there
+
+layout(local_size_x = 64) in;
+
+const uint LEVELS = 4;
+
+// gmxmap::Foliage
+struct Plant
+{
+	uint xy;		// a 65536th of its square each
+	uint zModelSize;
+};
+layout(buffer_reference, std430, buffer_reference_align = 4) readonly buffer Plants { Plant plants[]; };
+
+struct Cell
+{
+	float x, y, z;	// its corner from the eye, z where its lowest plant is
+	float zStep;
+	uvec2 plants;
+	uint unused0, unused1;
+};
+layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer Cells { Cell cells[]; };
+
+struct Chunk
+{
+	uint cell;
+	uint first;
+	uint count;
+	uint place;		// of its first in picks
+};
+layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer Chunks { Chunk chunks[]; };
+
+struct Model
+{
+	float middle, radius, height;	// the sphere it's in, and how high it is
+	uint levels;
+};
+layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer Models { Model models[]; };
+
+struct Part
+{
+	uint run;
+	uint indexCount;
+	uint firstIndex;
+	int vertexOffset;
+};
+layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer Parts { Part parts[]; };
+
+struct Command
+{
+	uint indexCount;
+	uint instanceCount;
+	uint firstIndex;
+	int vertexOffset;
+	uint firstInstance;
+};
+layout(buffer_reference, std430, buffer_reference_align = 16) writeonly buffer Commands { Command commands[]; };
+layout(buffer_reference, std430, buffer_reference_align = 16) buffer Numbers { uint n[]; };
+layout(buffer_reference, std430, buffer_reference_align = 16) writeonly buffer Instances { vec4 at[]; };
+
+layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer View
+{
+	vec4 clipX, clipY, clipW;	// rows taking a place from the eye to clip space
+	Cells cells;
+	Chunks chunks;
+	Models models;
+	Parts parts;
+	Numbers counts;				// a count a run, then how many of it are written
+	Numbers picks;				// each plant's run, one up, 0 for not drawn
+	Commands commands;
+	Instances instances;
+	vec2 view;					// its size in pixels
+	vec2 nearRow;				// reversed depth is x + y / w
+	vec4 levelPixels;			// a level is for plants at least this many pixels high
+	float pixels;				// how high a unit is in pixels, one away
+	int hides;
+	int pyramidLevels;
+	uint runCount;
+	uint partCount;
+	uint leastLevel;
+};
+
+layout(set = 0, binding = 0) uniform sampler2D pyramid;
+
+layout(push_constant) uniform Constants
+{
+	View v;
+	uint pass;
+};
+
+vec4 place( Cell cell, Plant plant )
+{
+	vec2 xy = ( vec2( plant.xy & 0xffffu, plant.xy >> 16 ) + 0.5 ) * ( 16384.0 / 65536.0 );
+	float size = float( plant.zModelSize >> 24 ) * ( 2.0 / 255.0 ) + 0.25;
+	return vec4( cell.x + xy.x, cell.y + xy.y, cell.z + float( plant.zModelSize & 0xffffu ) * cell.zStep, size );
+}
+
+bool hidden( vec3 middle, float radius )
+{
+	float w = dot( v.clipW, vec4( middle, 1.0 ) );
+	float nearest = w - radius;
+	if ( nearest <= v.nearRow.y * 1.01 )
+		return false;
+	vec2 at = vec2( dot( v.clipX, vec4( middle, 1.0 ) ), -dot( v.clipY, vec4( middle, 1.0 ) ) ) / w;
+	vec2 reach = vec2( length( v.clipX.xyz ), length( v.clipY.xyz ) ) * radius / nearest;
+	ivec2 from = ivec2( clamp( floor( ( ( at - reach ) * 0.5 + 0.5 ) * v.view ) - 1.0, vec2( 0.0 ), v.view - 1.0 ) );
+	ivec2 to = ivec2( clamp( floor( ( ( at + reach ) * 0.5 + 0.5 ) * v.view ) + 1.0, vec2( 0.0 ), v.view - 1.0 ) );
+	int level = 0;
+	while ( level + 1 < v.pyramidLevels && any( greaterThan( ( to >> ( level + 1 ) ) - ( from >> ( level + 1 ) ), ivec2( 3 ) ) ) )
+		level++;
+	from >>= level + 1;
+	to >>= level + 1;
+	float least = 1.0;
+	for ( int y = from.y; y <= to.y; y++ )
+		for ( int x = from.x; x <= to.x; x++ )
+			least = min( least, texelFetch( pyramid, ivec2( x, y ), level ).x );
+	return ( v.nearRow.x + v.nearRow.y / nearest ) * 1.0001 < least;
+}
+
+uint pick( Cell cell, Plant plant )
+{
+	vec4 at = place( cell, plant );
+	uint m = ( plant.zModelSize >> 16 ) & 0xffu;
+	Model model = v.models.models[m];
+	vec3 middle = at.xyz + vec3( 0.0, 0.0, model.middle * at.w );
+	float radius = model.radius * at.w;
+	vec3 clip = vec3( dot( v.clipX, vec4( middle, 1.0 ) ), dot( v.clipY, vec4( middle, 1.0 ) ), dot( v.clipW, vec4( middle, 1.0 ) ) );
+	// the sphere against the view's sides: a side's plane is w's row with x's or y's on it
+	if ( clip.z + clip.x < -radius * length( v.clipW.xyz + v.clipX.xyz ) || clip.z - clip.x < -radius * length( v.clipW.xyz - v.clipX.xyz ) ||
+		clip.z + clip.y < -radius * length( v.clipW.xyz + v.clipY.xyz ) || clip.z - clip.y < -radius * length( v.clipW.xyz - v.clipY.xyz ) )
+		return 0;
+	float high = model.height * at.w * v.pixels / max( length( middle ), 1.0 );
+	uint level = 0;
+	while ( level + 1 < model.levels && ( high < v.levelPixels[level] || level < v.leastLevel ) )
+		level++;
+	if ( level + 1 >= model.levels && high < v.levelPixels[3] )
+	{
+		// they thin out before they're too small to see
+		float kept = clamp( high / v.levelPixels[3] * 2.0 - 1.0, 0.0, 1.0 );
+		if ( fract( float( plant.xy & 0xffffu ) * 0.61803 ) >= kept )
+			return 0;
+	}
+	if ( v.hides != 0 && hidden( middle, radius ) )
+		return 0;
+	return m * LEVELS + level + 1;
+}
+
+void main()
+{
+	if ( pass == 1 )
+	{
+		if ( gl_GlobalInvocationID.x != 0 )
+			return;
+		uint sum = 0;
+		for ( uint r = 0; r < v.runCount; r++ )
+		{
+			v.counts.n[v.runCount + r] = sum;
+			sum += v.counts.n[r];
+		}
+		for ( uint p = 0; p < v.partCount; p++ )
+		{
+			Part part = v.parts.parts[p];
+			v.commands.commands[p] = Command( part.indexCount, v.counts.n[part.run], part.firstIndex, part.vertexOffset, v.counts.n[v.runCount + part.run] );
+		}
+		return;
+	}
+	Chunk chunk = v.chunks.chunks[gl_WorkGroupID.x];
+	uint i = gl_LocalInvocationIndex;
+	if ( i >= chunk.count )
+		return;
+	Cell cell = v.cells.cells[chunk.cell];
+	Plant plant = Plants( cell.plants ).plants[chunk.first + i];
+	if ( pass == 0 )
+	{
+		uint run = pick( cell, plant );
+		v.picks.n[chunk.place + i] = run;
+		if ( run != 0 )
+			atomicAdd( v.counts.n[run - 1], 1 );
+		return;
+	}
+	uint run = v.picks.n[chunk.place + i];
+	if ( run == 0 )
+		return;
+	uint to = atomicAdd( v.counts.n[v.runCount + run - 1], 1 );
+	// gmxmap::FoliageTurn
+	uint turn = ( ( ( plant.xy & 0xffffu ) * 73856093u ) ^ ( ( plant.xy >> 16 ) * 19349663u ) ) >> 11 & 255u;
+	v.instances.at[to] = vec4( place( cell, plant ).xyz, float( 2u + turn + ( plant.zModelSize >> 24 ) * 256u ) );
+}

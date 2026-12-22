@@ -35,6 +35,23 @@
 			thread.join();
 	}
 
+	// ParallelFor for a few big ones, a thread takes the next as it's done with one
+	template <class Fn>
+	void ParallelEach( size_t n, Fn fn )
+	{
+		std::atomic<size_t> nNext{ 0 };
+		std::vector<std::thread> threads;
+		for ( size_t t = 0; t < std::max<size_t>( 1, std::min<size_t>( std::thread::hardware_concurrency(), n ) ); t++ )
+		{
+			threads.emplace_back( [&] {
+				for ( size_t i; ( i = nNext++ ) < n; )
+					fn( i );
+			} );
+		}
+		for ( std::thread &thread : threads )
+			thread.join();
+	}
+
 	// Roads running side by side at one height: each point's is averaged with the road's beside it there, less so
 	// past half of BesideMetres apart. Carriageways draped across a slope are at different heights where they touch
 	// otherwise. With bKeepShared, points that roads share stay as they are

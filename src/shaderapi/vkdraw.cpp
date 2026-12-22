@@ -597,7 +597,8 @@ bool CVkDevice::PrepareDraw( D3DPRIMITIVETYPE type )
 	key.vsVariant = vsVar;
 	key.psVariant = psVar;
 	uint32_t found = 0;
-	if ( m_nWorldDraws )
+	const bool bPlants = m_nPlantBatch >= 0, bWorld = m_nWorldDraws || bPlants;
+	if ( bWorld )
 	{
 		static const struct { uint8_t usage, index; uint32_t stream; VkFormat format; uint16_t offset; } world[] = {
 			{ D3DDECLUSAGE_POSITION, 0, WORLD_STREAM, VK_FORMAT_R32G32B32_SFLOAT, offsetof( GmxWorldVertex, position ) },
@@ -611,20 +612,22 @@ bool CVkDevice::PrepareDraw( D3DPRIMITIVETYPE type )
 		};
 		for ( const auto &w : world )
 		{
-			if ( ( w.usage == D3DDECLUSAGE_TANGENT || w.usage == D3DDECLUSAGE_BINORMAL ) && !m_pWorldDraws[0].bump )
+			if ( ( w.usage == D3DDECLUSAGE_TANGENT || w.usage == D3DDECLUSAGE_BINORMAL ) && ( bPlants || !m_pWorldDraws[0].bump ) )
 				continue;
 			for ( const DxsoSemantic_t &in : vsInfo.inputs )
 			{
 				if ( in.usage != w.usage || in.index != w.index )
 					continue;
 				found |= 1u << in.reg;
-				key.attribs[key.nAttribs++] = { (uint8_t)in.reg, (uint8_t)w.stream, w.offset, (uint32_t)w.format };
+				// a plant's turn and size are its fourth
+				const VkFormat format = bPlants && w.stream == WORLD_OFFSET_STREAM ? VK_FORMAT_R32G32B32A32_SFLOAT : w.format;
+				key.attribs[key.nAttribs++] = { (uint8_t)in.reg, (uint8_t)w.stream, w.offset, (uint32_t)format };
 				key.bindingMask |= 1u << w.stream;
 			}
 		}
 		key.instanceMask |= 1u << WORLD_OFFSET_STREAM;
 	}
-	for ( int e = 0; !m_nWorldDraws && e < m_pDecl->ElementCount() && key.nAttribs < 16; e++ )
+	for ( int e = 0; !bWorld && e < m_pDecl->ElementCount() && key.nAttribs < 16; e++ )
 	{
 		const D3DVERTEXELEMENT9 &el = m_pDecl->Elements()[e];
 		for ( const DxsoSemantic_t &in : vsInfo.inputs )
@@ -1073,7 +1076,7 @@ bool CVkDevice::PrepareDraw( D3DPRIMITIVETYPE type )
 	// vertex streams
 	for ( uint32_t s = 0; s < 16; s++ )
 	{
-		if ( !( key.bindingMask & ( 1u << s ) ) || ( m_nWorldDraws && s != DUMMY_STREAM ) )
+		if ( !( key.bindingMask & ( 1u << s ) ) || ( ( m_nWorldDraws || m_nPlantBatch >= 0 ) && s != DUMMY_STREAM ) )
 			continue;
 		VkBuffer buf;
 		VkDeviceSize off, stride;
@@ -1128,6 +1131,11 @@ HRESULT CVkDevice::DrawPrimitive( D3DPRIMITIVETYPE type, UINT startVertex, UINT 
 HRESULT CVkDevice::DrawIndexedPrimitive( D3DPRIMITIVETYPE type, INT baseVertex, UINT minIndex, UINT numVertices, UINT startIndex, UINT primCount )
 {
 	VK_LOCK();
+	if ( primCount && m_nPlantBatch >= 0 )
+	{
+		DrawPlants();
+		return D3D_OK;
+	}
 	if ( primCount && m_nWorldDraws )
 	{
 		DrawWorld();

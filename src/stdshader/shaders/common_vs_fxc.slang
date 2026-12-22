@@ -5,8 +5,21 @@
 
 #include "common_fxc.slang"
 
-// Where a world mesh of GMX's is from the model matrix's origin, an instance each. 0 for every other mesh
-#define GMX_WORLD_OFFSET float3 vWorldOffset : TEXCOORD7;
+// Where a world mesh of GMX's is from the model matrix's origin, an instance each. 0 for every other mesh, with w 1.
+// A plant's w is 2 and its turn in 256ths, and 256 times its size
+#define GMX_WORLD_OFFSET float4 vWorldOffset : TEXCOORD7;
+
+void GmxPlace( float4 vWorldOffset, inout float3 vPos, inout float3 vNormal )
+{
+	if ( vWorldOffset.w > 1.5 )
+	{
+		float n = vWorldOffset.w - 2.0, size = floor( n / 256.0 ), turn = ( n - size * 256.0 ) * ( 6.2831853 / 256.0 );
+		float2 way = float2( cos( turn ), sin( turn ) );
+		vPos = float3( vPos.x * way.x - vPos.y * way.y, vPos.x * way.y + vPos.y * way.x, vPos.z ) * ( 0.25 + size * ( 2.0 / 255.0 ) );
+		vNormal = float3( vNormal.x * way.x - vNormal.y * way.y, vNormal.x * way.y + vNormal.y * way.x, vNormal.z );
+	}
+	vPos += vWorldOffset.xyz;
+}
 
 // One compressed normals+tangents into a SHORT2 each (8 bytes total)
 // The other compresses them together, into a single UBYTE4 (4 bytes total)

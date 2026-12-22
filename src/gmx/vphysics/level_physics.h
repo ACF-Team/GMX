@@ -7,6 +7,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <span>
@@ -66,14 +67,17 @@ namespace gmx::vphysics
 		{
 			double origin[3];
 			float radius;
-			/// Level::instances
-			std::uint32_t instance;
+			/// MODELS
+			std::uint32_t model;
+			/// Pitch, yaw and roll in degrees
+			math::Vector3f angles;
 		};
 
 		/// Each solid instance whose sphere's box overlaps box, once
 		template <class Fn>
 		void ForEachSolidNear(const partition::Bounds& box, Fn&& fn) const
 		{
+			PlantsNear(box, fn);
 			if (cells_.empty())
 				return;
 			auto x0 = CellOf(box.min.x), x1 = CellOf(box.max.x);
@@ -81,15 +85,16 @@ namespace gmx::vphysics
 			auto visit = [&](std::int64_t x, std::int64_t y, const Cell& cell) {
 				for (auto i = cell.first; i < cell.first + cell.count; ++i)
 				{
-					const auto& solid = solids_[cellSolids_[i]];
-					double r = solid.radius;
+					const auto& kept = solids_[cellSolids_[i]];
+					double r = kept.radius;
+					const auto& solid = kept;
 					if (solid.origin[0] - r > box.max.x || solid.origin[0] + r < box.min.x || solid.origin[1] - r > box.max.y ||
 						solid.origin[1] + r < box.min.y || solid.origin[2] - r > box.max.z || solid.origin[2] + r < box.min.z)
 						continue;
 					// a sphere in several cells comes from the cell where its overlap with box starts
 					if (CellOf(std::max(solid.origin[0] - r, box.min.x)) != x || CellOf(std::max(solid.origin[1] - r, box.min.y)) != y)
 						continue;
-					fn(solid);
+					fn(SolidOf(kept));
 				}
 			};
 			// past this many cells, walking the ones there are is quicker
@@ -125,6 +130,18 @@ namespace gmx::vphysics
 		}
 		void IndexSolids(const level::Level& level);
 
+		/// A solid instance, as it's kept
+		struct Kept
+		{
+			double origin[3];
+			float radius;
+			/// Level::instances
+			std::uint32_t instance;
+		};
+		Solid SolidOf(const Kept& kept) const;
+		/// The solid foliage whose sphere's box overlaps box
+		void PlantsNear(const partition::Bounds& box, const std::function<void(const Solid&)>& fn) const;
+
 		struct Model
 		{
 			/// vcollide_t, as VCollideLoad fills it
@@ -133,7 +150,10 @@ namespace gmx::vphysics
 			int surface = 0;
 		};
 		std::vector<Model> models_;
-		std::vector<Solid> solids_;
+		std::vector<Kept> solids_;
+		/// By FOLIAGE_MODELS: how far a trunk reaches at its model's size, 0 for one that isn't solid
+		std::vector<float> plantReach_;
+		float mostPlantReach_ = 0.0f;
 		/// The cells solids reach into, by key: where their solids' indices are in cellSolids_ and how many
 		struct Cell
 		{

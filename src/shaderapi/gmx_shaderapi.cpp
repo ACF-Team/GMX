@@ -853,6 +853,29 @@ public:
 			s_pDevice->CullWorldAgain();
 	}
 
+	bool PlantsReady() override
+	{
+		return s_pDevice && s_pDevice->PlantsReady();
+	}
+
+	void SetPlantModels( const GmxPlantModel *models, int modelCount, const GmxPlantPart *parts, int partCount ) override
+	{
+		if ( s_pDevice )
+			s_pDevice->SetPlantModels( models, modelCount, parts, partCount );
+	}
+
+	void CullPlants( const GmxPlantCell *cells, int count, const GmxPlantView &view ) override
+	{
+		if ( s_pDevice )
+			s_pDevice->CullPlants( cells, count, view );
+	}
+
+	void SetPlantDraws( int batch ) override
+	{
+		if ( s_pDevice )
+			s_pDevice->SetPlantDraws( batch );
+	}
+
 	bool VideoMemory( long long *used, long long *budget ) override
 	{
 		if ( !s_pDevice )

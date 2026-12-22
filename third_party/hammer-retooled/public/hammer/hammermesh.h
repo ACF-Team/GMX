@@ -53,6 +53,8 @@ namespace hammermesh
 	/// A BuildingsHeader, its styles' names, each a u32 length then the characters, then a BuildingFace each face, packed
 	/// with zstd: MeshBuildings
 	constexpr std::uint32_t BuildingsTag = Tag( 'B', 'L', 'D', 'G' );
+	/// A FoliageHeader, its kinds' names as BuildingsTag's, then its FoliagePoints packed with zstd: MeshFoliage
+	constexpr std::uint32_t FoliageTag = Tag( 'F', 'O', 'L', 'I' );
 	/// What a mesh or curve compiles to, its modifiers applied and a curve's geometry made: a mesh's chunks of its own. A
 	/// mesh without one compiles as it is
 	constexpr std::uint32_t BakedTag = Tag( 'B', 'A', 'K', 'D' );
@@ -1125,6 +1127,37 @@ namespace hammermesh
 		std::vector<BuildingFace> faces;
 	};
 
+	/// A plant standing on its point
+	struct FoliagePoint
+	{
+		/// From MeshFoliage::origin
+		float position[3];
+		/// In units: its model's made this high
+		float height;
+		/// In MeshFoliage::kinds
+		std::uint16_t kind;
+		/// Its yaw, in 65536ths of a turn
+		std::uint16_t turn;
+	};
+	static_assert( sizeof( FoliagePoint ) == 20 );
+
+	struct FoliageHeader
+	{
+		double origin[3];
+		std::uint32_t kinds;
+		std::uint32_t points;
+	};
+	static_assert( sizeof( FoliageHeader ) == 32 );
+
+	/// A mesh of points that stand for plants, in place of the mesh
+	struct MeshFoliage
+	{
+		double origin[3] = {};
+		/// gmx_foliage entities' names
+		std::vector<std::string> kinds;
+		std::vector<FoliagePoint> points;
+	};
+
 	struct Mesh
 	{
 		std::int32_t id = 0;
@@ -1139,6 +1172,8 @@ namespace hammermesh
 		bool hasInstancing = false;
 		MeshBuildings buildings;
 		bool hasBuildings = false;
+		MeshFoliage foliage;
+		bool hasFoliage = false;
 
 		/// What the compilers build
 		const MeshData &Compiled() const { return hasBaked ? baked : data; }
@@ -2044,6 +2079,22 @@ namespace hammermesh
 				detail::Put( out, packed.data(), packed.size() );
 				detail::EndChunk( out, start );
 			}
+			if ( mesh.hasFoliage )
+			{
+				const MeshFoliage &foliage = mesh.foliage;
+				auto start = detail::BeginChunk( out, FoliageTag );
+				detail::PutValue( out, FoliageHeader{ { foliage.origin[0], foliage.origin[1], foliage.origin[2] }, std::uint32_t( foliage.kinds.size() ), std::uint32_t( foliage.points.size() ) } );
+				for ( const std::string &kind : foliage.kinds )
+				{
+					detail::PutValue( out, std::uint32_t( kind.size() ) );
+					detail::Put( out, kind.data(), kind.size() );
+				}
+				const std::size_t nSize = foliage.points.size() * sizeof( FoliagePoint );
+				std::vector<std::uint8_t> packed( ZSTD_compressBound( nSize ) );
+				packed.resize( ZSTD_compress( packed.data(), packed.size(), foliage.points.data(), nSize, 3 ) );
+				detail::Put( out, packed.data(), packed.size() );
+				detail::EndChunk( out, start );
+			}
 			detail::EndChunk( out, start );
 		}
 		for ( const auto &curve : curves )
@@ -2277,6 +2328,29 @@ namespace hammermesh
 					if ( !bRead )
 						return fail( "a mesh's buildings are malformed" );
 					mesh.hasBuildings = true;
+				}
+				if ( innerTag == FoliageTag )
+				{
+					FoliageHeader foliage{};
+					bool bRead = inner.Get( foliage );
+					for ( std::uint32_t k = 0; k < foliage.kinds && bRead; k++ )
+					{
+						std::uint32_t nLength = 0;
+						bRead = inner.Get( nLength ) && nLength <= (std::size_t)( inner.end - inner.at );
+						if ( bRead )
+							mesh.foliage.kinds.emplace_back( reinterpret_cast<const char *>( inner.at ), nLength );
+						inner.at += bRead ? nLength : 0;
+					}
+					if ( bRead )
+					{
+						std::copy( foliage.origin, foliage.origin + 3, mesh.foliage.origin );
+						mesh.foliage.points.resize( foliage.points );
+						const std::size_t nSize = mesh.foliage.points.size() * sizeof( FoliagePoint );
+						bRead = ZSTD_decompress( mesh.foliage.points.data(), nSize, inner.at, (std::size_t)( inner.end - inner.at ) ) == nSize;
+					}
+					if ( !bRead )
+						return fail( "a mesh's foliage is malformed" );
+					mesh.hasFoliage = true;
 				}
 			}
 			meshes.push_back( std::move( mesh ) );

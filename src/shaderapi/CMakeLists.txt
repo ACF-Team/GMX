@@ -121,6 +121,7 @@ add_library(gmx_shaderapi SHARED
 	vkquery.cpp
 	vkworld.cpp
 	vkcull.cpp
+	vkplants.cpp
 	vkcache.cpp
 	vknative.cpp
 	vkdxso.cpp
@@ -169,7 +170,7 @@ foreach(stage vert frag)
 	target_sources(gmx_shaderapi PRIVATE ${SHADERAPI_GEN}/gamma_${stage}.h)
 endforeach()
 
-# what leaves out hidden pieces of world meshes
+# what leaves out hidden pieces of world meshes, and what places plants
 function(shaderapi_compute name shader variable)
 	add_custom_command(OUTPUT ${SHADERAPI_GEN}/${name}.h
 		COMMAND ${GLSLANG} -V --target-env vulkan1.3 ${ARGN} --vn ${variable} -o ${SHADERAPI_GEN}/${name}.h ${CMAKE_CURRENT_SOURCE_DIR}/shaders/${shader}
@@ -178,6 +179,7 @@ function(shaderapi_compute name shader variable)
 	target_sources(gmx_shaderapi PRIVATE ${SHADERAPI_GEN}/${name}.h)
 endfunction()
 shaderapi_compute(cull_comp cull.comp g_CullCS)
+shaderapi_compute(plants_comp plants.comp g_PlantsCS)
 shaderapi_compute(pyramid_comp pyramid.comp g_PyramidCS)
 shaderapi_compute(pyramid_samples_comp pyramid.comp g_PyramidSamplesCS -DFROM_SAMPLES)
 

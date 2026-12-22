@@ -165,6 +165,10 @@ namespace gmx::level
 		std::vector<gmxmap::Mesh> lodMeshes;
 		/// Roads and the like, made into triangles as they're needed
 		Sweeps sweeps;
+		/// Trees and bushes, a square of them after another
+		std::vector<gmxmap::FoliageModel> foliageModels;
+		std::vector<gmxmap::FoliageCell> foliageCells;
+		std::vector<gmxmap::Foliage> foliage;
 		Light light;
 		/// Each hull's bounds, in its own coordinates
 		std::vector<partition::Bounds> hullBounds;
@@ -192,6 +196,29 @@ namespace gmx::level
 		/// A MESHES record's vertices whole, as VERTICES has them, and its indices. lod: a LOD_MESHES record's. No vertices
 		/// when only their shapes were kept. Any thread
 		void MeshGeometry(std::uint32_t mesh, bool lod, std::vector<gmxmap::Vertex>& vertices, std::vector<std::uint16_t>& meshIndices) const;
+
+		/// The squares of foliage a box is over
+		template <class Fn>
+		void ForEachFoliageCell(const partition::Bounds& box, Fn&& fn) const
+		{
+			auto cellOf = [](double at) { return static_cast<std::int64_t>(std::floor(at / gmxmap::FoliageCellSize)); };
+			auto key = [](const gmxmap::FoliageCell& cell) { return std::pair<std::int64_t, std::int64_t>(cell.index[1], cell.index[0]); };
+			auto x0 = cellOf(box.min.x), x1 = cellOf(box.max.x), y1 = cellOf(box.max.y);
+			for (auto y = cellOf(box.min.y); y <= y1; ++y)
+			{
+				auto at = std::ranges::lower_bound(foliageCells, std::pair(y, x0), {}, key);
+				if (at == foliageCells.end())
+					return;
+				// over rows with none in reach
+				if (at->index[1] > y)
+				{
+					y = std::min<std::int64_t>(at->index[1], y1 + 1) - 1;
+					continue;
+				}
+				for (; at != foliageCells.end() && at->index[1] == y && at->index[0] <= x1; ++at)
+					fn(*at);
+			}
+		}
 
 		double TileSize() const { return world.tileSize; }
 		math::Vector3d Corner(const gmxmap::Tile& tile) const;

@@ -21,6 +21,22 @@
 	import_origin(vector) : "Import Origin" : "0 0 0" : "Where the imported map's origin goes."
 ]
 
+@PointClass color(96 150 80) = gmx_foliage : "A kind of tree or bush. A mesh with foliage names one for each of its points. Compiled into the map."
+[
+	targetname(target_source) : "Name" : "" : "What the foliage names it by."
+	models(string) : "Models" : "" : "One of these is each plant, models/a.mdl, models/b.mdl. It's made as high as its point says."
+	solid(choices) : "Solid" : 1 : "The model's collision, at the model's own size." =
+	[
+		0 : "No"
+		1 : "Yes"
+	]
+	disableshadows(choices) : "Disable Shadows" : 0 =
+	[
+		0 : "No"
+		1 : "Yes"
+	]
+]
+
 @PointClass color(190 160 110) = gmx_building_style : "How a mesh's buildings look. A mesh with buildings has an outline a face, and names a style for each. Compiled into the map."
 [
 	targetname(target_source) : "Name" : "" : "What the buildings name it by."

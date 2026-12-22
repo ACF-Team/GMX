@@ -50,7 +50,7 @@ struct PyramidConstants_t
 
 static const uint32_t CHUNK = 64;
 
-static void FullBarrier( VkCommandBuffer cmd )
+void CVkDevice::FullBarrier()
 {
 	VkMemoryBarrier2 b = { VK_STRUCTURE_TYPE_MEMORY_BARRIER_2 };
 	b.srcStageMask = b.dstStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
@@ -59,7 +59,7 @@ static void FullBarrier( VkCommandBuffer cmd )
 	VkDependencyInfo dep = { VK_STRUCTURE_TYPE_DEPENDENCY_INFO };
 	dep.memoryBarrierCount = 1;
 	dep.pMemoryBarriers = &b;
-	vkCmdPipelineBarrier2( cmd, &dep );
+	vkCmdPipelineBarrier2( Cmd(), &dep );
 }
 
 VkPipeline CVkDevice::CullPipeline( const uint32_t *pCode, size_t size )
@@ -108,7 +108,7 @@ void CVkDevice::InitCull()
 	m_CullPipelines[0] = CullPipeline( g_CullCS, sizeof( g_CullCS ) );
 	m_CullPipelines[1] = CullPipeline( g_PyramidCS, sizeof( g_PyramidCS ) );
 	m_CullPipelines[2] = CullPipeline( g_PyramidSamplesCS, sizeof( g_PyramidSamplesCS ) );
-	m_bCullReady = m_CullPipelines[0] && m_CullPipelines[1] && m_CullPipelines[2];
+	m_bCullReady = m_CullPipelines[0] && m_CullPipelines[1] && m_CullPipelines[2] && InitPlants();
 	if ( !m_bCullReady )
 		Warning( "vk13: no compute pipelines, nothing hidden is left out\n" );
 }
@@ -130,7 +130,7 @@ void CVkDevice::FreePyramid()
 void CVkDevice::ShutdownCull()
 {
 	FreePyramid();
-	for ( CullBuffer_t *p : { &m_CullInput, &m_CullOutput } )
+	for ( CullBuffer_t *p : { &m_CullInput, &m_CullOutput, &m_PlantInput, &m_PlantOutput } )
 	{
 		if ( p->buffer )
 			DestroyLater( p->buffer, p->alloc );
@@ -141,6 +141,8 @@ void CVkDevice::ShutdownCull()
 		vkDestroyPipeline( m_Device, p, nullptr );
 		p = VK_NULL_HANDLE;
 	}
+	vkDestroyPipeline( m_Device, m_PlantPipeline, nullptr );
+	m_PlantPipeline = VK_NULL_HANDLE;
 	vkDestroySampler( m_Device, m_CullSampler, nullptr );
 	vkDestroyPipelineLayout( m_Device, m_CullLayout, nullptr );
 	vkDestroyDescriptorSetLayout( m_Device, m_CullSetLayout, nullptr );
@@ -180,6 +182,16 @@ bool CVkDevice::GrowCullBuffer( CullBuffer_t &buf, VkDeviceSize size )
 	return true;
 }
 
+void CVkDevice::PushPyramid()
+{
+	VkDescriptorImageInfo image = { m_CullSampler, m_PyramidView, VK_IMAGE_LAYOUT_GENERAL };
+	VkWriteDescriptorSet w = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET };
+	w.descriptorCount = 1;
+	w.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+	w.pImageInfo = &image;
+	m_pfnPushDescriptorSet( Cmd(), VK_PIPELINE_BIND_POINT_COMPUTE, m_CullLayout, 0, 1, &w );
+}
+
 void CVkDevice::DispatchCull( bool bAgain )
 {
 	CullConstants_t c = {};
@@ -197,17 +209,10 @@ void CVkDevice::DispatchCull( bool bAgain )
 	VkCommandBuffer cmd = Cmd();
 	vkCmdBindPipeline( cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_CullPipelines[0] );
 	if ( bAgain )
-	{
-		VkDescriptorImageInfo image = { m_CullSampler, m_PyramidView, VK_IMAGE_LAYOUT_GENERAL };
-		VkWriteDescriptorSet w = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET };
-		w.descriptorCount = 1;
-		w.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-		w.pImageInfo = &image;
-		m_pfnPushDescriptorSet( cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_CullLayout, 0, 1, &w );
-	}
+		PushPyramid();
 	vkCmdPushConstants( cmd, m_CullLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof( c ), &c );
 	vkCmdDispatch( cmd, m_nCullChunks, 1, 1 );
-	FullBarrier( cmd );
+	FullBarrier();
 }
 
 void CVkDevice::CullWorld( const GmxWorldDraw *pDraws, int nDraws, const float *pToClip )
@@ -219,6 +224,7 @@ void CVkDevice::CullWorld( const GmxWorldDraw *pDraws, int nDraws, const float *
 		return;
 	m_pCullDraws = pDraws;
 	m_nCullDraws = nDraws;
+	m_bPyramidKept = false;
 	m_CullPass = CULL_PLAIN;
 	if ( !CullsWorld() || !m_pDepthStencil || !m_pDepthStencil->Texture()->Info()->reversed )
 		return;
@@ -266,11 +272,11 @@ void CVkDevice::CullWorld( const GmxWorldDraw *pDraws, int nDraws, const float *
 
 	EndRendering();
 	VkCommandBuffer cmd = Cmd();
-	FullBarrier( cmd );
+	FullBarrier();
 	VkBufferCopy copy = { slice.offset, 0, inputSize };
 	vkCmdCopyBuffer( cmd, slice.buffer, m_CullInput.buffer, 1, &copy );
 	vkCmdFillBuffer( cmd, m_CullOutput.buffer, 0, m_nCullCountsSize * 2, 0 );
-	FullBarrier( cmd );
+	FullBarrier();
 	m_CullPass = CULL_FIRST;
 	DispatchCull( false );
 }
@@ -354,7 +360,7 @@ void CVkDevice::BuildPyramid()
 		vkCmdPushConstants( cmd, m_CullLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof( c ), &c );
 		const int lw = MAX( 1, (int)w >> l ), lh = MAX( 1, (int)h >> l );
 		vkCmdDispatch( cmd, ( lw + 7 ) / 8, ( lh + 7 ) / 8, 1 );
-		FullBarrier( cmd );
+		FullBarrier();
 		c = { { 0, 0 }, { lw, lh }, 1 };
 	}
 }
@@ -369,6 +375,7 @@ void CVkDevice::CullWorldAgain()
 	m_CullPass = CULL_AGAIN;
 	EndRendering();
 	BuildPyramid();
+	m_bPyramidKept = m_Pyramid != VK_NULL_HANDLE;
 	if ( m_Pyramid )
 		DispatchCull( true );
 	else

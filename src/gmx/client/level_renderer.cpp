@@ -8,6 +8,7 @@
 #include "gmx/client/render_space.h"
 #include "gmx/client/render_thread.h"
 #include "gmx/client/sun_shadows.h"
+#include "gmx/client/plants.h"
 #include "gmx/client/static_props.h"
 #include "gmx/client/world_effects_patch.h"
 #include "gmx/client/world_overlays.h"
@@ -614,6 +615,10 @@ namespace gmx::client
 			level::LightLayout light;
 			/// By MATERIALS record, those the sweeps use
 			std::vector<SweepMaterial> sweepMaterials;
+			/// Its trees and bushes, what they are drawn with by Plants::Materials, and how high a unit was in the last view
+			std::unique_ptr<Plants> plants;
+			std::vector<SweepMaterial> plantMaterials;
+			float plantPixels = 1.0f;
 			/// By far node: its strips, then its cells in full
 			std::vector<SweepDraws> sweeps;
 			std::vector<SweepFarNode> sweepFar;
@@ -1118,6 +1123,9 @@ namespace gmx::client
 				}
 				FreeWorldCells(draws.cells);
 			}
+			state.graphics->plants.reset();
+			for (auto& material : state.graphics->plantMaterials)
+				state.graphics->sweepMaterials.push_back(material);
 			for (auto& material : state.graphics->sweepMaterials)
 			{
 				if (material.carrier && context)
@@ -3073,6 +3081,21 @@ namespace gmx::client
 						vmt ? vmt->shader : "no material file");
 				graphics->worldMeshes = graphics->worldMeshes && held.carrier;
 			};
+			if (state.level)
+				graphics->plants = Plants::Of(state.level);
+			if (graphics->plants)
+			{
+				for (const auto& name : graphics->plants->Materials())
+				{
+					auto& held = graphics->plantMaterials.emplace_back();
+					held.material = WorldMaterial(state, name);
+					if (!held.material)
+						continue;
+					Virtual<void (*)(void*)>(held.material, layout.materialAddRefSlot)(held.material);
+					Virtual<int (*)(void*)>(held.material, layout.mappingWidthSlot)(held.material);
+					held.carrier = MakeMesh(*context, held.material, std::vector<Vertex>(3), {0, 1, 2});
+				}
+			}
 			graphics->worldMeshes = platform::ShaderApi() && graphics->pages.empty();
 			for (const auto& sweep : level.sweeps.Data().sweeps)
 			{
@@ -4035,6 +4058,69 @@ namespace gmx::client
 			return std::array{pixelX(left), pixelY(top), pixelX(right) + 1, pixelY(bottom) + 1};
 		}
 
+		/// The rows taking a place from the eye to the view's clip space x, y and w
+		std::optional<std::array<float, 12>> ClipFrom(const math::Vector3d& eye, const math::Vector3d& frame)
+		{
+			auto toFrame = CurrentViewProjection();
+			if (!toFrame)
+				return std::nullopt;
+			std::array<float, 12> toClip;
+			auto offset = eye - frame;
+			for (std::size_t k = 0; k < 3; ++k)
+			{
+				const float* row = toFrame->data() + (k == 2 ? 12 : k * 4);
+				for (std::size_t c = 0; c < 3; ++c)
+					toClip[k * 4 + c] = row[c];
+				toClip[k * 4 + 3] = static_cast<float>(row[0] * offset.x + row[1] * offset.y + row[2] * offset.z + row[3]);
+			}
+			return toClip;
+		}
+
+		/// How far plants throw shadows from the eye: past it one is a few texels
+		constexpr double PlantShadowReach = 12288.0;
+
+		/// The map's trees and bushes
+		void DrawPlants(State& state, void* c, const math::Vector3d& eye, const math::Vector3d& frame, bool shadow, const std::function<bool(const partition::Bounds&)>& visible)
+		{
+			auto& graphics = *state.graphics;
+			if (!graphics.plants)
+				return;
+			auto toClip = ClipFrom(eye, frame);
+			if (!toClip)
+				return;
+			ProfileGpuTimer gpu(ProfilePart::GpuPlants);
+			Plants::View view;
+			view.eye = eye;
+			view.toClip = *toClip;
+			if (!shadow)
+				graphics.plantPixels = 0.5f * std::sqrt((*toClip)[4] * (*toClip)[4] + (*toClip)[5] * (*toClip)[5] + (*toClip)[6] * (*toClip)[6]);
+			view.pixels = graphics.plantPixels;
+			view.shadow = shadow;
+			view.hides = !shadow;
+			if (shadow)
+				view.reach = PlantShadowReach;
+			if (!graphics.plants->Pick(view, visible))
+				return;
+			auto offset = eye - frame;
+			Virtual<void (*)(void*)>(c, layout.pushMatrixSlot)(c);
+			Virtual<void (*)(void*, float, float, float)>(c, layout.translateSlot)(c, static_cast<float>(offset.x), static_cast<float>(offset.y),
+				static_cast<float>(offset.z));
+			for (std::size_t b = 0; b < graphics.plantMaterials.size(); ++b)
+			{
+				const auto& held = graphics.plantMaterials[b];
+				if (!held.material || !held.carrier)
+					continue;
+				Virtual<void (*)(void*, void*, void*)>(c, layout.bindSlot)(c, held.material, nullptr);
+				BindLight(state, c, held.material, NoPage);
+				if (QueueOnRenderThread([b] { platform::ShaderApi()->SetPlantDraws(static_cast<int>(b)); }))
+				{
+					Virtual<void (*)(void*, int, int)>(held.carrier, DrawSlot)(held.carrier, -1, 0);
+					QueueOnRenderThread([] { platform::ShaderApi()->SetPlantDraws(-1); });
+				}
+			}
+			Virtual<void (*)(void*)>(c, layout.popMatrixSlot)(c);
+		}
+
 		/// World cells to draw, by material, or all as one for their depth
 		class WorldDraws
 		{
@@ -4073,8 +4159,8 @@ namespace gmx::client
 			void FlushSeen(const std::function<void()>& between)
 			{
 				auto* api = platform::ShaderApi();
-				auto toFrame = CurrentViewProjection();
-				if (!api || !api->CullsWorld() || !toFrame || !depth_.empty())
+				auto fromEye = ClipFrom(eye_, frame_);
+				if (!api || !api->CullsWorld() || !fromEye || !depth_.empty())
 				{
 					Flush();
 					between();
@@ -4096,16 +4182,7 @@ namespace gmx::client
 					whole->insert(whole->end(), list.begin(), list.end());
 				}
 				byMaterial_.clear();
-				// the x, y and w rows, from the eye
-				std::array<float, 12> toClip;
-				auto offset = eye_ - frame_;
-				for (std::size_t k = 0; k < 3; ++k)
-				{
-					const float* row = toFrame->data() + (k == 2 ? 12 : k * 4);
-					for (std::size_t c = 0; c < 3; ++c)
-						toClip[k * 4 + c] = row[c];
-					toClip[k * 4 + 3] = static_cast<float>(row[0] * offset.x + row[1] * offset.y + row[2] * offset.z + row[3]);
-				}
+				auto toClip = *fromEye;
 				auto drawAll = [&] {
 					for (const auto& batch : batches)
 					{
@@ -4451,6 +4528,11 @@ namespace gmx::client
 				}
 				if (!grounded)
 					drawGround();
+				if (!waterView && (sunEye || !depthOnly) && !ProfileSkips(ProfilePart::Props))
+				{
+					DrawPlants(state, c, eye, frame, sunEye.has_value(), visible);
+					bound = nullptr;
+				}
 				{
 					ProfileTimer timer(ProfilePart::Props);
 					ProfileGpuTimer gpu(ProfilePart::GpuProps);

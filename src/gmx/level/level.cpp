@@ -371,6 +371,27 @@ namespace gmx::level
 				return std::unexpected(error);
 			sweeps.shapeData = map.Take(gmxmap::SweepShapeDataLump);
 		}
+		if (!Read(map, gmxmap::FoliageModelsLump, level->foliageModels, error) || !Read(map, gmxmap::FoliageCellsLump, level->foliageCells, error) ||
+			!Read(map, gmxmap::FoliageLump, level->foliage, error))
+			return std::unexpected(error);
+		for (const auto& model : level->foliageModels)
+		{
+			if (model.model >= level->models.size())
+				return std::unexpected("a foliage model is past MODELS");
+		}
+		for (std::size_t c = 0; c < level->foliageCells.size(); ++c)
+		{
+			const auto& cell = level->foliageCells[c];
+			if (static_cast<std::uint64_t>(cell.first) + cell.count > level->foliage.size() || !std::isfinite(cell.low) || !std::isfinite(cell.step))
+				return std::unexpected("a square of foliage is past FOLIAGE");
+			if (c > 0 && std::pair(level->foliageCells[c - 1].index[1], level->foliageCells[c - 1].index[0]) >= std::pair(cell.index[1], cell.index[0]))
+				return std::unexpected("FOLIAGE_CELLS isn't in order");
+		}
+		for (const auto& plant : level->foliage)
+		{
+			if (plant.model >= level->foliageModels.size())
+				return std::unexpected("a plant's model is past FOLIAGE_MODELS");
+		}
 		if (!level->sweeps.Load(std::move(sweeps), level->materials.size(), error))
 			return std::unexpected(error);
 
@@ -1075,6 +1096,7 @@ namespace gmx::level
 			{"ground", ground},
 			{"sweeps", sweeps.Bytes()},
 			{"instances", capacity(instances)},
+			{"foliage", capacity(foliage) + capacity(foliageCells)},
 			{"hulls", capacity(hulls) + capacity(hullBounds) + capacity(hullData.vertices) + capacity(hullData.planes) + capacity(pieces)},
 			{"tiles, models, materials and LOD nodes", capacity(tiles) + capacity(models) + capacity(materials) + capacity(lodNodes)},
 			{"text", text},

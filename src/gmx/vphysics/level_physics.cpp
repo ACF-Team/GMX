@@ -1037,16 +1037,17 @@ namespace gmx::vphysics
 			}
 		}
 
-		void AddInstance(State& state, const gmxmap::Instance& instance, double radius)
+		void AddInstance(State& state, const InstanceShapes::Solid& solid)
 		{
-			auto* collide = const_cast<void*>(state.shapes->Collide(instance.model));
-			math::Vector3d origin{instance.origin[0], instance.origin[1], instance.origin[2]};
-			Add(state, collide, state.shapes->Surface(instance.model), gmxmap::ContentsSolid, origin, origin.x - radius, origin.y - radius,
-				origin.x + radius, origin.y + radius, "gmx instance", level::InstanceAngles(instance), false);
+			auto* collide = const_cast<void*>(state.shapes->Collide(solid.model));
+			math::Vector3d origin{solid.origin[0], solid.origin[1], solid.origin[2]};
+			double radius = solid.radius;
+			Add(state, collide, state.shapes->Surface(solid.model), gmxmap::ContentsSolid, origin, origin.x - radius, origin.y - radius,
+				origin.x + radius, origin.y + radius, "gmx instance", solid.angles, false);
 		}
 
 		/// The solid instances of the squares a box is in, as placements
-		void InstancesAround(State& state, const level::Level& level, const partition::Bounds& box)
+		void InstancesAround(State& state, const partition::Bounds& box)
 		{
 			if (!state.shapes)
 				return;
@@ -1064,7 +1065,7 @@ namespace gmx::vphysics
 						[&](const InstanceShapes::Solid& solid) {
 							if (square(solid.origin[0]) != x || square(solid.origin[1]) != y)
 								return;
-							AddInstance(state, level.instances[solid.instance], solid.radius);
+							AddInstance(state, solid);
 							IndexPlacement(state, state.placements.size() - 1);
 						});
 				}
@@ -1101,7 +1102,7 @@ namespace gmx::vphysics
 				double high[2] = {(centre.x + KeepCells + 1) * CellSize, (centre.y + KeepCells + 1) * CellSize};
 				partition::Bounds box{{low[0], low[1], 0.0}, {high[0], high[1], 0.0}};
 				SeasAround(state, *state.level, box);
-				InstancesAround(state, *state.level, box);
+				InstancesAround(state, box);
 			}
 			std::unordered_map<CellKey, int, CellHash> wanted;
 			std::unordered_set<CellKey, CellHash> kept;
@@ -1291,7 +1292,7 @@ namespace gmx::vphysics
 				double high[2] = {at.x + reach, at.y + reach};
 				partition::Bounds box{{low[0], low[1], 0.0}, {high[0], high[1], 0.0}};
 				SeasAround(state, *state.level, box);
-				InstancesAround(state, *state.level, box);
+				InstancesAround(state, box);
 				for (auto y = CellIndex(low[1]); y <= CellIndex(high[1]); ++y)
 				{
 					for (auto x = CellIndex(low[0]); x <= CellIndex(high[0]); ++x)
@@ -1544,7 +1545,10 @@ namespace gmx::vphysics
 			for (const auto& instance : level->instances)
 			{
 				if (state.shapes && (instance.flags & gmxmap::InstanceSolid) && state.shapes->Collide(instance.model))
-					AddInstance(state, instance, level::InstanceRadius(*level, instance));
+				{
+					AddInstance(state, {{instance.origin[0], instance.origin[1], instance.origin[2]}, static_cast<float>(level::InstanceRadius(*level, instance)),
+										   instance.model, level::InstanceAngles(instance)});
+				}
 			}
 			PlaceInReach(state, player);
 		}
@@ -1573,6 +1577,14 @@ namespace gmx::vphysics
 
 	void InstanceShapes::IndexSolids(const level::Level& level)
 	{
+		for (const auto& plant : level.foliageModels)
+		{
+			const auto& model = level.models[plant.model];
+			// a trunk's model has the crown in its bounds, but isn't higher than them
+			bool solid = (plant.flags & gmxmap::InstanceSolid) && Collide(plant.model);
+			plantReach_.push_back(solid ? std::max(model.boundsMax[2], 64.0f) : 0.0f);
+			mostPlantReach_ = std::max(mostPlantReach_, plantReach_.back());
+		}
 		for (std::uint32_t i = 0; i < level.instances.size(); ++i)
 		{
 			const auto& instance = level.instances[i];
@@ -1602,6 +1614,42 @@ namespace gmx::vphysics
 			cellSolids_[i] = s;
 		}
 		cells_.shrink_to_fit();
+	}
+
+	InstanceShapes::Solid InstanceShapes::SolidOf(const Kept& kept) const
+	{
+		const auto& instance = level_->instances[kept.instance];
+		return {{kept.origin[0], kept.origin[1], kept.origin[2]}, kept.radius, instance.model, level::InstanceAngles(instance)};
+	}
+
+	void InstanceShapes::PlantsNear(const partition::Bounds& box, const std::function<void(const Solid&)>& fn) const
+	{
+		if (mostPlantReach_ <= 0.0f)
+			return;
+		math::Vector3d around{mostPlantReach_, mostPlantReach_, mostPlantReach_};
+		level_->ForEachFoliageCell(partition::Bounds{box.min - around, box.max + around}, [&](const gmxmap::FoliageCell& cell) {
+			// its plants' places in the cell that can reach the box
+			auto within = [](double at, double cellAt) {
+				return static_cast<std::int64_t>(std::clamp((at - cellAt) * (65536.0 / gmxmap::FoliageCellSize), -1.0, 65536.0));
+			};
+			double x = cell.index[0] * gmxmap::FoliageCellSize, y = cell.index[1] * gmxmap::FoliageCellSize;
+			auto x0 = within(box.min.x - mostPlantReach_, x), x1 = within(box.max.x + mostPlantReach_, x);
+			auto y0 = within(box.min.y - mostPlantReach_, y), y1 = within(box.max.y + mostPlantReach_, y);
+			for (auto i = cell.first; i < cell.first + cell.count; ++i)
+			{
+				const auto& plant = level_->foliage[i];
+				if (plant.x < x0 || plant.x > x1 || plant.y < y0 || plant.y > y1 || plantReach_[plant.model] <= 0.0f)
+					continue;
+				Solid solid{};
+				gmxmap::FoliageOrigin(cell, plant, solid.origin);
+				double r = solid.radius = plantReach_[plant.model];
+				if (solid.origin[2] - r > box.max.z || solid.origin[2] + r < box.min.z)
+					continue;
+				solid.model = level_->foliageModels[plant.model].model;
+				solid.angles = {0.0f, static_cast<float>(gmxmap::FoliageTurn(plant)) * (360.0f / 256.0f), 0.0f};
+				fn(solid);
+			}
+		});
 	}
 
 	std::shared_ptr<const InstanceShapes> LevelInstanceShapes()
@@ -1640,6 +1688,11 @@ namespace gmx::vphysics
 		{
 			if (instance.flags & gmxmap::InstanceSolid)
 				wanted[instance.model] = true;
+		}
+		for (const auto& plant : level->foliageModels)
+		{
+			if (plant.flags & gmxmap::InstanceSolid)
+				wanted[plant.model] = true;
 		}
 		int loadedCount = 0;
 		for (std::size_t m = 0; m < level->models.size(); ++m)
@@ -1689,10 +1742,10 @@ namespace gmx::vphysics
 				surface.c_str()));
 			++loadedCount;
 		}
-		shapes->IndexSolids(*level);
 		shapes->level_ = level.get();
+		shapes->IndexSolids(*level);
 		shapes->loadedFor_ = level;
-		auto indexBytes = shapes->solids_.capacity() * sizeof(InstanceShapes::Solid) + shapes->cells_.capacity() * sizeof(InstanceShapes::Cell) +
+		auto indexBytes = shapes->solids_.capacity() * sizeof(InstanceShapes::Kept) + shapes->cells_.capacity() * sizeof(InstanceShapes::Cell) +
 			shapes->cellSolids_.capacity() * sizeof(std::uint32_t);
 		Log::Info("map {}: {} instance models' collision loaded, {} solid instances in {} cells ({:.1f} MB), in {:.0f} ms", level->name,
 			loadedCount, shapes->solids_.size(), shapes->cells_.size(), indexBytes / 1048576.0,

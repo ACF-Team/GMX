@@ -82,7 +82,8 @@ VS_OUTPUT main( const VS_INPUT v )
 	float3 vObjNormal;
 	DecompressVertex_Normal( v.vNormal, vObjNormal );
 
-	float3 vPos = v.vPos + v.vWorldOffset;
+	float3 vPos = v.vPos;
+	GmxPlace( v.vWorldOffset, vPos, vObjNormal );
 	float3 worldPos = mul( float4( vPos, 1 ), cModel[0] );
 
 	float4 vProjPos = mul( float4( vPos, 1 ), cModelViewProj );
@@ -212,6 +213,10 @@ VS_OUTPUT main( const VS_INPUT v )
 	{
 		o.vertexBlendX_fogFactorW.r = v.vColor.a;
 	}
+
+	// no two plants quite the same green
+	if ( v.vWorldOffset.w > 1.5 )
+		o.vertexColor.rgb *= 0.82 + 0.30 * frac( v.vWorldOffset.w * 0.61803 );
 
 	o.vertexColor = dx9_color( o.vertexColor );
 	o.vertexBlendX_fogFactorW = dx9_color( o.vertexBlendX_fogFactorW );

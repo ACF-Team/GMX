@@ -5,6 +5,7 @@
 // and the GMX lumps are added to it
 
 #include "vbsp.h"
+#include "KeyValues.h"
 #include "disp_vbsp.h"
 #include "builddisp.h"
 #include "utilmatlib.h"
@@ -221,6 +222,14 @@ namespace
 		bool collides = true;
 	};
 
+	/// A plant before its square's heights are known
+	struct PendingPlant
+	{
+		std::uint16_t x, y;
+		float z;
+		std::uint8_t model, size;
+	};
+
 	struct Builder
 	{
 		double tileSize = gmxmap::DefaultTileSize;
@@ -231,6 +240,9 @@ namespace
 		gmxmap::HullData hullData;
 		std::vector<gmxmap::Model> models;
 		std::map<std::string, std::uint32_t> modelIndex;
+		std::vector<gmxmap::FoliageModel> foliageModels;
+		/// By square, y then x
+		std::map<std::pair<std::int32_t, std::int32_t>, std::vector<PendingPlant>> foliage;
 		std::map<TileKey, TileBuild> tiles;
 		Sea sea;
 		/// The world's water brushes that are boxes
@@ -2331,6 +2343,122 @@ namespace
 		AddTriangleMesh( mesh, storage );
 	}
 
+	/// Its materials as the world's, which the game draws foliage with, packed as gmxmap::FoliageMaterial names them
+	void PackFoliageMaterials( const std::string &path )
+	{
+		static std::set<std::string> packed;
+		CUtlBuffer buffer;
+		if ( !g_pFullFileSystem->ReadFile( path.c_str(), NULL, buffer ) || buffer.TellPut() < (int)sizeof( studiohdr_t ) || strncmp( (const char *)buffer.Base(), "IDST", 4 ) )
+			return;
+		char mapName[MAX_PATH];
+		V_FileBase( source, mapName, sizeof( mapName ) );
+		const studiohdr_t *header = (const studiohdr_t *)buffer.Base();
+		for ( int t = 0; t < header->numtextures; ++t )
+		{
+			for ( int f = 0; f < header->numcdtextures; ++f )
+			{
+				const std::string name = NormalizedPath( ( std::string( header->pCdtexture( f ) ) + header->pTexture( t )->pszName() ).c_str() );
+				bool exists = false;
+				MaterialSystemMaterial_t material = FindMaterial( name.c_str(), &exists, false );
+				if ( !exists )
+					continue;
+				if ( packed.insert( name ).second )
+				{
+					const char *base = GetMaterialVar( material, "$basetexture" );
+					std::string text = "\"LightmappedGeneric\"\n{\n\t\"$basetexture\" \"" + std::string( base ? base : "" ) + "\"\n";
+					// the first two are flags, which aren't among a material's variables
+					KeyValues *file = new KeyValues( "vmt" );
+					if ( file->LoadFromFile( g_pFullFileSystem, ( "materials/" + name + ".vmt" ).c_str(), "GAME" ) )
+					{
+						for ( const char *key : { "$alphatest", "$nocull", "$alphatestreference", "$surfaceprop" } )
+						{
+							const char *value = file->GetString( key );
+							if ( *value )
+								text += "\t\"" + std::string( key ) + "\" \"" + value + "\"\n";
+						}
+					}
+					file->deleteThis();
+					text += "}\n";
+					AddBufferToPak( GetPakFile(), ( "materials/" + gmxmap::FoliageMaterial( mapName, name ) + ".vmt" ).c_str(), (void *)text.data(), (int)text.size(), true );
+				}
+				break;
+			}
+		}
+	}
+
+	/// The map's gmx_foliage entities taken out of it: each name's FOLIAGE_MODELS
+	std::map<std::string, std::vector<std::uint8_t>> CollectFoliageKinds()
+	{
+		std::map<std::string, std::vector<std::uint8_t>> kinds;
+		auto &models = g_Builder->foliageModels;
+		for ( int i = 0; i < num_entities; ++i )
+		{
+			entity_t *entity = &entities[i];
+			if ( strcmp( ValueForKey( entity, "classname" ), "gmx_foliage" ) )
+				continue;
+			auto &kind = kinds[ValueForKey( entity, "targetname" )];
+			std::uint32_t flags = 0;
+			if ( IntForKeyWithDefault( entity, "solid", 1 ) )
+				flags |= gmxmap::InstanceSolid;
+			if ( !IntForKey( entity, "disableshadows" ) )
+				flags |= gmxmap::InstanceCastsShadows;
+			const std::string list = ValueForKey( entity, "models" );
+			for ( std::size_t at = 0; ( at = list.find_first_not_of( ", ", at ) ) != std::string::npos; )
+			{
+				const std::size_t end = std::min( list.find( ',', at ), list.size() );
+				const std::string path = NormalizedPath( list.substr( at, end - at ).c_str() );
+				const gmxmap::FoliageModel model{ StudioModelOf( path ), flags };
+				PackFoliageMaterials( path );
+				at = end;
+				std::size_t place = 0;
+				while ( place < models.size() && memcmp( &models[place], &model, sizeof( model ) ) )
+					++place;
+				if ( place == models.size() )
+				{
+					if ( place == 256 )
+						Error( "gmxbsp: the map's gmx_foliages have over 256 models\n" );
+					models.push_back( model );
+				}
+				kind.push_back( (std::uint8_t)place );
+			}
+			entity->epairs = NULL;
+		}
+		return kinds;
+	}
+
+	void AddFoliage( const hammermesh::MeshFoliage &foliage )
+	{
+		static const std::map<std::string, std::vector<std::uint8_t>> kinds = CollectFoliageKinds();
+		static std::set<std::string> missing;
+		std::vector<const std::vector<std::uint8_t> *> found;
+		for ( const std::string &name : foliage.kinds )
+		{
+			const auto kind = kinds.find( name );
+			found.push_back( kind == kinds.end() || kind->second.empty() ? nullptr : &kind->second );
+			if ( !found.back() && missing.insert( name ).second )
+				Warning( "gmxbsp: no gmx_foliage with models is named %s, its plants are left out\n", name.c_str() );
+		}
+		auto &builder = *g_Builder;
+		for ( const hammermesh::FoliagePoint &point : foliage.points )
+		{
+			if ( point.kind >= found.size() || !found[point.kind] )
+				continue;
+			const auto &models = *found[point.kind];
+			const std::uint8_t model = models[( point.turn * 40503u >> 8 ) % models.size()];
+			const float natural = builder.models[builder.foliageModels[model].model].boundsMax[2];
+			const float scale = point.height > 0.0f && natural > 0.0f ? point.height / natural : 1.0f;
+			const double x = ( foliage.origin[0] + point.position[0] ) / gmxmap::FoliageCellSize, y = ( foliage.origin[1] + point.position[1] ) / gmxmap::FoliageCellSize;
+			PendingPlant plant;
+			plant.x = (std::uint16_t)( ( x - floor( x ) ) * 65536.0 );
+			plant.y = (std::uint16_t)( ( y - floor( y ) ) * 65536.0 );
+			plant.z = (float)( foliage.origin[2] + point.position[2] );
+			plant.model = model;
+			plant.size = (std::uint8_t)std::lround(
+				std::clamp( ( scale - gmxmap::FoliageLeastScale ) / ( gmxmap::FoliageMostScale - gmxmap::FoliageLeastScale ), 0.0f, 1.0f ) * 255.0f );
+			builder.foliage[{ (std::int32_t)floor( y ), (std::int32_t)floor( x ) }].push_back( plant );
+		}
+	}
+
 	std::uint32_t FlatMaterial();
 	std::uint32_t AverageColour( std::uint32_t material );
 
@@ -2435,6 +2563,11 @@ namespace
 						instancing.shadows, true, instancing.fadeMin, instancing.fadeMax );
 					placed++;
 				}
+				continue;
+			}
+			if ( mesh.hasFoliage )
+			{
+				AddFoliage( mesh.foliage );
 				continue;
 			}
 			if ( mesh.hasBuildings )
@@ -3399,6 +3532,32 @@ void GmxcWrite()
 	lumps[gmxmap::SweepQuadMaterialsLump].data = take( sweeps.quadMaterials );
 	lumps[gmxmap::BuildingStylesLump].data = take( sweeps.buildingStyles );
 	lumps[gmxmap::BuildingFarLump].data = take( sweeps.buildingFar );
+	{
+		std::vector<gmxmap::FoliageCell> cells;
+		std::vector<gmxmap::Foliage> plants;
+		for ( auto &[key, pending] : builder.foliage )
+		{
+			// along a curve through it, so what's near is near in the file
+			std::sort( pending.begin(), pending.end(), []( const PendingPlant &a, const PendingPlant &b ) {
+				auto key = []( const PendingPlant &p ) { return std::tuple( p.y >> 12, ( p.y >> 12 ) & 1 ? 15 - ( p.x >> 12 ) : p.x >> 12, p.model, p.y, p.x ); };
+				return key( a ) < key( b );
+			} );
+			float low = FLT_MAX, high = -FLT_MAX;
+			for ( const PendingPlant &plant : pending )
+				low = std::min( low, plant.z ), high = std::max( high, plant.z );
+			const float step = std::max( ( high - low ) / 65535.0f, 1.0f / 256.0f );
+			cells.push_back( { { key.second, key.first }, (std::uint32_t)plants.size(), (std::uint32_t)pending.size(), low, step } );
+			for ( const PendingPlant &plant : pending )
+				plants.push_back( { plant.x, plant.y, (std::uint16_t)std::clamp<long>( std::lround( ( plant.z - low ) / step ), 0, 65535 ), plant.model, plant.size } );
+			std::vector<PendingPlant>().swap( pending );
+		}
+		builder.foliage.clear();
+		if ( !plants.empty() )
+			Msg( "gmxbsp: %zu plants of %zu models in %zu squares\n", plants.size(), builder.foliageModels.size(), cells.size() );
+		lumps[gmxmap::FoliageModelsLump].data = gmxmap::BytesOf( builder.foliageModels );
+		lumps[gmxmap::FoliageCellsLump].data = take( cells );
+		lumps[gmxmap::FoliageLump].data = take( plants );
+	}
 	lumps[gmxmap::MaterialsLump].data = gmxmap::BytesOf( builder.materials );
 	if ( builder.lighting == gmxmap::Realtime )
 	{

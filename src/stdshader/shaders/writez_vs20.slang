@@ -24,7 +24,9 @@ VS_OUTPUT main( const VS_INPUT v )
 	VS_OUTPUT o = ( VS_OUTPUT )0;
 	o.fog = 1;
 
-	o.projPos = dx9_position( mul( float4( v.vPos.xyz + v.vWorldOffset * v.vPos.w, v.vPos.w ), cModelViewProj ), o.clip );
+	float3 vPos = v.vPos.xyz, vNormal = 0;
+	GmxPlace( float4( v.vWorldOffset.xyz * v.vPos.w, v.vWorldOffset.w ), vPos, vNormal );
+	o.projPos = dx9_position( mul( float4( vPos, v.vPos.w ), cModelViewProj ), o.clip );
 
 	return o;
 }

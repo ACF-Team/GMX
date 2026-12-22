@@ -909,7 +909,17 @@ int main( int argc, char **argv )
 					text.Key( "angles", szAngles );
 					for ( const auto &[name, value] : sign.values )
 						text.Key( name.c_str(), Clean( value ) );
-					text.Key( "origin", Number( sign.origin.x ) + " " + Number( sign.origin.y ) + " " + Number( sign.origin.z ) );
+					// off a sidewalk it stands on the ground, as far as that's near the road
+					double z = sign.origin.z;
+					for ( const Ground &ground : grounds )
+					{
+						double flGround;
+						if ( sign.bSidewalk || !ground.Height( sign.origin.x, sign.origin.y, flGround ) )
+							continue;
+						z = std::clamp( flGround, z - georef::Units( place, 1.5 ), z + georef::Units( place, 0.3 ) );
+						break;
+					}
+					text.Key( "origin", Number( sign.origin.x ) + " " + Number( sign.origin.y ) + " " + Number( z ) );
 					text.Begin( "editor" );
 					text.Key( "color", "80 160 255" );
 					text.Key( "visgroupshown", "1" );

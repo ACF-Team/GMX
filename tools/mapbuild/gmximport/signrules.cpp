@@ -23,6 +23,11 @@ namespace signrules
 		const double AfterStartMetres = 20.0;
 		// roads and nodes this close to a road are on it
 		const double NearMetres = 3.0;
+		// how far from a road's lanes a sign stands, and how far over or under one it isn't in its way
+		const double ClearMetres = 0.4, OverMetres = 4.0;
+		// a place that isn't clear moves along its road by steps
+		const double LookStepMetres = 2.0;
+		const int LookSteps = 8;
 		// the grid the roads' stretches are looked up in
 		const double CellUnits = 1024.0;
 
@@ -134,6 +139,7 @@ namespace signrules
 				: m_Rules( rules ), m_Nodes( nodes ), m_Place( place )
 			{
 				m_flNear = georef::Units( m_Place, NearMetres );
+				m_flWidest = 0.0;
 				for ( const Road &road : roads )
 				{
 					if ( road.points.size() < 2 )
@@ -147,6 +153,7 @@ namespace signrules
 					line.road = road.rule;
 					line.flHalf = georef::Units( m_Place, road.rule.flWidth ) * 0.5;
 					line.flMiddle = road.flMiddle;
+					m_flWidest = std::max( m_flWidest, line.flHalf );
 					line.nOneWay = !roadrules::IsOneWay( *road.pTags ) ? 0 : roadrules::TagOf( *road.pTags, "oneway" ) == "-1" ? -1 : 1;
 					m_Roads.push_back( std::move( line ) );
 				}
@@ -351,8 +358,41 @@ namespace signrules
 				const int nSides = road.road.nSides;
 				const bool bSidewalk = nSides == roadrules::SidesBoth || nSides == ( bCurveRight ? roadrules::SidesRight : roadrules::SidesLeft );
 				made.origin = at + right * ( flSide * ( road.flHalf + georef::Units( m_Place, rule.flOffset ) ) );
+				made.bSidewalk = bSidewalk;
 				made.origin.z = at.z - road.flMiddle + ( bSidewalk ? roadrules::KerbHeight( m_Place ) : 0.0 );
 				made.flYaw = atan2( -travel.y, -travel.x ) * 180.0 / georef::Pi;
+			}
+
+			// Whether a sign there stands clear of every road's lanes
+			bool Clear( const DVector &p ) const
+			{
+				const double flMargin = georef::Units( m_Place, ClearMetres ), flOver = georef::Units( m_Place, OverMetres );
+				bool bClear = true;
+				Around( p, m_flWidest + flMargin, [&]( const Segment &segment ) {
+					double s, z;
+					bClear = bClear && ( Nearest( segment, p, s, z ) >= m_Roads[segment.nRoad].flHalf + flMargin || fabs( z - p.z ) > flOver );
+				} );
+				return bClear;
+			}
+
+			// Beside the road at the nearest place to s that's clear, looking the way nLook goes along it, or both ways for 0.
+			// False with none
+			bool BesideClear( const RoadLine &road, double s, int nWay, int nLook, const Rule &rule, Made &made ) const
+			{
+				const double flStep = georef::Units( m_Place, LookStepMetres );
+				for ( int i = 0; i <= LookSteps; i++ )
+				{
+					for ( int nTo : { 1, -1 } )
+					{
+						const double at = s + nTo * i * flStep;
+						if ( ( nLook && nTo != nLook ) || at < 0.0 || at > road.at.back() )
+							continue;
+						Beside( road, at, nWay, rule, made );
+						if ( Clear( made.origin ) )
+							return true;
+					}
+				}
+				return false;
 			}
 
 			void AtNodes( const Rule &rule, std::vector<Made> &signs ) const
@@ -393,7 +433,8 @@ namespace signrules
 						}
 					}
 					Made made;
-					Beside( road, s, nWay, rule, made );
+					if ( !BesideClear( road, s, nWay, 0, rule, made ) )
+						continue;
 					Fill( made, rule, node.tags, true, 0.0 );
 					signs.push_back( std::move( made ) );
 				}
@@ -432,7 +473,8 @@ namespace signrules
 							continue;
 						const double flIn = std::min( georef::Units( m_Place, AfterStartMetres ), road.at.back() * 0.4 );
 						Made made;
-						Beside( road, nEnd ? road.at.back() - flIn : flIn, nWay, rule, made );
+						if ( !BesideClear( road, nEnd ? road.at.back() - flIn : flIn, nWay, nWay, rule, made ) )
+							continue;
 						Fill( made, rule, tags, true, 0.0 );
 						signs.push_back( std::move( made ) );
 					}
@@ -458,13 +500,24 @@ namespace signrules
 					}
 					if ( texts.empty() )
 						continue;
-					// at the corner before the junction on the first one's road
-					const Member &first = texts.begin()->second;
-					const RoadLine &corner = m_Roads[first.nRoad];
+					// at a corner before the junction, on the first of the roads that has room for it
 					const double flBack = flWidest + georef::Units( m_Place, rule.flOffset );
-					const bool bStartsHere = first.s <= m_flNear;
 					Made base;
-					Beside( corner, first.s + ( bStartsHere ? flBack : -flBack ), bStartsHere ? -1 : 1, rule, base );
+					bool bFound = false;
+					for ( auto text = texts.begin(); text != texts.end() && !bFound; ++text )
+					{
+						const Member &member = text->second;
+						const RoadLine &corner = m_Roads[member.nRoad];
+						// 1 for the arm that comes to it, -1 for the one that starts there
+						for ( int nWay : { 1, -1 } )
+						{
+							const bool bArm = nWay > 0 ? member.s > m_flNear : member.s < corner.at.back() - m_flNear;
+							if ( !bFound && bArm )
+								bFound = BesideClear( corner, member.s - nWay * flBack, nWay, -nWay, rule, base );
+						}
+					}
+					if ( !bFound )
+						continue;
 					int nSign = 0;
 					for ( const auto &text : texts )
 					{
@@ -473,6 +526,7 @@ namespace signrules
 						const DVector way = Along( road, text.second.s, at );
 						Made made;
 						made.origin = base.origin;
+						made.bSidewalk = base.bSidewalk;
 						// read along its road
 						made.flYaw = atan2( way.y, way.x ) * 180.0 / georef::Pi + 90.0;
 						// the first has the model, the others' texts go over it
@@ -488,6 +542,8 @@ namespace signrules
 			georef::Place m_Place;
 			// roads this close, level, touch
 			double m_flNear;
+			// the widest road's half
+			double m_flWidest;
 			std::vector<RoadLine> m_Roads;
 			std::unordered_map<uint64_t, std::vector<Segment>> m_Cells;
 			std::vector<Junction> m_Junctions;

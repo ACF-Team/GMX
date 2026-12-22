@@ -201,6 +201,8 @@ namespace signrules
 		std::string rule;
 		DVector origin;
 		double flYaw;
+		// it stands on one, the ground beside it otherwise
+		bool bSidewalk = false;
 		// gmx_sign's keys
 		std::vector<std::pair<std::string, std::string>> values;
 	};

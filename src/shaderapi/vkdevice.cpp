@@ -289,6 +289,8 @@ bool CVkDevice::Init( CVkAdapters *pAdapters, UINT adapter, HWND hWnd, D3DPRESEN
 	aci.physicalDevice = m_Physical;
 	aci.device = m_Device;
 	aci.instance = pAdapters->Instance();
+	// a block goes back to the driver once nothing's in it: as the player moves over a big map, small ones empty sooner
+	aci.preferredLargeHeapBlockSize = 32 << 20;
 	if ( vmaCreateAllocator( &aci, &m_Allocator ) != VK_SUCCESS )
 		return false;
 
@@ -1153,6 +1155,56 @@ void CVkDevice::UploadToBuffer( CVkBuffer *pBuf, UINT offset, UINT size )
 	b.dstAccessMask = VK_ACCESS_2_VERTEX_ATTRIBUTE_READ_BIT | VK_ACCESS_2_INDEX_READ_BIT;
 	vkCmdPipelineBarrier2( cmd, &dep );
 	DestroyLater( buf, alloc );
+}
+
+void CVkDevice::ReadBuffer( CVkBuffer *pBuf, void *pOut )
+{
+	VK_LOCK();
+	VkBufferCreateInfo bi = { VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO };
+	bi.size = pBuf->m_nSize;
+	bi.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+	VmaAllocationCreateInfo ai = {};
+	ai.usage = VMA_MEMORY_USAGE_AUTO_PREFER_HOST;
+	ai.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT;
+	VkBuffer buf;
+	VmaAllocation alloc;
+	VmaAllocationInfo info;
+	if ( vmaCreateBuffer( m_Allocator, &bi, &ai, &buf, &alloc, &info ) != VK_SUCCESS )
+		return;
+	EndRendering();
+	VkMemoryBarrier2 b = { VK_STRUCTURE_TYPE_MEMORY_BARRIER_2 };
+	b.srcStageMask = b.dstStageMask = VK_PIPELINE_STAGE_2_COPY_BIT;
+	b.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+	b.dstAccessMask = VK_ACCESS_2_TRANSFER_READ_BIT;
+	VkDependencyInfo dep = { VK_STRUCTURE_TYPE_DEPENDENCY_INFO };
+	dep.memoryBarrierCount = 1;
+	dep.pMemoryBarriers = &b;
+	VkCommandBuffer cmd = Cmd();
+	vkCmdPipelineBarrier2( cmd, &dep );
+	VkBufferCopy c = { 0, 0, pBuf->m_nSize };
+	vkCmdCopyBuffer( cmd, pBuf->m_Buffer, buf, 1, &c );
+	WaitSubmission( Submit() );
+	vmaInvalidateAllocation( m_Allocator, alloc, 0, VK_WHOLE_SIZE );
+	memcpy( pOut, info.pMappedData, pBuf->m_nSize );
+	vmaDestroyBuffer( m_Allocator, buf, alloc );
+}
+
+// Frees the shadows of buffers nothing has locked for some seconds, a few at a time
+void CVkDevice::FreeOldShadows()
+{
+	VK_LOCK();
+	const double flOld = Plat_FloatTime() - 3.0;
+	for ( int i = 0; i < 64 && m_Shadows.Count(); i++ )
+	{
+		if ( m_nShadowNext >= m_Shadows.Count() )
+			m_nShadowNext = 0;
+		CVkBuffer *pBuf = m_Shadows[m_nShadowNext];
+		// the last one takes its place
+		if ( !pBuf->m_nLocks && pBuf->m_flShadowUse < flOld )
+			pBuf->FreeShadow();
+		else
+			m_nShadowNext++;
+	}
 }
 
 void CVkDevice::GenerateMips( CVkTexture *pTex )

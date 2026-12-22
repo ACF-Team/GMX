@@ -41,6 +41,7 @@ struct GmxMemoryHeap
 	long long allocated;		// bytes in allocations
 	int allocations;
 	int blocks;					// the allocator's own memory blocks
+	long long blockBytes;		// bytes in them
 	bool deviceLocal;
 };
 

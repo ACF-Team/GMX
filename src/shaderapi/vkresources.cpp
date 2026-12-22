@@ -398,6 +398,8 @@ CVkBuffer::CVkBuffer( CVkDevice *pDevice ) : m_pDevice( pDevice )
 	m_nLocks = 0;
 	m_bStatic = false;
 	m_pShadow = nullptr;
+	m_flShadowUse = 0.0;
+	m_nShadow = -1;
 	m_nDirtyFrom = m_nDirtyTo = 0;
 }
 
@@ -405,7 +407,34 @@ CVkBuffer::~CVkBuffer()
 {
 	if ( m_Buffer )
 		m_pDevice->DestroyLater( m_Buffer, m_Allocation );
+	VK_LOCK();
+	FreeShadow();
+}
+
+bool CVkBuffer::MakeShadow( bool bRead )
+{
+	m_flShadowUse = Plat_FloatTime();
+	if ( m_pShadow )
+		return true;
+	m_pShadow = (unsigned char *)calloc( m_nSize, 1 );
+	if ( !m_pShadow )
+		return false;
+	m_nShadow = m_pDevice->m_Shadows.AddToTail( this );
+	if ( bRead )
+		m_pDevice->ReadBuffer( this, m_pShadow );
+	return true;
+}
+
+void CVkBuffer::FreeShadow()
+{
 	free( m_pShadow );
+	m_pShadow = nullptr;
+	if ( m_nShadow < 0 )
+		return;
+	CUtlVector<CVkBuffer *> &shadows = m_pDevice->m_Shadows;
+	shadows.Tail()->m_nShadow = m_nShadow;
+	shadows.FastRemove( m_nShadow );
+	m_nShadow = -1;
 }
 
 bool CVkBuffer::Allocate()
@@ -414,7 +443,7 @@ bool CVkBuffer::Allocate()
 	m_bStatic = !( m_Usage & D3DUSAGE_DYNAMIC );
 	VkBufferCreateInfo bi = { VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO };
 	bi.size = m_nSize;
-	bi.usage = ( m_bIndex ? VK_BUFFER_USAGE_INDEX_BUFFER_BIT : VK_BUFFER_USAGE_VERTEX_BUFFER_BIT ) | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+	bi.usage = ( m_bIndex ? VK_BUFFER_USAGE_INDEX_BUFFER_BIT : VK_BUFFER_USAGE_VERTEX_BUFFER_BIT ) | VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
 	VmaAllocationCreateInfo ai = {};
 	VmaAllocationInfo info;
 	if ( m_bStatic )
@@ -423,9 +452,7 @@ bool CVkBuffer::Allocate()
 		ai.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
 		if ( vmaCreateBuffer( m_pDevice->Allocator(), &bi, &ai, &m_Buffer, &m_Allocation, &info ) != VK_SUCCESS )
 			return false;
-		if ( !m_pShadow )
-			m_pShadow = (unsigned char *)calloc( m_nSize, 1 );
-		return m_pShadow != nullptr;
+		return MakeShadow( false );
 	}
 	ai.usage = VMA_MEMORY_USAGE_AUTO;
 	ai.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT;
@@ -446,6 +473,8 @@ HRESULT CVkBuffer::Lock( UINT offset, UINT size, void **ppData, DWORD flags )
 	if ( m_bStatic )
 	{
 		// the upload goes in order with the drawing, nothing to wait for
+		if ( !MakeShadow( !( flags & D3DLOCK_DISCARD ) ) )
+			return D3DERR_OUTOFVIDEOMEMORY;
 		if ( !( flags & D3DLOCK_READONLY ) )
 		{
 			if ( m_nDirtyFrom == m_nDirtyTo )
@@ -492,6 +521,7 @@ HRESULT CVkBuffer::Unlock()
 	if ( !m_nLocks )
 		return D3DERR_INVALIDCALL;
 	m_nLocks--;
+	m_flShadowUse = Plat_FloatTime();
 	if ( m_bStatic && !m_nLocks && m_nDirtyTo > m_nDirtyFrom )
 	{
 		m_pDevice->UploadToBuffer( this, m_nDirtyFrom, m_nDirtyTo - m_nDirtyFrom );

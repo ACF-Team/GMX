@@ -865,6 +865,7 @@ public:
 			heap.allocated = (long long)budgets[i].statistics.allocationBytes;
 			heap.allocations = (int)budgets[i].statistics.allocationCount;
 			heap.blocks = (int)budgets[i].statistics.blockCount;
+			heap.blockBytes = (long long)budgets[i].statistics.blockBytes;
 			heap.deviceLocal = ( pMemory->memoryHeaps[i].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT ) != 0;
 		}
 		return count;

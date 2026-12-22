@@ -266,9 +266,14 @@ private:
 	VmaAllocation m_Allocation;
 	unsigned char *m_pMapped;
 	int m_nLocks;
-	// not D3DUSAGE_DYNAMIC: in video memory the CPU can't see, locks get m_pShadow and the unlock uploads what they spanned
+	// not D3DUSAGE_DYNAMIC: in video memory the CPU can't see, locks get m_pShadow and the unlock uploads what they spanned.
+	// One that hasn't been locked in a while has none, the next lock reads it back
 	bool m_bStatic;
 	unsigned char *m_pShadow;
+	double m_flShadowUse;
+	int m_nShadow;			// in the device's m_Shadows
+	bool MakeShadow( bool bRead );
+	void FreeShadow();
 	UINT m_nDirtyFrom, m_nDirtyTo;
 
 public:
@@ -576,6 +581,9 @@ public:
 	void UploadToTexture( CVkTexture *pTex, UINT layer, UINT level, const D3DBOX &box );
 	// a static buffer's CPU copy to its video memory, from offset for size bytes
 	void UploadToBuffer( CVkBuffer *pBuf, UINT offset, UINT size );
+	// all of a static buffer to the CPU, waits for it
+	void ReadBuffer( CVkBuffer *pBuf, void *pOut );
+	void FreeOldShadows();
 	void GenerateMips( CVkTexture *pTex );
 	void DestroyLater( VkImage image, VmaAllocation alloc );
 	void DestroyLater( VkBuffer buffer, VmaAllocation alloc );
@@ -632,6 +640,10 @@ private:
 	CUtlVector<VkCommandBuffer> m_FreeCmds;
 	CUtlVector<VkFence> m_FreeFences;
 	CUtlVector<Garbage_t> m_Garbage;
+	friend class CVkBuffer;
+	// buffers with an m_pShadow, and where FreeOldShadows goes on from
+	CUtlVector<CVkBuffer *> m_Shadows;
+	int m_nShadowNext = 0;
 
 	D3DPRESENT_PARAMETERS m_Params;
 	HWND m_hWnd;

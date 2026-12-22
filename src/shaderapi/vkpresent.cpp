@@ -155,6 +155,7 @@ HRESULT CVkDevice::Present( const RECT *pSourceRect, const RECT *pDestRect, HWND
 {
 	VK_LOCK();
 	GmxBeforePresent( this );
+	FreeOldShadows();
 
 	// like d3d9, don't let the cpu get more than a couple of frames ahead
 	if ( m_PresentSubmissions[0] )

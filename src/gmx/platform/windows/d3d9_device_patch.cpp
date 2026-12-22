@@ -734,8 +734,8 @@ namespace gmx::platform
 			for (int i = 0; i < count; ++i)
 			{
 				const auto& heap = heaps[static_cast<std::size_t>(i)];
-				Log::Info("memory:   heap {} ({}): {} MB used of {} MB, {} MB in {} allocations, {} blocks", i, heap.deviceLocal ? "video" : "system",
-					Mebibytes(heap.used), Mebibytes(heap.budget), Mebibytes(heap.allocated), heap.allocations, heap.blocks);
+				Log::Info("memory:   heap {} ({}): {} MB used of {} MB, {} MB in {} allocations, {} blocks of {} MB", i, heap.deviceLocal ? "video" : "system",
+					Mebibytes(heap.used), Mebibytes(heap.budget), Mebibytes(heap.allocated), heap.allocations, heap.blocks, Mebibytes(heap.blockBytes));
 			}
 		}
 		for (const auto& [tag, usage] : tags)

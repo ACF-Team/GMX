@@ -102,6 +102,7 @@ add_library(gmx STATIC
 	gmx/vphysics/vphysics_binary.cpp
 	gmx/vphysics/vphysics_patch.cpp
 	gmx/world/mesh_trace.cpp
+	gmx/world/ground_look.cpp
 	gmx/world/keyvalue_text.cpp
 	gmx/world/model_lighting.cpp
 	gmx/world/pakfile.cpp

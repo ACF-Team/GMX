@@ -19,6 +19,19 @@ struct GmxSunConstants
 	float ground[4];			// rgb the light on one facing down
 };
 
+// What a heightmap's ground materials add to Lightmapped_4WayBlend, a layer each: gmx_ground.slang's
+struct GmxGroundConstants
+{
+	float axisX[4];				// xyz the heightmap's x, w 1 for a draw that's ground
+	float axisY[4];				// xyz its y, w how many layers
+	float texture[4][4];
+	float breakup[4][4];
+	float patches[4][4];
+	float tints[4][4];
+	float tint1[4][4];
+	float tint2[4][4];
+};
+
 // Stretches of a frame gmx.dll times on the GPU, its own numbering
 #define GMX_GPU_PARTS 8
 
@@ -205,4 +218,7 @@ public:
 	virtual void CullPlants( const GmxPlantCell *cells, int count, const GmxPlantView &view ) = 0;
 	// Until it's called with -1, a mesh drawn is a batch's plants instead, as with SetWorldDraws
 	virtual void SetPlantDraws( int batch ) = 0;
+
+	// Render thread, in order with the drawing: the draws after it are ground with these, or not with null
+	virtual void SetGround( const GmxGroundConstants *ground ) = 0;
 };

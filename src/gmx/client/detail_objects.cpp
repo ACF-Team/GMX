@@ -2,6 +2,7 @@
 
 #include "gmx/client/game_files.h"
 #include "gmx/client/render_thread.h"
+#include "gmx/client/sun_light_hlsl.h"
 #include "gmx/client/sun_shadows.h"
 #include "gmx/client/render_space.h"
 #include "gmx/client/static_props.h"
@@ -9,6 +10,8 @@
 #include "gmx/level/level_trace.h"
 #include "gmx/log.h"
 #include "gmx/platform/d3d9_device_patch.h"
+#include "gmx/platform/shader_api_patch.h"
+#include "gmx/world/ground_look.h"
 #include "gmx/world/keyvalue_text.h"
 #include "gmx/world/vtf.h"
 
@@ -105,6 +108,7 @@ namespace gmx::client
 		struct GroundDetails
 		{
 			int type = -1;
+			world::GroundLook look;
 		};
 
 		struct Gpu
@@ -368,17 +372,37 @@ namespace gmx::client
 					auto local = heightmap.Local({x, y, *height});
 					double u = local.x - chunk->record.x * cells, v = local.y - chunk->record.y * cells;
 					step = std::min(heightmap.record.spacing[0], heightmap.record.spacing[1]) * 0.5;
-					// the slot picked by how much of each there is
+					// each slot over those before it, as the shader lays them, and the one picked by how much of each shows
+					std::array<float, 16> shares{};
+					const int slotCount = std::min(chunk->view.slotCount, static_cast<int>(shares.size()));
+					float below = 0.0f;
+					for (int k = 0; k < slotCount; ++k)
+					{
+						auto amount = SlotAmount(*level, *chunk, k, u, v);
+						below += amount;
+						float weight = below > 0.0f ? amount / below : 0.0f;
+						const auto slotAt = static_cast<std::uint32_t>(chunk->view.slots[k]);
+						auto look = grounds.find(heightmap.slots[slotAt]);
+						if (k > 0 && look != grounds.end() && look->second.look.patches > 0.0f && weight > 0.0f && weight < 1.0f)
+						{
+							const auto& patches = look->second.look;
+							const double px = local.x * heightmap.record.spacing[0], py = local.y * heightmap.record.spacing[1];
+							weight = world::GroundPatch(weight, world::GroundNoise(px / patches.patchSize, py / patches.patchSize, 23 + slotAt), patches.patches);
+						}
+						for (int under = 0; under < k; ++under)
+							shares[static_cast<std::size_t>(under)] *= 1.0f - weight;
+						shares[static_cast<std::size_t>(k)] = weight;
+					}
 					int slot = 0;
 					float shown = 0.0f;
-					for (float sum = 0.0f; slot < chunk->view.slotCount; ++slot)
+					for (float sum = 0.0f; slot < slotCount; ++slot)
 					{
-						shown = SlotAmount(*level, *chunk, slot, u, v);
+						shown = shares[static_cast<std::size_t>(slot)];
 						sum += shown;
 						if (pick <= sum)
 							break;
 					}
-					if (slot >= chunk->view.slotCount)
+					if (slot >= slotCount)
 						continue;
 					auto found = grounds.find(heightmap.slots[chunk->view.slots[slot]]);
 					if (found == grounds.end() || found->second.type < 0)
@@ -428,9 +452,13 @@ namespace gmx::client
 						instance.extent[k] = sprite->extent[k] * scale;
 						instance.uv[k] = sprite->uv[k];
 					}
-					instance.colour[0] = light[0];
-					instance.colour[1] = light[1];
-					instance.colour[2] = light[2];
+					// with the ground's tint there
+					const auto& look = found->second.look;
+					float along = world::GroundNoise(local.x * heightmap.record.spacing[0] / look.tintSize, local.y * heightmap.record.spacing[1] / look.tintSize, 17);
+					along = std::clamp((along - 0.25f) * 2.0f, 0.0f, 1.0f);
+					along = along * along * (3.0f - 2.0f * along);
+					for (std::size_t channel = 0; channel < 3; ++channel)
+						instance.colour[channel] = light[channel] * look.detailTint[channel] * std::min(std::lerp(look.tints[0][channel], look.tints[1][channel], along), 1.0f);
 					instance.turn[0] = static_cast<float>(std::cos(yaw));
 					instance.turn[1] = static_cast<float>(std::sin(yaw));
 					instance.turn[2] = static_cast<float>(sprite->orientation);
@@ -533,6 +561,7 @@ namespace gmx::client
 					GroundDetails ground;
 					if (auto vmt = LoadVmt("materials/" + level->MaterialName(material) + ".vmt"))
 					{
+						ground.look = world::ReadGroundLook(*vmt);
 						if (auto name = vmt->Get("%detailtype"))
 							ground.type = typeNamed(*name);
 					}
@@ -582,6 +611,7 @@ struct VsOut
 	float4 position : POSITION;
 	float4 uvFog : TEXCOORD0;
 	float4 colourFade : TEXCOORD1;
+	float3 place : TEXCOORD2;
 };
 
 VsOut Vs(VsIn v)
@@ -603,7 +633,10 @@ VsOut Vs(VsIn v)
 	if (fade <= 0)
 		o.position = float4(0, 0, -1, 1);
 	o.uvFog = float4(lerp(v.uv.x, v.uv.z, v.corner.x), lerp(v.uv.w, v.uv.y, v.corner.y), o.position.z, world.z);
-	o.colourFade = float4(v.colour.rgb, fade);
+	// darker down among the rest
+	float3 colour = v.colour.rgb * lerp(0.55, 1.0, sqrt(v.corner.y));
+	o.colourFade = float4(colour, fade);
+	o.place = world.xyz;
 	return o;
 }
 
@@ -612,8 +645,9 @@ float4 fogParams : register(c2);
 float4 fogColour : register(c3);
 // x the eye's height, y the tone mapping scale
 float4 eyeAndScale : register(c4);
-// the light on open ground now, on a map that's lit live
+// the light on open ground now, on a map that's lit live. Where the sun's shadows aren't known
 float4 liveLight : register(c5);
+)" GMX_SUN_LIGHT_HLSL R"(
 
 // common_ps_fxc.h's CalcPixelFogFactor and BlendPixelFog
 float3 Fogged(float3 colour, float4 uvFog)
@@ -642,7 +676,10 @@ float4 Ps(VsOut i, float2 pixel : VPOS) : COLOR
 	clip(i.colourFade.w - Dither(pixel));
 	float4 albedo = tex2D(sheet, i.uvFog.xy);
 	clip(albedo.a - 0.5);
-	return float4(Fogged(albedo.rgb * (i.colourFade.rgb + liveLight.rgb) * eyeAndScale.y, i.uvFog), 1.0);
+	// as the ground it's on is
+	const float3 up = float3(0, 0, 1);
+	float3 light = sunTerms.z > 0.5 ? SkyLight(up) + SunLight(i.place, up) : liveLight.rgb + liveLight.w;
+	return float4(Fogged(albedo.rgb * i.colourFade.rgb * light * eyeAndScale.y, i.uvFog), 1.0);
 }
 )";
 
@@ -853,7 +890,8 @@ float4 Ps(VsOut i, float2 pixel : VPOS) : COLOR
 		auto fog = ViewFogConstants();
 		auto eyeInFrame = (eye - frame).ToFloat();
 		auto groundLight = LiveGroundLight();
-		std::array<float, 4> live{groundLight.x, groundLight.y, groundLight.z, 0.0f};
+		// baked light is in the sprites' colours, live light isn't
+		std::array<float, 4> live{groundLight.x, groundLight.y, groundLight.z, level->light.Baked() ? 1.0f : 0.0f};
 		OnRenderThread([drawn = std::move(drawn), live, viewProjection = *viewProjection, fog, eyeInFrame, frame, sheet = state.sheet](IDirect3DDevice9& device) {
 			{
 				std::vector<IUnknown*> letGo;
@@ -880,6 +918,16 @@ float4 Ps(VsOut i, float2 pixel : VPOS) : COLOR
 			device.SetVertexShaderConstantF(8, lod, 1);
 			device.SetPixelShaderConstantF(2, fog.data(), 3);
 			device.SetPixelShaderConstantF(5, live.data(), 1);
+			{
+				float constants[SunRegisterCount][4]{};
+				GmxSunConstants sun{};
+				if (auto* api = platform::ShaderApi())
+				{
+					bool cascades = api->SunForShaders(sun, SunFirstSampler);
+					SunRegisters(sun, cascades, constants);
+				}
+				device.SetPixelShaderConstantF(SunFirstRegister, constants[0], SunRegisterCount);
+			}
 			device.SetRenderState(D3DRS_ZENABLE, D3DZB_TRUE);
 			device.SetRenderState(D3DRS_ZWRITEENABLE, TRUE);
 			device.SetRenderState(D3DRS_ZFUNC, D3DCMP_LESSEQUAL);

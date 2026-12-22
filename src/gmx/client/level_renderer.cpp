@@ -22,6 +22,7 @@
 #include "gmx/platform/module.h"
 #include "gmx/platform/process.h"
 #include "gmx/platform/shader_api_patch.h"
+#include "gmx/world/ground_look.h"
 #include "gmx/world/prop.h"
 #include "gmx/world/model_lighting.h"
 #include "shaderapi/gmx_shaderapi.h"
@@ -578,8 +579,18 @@ namespace gmx::client
 			std::uint64_t wanted = 0;
 		};
 
+		/// A heightmap slot's material: its own look, and how wide and high its texture is
+		struct GroundSlot
+		{
+			world::GroundLook look;
+			double width = 1.0;
+			double height = 1.0;
+		};
+
 		struct Ground
 		{
+			/// By heightmap, then slot
+			std::vector<std::vector<GroundSlot>> slots;
 			std::vector<GroundNode> nodes;
 			std::vector<std::int32_t> roots;
 			/// Nodes asked for this frame, without meshes
@@ -2943,6 +2954,22 @@ namespace gmx::client
 					Log::Error("map {}: a heightmap's chunks have {} cells a side, more than a mesh holds, so it isn't drawn", level.name,
 						heightmap.record.chunkCells);
 			}
+			for (const auto& heightmap : level.heightmaps)
+			{
+				auto& slots = graphics->ground.slots.emplace_back();
+				for (auto name : heightmap.slots)
+				{
+					GroundSlot slot;
+					if (auto vmt = LoadVmt("materials/" + Normalized(level.MaterialName(name)) + ".vmt"))
+						slot.look = world::ReadGroundLook(*vmt);
+					if (auto* material = WorldMaterial(state, level.MaterialName(name)))
+					{
+						slot.width = std::max(1, Virtual<int (*)(void*)>(material, layout.mappingWidthSlot)(material));
+						slot.height = std::max(1, Virtual<int (*)(void*)>(material, layout.mappingHeightSlot)(material));
+					}
+					slots.push_back(slot);
+				}
+			}
 			BuildGround(level, packed, graphics->ground);
 			// the chunks are the leaves
 			graphics->light.chunks.assign(level.chunks.size(), {});
@@ -3230,11 +3257,57 @@ namespace gmx::client
 			return true;
 		}
 
+		/// What the shader draws a node's ground with, in the frame
+		GmxGroundConstants GroundConstants(const State& state, const GroundNode& node, const math::Vector3d& frame)
+		{
+			const auto& heightmap = state.level->heightmaps[node.heightmap];
+			const auto& slots = state.graphics->ground.slots[node.heightmap];
+			GmxGroundConstants out{};
+			const auto x = heightmap.axes[0].ToFloat(), y = heightmap.axes[1].ToFloat();
+			const float rows[2][3] = {{x.x, x.y, x.z}, {y.x, y.y, y.z}};
+			std::copy_n(rows[0], 3, out.axisX);
+			std::copy_n(rows[1], 3, out.axisY);
+			out.axisX[3] = 1.0f;
+			out.axisY[3] = static_cast<float>(node.slotCount);
+			// the frame's place from the heightmap's corner, along its axes
+			const auto corner = heightmap.Point(0.0, 0.0, 0.0);
+			const double fx = math::Dot(frame, heightmap.axes[0]) - math::Dot(corner, heightmap.axes[0]);
+			const double fy = math::Dot(frame, heightmap.axes[1]) - math::Dot(corner, heightmap.axes[1]);
+			for (int k = 0; k < node.slotCount; ++k)
+			{
+				const auto s = static_cast<std::size_t>(node.slots[static_cast<std::size_t>(k)]);
+				const auto& slot = slots[s];
+				const auto& look = slot.look;
+				const double wide = slot.width * look.scale, high = -slot.height * look.scale;
+				auto put = [](float(&to)[4], double a, double b, double c, double d) {
+					to[0] = static_cast<float>(a);
+					to[1] = static_cast<float>(b);
+					to[2] = static_cast<float>(c);
+					to[3] = static_cast<float>(d);
+				};
+				put(out.texture[k], 1.0 / wide, 1.0 / high, fx / wide - std::floor(fx / wide), fy / high - std::floor(fy / high));
+				if (look.breakup)
+				{
+					// a place holds for about one of the texture's repeats
+					const double size = wide * 2.5;
+					put(out.breakup[k], 1.0 / size, 1.0 / size, world::GroundNoisePlace(fx, size), world::GroundNoisePlace(fy, size));
+				}
+				put(out.patches[k], 1.0 / look.patchSize, look.patches, world::GroundNoisePlace(fx, look.patchSize), world::GroundNoisePlace(fy, look.patchSize));
+				put(out.tints[k], 1.0 / look.tintSize, look.relief, world::GroundNoisePlace(fx, look.tintSize), world::GroundNoisePlace(fy, look.tintSize));
+				put(out.tint1[k], look.tints[0][0], look.tints[0][1], look.tints[0][2], static_cast<double>(s));
+				put(out.tint2[k], look.tints[1][0], look.tints[1][1], look.tints[1][2], 0.0);
+			}
+			return out;
+		}
+
 		/// The nodes to draw from the eye: a node near enough gives way to its children once they all have meshes. Those
 		/// without one are asked for
+		/// looks: with their materials' own looks, for a view that's seen
 		void DrawGround(State& state, void* c, const math::Vector3d& frame, const math::Vector3d& eye,
-			const std::function<bool(const partition::Bounds&)>& visible)
+			const std::function<bool(const partition::Bounds&)>& visible, bool looks)
 		{
+			auto* api = looks ? platform::ShaderApi() : nullptr;
+			void* lookedMaterial = nullptr;
 			ProfileGpuTimer gpu(ProfilePart::GpuGround);
 			bool profiling = Profiling();
 			auto& ground = state.graphics->ground;
@@ -3301,6 +3374,9 @@ namespace gmx::client
 					ProfileAdd(ProfilePart::GroundNodes, 0.0, 1);
 					ProfileAdd(ProfilePart::GroundTriangles, 0.0, cells * cells * 2);
 				}
+				if (api && node.drawnMaterial != lookedMaterial &&
+					QueueOnRenderThread([api, constants = GroundConstants(state, node, frame)] { api->SetGround(&constants); }))
+					lookedMaterial = node.drawnMaterial;
 				Virtual<void (*)(void*, void*, void*)>(c, layout.bindSlot)(c, node.drawnMaterial, nullptr);
 				BindLight(state, c, node.drawnMaterial, node.lightPage);
 				auto offset = node.corner - frame;
@@ -3310,6 +3386,8 @@ namespace gmx::client
 				Virtual<void (*)(void*, int, int)>(node.mesh, DrawSlot)(node.mesh, -1, 0);
 				Virtual<void (*)(void*)>(c, layout.popMatrixSlot)(c);
 			}
+			if (lookedMaterial)
+				QueueOnRenderThread([api] { api->SetGround(nullptr); });
 		}
 
 		/// How far past the view's edges SeaNearView looks, as the sine of the angle
@@ -4318,7 +4396,7 @@ namespace gmx::client
 				WorldDraws world(state, c, frame, eye);
 				DrawSweeps(state, eye, within, draw, [&](const WorldCell& cell) { world.Add(cell, false); });
 				world.Flush();
-				DrawGround(state, c, frame, eye, within);
+				DrawGround(state, c, frame, eye, within, false);
 				Virtual<void (*)(void*, bool)>(c, layout.setFlashlightModeSlot)(c, false);
 				if (nearer)
 					QueueOnRenderThread([api] { api->SetDepthNearer(0.0f); });
@@ -4470,7 +4548,7 @@ namespace gmx::client
 				auto drawGround = [&] {
 					ProfileTimer timer(ProfilePart::Ground);
 					if (!ProfileSkips(ProfilePart::Ground))
-						DrawGround(state, c, frame, eye, visible);
+						DrawGround(state, c, frame, eye, visible, !depthOnly);
 					bound = nullptr;
 				};
 				bool grounded = false;

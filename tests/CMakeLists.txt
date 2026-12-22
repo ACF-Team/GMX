@@ -37,6 +37,7 @@ add_executable(gmx_tests
 	vphysics/constraint_frames_tests.cpp
 	vphysics/fast_impact_tests.cpp
 	vphysics/placement_cells_tests.cpp
+	world/ground_look_tests.cpp
 	world/keyvalue_text_tests.cpp
 	world/mesh_simplify_tests.cpp
 	world/model_lighting_tests.cpp

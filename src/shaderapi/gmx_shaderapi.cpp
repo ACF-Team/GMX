@@ -796,6 +796,12 @@ public:
 		s_pDevice->SetGmxSun( constants, cascades ? pCascades : nullptr );
 	}
 
+	void SetGround( const GmxGroundConstants *ground ) override
+	{
+		if ( s_pDevice )
+			s_pDevice->SetGmxGround( ground );
+	}
+
 	int SunQuality() override
 	{
 		return gmx_sun_quality.GetInt();

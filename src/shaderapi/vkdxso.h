@@ -52,7 +52,8 @@ enum
 	DXSO_BINDING_VS_SAMPLERS = 19,		// 4 of them
 	DXSO_BINDING_GMX_SUN = 23,			// GmxSun_t
 	DXSO_BINDING_GMX_SUN_CASCADES = 24,	// GMX_SUN_CASCADES of them, depth compared
-	DXSO_BINDING_COUNT = 28,
+	DXSO_BINDING_GMX_GROUND = 28,		// GmxGroundConstants
+	DXSO_BINDING_COUNT = 29,
 };
 
 #define GMX_SUN_CASCADES 4

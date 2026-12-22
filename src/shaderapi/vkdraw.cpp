@@ -90,6 +90,8 @@ struct CVkDevice::DrawCache_t
 	UploadSlice_t shaderStateSlice;
 	GmxSun_t sun;
 	UploadSlice_t sunSlice;
+	GmxGroundConstants ground;
+	UploadSlice_t groundSlice;
 };
 
 static float DwordToFloat( DWORD d )
@@ -126,7 +128,7 @@ bool CVkDevice::InitDraw()
 		b[i].binding = i;
 		b[i].descriptorCount = 1;
 		b[i].stageFlags = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
-		b[i].descriptorType = ( i < DXSO_BINDING_PS_SAMPLERS || i == DXSO_BINDING_GMX_SUN ) ? VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER : VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+		b[i].descriptorType = ( i < DXSO_BINDING_PS_SAMPLERS || i == DXSO_BINDING_GMX_SUN || i == DXSO_BINDING_GMX_GROUND ) ? VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER : VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
 	}
 	VkDescriptorSetLayoutCreateInfo lci = { VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO };
 	lci.flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR;
@@ -174,6 +176,7 @@ bool CVkDevice::InitDraw()
 
 	// GMX's sun: no cascades bound reads as lit
 	memset( &m_GmxSun, 0, sizeof( m_GmxSun ) );
+	memset( &m_GmxGround, 0, sizeof( m_GmxGround ) );
 	memset( m_pGmxCascades, 0, sizeof( m_pGmxCascades ) );
 	memset( m_pGmxCascadeTargets, 0, sizeof( m_pGmxCascadeTargets ) );
 	m_bGmxSunOnModel = false;
@@ -1065,6 +1068,13 @@ bool CVkDevice::PrepareDraw( D3DPRIMITIVETYPE type )
 		memcpy( cache.sunSlice.ptr, &sun, sizeof( sun ) );
 	}
 	buffer( DXSO_BINDING_GMX_SUN, { cache.sunSlice.buffer, cache.sunSlice.offset, sizeof( GmxSun_t ) } );
+	if ( changed( m_GmxGround, cache.ground ) )
+	{
+		cache.ground = m_GmxGround;
+		cache.groundSlice = Upload( sizeof( GmxGroundConstants ), uboAlign );
+		memcpy( cache.groundSlice.ptr, &m_GmxGround, sizeof( m_GmxGround ) );
+	}
+	buffer( DXSO_BINDING_GMX_GROUND, { cache.groundSlice.buffer, cache.groundSlice.offset, sizeof( GmxGroundConstants ) } );
 	for ( int i = 0; i < GMX_SUN_CASCADES; i++ )
 	{
 		cascadeImgs[i] = { m_GmxCompareSampler, pCascades[i]->View( false ), VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
@@ -1258,6 +1268,15 @@ bool CVkDevice::GmxSunForShaders( GmxSun_t &sun, int nFirstSampler )
 		SetSamplerState( sampler, D3DSAMP_SRGBTEXTURE, FALSE );
 	}
 	return m_GmxSun.direction[3] > 0.5f;
+}
+
+void CVkDevice::SetGmxGround( const GmxGroundConstants *pGround )
+{
+	VK_LOCK();
+	if ( pGround )
+		m_GmxGround = *pGround;
+	else
+		memset( &m_GmxGround, 0, sizeof( m_GmxGround ) );
 }
 
 void CVkDevice::SetGmxSun( const GmxSun_t &sun, CVkTexture *const *ppCascades )

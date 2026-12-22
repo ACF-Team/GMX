@@ -1630,7 +1630,7 @@ namespace gmx::vphysics
 		level_->ForEachFoliageCell(partition::Bounds{box.min - around, box.max + around}, [&](const gmxmap::FoliageCell& cell) {
 			// its plants' places in the cell that can reach the box
 			auto within = [](double at, double cellAt) {
-				return static_cast<std::int64_t>(std::clamp((at - cellAt) * (65536.0 / gmxmap::FoliageCellSize), -1.0, 65536.0));
+				return static_cast<std::int64_t>(std::clamp(at - cellAt, -1.0, gmxmap::FoliageCellSize));
 			};
 			double x = cell.index[0] * gmxmap::FoliageCellSize, y = cell.index[1] * gmxmap::FoliageCellSize;
 			auto x0 = within(box.min.x - mostPlantReach_, x), x1 = within(box.max.x + mostPlantReach_, x);
@@ -1638,7 +1638,8 @@ namespace gmx::vphysics
 			for (auto i = cell.first; i < cell.first + cell.count; ++i)
 			{
 				const auto& plant = level_->foliage[i];
-				if (plant.x < x0 || plant.x > x1 || plant.y < y0 || plant.y > y1 || plantReach_[plant.model] <= 0.0f)
+				auto px = static_cast<std::int64_t>(plant.x), py = static_cast<std::int64_t>(plant.y);
+				if (px < x0 || px > x1 || py < y0 || py > y1 || plantReach_[plant.model] <= 0.0f)
 					continue;
 				Solid solid{};
 				gmxmap::FoliageOrigin(cell, plant, solid.origin);
@@ -1646,7 +1647,7 @@ namespace gmx::vphysics
 				if (solid.origin[2] - r > box.max.z || solid.origin[2] + r < box.min.z)
 					continue;
 				solid.model = level_->foliageModels[plant.model].model;
-				solid.angles = {0.0f, static_cast<float>(gmxmap::FoliageTurn(plant)) * (360.0f / 256.0f), 0.0f};
+				solid.angles = {0.0f, gmxmap::FoliageYaw(plant), 0.0f};
 				fn(solid);
 			}
 		});

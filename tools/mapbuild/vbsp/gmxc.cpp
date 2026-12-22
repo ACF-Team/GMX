@@ -227,7 +227,7 @@ namespace
 	{
 		std::uint16_t x, y;
 		float z;
-		std::uint8_t model, size;
+		std::uint8_t model, size, turn;
 	};
 
 	struct Builder
@@ -2449,12 +2449,13 @@ namespace
 			const float scale = point.height > 0.0f && natural > 0.0f ? point.height / natural : 1.0f;
 			const double x = ( foliage.origin[0] + point.position[0] ) / gmxmap::FoliageCellSize, y = ( foliage.origin[1] + point.position[1] ) / gmxmap::FoliageCellSize;
 			PendingPlant plant;
-			plant.x = (std::uint16_t)( ( x - floor( x ) ) * 65536.0 );
-			plant.y = (std::uint16_t)( ( y - floor( y ) ) * 65536.0 );
+			plant.x = (std::uint16_t)( ( x - floor( x ) ) * gmxmap::FoliagePlaces );
+			plant.y = (std::uint16_t)( ( y - floor( y ) ) * gmxmap::FoliagePlaces );
+			plant.turn = (std::uint8_t)( ( point.turn + 256u ) >> 9 & ( gmxmap::FoliageTurns - 1 ) );
 			plant.z = (float)( foliage.origin[2] + point.position[2] );
 			plant.model = model;
 			plant.size = (std::uint8_t)std::lround(
-				std::clamp( ( scale - gmxmap::FoliageLeastScale ) / ( gmxmap::FoliageMostScale - gmxmap::FoliageLeastScale ), 0.0f, 1.0f ) * 255.0f );
+				std::clamp( ( scale - gmxmap::FoliageLeastScale ) / gmxmap::FoliageScaleStep, 0.0f, gmxmap::FoliageSizes - 1.0f ) );
 			builder.foliage[{ (std::int32_t)floor( y ), (std::int32_t)floor( x ) }].push_back( plant );
 		}
 	}
@@ -3539,16 +3540,21 @@ void GmxcWrite()
 		{
 			// along a curve through it, so what's near is near in the file
 			std::sort( pending.begin(), pending.end(), []( const PendingPlant &a, const PendingPlant &b ) {
-				auto key = []( const PendingPlant &p ) { return std::tuple( p.y >> 12, ( p.y >> 12 ) & 1 ? 15 - ( p.x >> 12 ) : p.x >> 12, p.model, p.y, p.x ); };
+				auto key = []( const PendingPlant &p ) { return std::tuple( p.y >> 10, ( p.y >> 10 ) & 1 ? 15 - ( p.x >> 10 ) : p.x >> 10, p.model, p.y, p.x ); };
 				return key( a ) < key( b );
 			} );
 			float low = FLT_MAX, high = -FLT_MAX;
 			for ( const PendingPlant &plant : pending )
 				low = std::min( low, plant.z ), high = std::max( high, plant.z );
-			const float step = std::max( ( high - low ) / 65535.0f, 1.0f / 256.0f );
+			const float step = std::max( ( high - low ) / ( gmxmap::FoliagePlaces - 1 ), 1.0f / 64.0f );
 			cells.push_back( { { key.second, key.first }, (std::uint32_t)plants.size(), (std::uint32_t)pending.size(), low, step } );
 			for ( const PendingPlant &plant : pending )
-				plants.push_back( { plant.x, plant.y, (std::uint16_t)std::clamp<long>( std::lround( ( plant.z - low ) / step ), 0, 65535 ), plant.model, plant.size } );
+				{
+				gmxmap::Foliage record{};
+				record.x = plant.x, record.y = plant.y, record.turn = plant.turn, record.size = plant.size, record.model = plant.model;
+				record.z = (std::uint64_t)std::clamp<long>( std::lround( ( plant.z - low ) / step ), 0, gmxmap::FoliagePlaces - 1 );
+				plants.push_back( record );
+			}
 			std::vector<PendingPlant>().swap( pending );
 		}
 		builder.foliage.clear();

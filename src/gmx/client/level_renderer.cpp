@@ -4076,8 +4076,8 @@ namespace gmx::client
 			return toClip;
 		}
 
-		/// How far plants throw shadows from the eye: past it one is a few texels
-		constexpr double PlantShadowReach = 12288.0;
+		/// How far plants throw shadows from the eye: past the third cascade one is less than a texel
+		constexpr double PlantShadowReach = 98304.0;
 
 		/// The map's trees and bushes
 		void DrawPlants(State& state, void* c, const math::Vector3d& eye, const math::Vector3d& frame, bool shadow, const std::function<bool(const partition::Bounds&)>& visible)

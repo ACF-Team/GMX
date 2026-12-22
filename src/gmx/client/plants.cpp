@@ -168,7 +168,7 @@ namespace gmx::client
 		double reach = std::min(view.reach, Reach);
 		auto boundsOf = [&](const gmxmap::FoliageCell& cell) {
 			double x = cell.index[0] * gmxmap::FoliageCellSize, y = cell.index[1] * gmxmap::FoliageCellSize;
-			return partition::Bounds{{x - wide_, y - wide_, cell.low}, {x + gmxmap::FoliageCellSize + wide_, y + gmxmap::FoliageCellSize + wide_, cell.low + cell.step * 65535.0 + high_}};
+			return partition::Bounds{{x - wide_, y - wide_, cell.low}, {x + gmxmap::FoliageCellSize + wide_, y + gmxmap::FoliageCellSize + wide_, cell.low + cell.step * gmxmap::FoliagePlaces + high_}};
 		};
 		if (!view.shadow)
 		{

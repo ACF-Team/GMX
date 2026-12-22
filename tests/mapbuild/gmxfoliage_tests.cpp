@@ -37,14 +37,16 @@ TEST(Foliage, MeshFileKeepsItsPoints)
 TEST(Foliage, StandsWhereItsRecordSays)
 {
 	gmxmap::FoliageCell cell{{-3, 5}, 0, 1, -100.0f, 0.5f};
-	gmxmap::Foliage plant{32768, 0, 300, 0, 255};
+	gmxmap::Foliage plant{};
+	plant.x = 8192, plant.z = 300, plant.turn = 32, plant.size = 48, plant.model = 255;
 	double origin[3];
 	gmxmap::FoliageOrigin(cell, plant, origin);
-	EXPECT_NEAR(origin[0], -2.5 * gmxmap::FoliageCellSize, 0.25);
-	EXPECT_NEAR(origin[1], 5.0 * gmxmap::FoliageCellSize, 0.25);
+	EXPECT_NEAR(origin[0], -2.5 * gmxmap::FoliageCellSize, 1.0);
+	EXPECT_NEAR(origin[1], 5.0 * gmxmap::FoliageCellSize, 1.0);
 	EXPECT_NEAR(origin[2], 50.0, 1e-3);
-	EXPECT_FLOAT_EQ(gmxmap::FoliageScale(plant), gmxmap::FoliageMostScale);
-	EXPECT_LT(gmxmap::FoliageTurn(plant), 256u);
+	EXPECT_EQ(gmxmap::FoliageScale(plant), 1.0f);
+	EXPECT_EQ(gmxmap::FoliageYaw(plant), 90.0f);
+	EXPECT_EQ(plant.model, 255u);
 }
 
 TEST(Foliage, CellsUnderABox)

@@ -1,12 +1,13 @@
-// gmximport <project>: OpenStreetMap roads, signs and buildings and mapped trees into a map: a curve object a road, swept along a shared
+// gmximport <project>: OpenStreetMap roads, signs, street lamps and buildings and mapped trees into a map: a curve object a road, swept along a shared
 // profile, gmx_sign entities, and mesh objects whose faces are buildings' outlines, in the map's region files. An import
 // replaces what the one before made.
 // The project file:
 //	"import" { "map" "x.vmf"  "roadrules" "roads.txt"  "signrules" "signs.txt"  "buildingrules" "buildings.txt"  "places" "places.txt"
 //		"osm" { "file" "a.osm" } ...  "buildings" { "file" "b.osm" } ...
-//		"treerules" "trees.txt"  "canopy" { "file" "c.tif" } ... }
+//		"treerules" "trees.txt"  "canopy" { "file" "c.tif" } ...
+//		"lamprules" "lamps.txt"  "lamps" { "file" "d.osm" } ... }
 // The building rules' file has a gmx_building_style for each of its "style" chunks too, which goes into the map,
-// and the tree rules' a gmx_foliage for each of its "foliage" chunks
+// and the tree and lamp rules' a gmx_foliage for each of their "foliage" chunks
 
 #include "rules.h"
 
@@ -449,6 +450,7 @@ namespace
 
 #include "buildings.inl"
 #include "trees.inl"
+#include "lamps.inl"
 }
 
 int main( int argc, char **argv )
@@ -477,7 +479,7 @@ int main( int argc, char **argv )
 	const std::string mapPath = resolve( pProject->Value( "map" ) );
 	const std::string base = ( std::filesystem::path( mapPath ).parent_path() / std::filesystem::path( mapPath ).stem() ).string();
 	const std::string mapName = pProject->Value( "materials" ).empty() ? std::filesystem::path( mapPath ).stem().string() : pProject->Value( "materials" );
-	std::vector<std::string> files, buildingFiles, canopyFiles;
+	std::vector<std::string> files, buildingFiles, canopyFiles, lampFiles;
 	for ( const Chunk::Item &item : pProject->items )
 	{
 		if ( item.pChunk && item.pChunk->name == "osm" )
@@ -486,6 +488,8 @@ int main( int argc, char **argv )
 			buildingFiles.push_back( resolve( item.pChunk->Value( "file" ) ) );
 		if ( item.pChunk && item.pChunk->name == "canopy" )
 			canopyFiles.push_back( resolve( item.pChunk->Value( "file" ) ) );
+		if ( item.pChunk && item.pChunk->name == "lamps" )
+			lampFiles.push_back( resolve( item.pChunk->Value( "file" ) ) );
 	}
 	roadrules::Rules roadRules;
 	std::vector<signrules::Rule> signRules;
@@ -541,6 +545,23 @@ int main( int argc, char **argv )
 			}
 		}
 	}
+	std::vector<LampRule> lampRules;
+	std::vector<std::string> lampKinds;
+	Chunk lampsFile;
+	if ( !pProject->Value( "lamprules" ).empty() )
+	{
+		lampsFile = ReadChunks( resolve( pProject->Value( "lamprules" ) ) );
+		if ( const Chunk *pRules = lampsFile.Child( "lamprules" ) )
+			lampRules = LoadLampRules( *pRules );
+		for ( const LampRule &rule : lampRules )
+		{
+			for ( const std::string &kind : rule.kinds )
+			{
+				if ( std::find( lampKinds.begin(), lampKinds.end(), kind ) == lampKinds.end() )
+					lampKinds.push_back( kind );
+			}
+		}
+	}
 	if ( !canopyFiles.empty() && treeRules.empty() )
 		Fail( "the project has canopy maps but no tree rules" );
 	if ( !buildingFiles.empty() && buildingRules.empty() )
@@ -562,7 +583,8 @@ int main( int argc, char **argv )
 	TakeOut( map, nID, kept );
 	const int nRoads = VisGroup( map, "Roads", "104 105 190" ), nBridges = VisGroup( map, "Bridges", "125 98 139" ), nProfiles = VisGroup( map, "Road Profiles", "215 148 197" ),
 			  nBuildings = buildingFiles.empty() ? 0 : VisGroup( map, "Buildings", "190 160 110" ),
-			  nTrees = canopyFiles.empty() ? 0 : VisGroup( map, "Trees", "96 150 80" );
+			  nTrees = canopyFiles.empty() ? 0 : VisGroup( map, "Trees", "96 150 80" ),
+			  nLamps = lampRules.empty() ? 0 : VisGroup( map, "Street Lamps", "220 200 120" );
 	Chunk *pWorld = nullptr;
 	for ( Chunk::Item &item : map.items )
 	{
@@ -777,7 +799,34 @@ int main( int argc, char **argv )
 		printf( "           %zu treetops in %zu files\n", nTops, canopyFiles.size() );
 		done( "trees found" );
 	}
-	std::vector<std::atomic<size_t>> treeCounts( treeRules.size() );
+	std::vector<std::atomic<size_t>> treeCounts( treeRules.size() ), lampCounts( lampRules.size() );
+	// OpenStreetMap's lamps, by region, and in the ones they're just outside of
+	std::map<std::pair<int, int>, std::vector<std::pair<double, double>>> mappedLamps;
+	for ( const std::string &path : lampFiles )
+	{
+		osm::Data lamps;
+		std::string error;
+		if ( !osm::Read( path.c_str(), lamps, error ) )
+			Fail( error );
+		std::sort( lamps.nodes.begin(), lamps.nodes.end(), []( const osm::Node &a, const osm::Node &b ) { return a.id < b.id; } );
+		const double flPast = georef::Units( place, 60.0 );
+		for ( const auto &[id, tags] : lamps.nodeTags )
+		{
+			const osm::Node *pNode = roadrules::TagOf( tags, "highway" ) == "street_lamp" ? lamps.FindNode( id ) : nullptr;
+			if ( !pNode )
+				continue;
+			double x, y;
+			georef::ToMap( place, pNode->flLatitude, pNode->flLongitude, x, y );
+			std::set<std::pair<int, int>> in;
+			for ( double dy : { -flPast, flPast } )
+			{
+				for ( double dx : { -flPast, flPast } )
+					in.insert( { (int)floor( ( y + dy ) / RegionSize ), (int)floor( ( x + dx ) / RegionSize ) } );
+			}
+			for ( const auto &key : in )
+				mappedLamps[key].push_back( { x, y } );
+		}
+	}
 	struct Region
 	{
 		std::vector<uint32_t> roads;
@@ -829,6 +878,8 @@ int main( int argc, char **argv )
 		nID += found == buildingMeshes.end() ? 0 : (int)found->second.size();
 		// a square of trees each
 		if ( treeTops.count( key ) )
+			nID += (int)( ( RegionSize / 65536.0 + 1 ) * ( RegionSize / 65536.0 + 1 ) );
+		if ( !lampRules.empty() )
 			nID += (int)( ( RegionSize / 65536.0 + 1 ) * ( RegionSize / 65536.0 + 1 ) );
 	}
 	std::atomic<int> nSignID{ nID + 1 };
@@ -908,8 +959,8 @@ int main( int argc, char **argv )
 				}
 
 				const auto standing = treeTops.find( key );
-				std::vector<hammermesh::Mesh> treeMeshes;
-				if ( standing != treeTops.end() )
+				std::vector<hammermesh::Mesh> treeMeshes, lampMeshes;
+				if ( standing != treeTops.end() || !lampRules.empty() )
 				{
 					const double flLeft = key.second * RegionSize, flBottom = key.first * RegionSize;
 					// a road or a building this near makes it a town
@@ -921,7 +972,7 @@ int main( int argc, char **argv )
 						if ( box[2] < flLeft - flTown || box[0] > flLeft + RegionSize + flTown || box[3] < flBottom - flTown || box[1] > flBottom + RegionSize + flTown || roads[r].bBridge )
 							continue;
 						const double flHalf = georef::Units( place, roads[r].rule.flWidth * 0.5 );
-						beside.AddRoad( roads[r].points, flHalf, flTown, (uint32_t)( (uint64_t)roads[r].ways[0] * 0x9E3779B97F4A7C15ull >> 40 ) );
+						beside.AddRoad( roads[r].points, flHalf, flTown, (uint32_t)( (uint64_t)roads[r].ways[0] * 0x9E3779B97F4A7C15ull >> 40 ), r );
 					}
 					const auto houses = buildingMeshes.find( key );
 					if ( houses != buildingMeshes.end() )
@@ -940,8 +991,17 @@ int main( int argc, char **argv )
 							}
 						}
 					}
-					treeMeshes = TreeMeshes( standing->second, flLeft, flBottom, treeRules, treeKinds, places, beside, grounds, place, treeCounts );
-					std::vector<TreeTop>().swap( standing->second );
+					if ( standing != treeTops.end() )
+					{
+						treeMeshes = TreeMeshes( standing->second, flLeft, flBottom, treeRules, treeKinds, places, beside, grounds, place, treeCounts );
+						std::vector<TreeTop>().swap( standing->second );
+					}
+					if ( !lampRules.empty() )
+					{
+						const auto lamps = mappedLamps.find( key );
+						lampMeshes = LampMeshes( roads, pRegion->roads, lamps == mappedLamps.end() ? std::vector<std::pair<double, double>>() : lamps->second, flLeft, flBottom, RegionSize,
+							lampRules, lampKinds, places, beside, grounds, place, lampCounts );
+					}
 				}
 
 				int nMeshID = pRegion->nFirstMeshID;
@@ -967,6 +1027,8 @@ int main( int argc, char **argv )
 				}
 				for ( hammermesh::Mesh &mesh : treeMeshes )
 					putMesh( mesh, "96 150 80", nTrees, "generated=trees" );
+				for ( hammermesh::Mesh &mesh : lampMeshes )
+					putMesh( mesh, "220 200 120", nLamps, "generated=lamps" );
 
 				// its signs, from the roads in it and near it
 				const double x0 = key.second * RegionSize, y0 = key.first * RegionSize, flNear = 8192.0;
@@ -1056,6 +1118,8 @@ int main( int argc, char **argv )
 	}
 	if ( nPlanted )
 		printf( "           %zu trees\n", nPlanted );
+	for ( size_t r = 0; r < lampRules.size(); r++ )
+		printf( "           %9zu %s\n", lampCounts[r].load(), lampRules[r].name.c_str() );
 	done( "regions written" );
 
 	// the map's own files last
@@ -1097,6 +1161,7 @@ int main( int argc, char **argv )
 		};
 		putEntities( buildingsFile, "style", "gmx_building_style", "190 160 110", "generated=buildingstyle" );
 		putEntities( treesFile, "foliage", "gmx_foliage", "96 150 80", "generated=foliage" );
+		putEntities( lampsFile, "foliage", "gmx_foliage", "220 200 120", "generated=foliage" );
 		const std::vector<uint8_t> bytes = hammermesh::Write( meshes, curves, heightmaps );
 		WriteWhole( base + ".meshes", bytes.data(), bytes.size() );
 		WriteWhole( mapPath, text.out.data(), text.out.size() );

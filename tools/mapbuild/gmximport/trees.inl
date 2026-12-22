@@ -281,7 +281,7 @@
 		struct Segment
 		{
 			double x0, y0, x1, y1, flHalf;
-			uint32_t seed;
+			uint32_t seed, road;
 		};
 		std::vector<Segment> segments;
 		std::unordered_map<uint64_t, std::vector<uint32_t>> roads, houses;
@@ -299,12 +299,12 @@
 					in[Key( x, y )].push_back( i );
 			}
 		}
-		void AddRoad( const std::vector<DVector> &points, double flHalf, double flReach, uint32_t seed )
+		void AddRoad( const std::vector<DVector> &points, double flHalf, double flReach, uint32_t seed, uint32_t road )
 		{
 			for ( size_t i = 0; i + 1 < points.size(); i++ )
 			{
 				const DVector &a = points[i], &b = points[i + 1];
-				segments.push_back( { a.x, a.y, b.x, b.y, flHalf, seed } );
+				segments.push_back( { a.x, a.y, b.x, b.y, flHalf, seed, road } );
 				const double r = flHalf + flReach;
 				Mark( roads, std::min( a.x, b.x ) - r, std::min( a.y, b.y ) - r, std::max( a.x, b.x ) + r, std::max( a.y, b.y ) + r, (uint32_t)segments.size() - 1 );
 			}
@@ -319,7 +319,7 @@
 		}
 
 		// How far a place is from the nearest road's edge, negative on it, and the way out
-		double Road( double x, double y, double &outX, double &outY, uint32_t &seed ) const
+		double Road( double x, double y, double &outX, double &outY, uint32_t &seed, uint32_t *pRoad = nullptr ) const
 		{
 			double best = DBL_MAX;
 			const auto found = roads.find( Key( x, y ) );
@@ -336,6 +336,8 @@
 					best = d - s.flHalf;
 					outX = d > 1e-6 ? ox / d : 1.0, outY = d > 1e-6 ? oy / d : 0.0;
 					seed = s.seed;
+					if ( pRoad )
+						*pRoad = s.road;
 				}
 			}
 			return best;

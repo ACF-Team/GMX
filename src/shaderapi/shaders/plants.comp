@@ -12,8 +12,7 @@ const uint LEVELS = 4;
 // gmxmap::Foliage
 struct Plant
 {
-	uint xy;		// a 65536th of its square each
-	uint zModelSize;
+	uint low, high;	// x, y and z 14 bits each, the turn and the size 7 and the model 8
 };
 layout(buffer_reference, std430, buffer_reference_align = 4) readonly buffer Plants { Plant plants[]; };
 
@@ -95,9 +94,10 @@ layout(push_constant) uniform Constants
 
 vec4 place( Cell cell, Plant plant )
 {
-	vec2 xy = ( vec2( plant.xy & 0xffffu, plant.xy >> 16 ) + 0.5 ) * ( 16384.0 / 65536.0 );
-	float size = float( plant.zModelSize >> 24 ) * ( 2.0 / 255.0 ) + 0.25;
-	return vec4( cell.x + xy.x, cell.y + xy.y, cell.z + float( plant.zModelSize & 0xffffu ) * cell.zStep, size );
+	vec2 xy = vec2( plant.low & 0x3fffu, plant.low >> 14 & 0x3fffu ) + 0.5;
+	uint z = plant.low >> 28 | ( plant.high & 0x3ffu ) << 4;
+	float size = float( plant.high >> 17 & 127u ) / 64.0 + 0.25;
+	return vec4( cell.x + xy.x, cell.y + xy.y, cell.z + float( z ) * cell.zStep, size );
 }
 
 bool hidden( vec3 middle, float radius )
@@ -125,7 +125,7 @@ bool hidden( vec3 middle, float radius )
 uint pick( Cell cell, Plant plant )
 {
 	vec4 at = place( cell, plant );
-	uint m = ( plant.zModelSize >> 16 ) & 0xffu;
+	uint m = plant.high >> 24;
 	Model model = v.models.models[m];
 	vec3 middle = at.xyz + vec3( 0.0, 0.0, model.middle * at.w );
 	float radius = model.radius * at.w;
@@ -142,7 +142,7 @@ uint pick( Cell cell, Plant plant )
 	{
 		// they thin out before they're too small to see
 		float kept = clamp( high / v.levelPixels[3] * 2.0 - 1.0, 0.0, 1.0 );
-		if ( fract( float( plant.xy & 0xffffu ) * 0.61803 ) >= kept )
+		if ( fract( float( plant.low & 0x3fffu ) * 0.61803 ) >= kept )
 			return 0;
 	}
 	if ( v.hides != 0 && hidden( middle, radius ) )
@@ -187,7 +187,5 @@ void main()
 	if ( run == 0 )
 		return;
 	uint to = atomicAdd( v.counts.n[v.runCount + run - 1], 1 );
-	// gmxmap::FoliageTurn
-	uint turn = ( ( ( plant.xy & 0xffffu ) * 73856093u ) ^ ( ( plant.xy >> 16 ) * 19349663u ) ) >> 11 & 255u;
-	v.instances.at[to] = vec4( place( cell, plant ).xyz, float( 2u + turn + ( plant.zModelSize >> 24 ) * 256u ) );
+	v.instances.at[to] = vec4( place( cell, plant ).xyz, float( 2u + ( plant.high >> 10 & 127u ) + ( plant.high >> 17 & 127u ) * 128u ) );
 }

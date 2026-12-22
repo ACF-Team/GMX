@@ -821,35 +821,40 @@ namespace gmxmap
 	};
 	static_assert(sizeof(FoliageCell) == 24);
 
-	/// FOLIAGE: a tree or a bush
+	/// FOLIAGE: a tree, a bush or a lamp post
 	struct Foliage
 	{
-		/// In 65536ths of its cell from its corner, and up
-		std::uint16_t x, y, z;
-		/// FOLIAGE_MODELS
-		std::uint8_t model;
+		/// In units from its cell's corner, and steps up
+		std::uint64_t x : 14, y : 14, z : 14;
+		/// Its yaw in 128ths of a turn
+		std::uint64_t turn : 7;
 		/// FoliageScale
-		std::uint8_t size;
+		std::uint64_t size : 7;
+		/// FOLIAGE_MODELS
+		std::uint64_t model : 8;
 	};
 	static_assert(sizeof(Foliage) == 8);
+	inline constexpr std::uint32_t FoliagePlaces = 1u << 14, FoliageTurns = 128, FoliageSizes = 128;
+	static_assert(FoliagePlaces == FoliageCellSize);
 
-	inline constexpr float FoliageLeastScale = 0.25f, FoliageMostScale = 2.25f;
+	/// 1 is one of them, for what's drawn as it was made
+	inline constexpr float FoliageLeastScale = 0.25f, FoliageScaleStep = 1.0f / 64.0f;
+	inline constexpr float FoliageMostScale = FoliageLeastScale + FoliageScaleStep * (FoliageSizes - 1);
 
 	inline float FoliageScale(const Foliage& plant)
 	{
-		return FoliageLeastScale + static_cast<float>(plant.size) * ((FoliageMostScale - FoliageLeastScale) / 255.0f);
+		return FoliageLeastScale + static_cast<float>(plant.size) * FoliageScaleStep;
 	}
 
-	/// Its turn in 256ths, by where it is
-	inline std::uint32_t FoliageTurn(const Foliage& plant)
+	inline float FoliageYaw(const Foliage& plant)
 	{
-		return ((plant.x * 73856093u) ^ (plant.y * 19349663u)) >> 11 & 255u;
+		return static_cast<float>(plant.turn) * (360.0f / FoliageTurns);
 	}
 
 	inline void FoliageOrigin(const FoliageCell& cell, const Foliage& plant, double (&origin)[3])
 	{
-		origin[0] = (cell.index[0] + (plant.x + 0.5) / 65536.0) * FoliageCellSize;
-		origin[1] = (cell.index[1] + (plant.y + 0.5) / 65536.0) * FoliageCellSize;
+		origin[0] = cell.index[0] * FoliageCellSize + static_cast<double>(plant.x) + 0.5;
+		origin[1] = cell.index[1] * FoliageCellSize + static_cast<double>(plant.y) + 0.5;
 		origin[2] = static_cast<double>(cell.low) + static_cast<double>(plant.z) * static_cast<double>(cell.step);
 	}
 

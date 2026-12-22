@@ -14,6 +14,7 @@
 #include "gmx/vphysics/level_physics_sites.h"
 #include "gmx/vphysics/shadow_sites.h"
 #include "gmx/vphysics/physics_object_double.h"
+#include "gmx/vphysics/placement_cells.h"
 #include "gmx/vphysics/static_objects.h"
 #include "gmx/vphysics/vphysics_patch.h"
 
@@ -183,9 +184,8 @@ namespace gmx::vphysics
 			int sea = -1;
 			void* object = nullptr;
 			void* fluid = nullptr;
-			/// The server's cells it's in, from its low corner's to its high corner's
-			std::int32_t cellMin[2]{};
-			std::int32_t cellMax[2]{};
+			/// The server's cells it's in
+			CellRange cells;
 			/// When the server let it go, keeping its collide
 			std::optional<Clock::time_point> idleSince;
 		};
@@ -201,30 +201,6 @@ namespace gmx::vphysics
 		{
 			return placement.object || placement.failed || (placement.built && !placement.collide);
 		}
-
-		struct CellKey
-		{
-			std::int32_t x = 0;
-			std::int32_t y = 0;
-			auto operator<=>(const CellKey&) const = default;
-		};
-
-		struct CellHash
-		{
-			std::size_t operator()(const CellKey& key) const
-			{
-				auto mix = (static_cast<std::uint64_t>(static_cast<std::uint32_t>(key.x)) << 32 | static_cast<std::uint32_t>(key.y)) *
-					0x9E3779B97F4A7C15ull;
-				return static_cast<std::size_t>(mix ^ (mix >> 29));
-			}
-		};
-
-		struct Cell
-		{
-			std::vector<std::uint32_t> placements;
-			/// How many of them aren't done
-			std::uint32_t missing = 0;
-		};
 
 		std::int32_t CellIndex(double coordinate)
 		{
@@ -271,9 +247,11 @@ namespace gmx::vphysics
 			/// The server's, unless -gmx_all_collision: placed around its players and awake objects, by cell
 			bool aroundActivity = false;
 			const SilentFlag* silent = nullptr;
-			std::unordered_map<CellKey, Cell, CellHash> cells;
+			PlacementCells cells;
 			/// Cells to place, by how many cells from the nearest player or awake object they are
 			std::unordered_map<CellKey, int, CellHash> wanted;
+			/// How many placements there were when wanted was made: a sea's squares are added as something nears them
+			std::size_t wantedOf = 0;
 			/// Cells whose placements stay
 			std::unordered_set<CellKey, CellHash> kept;
 			/// The players' and awake objects' cells they're for
@@ -998,62 +976,23 @@ namespace gmx::vphysics
 			return flag ? &*flag : nullptr;
 		}
 
-		template <class Fn>
-		void ForEachCell(const Placement& placement, Fn&& fn)
-		{
-			for (auto y = placement.cellMin[1]; y <= placement.cellMax[1]; ++y)
-			{
-				for (auto x = placement.cellMin[0]; x <= placement.cellMax[0]; ++x)
-					fn(CellKey{x, y});
-			}
-		}
-
 		template <class Cells>
 		bool InAny(const Placement& placement, const Cells& cells)
 		{
-			for (auto y = placement.cellMin[1]; y <= placement.cellMax[1]; ++y)
-			{
-				for (auto x = placement.cellMin[0]; x <= placement.cellMax[0]; ++x)
-				{
-					if (cells.contains(CellKey{x, y}))
-						return true;
-				}
-			}
-			return false;
+			return placement.cells.AnyOf(cells, [](const auto&) { return true; });
 		}
 
 		void IndexPlacement(State& state, std::size_t index)
 		{
 			auto& placement = state.placements[index];
-			placement.cellMin[0] = CellIndex(placement.min[0]);
-			placement.cellMin[1] = CellIndex(placement.min[1]);
-			placement.cellMax[0] = CellIndex(placement.max[0]);
-			placement.cellMax[1] = CellIndex(placement.max[1]);
-			ForEachCell(placement, [&](CellKey key) {
-				auto& cell = state.cells[key];
-				cell.placements.push_back(static_cast<std::uint32_t>(index));
-				if (!Done(placement))
-					++cell.missing;
-			});
+			placement.cells = {{CellIndex(placement.min[0]), CellIndex(placement.min[1])}, {CellIndex(placement.max[0]), CellIndex(placement.max[1])}};
+			state.cells.Add(static_cast<std::uint32_t>(index), placement.cells);
 		}
 
 		void IndexCells(State& state)
 		{
 			for (std::size_t i = 0; i < state.placements.size(); ++i)
 				IndexPlacement(state, i);
-		}
-
-		/// Its cells' missing counts, after it went from wasDone to what it is
-		void Count(State& state, const Placement& placement, bool wasDone)
-		{
-			bool done = Done(placement);
-			if (done == wasDone)
-				return;
-			ForEachCell(placement, [&](CellKey key) {
-				auto found = state.cells.find(key);
-				if (found != state.cells.end())
-					found->second.missing += done ? -1 : 1;
-			});
 		}
 
 		void PlaceTracked(State& state, std::size_t index)
@@ -1067,7 +1006,6 @@ namespace gmx::vphysics
 				placement.idleSince.reset();
 			}
 			Place(state, placement);
-			Count(state, placement, false);
 		}
 
 		void UnplaceTracked(State& state, std::size_t index)
@@ -1076,7 +1014,6 @@ namespace gmx::vphysics
 			if (!placement.object)
 				return;
 			Unplace(state, placement);
-			Count(state, placement, true);
 			if (placement.owned && placement.make && placement.collide)
 			{
 				placement.idleSince = Clock::now();
@@ -1150,7 +1087,7 @@ namespace gmx::vphysics
 					for (int dx = -KeepCells; dx <= KeepCells; ++dx)
 					{
 						CellKey key{centre.x + dx, centre.y + dy};
-						if (!state.cells.contains(key))
+						if (!state.cells.AnyAt(key, [](std::uint32_t) { return true; }))
 							continue;
 						kept.insert(key);
 						int distance = std::max(std::abs(dx), std::abs(dy));
@@ -1166,25 +1103,19 @@ namespace gmx::vphysics
 			{
 				if (state.wanted.contains(key))
 					continue;
-				const auto& cell = state.cells.find(key)->second;
-				if (!cell.missing)
-					continue;
-				for (auto index : cell.placements)
-				{
+				state.cells.AnyAt(key, [&](std::uint32_t index) {
 					if (!Done(state.placements[index]))
 						state.pending.push_back(index);
-				}
+					return false;
+				});
 			}
 			auto leave = [&](const CellKey& key) {
-				auto found = state.cells.find(key);
-				if (found == state.cells.end())
-					return;
-				for (auto index : found->second.placements)
-				{
+				state.cells.AnyAt(key, [&](std::uint32_t index) {
 					const auto& placement = state.placements[index];
 					if (Releasable(placement) && !InAny(placement, kept))
 						state.going.push_back(index);
-				}
+					return false;
+				});
 			};
 			for (const auto& key : state.kept)
 			{
@@ -1198,6 +1129,7 @@ namespace gmx::vphysics
 			}
 			state.forced.clear();
 			state.wanted = std::move(wanted);
+			state.wantedOf = state.placements.size();
 			state.kept = std::move(kept);
 			state.centres = std::move(centres);
 
@@ -1208,9 +1140,9 @@ namespace gmx::vphysics
 			for (auto index : state.pending)
 			{
 				int nearest = std::numeric_limits<int>::max();
-				ForEachCell(state.placements[index], [&](CellKey key) {
-					if (auto found = state.wanted.find(key); found != state.wanted.end())
-						nearest = std::min(nearest, found->second);
+				state.placements[index].cells.AnyOf(state.wanted, [&](const auto& entry) {
+					nearest = std::min(nearest, entry.second);
+					return false;
 				});
 				if (nearest != std::numeric_limits<int>::max() && !Done(state.placements[index]))
 					queued.emplace_back(nearest, index);
@@ -1337,22 +1269,22 @@ namespace gmx::vphysics
 				{
 					for (auto x = CellIndex(low[0]); x <= CellIndex(high[0]); ++x)
 					{
-						auto found = state.cells.find({x, y});
-						if (found == state.cells.end() || !found->second.missing)
+						// all it has is placed
+						if (state.pending.empty() && state.wantedOf == state.placements.size() && state.wanted.contains({x, y}))
 							continue;
 						bool any = false;
-						for (auto index : found->second.placements)
-						{
+						state.cells.AnyAt({x, y}, [&](std::uint32_t index) {
 							const auto& placement = state.placements[index];
 							if (Done(placement) || placement.max[0] < low[0] || placement.min[0] > high[0] || placement.max[1] < low[1] ||
 								placement.min[1] > high[1])
-								continue;
+								return false;
 							if (!started)
 								started = Clock::now();
 							PlaceTracked(state, index);
 							++placed;
 							any = true;
-						}
+							return false;
+						});
 						if (any)
 							state.forced.push_back({x, y});
 					}
@@ -1418,8 +1350,9 @@ namespace gmx::vphysics
 		{
 			state.aroundActivity = false;
 			state.silent = nullptr;
-			state.cells.clear();
+			state.cells.Clear();
 			state.wanted.clear();
+			state.wantedOf = 0;
 			state.kept.clear();
 			state.centres.clear();
 			state.going.clear();
@@ -1443,7 +1376,7 @@ namespace gmx::vphysics
 			}
 			IndexCells(state);
 			state.aroundActivity = true;
-			Log::Info("map {}: its objects are made around players and awake objects, in {} cells", state.level->name, state.cells.size());
+			Log::Info("map {}: its objects are made around players and awake objects, in {} cells", state.level->name, state.cells.CellCount());
 		}
 	}
 

@@ -221,6 +221,8 @@ namespace signrules
 		const Tags *pTags;
 		roadrules::Road rule;
 		double flMiddle;
+		// what of it junctions take, from one distance along it to another
+		std::vector<std::pair<double, double>> cuts;
 	};
 	struct Node
 	{

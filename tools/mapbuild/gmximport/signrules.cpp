@@ -33,6 +33,10 @@ namespace signrules
 		const double ApproachMetres = 45.0, BetweenMetres = 28.0;
 		// past the widest road's edge at a junction, where its corners are
 		const double CornerMetres = 2.0;
+		// the road a junction's paint takes behind it
+		const double ApproachRoomMetres = 3.5;
+		// how far it moves for a flatter place
+		const double FlatMetres = 4.0;
 		// how near a road's ends and kerbs paint goes, how far behind a crosswalk one stops, and how high it's over the road, in units
 		const double PaintEdgeMetres = 0.25, StopMetres = 1.2, PaintLift = 1.0;
 		// the grid the roads' stretches are looked up in
@@ -97,6 +101,8 @@ namespace signrules
 			int nOneWay;
 			// the distance along it and which junction
 			std::vector<std::pair<double, int>> meets;
+			// what of it junctions take
+			std::vector<std::pair<double, double>> cuts;
 		};
 
 		// A road at a junction
@@ -160,6 +166,7 @@ namespace signrules
 					line.road = road.rule;
 					line.flHalf = georef::Units( m_Place, road.rule.flWidth ) * 0.5;
 					line.flMiddle = road.flMiddle;
+					line.cuts = road.cuts;
 					m_flWidest = std::max( m_flWidest, line.flHalf );
 					line.nOneWay = !roadrules::IsOneWay( *road.pTags ) ? 0 : roadrules::TagOf( *road.pTags, "oneway" ) == "-1" ? -1 : 1;
 					m_Roads.push_back( std::move( line ) );
@@ -591,58 +598,200 @@ namespace signrules
 				}
 			}
 
+			// A place on a road for the traffic going nWay
+			struct Spot
+			{
+				int nRoad, nWay;
+				double s;
+			};
+
+			// Back past the end of its road on to the one it comes from. False when that's a junction or there's none
+			bool OnToNext( Spot &spot ) const
+			{
+				const RoadLine &road = m_Roads[spot.nRoad];
+				const double flEnd = spot.nWay > 0 ? 0.0 : road.at.back(), flPast = std::max( 0.0, ( flEnd - spot.s ) * spot.nWay );
+				for ( const auto &meet : road.meets )
+				{
+					const Junction &junction = m_Junctions[meet.second];
+					if ( fabs( meet.first - flEnd ) > m_flNear || junction.nArms != 2 || junction.members.size() != 2 )
+						continue;
+					const Member &next = junction.members[junction.members[0].nRoad == spot.nRoad ? 1 : 0];
+					const bool bStart = next.s < m_Roads[next.nRoad].at.back() * 0.5;
+					spot.nRoad = next.nRoad;
+					spot.nWay = bStart ? -1 : 1;
+					spot.s = ( bStart ? 0.0 : m_Roads[next.nRoad].at.back() ) - spot.nWay * flPast;
+					return true;
+				}
+				return false;
+			}
+
+			// Back to the first place with this much road behind it that no junction takes. False when there's none
+			bool GoBack( Spot &spot, double flNeed ) const
+			{
+				for ( int i = 0; i < 16; i++ )
+				{
+					const RoadLine &road = m_Roads[spot.nRoad];
+					const double flBack = spot.s - spot.nWay * flNeed, flLow = std::min( spot.s, flBack ), flHigh = std::max( spot.s, flBack );
+					bool bCut = false;
+					for ( const auto &cut : road.cuts )
+					{
+						if ( bCut || cut.first >= flHigh - 1.0 || cut.second <= flLow + 1.0 )
+							continue;
+						spot.s = spot.nWay > 0 ? cut.first : cut.second;
+						bCut = true;
+					}
+					if ( bCut )
+						continue;
+					if ( spot.nWay > 0 ? flBack >= 0.0 : flBack <= road.at.back() )
+						return true;
+					if ( ( spot.nWay > 0 ? spot.s > 0.0 : spot.s < road.at.back() ) )
+						spot.s = spot.nWay > 0 ? 0.0 : road.at.back();
+					if ( !OnToNext( spot ) )
+						return false;
+				}
+				return false;
+			}
+
+			// How far a road's surface is from flat under paint from one distance along it to another, where it bends or its slope changes
+			double Uneven( const RoadLine &road, double flFrom, double flTo ) const
+			{
+				double flMost = 0.0;
+				for ( size_t i = 1; i + 1 < road.points.size(); i++ )
+				{
+					if ( road.at[i] <= flFrom || road.at[i] >= flTo )
+						continue;
+					const DVector a = road.points[i] - road.points[i - 1], b = road.points[i + 1] - road.points[i];
+					const double la = std::hypot( a.x, a.y ), lb = std::hypot( b.x, b.y );
+					if ( la < 1e-6 || lb < 1e-6 )
+						continue;
+					const double flTurn = fabs( a.x * b.y - a.y * b.x ) / ( la * lb );
+					flMost += fabs( b.z / lb - a.z / la ) * std::min( road.at[i] - flFrom, flTo - road.at[i] ) + flTurn * std::max( fabs( a.z / la ), fabs( b.z / lb ) ) * road.flHalf;
+				}
+				return flMost;
+			}
+
+			// A little further back when it's flatter there. The paint's middle is flAhead behind the spot
+			void GoFlat( Spot &spot, double flNeed, double flAhead, double flHalf ) const
+			{
+				const Spot start = spot;
+				double flBest = DBL_MAX;
+				for ( double flMore = 0.0; flMore <= FlatMetres; flMore += 0.5 )
+				{
+					Spot at = start;
+					at.s -= at.nWay * georef::Units( m_Place, flMore );
+					if ( !GoBack( at, flNeed ) )
+						return;
+					const double flMiddle = at.s - at.nWay * flAhead, flUneven = Uneven( m_Roads[at.nRoad], flMiddle - flHalf, flMiddle + flHalf );
+					if ( flUneven < flBest - 0.1 )
+						flBest = flUneven, spot = at;
+					if ( flBest < PaintLift * 0.5 )
+						return;
+				}
+			}
+
 			// Paint already on a road, from one distance along it to another
 			struct Painted
 			{
+				int nRoad;
 				double from, to;
 				bool bLanesOnly;
+				DVector at, way;
 			};
+
+			// Every crosswalk or stop line on the same way as a place, with how far ahead of it that is
+			template <typename Fn>
+			void PaintedNear( const DVector &at, const DVector &way, double flAcross, double flReach, Fn fn ) const
+			{
+				for ( int64_t x = Cell( at.x - flReach ); x <= Cell( at.x + flReach ); x++ )
+				{
+					for ( int64_t y = Cell( at.y - flReach ); y <= Cell( at.y + flReach ); y++ )
+					{
+						const auto cell = m_Painted.find( CellKey( x, y ) );
+						if ( cell == m_Painted.end() )
+							continue;
+						for ( const Painted &other : cell->second )
+						{
+							const DVector to = other.at - at;
+							const double flAhead = to.x * way.x + to.y * way.y;
+							if ( fabs( other.way.x * way.x + other.way.y * way.y ) > 0.8 && fabs( to.x * way.y - to.y * way.x ) < flAcross && fabs( flAhead ) < flReach && fabs( to.z ) < georef::Units( m_Place, OverMetres ) )
+								fn( other, flAhead );
+						}
+					}
+				}
+			}
 
 			void Across( const Rule &rule, std::vector<Marking> &markings )
 			{
 				const double flDepth = georef::Units( m_Place, rule.flDepth ), flStop = georef::Units( m_Place, StopMetres ), flReach = georef::Units( m_Place, 15.0 );
-				const double flPaintEdge = georef::Units( m_Place, PaintEdgeMetres );
-				auto paint = [&]( int nRoad, int nWay, double s ) {
-					const RoadLine &road = m_Roads[nRoad];
-					std::vector<Painted> &painted = m_Painted[nRoad];
+				const double flPaintEdge = georef::Units( m_Place, PaintEdgeMetres ), flHalf = flDepth * 0.5;
+				auto paint = [&]( Spot spot ) {
+					DVector at;
 					if ( rule.bLanesOnly )
 					{
 						// behind the crosswalk
-						for ( const Painted &other : painted )
-						{
-							const double flBack = nWay > 0 ? other.from : other.to;
-							if ( !other.bLanesOnly && ( s - flBack ) * nWay > -flStop && ( s - flBack ) * nWay < flReach )
-								s = flBack - nWay * ( flStop + flDepth * 0.5 );
-						}
+						const DVector travel = Along( m_Roads[spot.nRoad], spot.s, at ) * (double)spot.nWay;
+						double flFarthest = DBL_MAX;
+						PaintedNear( at, travel, m_Roads[spot.nRoad].flHalf * 0.5, flReach, [&]( const Painted &other, double flAhead ) {
+							if ( other.bLanesOnly || flAhead > ( other.to - other.from ) * 0.5 + flStop + flHalf || flAhead >= flFarthest )
+								return;
+							flFarthest = flAhead;
+							spot.nRoad = other.nRoad;
+							spot.nWay = other.way.x * travel.x + other.way.y * travel.y > 0.0 ? 1 : -1;
+							spot.s = ( spot.nWay > 0 ? other.from : other.to ) - spot.nWay * ( flStop + flHalf );
+						} );
 					}
-					if ( s < flDepth * 0.5 || s > road.at.back() - flDepth * 0.5 )
+					const RoadLine &road = m_Roads[spot.nRoad];
+					const double s = spot.s;
+					if ( s < flHalf || s > road.at.back() - flHalf )
 						return;
-					for ( const Painted &other : painted )
+					for ( const auto &cut : road.cuts )
 					{
-						if ( s - flDepth * 0.5 < other.to && s + flDepth * 0.5 > other.from && ( !rule.bLanesOnly || !other.bLanesOnly || road.nOneWay ) )
-							return;
-						if ( !rule.bLanesOnly && !other.bLanesOnly && rule.nPlace == PlaceAcrossApproach && fabs( ( other.from + other.to ) * 0.5 - s ) < flReach )
+						if ( cut.first < s + flHalf - 1.0 && cut.second > s - flHalf + 1.0 )
 							return;
 					}
-					DVector at, before, after;
-					Along( road, s - flDepth * 0.5, before );
-					Along( road, s + flDepth * 0.5, after );
-					const DVector way = Along( road, s, at ), right( way.y, -way.x, 0 );
+					DVector before, after;
+					Along( road, s, at );
+					Along( road, s - flHalf, before );
+					Along( road, s + flHalf, after );
+					// straight across it, round a bend too
+					DVector way( after.x - before.x, after.y - before.y, 0 );
+					way = way * ( 1.0 / std::max( way.Length(), 1e-6 ) );
+					const DVector right( way.y, -way.x, 0 );
+					bool bTaken = false;
+					PaintedNear( at, way, road.flHalf * 0.5, flReach, [&]( const Painted &other, double flAhead ) {
+						const bool bOver = fabs( flAhead ) < ( other.to - other.from ) * 0.5 + flHalf;
+						if ( rule.bLanesOnly )
+							bTaken = bTaken || ( bOver && ( !other.bLanesOnly || road.nOneWay ) );
+						else
+							bTaken = bTaken || bOver || ( !other.bLanesOnly && rule.nPlace == PlaceAcrossApproach );
+					} );
+					if ( bTaken )
+						return;
 					double flFrom = -road.flHalf, flTo = road.flHalf;
 					if ( rule.bLanesOnly )
-						LanesOf( road, nWay, flFrom, flTo );
+						LanesOf( road, spot.nWay, flFrom, flTo );
 					flFrom += flPaintEdge, flTo -= flPaintEdge;
 					if ( flTo - flFrom < flPaintEdge * 4.0 )
 						return;
-					painted.push_back( { s - flDepth * 0.5, s + flDepth * 0.5, rule.bLanesOnly } );
+					m_Painted[CellKey( Cell( at.x ), Cell( at.y ) )].push_back( { spot.nRoad, s - flHalf, s + flHalf, rule.bLanesOnly, at, way } );
 					at.z = ( before.z + after.z ) * 0.5 - road.flMiddle + PaintLift;
 					markings.push_back( { (int)( &rule - m_Rules.data() ), at + right * flFrom, at + right * flTo,
 						atan2( after.z - before.z, std::hypot( after.x - before.x, after.y - before.y ) ) * 180.0 / georef::Pi } );
 				};
 				if ( rule.nPlace == PlaceAcrossApproach )
 				{
+					const double flOffset = georef::Units( m_Place, rule.flOffset ), flNeed = std::max( flOffset + flDepth, georef::Units( m_Place, ApproachRoomMetres ) );
 					for ( const auto &[approach, pNode] : Approaches( rule ) )
-						paint( approach.nRoad, approach.nWay, approach.s - approach.nWay * ( EdgeOf( approach ) + georef::Units( m_Place, rule.flOffset ) + flDepth * 0.5 ) );
+					{
+						const RoadLine &road = m_Roads[approach.nRoad];
+						const bool bPad = std::any_of( road.cuts.begin(), road.cuts.end(), [&]( const auto &cut ) { return cut.first < approach.s + m_flNear && cut.second > approach.s - m_flNear; } );
+						Spot spot = { approach.nRoad, approach.nWay, approach.s - approach.nWay * ( bPad ? 0.0 : EdgeOf( approach ) ) };
+						if ( !GoBack( spot, flNeed ) )
+							continue;
+						GoFlat( spot, flNeed, flOffset + flHalf, flHalf );
+						spot.s -= spot.nWay * ( flOffset + flHalf );
+						paint( spot );
+					}
 					return;
 				}
 				for ( const Node &node : m_Nodes )
@@ -652,8 +801,26 @@ namespace signrules
 					if ( nRoad < 0 )
 						continue;
 					const int nWay = WayOf( node, m_Roads[nRoad], s );
-					if ( roadrules::Matches( rule.conditions, TagsAt( node, m_Roads[nRoad], nWay ) ) )
-						paint( nRoad, nWay, s );
+					if ( !roadrules::Matches( rule.conditions, TagsAt( node, m_Roads[nRoad], nWay ) ) )
+						continue;
+					// the nearest place out of the junction, either way for a crosswalk
+					Spot best = {};
+					double flBest = flReach * 2.0;
+					for ( int nTo : { nWay, -nWay } )
+					{
+						Spot spot = { nRoad, nTo, s + nTo * ( flHalf + flPaintEdge ) };
+						if ( ( rule.bLanesOnly && nTo != nWay ) || !GoBack( spot, flDepth + flPaintEdge * 2.0 ) )
+							continue;
+						GoFlat( spot, flDepth + flPaintEdge * 2.0, flHalf + flPaintEdge, flHalf );
+						spot.s -= spot.nWay * ( flHalf + flPaintEdge );
+						DVector at;
+						Along( m_Roads[spot.nRoad], spot.s, at );
+						const double flMoved = std::hypot( at.x - node.x, at.y - node.y );
+						if ( flMoved < flBest - 1.0 )
+							flBest = flMoved, best = spot;
+					}
+					if ( flBest < flReach * 2.0 )
+						paint( best );
 				}
 			}
 
@@ -784,7 +951,7 @@ namespace signrules
 			std::vector<RoadLine> m_Roads;
 			std::unordered_map<uint64_t, std::vector<Segment>> m_Cells;
 			std::vector<Junction> m_Junctions;
-			std::map<int, std::vector<Painted>> m_Painted;
+			std::unordered_map<uint64_t, std::vector<Painted>> m_Painted;
 			std::unordered_map<uint64_t, std::vector<int>> m_JunctionCells;
 		};
 

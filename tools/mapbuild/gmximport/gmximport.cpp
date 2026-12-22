@@ -955,6 +955,44 @@ int main( int argc, char **argv )
 	}
 	std::atomic<int> nSignID{ nID + 1 };
 	const std::string roadMaterial = mapName + "/road";
+	auto putPoints = []( hammermesh::CurveData &data, const Road &road ) {
+		for ( const DVector &p : road.points )
+		{
+			hammermesh::CurvePoint point = {};
+			const double at[3] = { p.x, p.y, p.z };
+			for ( int axis = 0; axis < 3; axis++ )
+				point.position[axis] = point.handles[0][axis] = point.handles[1][axis] = at[axis];
+			point.radius = 1.0f;
+			data.points.push_back( point );
+		}
+		data.splines = { { 0, (uint32_t)data.points.size(), hammermesh::PolySpline, 0, 0, 12 } };
+	};
+	std::map<int, const hammermesh::CurveData *> profileOf;
+	for ( const hammermesh::Curve &curve : curves )
+		profileOf[curve.id] = &curve.data;
+	// a profile is swept by its middle, and one with a single sidewalk has its road off to a side of that
+	std::map<int, float> profileOffsets;
+	for ( const auto &[key, nProfile] : profileIDs )
+	{
+		curvegeometry::Settings settings;
+		settings.nBevelMode = curvegeometry::BevelObject;
+		double x0, x1, flHeight;
+		if ( curvegeometry::DeckExtent( settings, profileOf.at( nProfile ), x0, x1, flHeight ) )
+			profileOffsets[nProfile] = (float)( ( x0 + x1 ) * -0.5 );
+	}
+	auto roadSettings = [&]( const Road &road ) {
+		curvegeometry::Settings settings;
+		settings.nTwistMode = curvegeometry::TwistZUp;
+		settings.nBevelMode = curvegeometry::BevelObject;
+		settings.nBevelObject = profileIDs.at( roadrules::ProfileKey( road.rule ) );
+		const auto offset = profileOffsets.find( settings.nBevelObject );
+		if ( offset != profileOffsets.end() && fabs( offset->second ) > 0.01f )
+			settings.flOffset = offset->second;
+		settings.bFillCaps = true;
+		settings.bJunctions = true;
+		return settings;
+	};
+	const bool bPaint = std::any_of( signRules.begin(), signRules.end(), []( const signrules::Rule &rule ) { return !rule.material.empty(); } );
 	std::atomic<size_t> nNext{ 0 }, nSigns{ 0 }, nMarkings{ 0 }, nPoints{ 0 };
 	std::vector<std::thread> threads;
 	for ( unsigned t = 0; t < std::max( 1u, std::thread::hardware_concurrency() ); t++ )
@@ -995,23 +1033,9 @@ int main( int argc, char **argv )
 					curve.lighting = (uint32_t)road.rule.nLighting;
 					const std::string &material = road.rule.material.empty() ? roadMaterial : road.rule.material;
 					curve.data.materials = { material };
-					for ( const DVector &p : road.points )
-					{
-						hammermesh::CurvePoint point = {};
-						const double at[3] = { p.x, p.y, p.z };
-						for ( int axis = 0; axis < 3; axis++ )
-							point.position[axis] = point.handles[0][axis] = point.handles[1][axis] = at[axis];
-						point.radius = 1.0f;
-						curve.data.points.push_back( point );
-					}
+					putPoints( curve.data, road );
 					nPoints += road.points.size();
-					curve.data.splines = { { 0, (uint32_t)curve.data.points.size(), hammermesh::PolySpline, 0, 0, 12 } };
-					curvegeometry::Settings settings;
-					settings.nTwistMode = curvegeometry::TwistZUp;
-					settings.nBevelMode = curvegeometry::BevelObject;
-					settings.nBevelObject = profileIDs.at( roadrules::ProfileKey( road.rule ) );
-					settings.bFillCaps = true;
-					settings.bJunctions = true;
+					curvegeometry::Settings settings = roadSettings( road );
 					// nothing's filled in under a bridge
 					settings.nShapeGround = road.bBridge ? curvegeometry::ShapeGroundLower : curvegeometry::ShapeGroundLowerAndRaise;
 					settings.nLightmapScale = 128;
@@ -1105,13 +1129,36 @@ int main( int argc, char **argv )
 				const double x0 = key.second * RegionSize, y0 = key.first * RegionSize, flNear = 8192.0;
 				std::vector<signrules::Road> lines;
 				std::set<int64_t> nodeIDs;
+				std::vector<uint32_t> near;
 				for ( uint32_t r = 0; r < roads.size() && !signRules.empty(); r++ )
 				{
 					const std::array<double, 4> &box = boxes[r];
 					if ( box[2] < x0 - flNear || box[0] > x0 + RegionSize + flNear || box[3] < y0 - flNear || box[1] > y0 + RegionSize + flNear )
 						continue;
-					lines.push_back( { roads[r].ways[0], roads[r].points, &roads[r].tags, roads[r].rule, roads[r].flMiddle } );
+					lines.push_back( { roads[r].ways[0], roads[r].points, &roads[r].tags, roads[r].rule, roads[r].flMiddle, {} } );
 					nodeIDs.insert( roads[r].nodes.begin(), roads[r].nodes.end() );
+					near.push_back( r );
+				}
+				// where its junctions are, for the paint before them
+				if ( bPaint )
+				{
+					std::vector<hammermesh::CurveData> shapes( near.size() );
+					std::vector<curvegeometry::Settings> settings( near.size() );
+					std::vector<curvegeometry::JoinCurve> joining;
+					for ( size_t i = 0; i < near.size(); i++ )
+					{
+						const Road &road = roads[near[i]];
+						shapes[i].materials = { road.rule.material.empty() ? roadMaterial : road.rule.material };
+						putPoints( shapes[i], road );
+						settings[i] = roadSettings( road );
+						joining.push_back( { &shapes[i], &settings[i], profileOf.at( settings[i].nBevelObject ) } );
+					}
+					std::vector<curvegeometry::CurveJoins> joins = curvegeometry::CrossingsOf( joining );
+					for ( size_t i = 0; i < near.size(); i++ )
+					{
+						if ( !joins[i].cuts.empty() )
+							lines[i].cuts = std::move( joins[i].cuts[0] );
+					}
 				}
 				std::vector<signrules::Node> nodes;
 				for ( int64_t id : nodeIDs )

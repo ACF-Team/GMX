@@ -123,6 +123,9 @@ namespace gmx::vphysics
 		constexpr double SeaPiece = 32768.0;
 		constexpr int MaxSeaBoxes = 65536;
 
+		/// Solid instances become placements a square this wide at a time, as something comes near
+		constexpr double InstancePiece = 32768.0;
+
 		using GetCallbackFlagsFn = unsigned short (*)(void* object);
 		using SetCallbackFlagsFn = void (*)(void* object, unsigned short flags);
 		using SetContentsFn = void (*)(void* object, unsigned int contents);
@@ -136,7 +139,7 @@ namespace gmx::vphysics
 		/// How often the client's moving objects are looked at for any out of reach
 		constexpr auto ClientSleepCheck = std::chrono::seconds(1);
 
-		/// A server makes the map's objects around its players and its awake objects, in square cells this wide: those
+		/// The map's objects are made around players and awake objects, in square cells this wide: those
 		/// within ReachCells of theirs, a few a tick, and lets go of those past KeepCells
 		constexpr double CellSize = 4096.0;
 		constexpr int ReachCells = 4;
@@ -184,7 +187,7 @@ namespace gmx::vphysics
 			int sea = -1;
 			void* object = nullptr;
 			void* fluid = nullptr;
-			/// The server's cells it's in
+			/// The cells it's in
 			CellRange cells;
 			/// When the server let it go, keeping its collide
 			std::optional<Clock::time_point> idleSince;
@@ -237,6 +240,8 @@ namespace gmx::vphysics
 			std::vector<gmxmap::Sea> seas;
 			std::set<std::tuple<std::size_t, std::int64_t, std::int64_t>> seaPieces;
 			int waterSurface = 0;
+			/// The InstancePiece squares whose solid instances are placements
+			std::set<std::pair<std::int64_t, std::int64_t>> instancePieces;
 			/// The player's place they were last placed for
 			std::optional<math::Vector3d> placedAround;
 			bool placed = false;
@@ -244,7 +249,7 @@ namespace gmx::vphysics
 			std::vector<std::size_t> pending;
 			std::chrono::steady_clock::time_point sleepChecked;
 
-			/// The server's, unless -gmx_all_collision: placed around its players and awake objects, by cell
+			/// Unless -gmx_all_collision: placed around players (a client's own) and awake objects, by cell
 			bool aroundActivity = false;
 			const SilentFlag* silent = nullptr;
 			PlacementCells cells;
@@ -919,26 +924,10 @@ namespace gmx::vphysics
 					"gmx ground");
 				++chunks;
 			}
-			int instances = 0;
-			if (state.shapes)
-			{
-				for (const auto& instance : level.instances)
-				{
-					if (!(instance.flags & gmxmap::InstanceSolid))
-						continue;
-					auto* collide = const_cast<void*>(state.shapes->Collide(instance.model));
-					if (!collide)
-						continue;
-					math::Vector3d origin{instance.origin[0], instance.origin[1], instance.origin[2]};
-					auto radius = level::InstanceRadius(level, instance);
-					Add(state, collide, state.shapes->Surface(instance.model), gmxmap::ContentsSolid, origin, origin.x - radius, origin.y - radius,
-						origin.x + radius, origin.y + radius, "gmx instance", level::InstanceAngles(instance), false);
-					++instances;
-				}
-			}
+			state.instancePieces.clear();
 			int seas = MakeSeas(state, level);
-			Log::Info("map {}: {} hulls, {} meshes, {} sweep cells, {} ground chunks, {} instances and {} seas in {} static objects, in {:.0f} ms",
-				level.name, hullCount, meshCount, sweepCells, chunks, instances, seas, state.placements.size(),
+			Log::Info("map {}: {} hulls, {} meshes, {} sweep cells, {} ground chunks and {} seas in {} static objects, in {:.0f} ms",
+				level.name, hullCount, meshCount, sweepCells, chunks, seas, state.placements.size(),
 				std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count());
 		}
 
@@ -1048,6 +1037,40 @@ namespace gmx::vphysics
 			}
 		}
 
+		void AddInstance(State& state, const gmxmap::Instance& instance, double radius)
+		{
+			auto* collide = const_cast<void*>(state.shapes->Collide(instance.model));
+			math::Vector3d origin{instance.origin[0], instance.origin[1], instance.origin[2]};
+			Add(state, collide, state.shapes->Surface(instance.model), gmxmap::ContentsSolid, origin, origin.x - radius, origin.y - radius,
+				origin.x + radius, origin.y + radius, "gmx instance", level::InstanceAngles(instance), false);
+		}
+
+		/// The solid instances of the squares a box is in, as placements
+		void InstancesAround(State& state, const level::Level& level, const partition::Bounds& box)
+		{
+			if (!state.shapes)
+				return;
+			auto square = [](double at) { return static_cast<std::int64_t>(std::floor(at / InstancePiece)); };
+			// one can reach in from the next square
+			constexpr double Beside = 1024.0;
+			for (auto y = square(box.min.y - Beside); y <= square(box.max.y + Beside); ++y)
+			{
+				for (auto x = square(box.min.x - Beside); x <= square(box.max.x + Beside); ++x)
+				{
+					if (!state.instancePieces.emplace(x, y).second)
+						continue;
+					state.shapes->ForEachSolidNear(
+						partition::Bounds{{x * InstancePiece, y * InstancePiece, -1e300}, {(x + 1) * InstancePiece, (y + 1) * InstancePiece, 1e300}},
+						[&](const InstanceShapes::Solid& solid) {
+							if (square(solid.origin[0]) != x || square(solid.origin[1]) != y)
+								return;
+							AddInstance(state, level.instances[solid.instance], solid.radius);
+							IndexPlacement(state, state.placements.size() - 1);
+						});
+				}
+			}
+		}
+
 		/// The players' cells and the awake objects', each once
 		std::vector<CellKey> Centres(State& state, std::span<const math::Vector3d> players)
 		{
@@ -1076,7 +1099,9 @@ namespace gmx::vphysics
 			{
 				double low[2] = {(centre.x - KeepCells) * CellSize, (centre.y - KeepCells) * CellSize};
 				double high[2] = {(centre.x + KeepCells + 1) * CellSize, (centre.y + KeepCells + 1) * CellSize};
-				SeasAround(state, *state.level, partition::Bounds{{low[0], low[1], 0.0}, {high[0], high[1], 0.0}});
+				partition::Bounds box{{low[0], low[1], 0.0}, {high[0], high[1], 0.0}};
+				SeasAround(state, *state.level, box);
+				InstancesAround(state, *state.level, box);
 			}
 			std::unordered_map<CellKey, int, CellHash> wanted;
 			std::unordered_set<CellKey, CellHash> kept;
@@ -1153,7 +1178,7 @@ namespace gmx::vphysics
 				state.pending.push_back(index);
 		}
 
-		/// A server's placements around its players and awake objects, a few a tick. The first time all at once
+		/// Placements around players and awake objects, a few a tick or frame. The first time all at once
 		void PlaceAroundActivity(State& state, std::span<const math::Vector3d> players)
 		{
 			bool first = !state.placed;
@@ -1248,7 +1273,7 @@ namespace gmx::vphysics
 			return std::min(reach, MaxGuardReach);
 		}
 
-		/// Before a server's step: what each awake object can reach in it is placed, at once where it isn't yet, so nothing
+		/// Before a step: what each awake object can reach in it is placed, at once where it isn't yet, so nothing
 		/// moves where the map isn't. The rest of its cells comes with the others, nearest first
 		void PlaceAroundAwake(State& state, float seconds)
 		{
@@ -1264,7 +1289,9 @@ namespace gmx::vphysics
 				double reach = StepReach(object, seconds);
 				double low[2] = {at.x - reach, at.y - reach};
 				double high[2] = {at.x + reach, at.y + reach};
-				SeasAround(state, *state.level, partition::Bounds{{low[0], low[1], 0.0}, {high[0], high[1], 0.0}});
+				partition::Bounds box{{low[0], low[1], 0.0}, {high[0], high[1], 0.0}};
+				SeasAround(state, *state.level, box);
+				InstancesAround(state, *state.level, box);
 				for (auto y = CellIndex(low[1]); y <= CellIndex(high[1]); ++y)
 				{
 					for (auto x = CellIndex(low[0]); x <= CellIndex(high[0]); ++x)
@@ -1315,9 +1342,12 @@ namespace gmx::vphysics
 		/// IPhysicsEnvironment::Simulate
 		void SimulateDetour(void* environment, float deltaTime)
 		{
-			auto& state = Current(false);
-			if (state.aroundActivity && environment == state.environment && state.level && state.level == level::CurrentLevel())
-				PlaceAroundAwake(state, deltaTime);
+			for (bool client : {false, true})
+			{
+				auto& state = Current(client);
+				if (state.aroundActivity && environment == state.environment && state.level && state.level == level::CurrentLevel())
+					PlaceAroundAwake(state, deltaTime);
+			}
 			Simulating().original(environment, deltaTime);
 		}
 
@@ -1361,7 +1391,7 @@ namespace gmx::vphysics
 			state.idleCost = 0;
 		}
 
-		/// A server places around its players and awake objects unless -gmx_all_collision, or where this build's vphysics
+		/// Places around players and awake objects unless -gmx_all_collision, or where this build's vphysics
 		/// isn't known well enough
 		void StartAroundActivity(State& state)
 		{
@@ -1376,7 +1406,8 @@ namespace gmx::vphysics
 			}
 			IndexCells(state);
 			state.aroundActivity = true;
-			Log::Info("map {}: its objects are made around players and awake objects, in {} cells", state.level->name, state.cells.CellCount());
+			Log::Info("map {}: the {}'s objects are made around players and awake objects, in {} cells", state.level->name,
+				state.client ? "client" : "server", state.cells.CellCount());
 		}
 	}
 
@@ -1404,6 +1435,7 @@ namespace gmx::vphysics
 	void UpdateLevelPhysics(bool client, const std::optional<math::Vector3d>& player, std::span<const math::Vector3d> players)
 	{
 		auto& state = Current(client);
+		auto near = client && player ? std::span(&*player, 1) : players;
 		const auto& interfaces = PhysicsInterfaces();
 		const auto* known = KnownSlots();
 		if (!interfaces.physics || !known)
@@ -1471,7 +1503,7 @@ namespace gmx::vphysics
 		if (level == state.level)
 		{
 			if (level && state.aroundActivity)
-				PlaceAroundActivity(state, players);
+				PlaceAroundActivity(state, near);
 			else if (level)
 				PlaceInReach(state, player);
 			return;
@@ -1504,12 +1536,18 @@ namespace gmx::vphysics
 		if (client)
 			TrackClientEnvironment(environment);
 		Make(state, *level);
-		if (!client)
-			StartAroundActivity(state);
+		StartAroundActivity(state);
 		if (state.aroundActivity)
-			PlaceAroundActivity(state, players);
+			PlaceAroundActivity(state, near);
 		else
+		{
+			for (const auto& instance : level->instances)
+			{
+				if (state.shapes && (instance.flags & gmxmap::InstanceSolid) && state.shapes->Collide(instance.model))
+					AddInstance(state, instance, level::InstanceRadius(*level, instance));
+			}
 			PlaceInReach(state, player);
+		}
 	}
 
 	void UpdateLevelPhysics(std::span<const math::Vector3d> players)

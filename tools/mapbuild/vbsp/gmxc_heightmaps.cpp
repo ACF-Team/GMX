@@ -17,7 +17,6 @@
 #include <functional>
 #include <map>
 #include <memory_resource>
-#include <thread>
 #include <unordered_map>
 
 namespace
@@ -182,23 +181,6 @@ namespace
 		return std::max( 2u, (std::uint32_t)llround( size / std::max( spacing, 1e-6 ) ) + 1 );
 	}
 
-	template <typename Fn>
-	void ParallelFor( std::size_t n, Fn fn )
-	{
-		const std::size_t threads = std::max<std::size_t>( 1, std::min<std::size_t>( std::thread::hardware_concurrency(), n ) );
-		std::atomic<std::size_t> next{ 0 };
-		std::vector<std::thread> pool;
-		for ( std::size_t t = 0; t < threads; t++ )
-		{
-			pool.emplace_back( [&]() {
-				for ( std::size_t i = next++; i < n; i = next++ )
-					fn( i );
-			} );
-		}
-		for ( auto &thread : pool )
-			thread.join();
-	}
-
 	bool ReadFile( const std::string &name, std::vector<std::uint8_t> &bytes )
 	{
 		FILE *file = fopen( name.c_str(), "rb" );
@@ -360,7 +342,7 @@ namespace
 			if ( f.blendBorder <= 0.0 || below[a].empty() )
 				continue;
 			std::vector<float> blended = f.heights;
-			ParallelFor( f.pointsY, [&]( std::size_t j ) {
+			curvegeometry::detail::ForEach( f.pointsY, 1, [&]( std::size_t j ) {
 				for ( std::uint32_t i = 0; i < f.pointsX; i++ )
 				{
 					const double lx = i * f.stepX, ly = j * f.stepY;
@@ -395,7 +377,7 @@ namespace
 			if ( above[a].empty() )
 				continue;
 			std::vector<std::uint8_t> hidden( (std::size_t)f.pointsX * f.pointsY, 0 );
-			ParallelFor( f.pointsY, [&]( std::size_t j ) {
+			curvegeometry::detail::ForEach( f.pointsY, 1, [&]( std::size_t j ) {
 				for ( std::uint32_t i = 0; i < f.pointsX; i++ )
 				{
 					const V3 at = f.LocalToWorld( f.PointLocal( i, (std::uint32_t)j, f.Height( i, (std::uint32_t)j ) ) );
@@ -660,6 +642,8 @@ static void ShapeUnderCurves( std::vector<Field> &fields, std::size_t nField, co
 	const double Under = 4.0, Step = 64.0;
 	// ground this far over a road is over it, not in its way
 	const double Over = 4096.0;
+	// and this little over isn't: it'd be moved by rounding for ever
+	const double Settled = 1.0 / 64.0;
 	std::atomic<std::size_t> pressed{ 0 }, filled{ 0 };
 	const int Rounds = 4;
 	const double RowsAtOnce = 32.0;
@@ -675,125 +659,234 @@ static void ShapeUnderCurves( std::vector<Field> &fields, std::size_t nField, co
 		}
 		return false;
 	};
-	// by band of rows, the curves that reach it
-	std::vector<std::vector<std::uint32_t>> reach( nBands );
-	for ( std::size_t c = 0; c < objects.curves.size(); c++ )
+	// A stretch of a piece's rows, or a curve's joins, in a band
+	struct Stretch
 	{
+		std::uint32_t curve, piece, rowFirst, rowLast;
+		// the columns it covers, and the last pass of each kind that found nothing to move, from 1
+		std::uint32_t columnFirst = ~0u, columnLast = 0;
+		int still[2] = {};
+	};
+	const std::uint32_t Joins = ~0u;
+	const std::uint32_t RowsInStretch = 8;
+	struct Deck
+	{
+		double height = 0.0;
+		bool has = false;
+	};
+	std::vector<Deck> decks( objects.curves.size() );
+	std::vector<std::vector<std::pair<int, Stretch>>> found( objects.curves.size() );
+	curvegeometry::detail::ForEach( objects.curves.size(), 64, [&]( std::size_t c ) {
 		const curvegeometry::FileCurve &file = objects.file[c];
 		if ( !file.bResolved || file.settings.nShapeGround == curvegeometry::ShapeGroundOff )
-			continue;
-		double low = 1e300, high = -1e300;
+			return;
+		// to its deck's height, or its cross-section's lowest without one
+		double deck0, deck1;
+		const hammermesh::CurveData *bevel = file.pBevel ? &file.pBevel->data : nullptr;
+		decks[c].has = curvegeometry::DeckExtent( file.settings, bevel, deck0, deck1, decks[c].height ) ||
+			curvegeometry::SectionExtent( file.settings, bevel, deck0, deck1, decks[c].height );
+		if ( !decks[c].has )
+			return;
 		bool seen = false;
-		auto take = [&]( const DVector &p, double wide ) {
-			seen = seen || !hidden( p );
-			const double row = rowOf( p );
-			low = std::min( low, row - wide / f.stepY ), high = std::max( high, row + wide / f.stepY );
+		auto bandsOf = [&]( double low, double high, auto fn ) {
+			for ( int band = std::max( 0, (int)floor( low / RowsAtOnce ) ); low <= high && band <= std::min( nBands - 1, (int)floor( high / RowsAtOnce ) ); band++ )
+				fn( band );
 		};
+		double low = 1e300, high = -1e300;
 		for ( const curvegeometry::JoinSurface &surface : file.resolved.joins )
 		{
 			for ( const DVector &p : surface.vertices )
-				take( p, 0.0 );
+			{
+				seen = seen || !hidden( p );
+				low = std::min( low, rowOf( p ) ), high = std::max( high, rowOf( p ) );
+			}
 		}
-		for ( const curvegeometry::SweptPiece &piece : file.resolved.pieces )
+		bandsOf( low, high, [&]( int band ) { found[c].push_back( { band, { (std::uint32_t)c, Joins, 0, 0 } } ); } );
+		const double wide = 2048.0 / f.stepY;
+		for ( std::uint32_t n = 0; n < file.resolved.pieces.size(); n++ )
 		{
-			for ( const curvegeometry::Row &row : piece.rows )
-				take( row.position, 2048.0 );
+			const auto &rows = file.resolved.pieces[n].rows;
+			for ( const curvegeometry::Row &row : rows )
+				seen = seen || !hidden( row.position );
+			for ( std::uint32_t first = 0; first + 1 < rows.size(); first += RowsInStretch )
+			{
+				const std::uint32_t last = std::min<std::uint32_t>( first + RowsInStretch, (std::uint32_t)rows.size() - 1 );
+				low = 1e300, high = -1e300;
+				for ( std::uint32_t r = first; r <= last; r++ )
+				{
+					const double row = rowOf( rows[r].position );
+					low = std::min( low, row - wide ), high = std::max( high, row + wide );
+				}
+				bandsOf( low, high, [&]( int band ) { found[c].push_back( { band, { (std::uint32_t)c, n, first, last } } ); } );
+			}
 		}
 		if ( !seen )
-			continue;
-		for ( int band = std::max( 0, (int)floor( low / RowsAtOnce ) ); band <= std::min( nBands - 1, (int)floor( high / RowsAtOnce ) ); band++ )
-			reach[band].push_back( (std::uint32_t)c );
+			found[c].clear();
+	} );
+	std::vector<std::vector<Stretch>> reach( nBands );
+	for ( auto &stretches : found )
+	{
+		for ( const auto &[band, stretch] : stretches )
+			reach[band].push_back( stretch );
 	}
+	found.clear();
+	// by band, the last pass that moved anything in each 32 columns of it
+	const std::uint32_t Columns = 32;
+	const std::size_t nBlocks = f.pointsX / Columns + 1;
+	std::vector<int> moved( ( nBands + 1 ) * nBlocks, 0 );
 	// a band moves points of its own rows and the next one's first: every other band at once
 	for ( int n = 0; n < Rounds * 2; n++ )
 	for ( int odd = 0; odd < 2; odd++ )
-	ParallelFor( ( nBands + 1 - odd ) / 2, [&, pass = n % 2]( std::size_t half ) {
+	curvegeometry::detail::ForEach( ( nBands + 1 - odd ) / 2, 1, [&, pass = n % 2]( std::size_t half ) {
 	const int band = (int)half * 2 + odd;
 	const double firstRow = band * RowsAtOnce, endRow = firstRow + RowsAtOnce;
+	const int now = n * 2 + odd + 1;
 	std::size_t movedDown = 0, movedUp = 0;
-	for ( std::uint32_t c : reach[band] )
+	for ( Stretch &stretch : reach[band] )
 	{
-		const curvegeometry::FileCurve &file = objects.file[c];
+		const curvegeometry::FileCurve &file = objects.file[stretch.curve];
 		if ( !pass && file.settings.nShapeGround != curvegeometry::ShapeGroundLowerAndRaise )
 			continue;
-		// to its deck's height, or its cross-section's lowest without one
-		double deck0, deck1, deck;
-		if ( !curvegeometry::DeckExtent( file.settings, file.pBevel ? &file.pBevel->data : nullptr, deck0, deck1, deck ) &&
-			!curvegeometry::SectionExtent( file.settings, file.pBevel ? &file.pBevel->data : nullptr, deck0, deck1, deck ) )
-			continue;
-		auto press = [&]( const DVector &p ) {
-			const V3 l = f.WorldToLocal( { p.x, p.y, p.z } );
-			const double u = ( l.x + f.sizeX * 0.5 ) / f.stepX, v = ( l.y + f.sizeY * 0.5 ) / f.stepY;
-			if ( u < 0.0 || v < 0.0 || u >= f.pointsX - 1.0 || v >= f.pointsY - 1.0 || v < firstRow || v >= endRow )
+		// nothing to move the last time, and nothing moved there since
+		if ( stretch.still[pass] )
+		{
+			bool same = true;
+			for ( std::uint32_t b = stretch.columnFirst / Columns; same && stretch.columnFirst <= stretch.columnLast && b <= ( stretch.columnLast + 1 ) / Columns; b++ )
+				same = moved[band * nBlocks + b] < stretch.still[pass] && moved[( band + 1 ) * nBlocks + b] < stretch.still[pass];
+			if ( same )
+				continue;
+		}
+		const double deck = decks[stretch.curve].height;
+		const std::size_t movedBefore = movedDown + movedUp;
+		bool tunnel = false;
+		auto press = [&]( double u, double v, double z ) {
+			// where a road leaves the ground is on its border
+			const double Border = 1e-6;
+			if ( u < -Border || v < -Border || u > f.pointsX - 1.0 + Border || v > f.pointsY - 1.0 + Border )
 				return;
-			const std::size_t at = (std::size_t)v * f.pointsX + (std::size_t)u;
-			const double du = u - floor( u ), dv = v - floor( v );
+			u = std::clamp( u, 0.0, f.pointsX - 1.0 ), v = std::clamp( v, 0.0, f.pointsY - 1.0 );
+			if ( v < firstRow || v >= endRow )
+				return;
+			const std::uint32_t column = std::min( (std::uint32_t)u, f.pointsX - 2 ), row = std::min( (std::uint32_t)v, f.pointsY - 2 );
+			stretch.columnFirst = std::min( stretch.columnFirst, column ), stretch.columnLast = std::max( stretch.columnLast, column );
+			const std::size_t at = (std::size_t)row * f.pointsX + column;
+			const double du = u - column, dv = v - row;
 			const std::size_t corners[3] = { at, du >= dv ? at + 1 : at + f.pointsX, at + f.pointsX + 1 };
 			const double weights[3] = { 1.0 - std::max( du, dv ), fabs( du - dv ), std::min( du, dv ) };
 			double ground = 0.0, squares = 0.0;
 			for ( int i = 0; i < 3; i++ )
 				ground += f.heights[corners[i]] * weights[i], squares += weights[i] * weights[i];
-			double over = ground - ( l.z - Under );
+			double over = ground - ( z - Under );
 			if ( !pass )
 			{
 				if ( over > Under - Dip )
 					return;
-				over = ground - ( l.z - Filled );
+				over = ground - ( z - Filled );
 				movedUp++;
 			}
 			else
 			{
-				if ( over <= 0.0 || over > Over )
+				tunnel = tunnel || over > Over;
+				if ( over <= Settled || over > Over )
 					return;
 				movedDown++;
 			}
 			for ( int i = 0; i < 3; i++ )
+			{
 				f.heights[corners[i]] -= (float)( over * weights[i] / squares );
+				moved[( corners[i] / f.pointsX - (std::size_t)firstRow ) / (std::size_t)RowsAtOnce * nBlocks + band * nBlocks + corners[i] % f.pointsX / Columns] = now;
+			}
+		};
+		// a flat piece of road: ground and road are flat between the ground's lines, so the road's own corners, where its
+		// edges cross those lines and the ground's points under it are all there is to look at
+		auto pressFlat = [&]( const DVector *corners, int count ) {
+			struct Point
+			{
+				double u, v, z;
+			};
+			Point at[4];
+			double low = 1e300, high = -1e300;
+			for ( int i = 0; i < count; i++ )
+			{
+				const V3 l = f.WorldToLocal( { corners[i].x, corners[i].y, corners[i].z } );
+				at[i] = { ( l.x + f.sizeX * 0.5 ) / f.stepX, ( l.y + f.sizeY * 0.5 ) / f.stepY, l.z };
+				low = std::min( low, at[i].v ), high = std::max( high, at[i].v );
+			}
+			if ( high < firstRow || low >= endRow )
+				return;
+			tunnel = false;
+			for ( int i = 0; i < count; i++ )
+			{
+				const Point &p = at[i], &q = at[( i + 1 ) % count];
+				press( p.u, p.v, p.z );
+				// the lines along y, along x, and the squares' diagonals
+				const double from[3] = { p.u, p.v, p.u - p.v }, to[3] = { q.u, q.v, q.u - q.v };
+				for ( int k = 0; k < 3; k++ )
+				{
+					const double last = std::max( from[k], to[k] );
+					for ( double line = floor( std::min( from[k], to[k] ) ) + 1.0; line < last; line += 1.0 )
+					{
+						const double t = ( line - from[k] ) / ( to[k] - from[k] );
+						press( p.u + ( q.u - p.u ) * t, p.v + ( q.v - p.v ) * t, p.z + ( q.z - p.z ) * t );
+					}
+				}
+			}
+			auto pressInside = [&]( double stepU, double stepV ) {
+				for ( double v = std::max( ceil( low / stepV ) * stepV, firstRow ); v <= high && v < endRow; v += stepV )
+				{
+					Point left{ 1e300, v, 0.0 }, right{ -1e300, v, 0.0 };
+					for ( int i = 0; i < count; i++ )
+					{
+						const Point &p = at[i], &q = at[( i + 1 ) % count];
+						if ( ( p.v < v ) == ( q.v < v ) )
+							continue;
+						const double t = ( v - p.v ) / ( q.v - p.v ), u = p.u + ( q.u - p.u ) * t, z = p.z + ( q.z - p.z ) * t;
+						if ( u < left.u )
+							left = { u, v, z };
+						if ( u > right.u )
+							right = { u, v, z };
+					}
+					for ( double u = ceil( left.u / stepU ) * stepU; u <= right.u; u += stepU )
+						press( u, v, left.z + ( right.z - left.z ) * ( u - left.u ) / std::max( right.u - left.u, 1e-9 ) );
+				}
+			};
+			pressInside( 1.0, 1.0 );
+			// where it goes into a hill, the ground to move can start between them
+			if ( tunnel )
+				pressInside( std::min( Step / f.stepX, 1.0 ), std::min( Step / f.stepY, 1.0 ) );
 		};
 		for ( const curvegeometry::JoinSurface &surface : file.resolved.joins )
 		{
-			for ( std::size_t t = 0; surface.bTop && t + 2 < surface.triangles.size(); t += 3 )
+			for ( std::size_t t = 0; stretch.piece == Joins && surface.bTop && t + 2 < surface.triangles.size(); t += 3 )
 			{
-				const DVector &a = surface.vertices[surface.triangles[t]], &b = surface.vertices[surface.triangles[t + 1]], &c2 = surface.vertices[surface.triangles[t + 2]];
-				if ( fabs( ( b.x - a.x ) * ( c2.y - a.y ) - ( b.y - a.y ) * ( c2.x - a.x ) ) < 1.0 )
-					continue;
-				const int n = std::max( 1, (int)ceil( std::max( ( b - a ).Length(), ( c2 - a ).Length() ) / Step ) );
-				for ( int i = 0; i <= n; i++ )
-				{
-					for ( int k = 0; k <= n - i; k++ )
-						press( a + ( b - a ) * ( (double)i / n ) + ( c2 - a ) * ( (double)k / n ) - DVector( 0, 0, surface.material.empty() ? 0.0 : 8.0 ) );
-				}
+				DVector corners[3];
+				for ( int i = 0; i < 3; i++ )
+					corners[i] = surface.vertices[surface.triangles[t + i]] - DVector( 0, 0, surface.material.empty() ? 0.0 : 8.0 );
+				const DVector ab = corners[1] - corners[0], ac = corners[2] - corners[0];
+				if ( fabs( ab.x * ac.y - ab.y * ac.x ) >= 1.0 )
+					pressFlat( corners, 3 );
 			}
 		}
-		for ( const curvegeometry::SweptPiece &piece : file.resolved.pieces )
+		if ( stretch.piece != Joins )
 		{
+			const curvegeometry::SweptPiece &piece = file.resolved.pieces[stretch.piece];
 			double x0 = 1e300, x1 = -1e300;
 			for ( const curvegeometry::Section &section : piece.sections.empty() ? file.resolved.sections : piece.sections )
 			{
 				for ( const auto &p : section.points )
 					x0 = std::min( x0, p.x + file.settings.flOffset ), x1 = std::max( x1, p.x + file.settings.flOffset );
 			}
-			const int across = std::max( 1, (int)ceil( ( x1 - x0 ) / Step ) );
-			for ( std::size_t r = 1; r < piece.rows.size(); r++ )
+			auto side = [&]( std::size_t r, double x ) {
+				const curvegeometry::Row &row = piece.rows[r];
+				return row.position + ( row.right * x + row.up * deck ) * piece.radii[r];
+			};
+			for ( std::size_t r = stretch.rowFirst + 1; r <= stretch.rowLast; r++ )
 			{
-				const curvegeometry::Row &a = piece.rows[r - 1], &b = piece.rows[r];
-				const double rowA = rowOf( a.position ), rowB = rowOf( b.position ), wide = 2048.0 / f.stepY;
-				if ( std::max( rowA, rowB ) + wide < firstRow || std::min( rowA, rowB ) - wide > endRow )
-					continue;
-				const int along = std::max( 1, (int)ceil( ( b.position - a.position ).Length() / Step ) );
-				for ( int s = 0; s <= along; s++ )
-				{
-					const double t = (double)s / along;
-					const DVector middle = a.position + ( b.position - a.position ) * t, right = a.right + ( b.right - a.right ) * t, up = a.up + ( b.up - a.up ) * t;
-					const double radius = piece.radii[r - 1] + ( piece.radii[r] - piece.radii[r - 1] ) * t;
-					for ( int k = 0; k <= across; k++ )
-					{
-						const DVector p = middle + right * ( ( x0 + ( x1 - x0 ) * k / across ) * radius ) + up * ( deck * radius );
-						press( p );
-					}
-				}
+				const DVector corners[4] = { side( r - 1, x0 ), side( r - 1, x1 ), side( r, x1 ), side( r, x0 ) };
+				pressFlat( corners, 4 );
 			}
 		}
+		stretch.still[pass] = movedDown + movedUp == movedBefore ? now : 0;
 	}
 	pressed += movedDown;
 	filled += movedUp;
@@ -899,7 +992,7 @@ void GmxcCompileHeightmaps( const char *pszSource, double tileSize, const std::f
 		h.flags = f.holesCollide ? gmxmap::HeightmapHolesCollide : 0;
 
 		std::vector<Encoded> encoded( (std::size_t)h.chunksX * h.chunksY );
-		ParallelFor( encoded.size(), [&]( std::size_t k ) {
+		curvegeometry::detail::ForEach( encoded.size(), 1, [&]( std::size_t k ) {
 			encoded[k] = EncodeChunk( f, h, (std::uint32_t)( k % h.chunksX ), (std::uint32_t)( k / h.chunksX ) );
 		} );
 		std::size_t bytesOut = 0, empty = 0;

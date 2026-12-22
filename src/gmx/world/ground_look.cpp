@@ -65,6 +65,8 @@ namespace gmx::world
 		number("%groundpatchsize", look.patchSize, 1.0, 1e7);
 		number("%groundrelief", look.relief, -256.0, 256.0);
 		number("%groundtintsize", look.tintSize, 1.0, 1e7);
+		number("%detailground", look.detailGround, 0.0, 1.0);
+		number("%detailsize", look.detailSize, 0.05, 20.0);
 		if (auto n = vmt.Number("%groundbreakup"))
 			look.breakup = *n != 0.0;
 		ReadColour(vmt, "%groundtint1", look.tints[0]);

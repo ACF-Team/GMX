@@ -74,7 +74,7 @@ float3 GmxGroundLayer( Sampler2D s, int layer, float2 at, float2 atDx, float2 at
 	float2 place = at * gmx_groundTints[layer].x + gmx_groundTints[layer].zw;
 	float along = across * gmx_groundTints[layer].x < 0.06 ? GmxGroundNoise( place, 17u ) : GmxGroundOctave( place, 17u ) * 0.5 + GmxGroundOctave( place * 2.0, 18u ) * 0.25 + 0.125;
 	float3 tint = lerp( gmx_groundTint1[layer].rgb, gmx_groundTint2[layer].rgb, smoothstep( 0.25, 0.75, along ) );
-	return lerp( colour * tint, gmx_groundGrowth[layer].rgb * min( tint, 1.0 ), gmx_groundGrowth[layer].w * growth );
+	return lerp( colour * tint, gmx_groundGrowth[layer].rgb * tint, gmx_groundGrowth[layer].w * growth );
 }
 
 // The layers over each other by their weights (y z w for the second on), and the normal with their relief on it

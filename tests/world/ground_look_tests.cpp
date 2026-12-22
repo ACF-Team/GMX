@@ -9,7 +9,7 @@ using namespace gmx::world;
 TEST(GroundLook, ReadsItsKeys)
 {
 	auto vmt = ParseVmt("\"LightmappedGeneric\"\n{\n\"%groundscale\" \"0.5\"\n\"%groundbreakup\" \"0\"\n\"%groundpatches\" \"3\"\n"
-						"\"%groundrelief\" \"2\"\n\"%groundtint1\" \"[0.5 1 .25]\"\n\"%groundtint2\" \"{255 0 51}\"\n\"%detailtint\" \"[2 1 1]\"\n}\n");
+						"\"%groundrelief\" \"2\"\n\"%groundtint1\" \"[0.5 1 .25]\"\n\"%groundtint2\" \"{255 0 51}\"\n\"%detailtint\" \"[2 1 1]\"\n\"%detailground\" \"0.5\"\n}\n");
 	ASSERT_TRUE(vmt);
 	auto look = ReadGroundLook(*vmt);
 	EXPECT_FLOAT_EQ(look.scale, 0.5f);
@@ -20,6 +20,8 @@ TEST(GroundLook, ReadsItsKeys)
 	EXPECT_FLOAT_EQ(look.tints[1][0], 1.0f);
 	EXPECT_NEAR(look.tints[1][2], 0.2f, 1e-6f);
 	EXPECT_FLOAT_EQ(look.detailTint[0], 2.0f);
+	EXPECT_FLOAT_EQ(look.detailGround, 0.5f);
+	EXPECT_FLOAT_EQ(look.detailSize, 1.0f);
 }
 
 TEST(GroundLook, OneTintIsBoth)

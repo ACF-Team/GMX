@@ -43,6 +43,8 @@ namespace gmx::client
 		/// The first band's cells
 		constexpr double CellSize = 1024.0;
 		constexpr int MostBands = 8;
+		/// A rank is drawn a little past where its share ends, the square root of the shader's RankFade
+		constexpr double FadePast = 1.1576;
 		/// How much bigger a far sprite gets at most, standing in for the ones left out around it
 		constexpr float MostGrowth = 3.0f;
 		/// Cells being made at once
@@ -103,8 +105,11 @@ namespace gmx::client
 			float colour[4];
 			/// The card's yaw as cos and sin, and its orientation
 			float turn[4];
+			/// Packed: the ground's colour and the tint, a quarter of it. How much it has of the ground's, and one over how
+			/// light the type's sprites are
+			float ground[4];
 		};
-		static_assert(sizeof(Instance) == 80);
+		static_assert(sizeof(Instance) == 96);
 
 		struct Cell
 		{
@@ -125,6 +130,8 @@ namespace gmx::client
 		{
 			int type = -1;
 			world::GroundLook look;
+			/// Its texture's mean, linear
+			std::array<float, 3> colour{};
 		};
 
 		struct Gpu
@@ -261,6 +268,29 @@ namespace gmx::client
 					sprite.amount /= total;
 			}
 			return group;
+		}
+
+		float Lightness(const std::array<float, 3>& colour)
+		{
+			return colour[0] * 0.2125f + colour[1] * 0.7154f + colour[2] * 0.0721f;
+		}
+
+		/// A colour as a byte each of its square roots, for the vertex shader's Unpacked
+		float Packed(const std::array<float, 3>& colour)
+		{
+			float out = 0.0f;
+			for (float channel : colour)
+				out = out * 256.0f + std::round(std::sqrt(std::clamp(channel, 0.0f, 1.0f)) * 255.0f);
+			return out;
+		}
+
+		/// What a type's sprites come to from far off on a ground
+		std::array<float, 3> FarColour(const Growth& growth, const GroundDetails& ground)
+		{
+			std::array<float, 3> out;
+			for (std::size_t channel = 0; channel < 3; ++channel)
+				out[channel] = std::lerp(growth.colour[channel] * ground.look.detailTint[channel], ground.colour[channel], ground.look.detailGround);
+			return out;
 		}
 
 		/// Splitmix64
@@ -471,7 +501,7 @@ namespace gmx::client
 					instance.place[3] = static_cast<float>(rank);
 					for (int k = 0; k < 4; ++k)
 					{
-						instance.extent[k] = sprite->extent[k] * scale;
+						instance.extent[k] = sprite->extent[k] * scale * found->second.look.detailSize;
 						instance.uv[k] = sprite->uv[k];
 					}
 					// with the ground's tint there
@@ -480,9 +510,12 @@ namespace gmx::client
 					along = std::clamp((along - 0.25f) * 2.0f, 0.0f, 1.0f);
 					along = along * along * (3.0f - 2.0f * along);
 					for (std::size_t channel = 0; channel < 3; ++channel)
-						instance.colour[channel] = light[channel] * look.detailTint[channel] * std::min(std::lerp(look.tints[0][channel], look.tints[1][channel], along), 1.0f);
-					for (float channel : type.growth.colour)
-						instance.colour[3] = instance.colour[3] * 256.0f + std::round(std::sqrt(std::clamp(channel, 0.0f, 1.0f)) * 255.0f);
+						instance.colour[channel] = light[channel] * std::lerp(look.tints[0][channel], look.tints[1][channel], along);
+					instance.colour[3] = Packed(FarColour(type.growth, found->second));
+					instance.ground[0] = Packed(found->second.colour);
+					instance.ground[1] = Packed({look.detailTint[0] * 0.25f, look.detailTint[1] * 0.25f, look.detailTint[2] * 0.25f});
+					instance.ground[2] = look.detailGround;
+					instance.ground[3] = 1.0f / std::max(Lightness(type.growth.colour), 0.001f);
 					instance.turn[0] = static_cast<float>(std::cos(yaw));
 					instance.turn[1] = static_cast<float>(std::sin(yaw));
 					instance.turn[2] = static_cast<float>(sprite->orientation);
@@ -629,6 +662,17 @@ namespace gmx::client
 					if (auto vmt = LoadVmt("materials/" + level->MaterialName(material) + ".vmt"))
 					{
 						ground.look = world::ReadGroundLook(*vmt);
+						if (auto base = vmt->Get("$basetexture"); base && ground.look.detailGround > 0.0f)
+						{
+							auto vtf = ReadGameFile("materials/" + Normalized(*base) + ".vtf");
+							if (auto image = vtf ? world::ParseVtf(*vtf) : std::unexpected(std::string()); image)
+							{
+								auto mean = world::MeanColour(*image, 0.0f, 0.0f, 1.0f, 1.0f);
+								ground.colour = {mean[0], mean[1], mean[2]};
+							}
+							else
+								ground.look.detailGround = 0.0f;
+						}
 						if (auto name = vmt->Get("%detailtype"))
 							ground.type = typeNamed(*name);
 					}
@@ -660,6 +704,7 @@ namespace gmx::client
 		}
 
 		constexpr const char* ShaderSource = R"(
+#define RankFade 1.34
 float4 viewProjection[4] : register(c0);
 // the cell's corner, in the view's frame, and how much of it there is yet
 float4 cellCorner : register(c4);
@@ -676,6 +721,7 @@ struct VsIn
 	float4 uv : TEXCOORD2;
 	float4 colour : TEXCOORD3;
 	float4 turn : TEXCOORD4;
+	float4 ground : TEXCOORD5;
 };
 
 struct VsOut
@@ -686,7 +732,17 @@ struct VsOut
 	float3 place : TEXCOORD2;
 	// all the type's sprites' mean colour, and how much of that it has
 	float4 mean : TEXCOORD3;
+	// the ground's colour for a sprite as light as they mostly are, and how much of it this has
+	float4 ground : TEXCOORD4;
+	float3 tint : TEXCOORD5;
 };
+
+// a byte each, square roots
+float3 Unpacked(float packed)
+{
+	float3 root = fmod(floor(packed / float3(65536.0, 256.0, 1.0)), 256.0) / 255.0;
+	return root * root;
+}
 
 VsOut Vs(VsIn v)
 {
@@ -698,8 +754,8 @@ VsOut Vs(VsIn v)
 	// from above they're upright cards seen by their edges: far off the ground's own colour does better
 	float above = eye.w * smoothstep(0.08, 0.3, toEye.z / max(distance, 1.0)) * smoothstep(900.0, 2600.0, distance);
 	share *= (1.0 - above) * cellCorner.w;
-	// over the last third of the share it's in
-	float fade = saturate((share - v.place.w) * 3.0 / max(share, 0.0001));
+	// all of it up to its share, then gone over a third as much again
+	float fade = saturate((share * RankFade - v.place.w) * 3.0 / max(share, 0.0001));
 	float grow = min(max(distance / lod.x, 1.0), lerp(lod.z, 1.0, above));
 	float2 flat = toEye.xy / max(length(toEye.xy), 0.001);
 	float3 right = v.turn.z > 0.5 ? float3(-flat.y, flat.x, 0) : float3(v.turn.x, v.turn.y, 0);
@@ -715,9 +771,9 @@ VsOut Vs(VsIn v)
 	float3 colour = v.colour.rgb * lerp(lerp(0.55, 0.85, saturate(distance / 3072.0)), 1.0, sqrt(v.corner.y));
 	o.colourFade = float4(colour, fade);
 	o.place = world.xyz;
-	// a byte each, square roots
-	float3 mean = fmod(floor(v.colour.w / float3(65536.0, 256.0, 1.0)), 256.0) / 255.0;
-	o.mean = float4(mean * mean, 0.85 * smoothstep(500.0, 2800.0, distance));
+	o.mean = float4(Unpacked(v.colour.w), 0.85 * smoothstep(500.0, 2800.0, distance));
+	o.ground = float4(Unpacked(v.ground.x) * v.ground.w, v.ground.z * lerp(1.0, 0.7, v.corner.y));
+	o.tint = Unpacked(v.ground.y) * 4.0;
 	return o;
 }
 
@@ -757,6 +813,9 @@ float4 Ps(VsOut i, float2 pixel : VPOS) : COLOR
 	clip(i.colourFade.w - Dither(pixel));
 	float4 albedo = tex2D(sheet, i.uvFog.xy);
 	clip(albedo.a - 0.5);
+	// its own light and dark on the ground's colour
+	float3 grounded = i.ground.rgb * clamp(dot(albedo.rgb, float3(0.2125, 0.7154, 0.0721)), 0.0, 0.5);
+	albedo.rgb = lerp(albedo.rgb * i.tint, grounded, i.ground.w);
 	// one like another far off, as the ground under them is there
 	albedo.rgb = lerp(albedo.rgb, i.mean.rgb, i.mean.w);
 	// as the ground it's on is
@@ -813,6 +872,7 @@ float4 Ps(VsOut i, float2 pixel : VPOS) : COLOR
 				{1, 32, D3DDECLTYPE_FLOAT4, D3DDECLMETHOD_DEFAULT, D3DDECLUSAGE_TEXCOORD, 2},
 				{1, 48, D3DDECLTYPE_FLOAT4, D3DDECLMETHOD_DEFAULT, D3DDECLUSAGE_TEXCOORD, 3},
 				{1, 64, D3DDECLTYPE_FLOAT4, D3DDECLMETHOD_DEFAULT, D3DDECLUSAGE_TEXCOORD, 4},
+				{1, 80, D3DDECLTYPE_FLOAT4, D3DDECLMETHOD_DEFAULT, D3DDECLUSAGE_TEXCOORD, 5},
 				D3DDECL_END(),
 			};
 			if (FAILED(device.CreateVertexDeclaration(elements, &gpu.declaration)))
@@ -887,7 +947,7 @@ float4 Ps(VsOut i, float2 pixel : VPOS) : COLOR
 		void UpdateCells(State& state, const math::Vector3d& eye, double reach)
 		{
 			// how far a band's lowest rank is drawn
-			auto bandReach = [reach](int band) { return band + 1 < MostBands ? std::min(reach, std::ldexp(DetailFullDensity, band + 1)) : reach; };
+			auto bandReach = [reach](int band) { return band + 1 < MostBands ? std::min(reach, std::ldexp(DetailFullDensity * FadePast, band + 1)) : reach; };
 			for (auto it = state.making.begin(); it != state.making.end();)
 			{
 				if (it->second.wait_for(std::chrono::seconds(0)) != std::future_status::ready)
@@ -940,8 +1000,9 @@ float4 Ps(VsOut i, float2 pixel : VPOS) : COLOR
 		if (found == state.grounds.end() || found->second.type < 0)
 			return std::nullopt;
 		auto growth = state.types[static_cast<std::size_t>(found->second.type)].growth;
-		for (std::size_t channel = 0; channel < 3; ++channel)
-			growth.colour[channel] *= found->second.look.detailTint[channel];
+		growth.colour = FarColour(growth, found->second);
+		const float size = found->second.look.detailSize;
+		growth.cover = 1.0f - std::pow(1.0f - std::min(growth.cover, 0.999f), size * size);
 		return growth;
 	}
 

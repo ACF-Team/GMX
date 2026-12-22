@@ -16,6 +16,8 @@
 //	"%groundtint1", "%groundtint2"    "[r g b]" or "{r g b}", what it's coloured with, wandering from the one to the other
 //	"%groundtintsize"     how far apart those are, in units
 //	"%detailtint"         what its %detailtype's sprites are coloured with besides, 1 by default and over it to brighten
+//	"%detailground"       0 to 1, how much of the ground's own colour they have in place of theirs, most at their feet
+//	"%detailsize"         how big they are, 1 by default
 // The shader has them as gmx_ground.slang, and the grass on it (detail_objects.h) keeps to the same patches
 
 namespace gmx::world
@@ -30,6 +32,8 @@ namespace gmx::world
 		std::array<float, 3> tints[2] = {{1.0f, 1.0f, 1.0f}, {1.0f, 1.0f, 1.0f}};
 		float tintSize = 8192.0f;
 		std::array<float, 3> detailTint{1.0f, 1.0f, 1.0f};
+		float detailGround = 0.0f;
+		float detailSize = 1.0f;
 	};
 
 	GroundLook ReadGroundLook(const Vmt& vmt);

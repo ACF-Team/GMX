@@ -18,11 +18,15 @@ namespace gmx::client
 
 		/// Registry key of the table of each object's world position, weak in its objects
 		constexpr const char* PlacedKey = "gmx world objects";
+		/// The same for audio channels: each one's table of its position and, if it was given one, its direction
+		constexpr const char* ChannelsKey = "gmx audio channels";
+		constexpr int ChannelPosition = 1;
+		constexpr int ChannelDirection = 2;
 
 		/// Pushes the table, made on first use
-		void PushPlaced(const lua::Api& api, lua_State* L)
+		void PushPlaced(const lua::Api& api, lua_State* L, const char* key = PlacedKey)
 		{
-			api.getfield(L, lua::RegistryIndex, PlacedKey);
+			api.getfield(L, lua::RegistryIndex, key);
 			if (api.type(L, -1) == lua::Table)
 				return;
 			api.settop(L, -2);
@@ -32,7 +36,7 @@ namespace gmx::client
 			api.setfield(L, -2, "__mode");
 			api.setmetatable(L, -2);
 			api.pushvalue(L, -1);
-			api.setfield(L, lua::RegistryIndex, PlacedKey);
+			api.setfield(L, lua::RegistryIndex, key);
 		}
 
 		/// ProjectedTexture:SetPos(position): remembered in world space, then placed as usual
@@ -136,13 +140,149 @@ namespace gmx::client
 			}
 			return true;
 		}
+
+		/// Pushes table[index], for a table at an absolute index
+		void PushAt(const lua::Api& api, lua_State* L, int table, int index)
+		{
+			api.pushnumber(L, index);
+			api.rawget(L, table);
+		}
+
+		/// table[index] = value, as a Vector of the table's own: the one it has is written, else it gets a new one
+		void KeepVector(const lua::Api& api, lua_State* L, int table, int index, const math::Vector3d& value)
+		{
+			PushAt(api, L, table, index);
+			auto kept = lua::VectorRef::At(api, L, -1);
+			api.settop(L, -2);
+			if (kept && kept->HasDoubles())
+				return kept->Set(value);
+			api.getfield(L, lua::RegistryIndex, "Vector");
+			lua::PushVector(api, L, value, api.gettop(L));
+			api.remove(L, -2);
+			api.rawseti(L, table, index);
+		}
+
+		/// IGModAudioChannel:SetPos(position, direction): remembered in world space, then it goes in from the frame.
+		/// The direction is one, and stays as it is
+		int ChannelSetPosWrapper(lua_State* L)
+		{
+			const auto& api = wrapping::Lua();
+			auto frame = engine::ClientFrame();
+			auto position = frame && lua::ValueAt(api, L, 1, lua::TypeSoundHandle) ? wrapping::VectorArgument(L, 2) : std::nullopt;
+			if (!position)
+				return wrapping::CallOriginal(L);
+			auto direction = wrapping::VectorArgument(L, 3);
+			int top = api.gettop(L);
+			PushPlaced(api, L, ChannelsKey);
+			int channels = api.gettop(L);
+			api.pushvalue(L, 1);
+			api.rawget(L, channels);
+			if (api.type(L, -1) != lua::Table)
+			{
+				api.settop(L, channels);
+				api.createtable(L, 2, 0);
+				api.pushvalue(L, 1);
+				api.pushvalue(L, -2);
+				api.rawset(L, channels);
+			}
+			int kept = api.gettop(L);
+			KeepVector(api, L, kept, ChannelPosition, *position);
+			if (direction)
+				KeepVector(api, L, kept, ChannelDirection, *direction);
+			else
+			{
+				api.pushnil(L);
+				api.rawseti(L, kept, ChannelDirection);
+			}
+			api.settop(L, top);
+			wrapping::ReplaceVector(L, 2, *position - *frame);
+			return wrapping::CallOriginal(L);
+		}
+
+		/// Where Lua placed the channel at index, in world space
+		std::optional<math::Vector3d> PlacedChannel(const lua::Api& api, lua_State* L, int index)
+		{
+			if (!lua::ValueAt(api, L, index, lua::TypeSoundHandle))
+				return std::nullopt;
+			int top = api.gettop(L);
+			std::optional<math::Vector3d> position;
+			api.getfield(L, lua::RegistryIndex, ChannelsKey);
+			if (api.type(L, -1) == lua::Table)
+			{
+				api.pushvalue(L, index);
+				api.rawget(L, -2);
+				if (api.type(L, -1) == lua::Table)
+				{
+					PushAt(api, L, api.gettop(L), ChannelPosition);
+					if (auto kept = lua::VectorRef::At(api, L, -1))
+						position = kept->Get();
+				}
+			}
+			api.settop(L, top);
+			return position;
+		}
+
+		/// IGModAudioChannel:GetPos(): where Lua placed it, while BASS still has what that came to in the frame, else
+		/// what BASS has, from the frame
+		int ChannelGetPosWrapper(lua_State* L)
+		{
+			const auto& api = wrapping::Lua();
+			auto frame = engine::ClientFrame();
+			if (!frame)
+				return wrapping::CallOriginal(L);
+			auto placed = PlacedChannel(api, L, 1);
+			int results = wrapping::CallOriginal(L);
+			auto vector = results >= 1 ? lua::VectorRef::At(api, L, 1) : std::nullopt;
+			if (!vector)
+				return results;
+			auto world = vector->Get() + *frame;
+			if (placed && mirror::SameBits(mirror::Narrow(*placed - *frame), vector->Floats()))
+				world = *placed;
+			wrapping::SetResultVector(L, 1, world, {});
+			return results;
+		}
+
+		/// object:IsValid(), false on an error or without the method
+		bool StillValid(const lua::Api& api, lua_State* L, int object)
+		{
+			int top = api.gettop(L);
+			bool valid = false;
+			api.getfield(L, object, "IsValid");
+			if (api.type(L, -1) == lua::Function)
+			{
+				api.pushvalue(L, object);
+				valid = api.pcall(L, 1, 1, 0) == 0 && api.toboolean(L, -1) != 0;
+			}
+			api.settop(L, top);
+			return valid;
+		}
+
+		struct Wrapped
+		{
+			const char* metaName;
+			const char* field;
+			lua::CFunction wrapper;
+		};
+
+		constexpr Wrapped Wrappers[] = {
+			{"ProjectedTexture", "SetPos", &SetPosWrapper},
+			{"dlight_t", "__newindex", &LightNewIndexWrapper},
+			{"IGModAudioChannel", "SetPos", &ChannelSetPosWrapper},
+			{"IGModAudioChannel", "GetPos", &ChannelGetPosWrapper},
+		};
 	}
 
 	std::expected<void, std::string> InstallWorldObjects(const lua::Api& api, lua_State* L)
 	{
-		if (auto wrapped = wrapping::Wrap(api, L, "ProjectedTexture", "SetPos", &SetPosWrapper); !wrapped)
-			return wrapped;
-		return wrapping::Wrap(api, L, "dlight_t", "__newindex", &LightNewIndexWrapper);
+		std::string missing;
+		for (const auto& wrapped : Wrappers)
+		{
+			if (auto done = wrapping::Wrap(api, L, wrapped.metaName, wrapped.field, wrapped.wrapper); !done)
+				missing += (missing.empty() ? "" : ", ") + done.error();
+		}
+		if (!missing.empty())
+			return std::unexpected(missing);
+		return {};
 	}
 
 	// the lights still holding what GMX gave them. A slot something else took is forgotten
@@ -191,6 +331,49 @@ namespace gmx::client
 					CallMethodWith(*api, L, object, "Update", 0);
 			}
 			api->settop(L, object);
+		}
+		api->settop(L, top);
+	}
+
+	void PlaceAudioChannels(lua_State* L)
+	{
+		const auto* api = lua::LoadedApi();
+		if (!api || !L)
+			return;
+		int top = api->gettop(L);
+		api->getfield(L, lua::RegistryIndex, ChannelsKey);
+		int channels = api->gettop(L);
+		if (api->type(L, channels) != lua::Table)
+			return api->settop(L, top);
+		api->pushnil(L);
+		while (api->next(L, channels))
+		{
+			int channel = api->gettop(L) - 1;
+			int kept = api->gettop(L);
+			if (api->type(L, channel) == lua::Userdata && api->type(L, kept) == lua::Table)
+			{
+				if (StillValid(*api, L, channel))
+				{
+					// SetPos is the wrapper by now: it takes the world position and the frame as it is
+					PushAt(*api, L, kept, ChannelPosition);
+					PushAt(*api, L, kept, ChannelDirection);
+					int arguments = 2;
+					if (api->type(L, -1) == lua::Nil)
+					{
+						api->settop(L, -2);
+						arguments = 1;
+					}
+					CallMethodWith(*api, L, channel, "SetPos", arguments);
+				}
+				else
+				{
+					// stopped. A field can be cleared while the table is gone through
+					api->pushvalue(L, channel);
+					api->pushnil(L);
+					api->rawset(L, channels);
+				}
+			}
+			api->settop(L, channel);
 		}
 		api->settop(L, top);
 	}

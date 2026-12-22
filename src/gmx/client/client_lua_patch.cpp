@@ -853,6 +853,7 @@ namespace gmx::client
 		void FrameMoved(const math::Vector3d&, const math::Vector3d& to)
 		{
 			ShiftLights(to);
+			PlaceAudioChannels(Current().client.load());
 		}
 
 		void Rendered(const math::Vector3d& frame, const math::Vector3d& player)

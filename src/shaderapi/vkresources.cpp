@@ -525,6 +525,9 @@ HRESULT CVkBuffer::Unlock()
 	if ( m_bStatic && !m_nLocks && m_nDirtyTo > m_nDirtyFrom )
 	{
 		m_pDevice->UploadToBuffer( this, m_nDirtyFrom, m_nDirtyTo - m_nDirtyFrom );
+		// written whole, there's likely no more to come
+		if ( m_nDirtyFrom == 0 && m_nDirtyTo == m_nSize )
+			FreeShadow();
 		m_nDirtyFrom = m_nDirtyTo = 0;
 	}
 	return D3D_OK;

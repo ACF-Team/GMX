@@ -1370,7 +1370,7 @@ namespace gmx::client
 		constexpr auto GroundMeshTime = std::chrono::milliseconds(4);
 		constexpr int GroundMeshesKept = 3072;
 		/// Nodes this many levels below the roots have their meshes from the start, and keep them
-		constexpr int GroundLevelsKept = 4;
+		constexpr int GroundLevelsKept = 2;
 		/// 16 bit indices
 		constexpr std::size_t MeshVertexLimit = 65536;
 		/// How long a frame makes Drawn meshes for (one at least), and their vertices kept at most

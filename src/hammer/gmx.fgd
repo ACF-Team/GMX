@@ -21,6 +21,31 @@
 	import_origin(vector) : "Import Origin" : "0 0 0" : "Where the imported map's origin goes."
 ]
 
+@PointClass color(190 160 110) = gmx_building_style : "How a mesh's buildings look. A mesh with buildings has an outline a face, and names a style for each. Compiled into the map."
+[
+	targetname(target_source) : "Name" : "" : "What the buildings name it by."
+	wallmaterial(material) : "Wall Material" : "" : "A wall with a window in each bay across and storey down, plain at its top left corner. $vertexcolor lets a building's tint show."
+	wallbays(integer) : "Wall Bays" : 4 : "Bays across the wall material."
+	wallstoreys(integer) : "Wall Storeys" : 4 : "Storeys down the wall material."
+	groundmaterial(material) : "Ground Floor Material" : "" : "A storey of shopfronts or doors for the ground floor. None for the wall material there too."
+	groundbays(integer) : "Ground Floor Bays" : 4 : "Bays across the ground floor material."
+	roofmaterial(material) : "Flat Roof Material" : ""
+	pitchedmaterial(material) : "Pitched Roof Material" : ""
+	roof(choices) : "Roof" : "flat" : "For buildings that don't say." =
+	[
+		"flat" : "Flat"
+		"gabled" : "Gabled"
+		"hipped" : "Hipped"
+	]
+	roofpitch(float) : "Roof Pitch" : "20" : "Degrees."
+	roofscale(float) : "Roof Texture Scale" : "0.5"
+	overhang(float) : "Eaves" : "24" : "How far a pitched roof reaches past the walls."
+	parapet(float) : "Parapet Height" : "40" : "The wall around a flat roof."
+	storeyheight(float) : "Storey Height" : "160"
+	baywidth(float) : "Bay Width" : "200" : "Bays are fitted to each wall, about this wide."
+	tints(string) : "Tints" : "" : "Up to 8 wall colours with commas between, 255 255 255, 240 220 200. Each building has one."
+]
+
 @PointClass base(Angles) studio() sign() color(80 160 255) = gmx_sign : "A sign: a model with text on it. Compiled into the map's geometry."
 [
 	model(studio) : "World Model" : "" : "The sign, with or without its post. None for text or a panel alone."

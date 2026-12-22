@@ -78,6 +78,9 @@ namespace gmxmap
 		SweepShapeDataLump = 36,
 		/// MATERIALS' indices of the quad sets in SWEEP_SHAPE_DATA, each once
 		SweepQuadMaterialsLump = 37,
+		BuildingStylesLump = 38,
+		/// Squares of buildings as boxes, for far off. Their boxes are in SWEEP_SHAPE_DATA
+		BuildingFarLump = 39,
 	};
 
 	/// The stock lump_t of version 20
@@ -675,8 +678,10 @@ namespace gmxmap
 	{
 		std::uint32_t vertexCount, indexCount;
 		std::uint32_t quadSetCount, quadCount;
+		/// Its Buildings and their BuildingPoints, after the quads
+		std::uint32_t buildingCount, buildingPointCount;
 	};
-	static_assert(sizeof(SweepShapeBlock) == 16);
+	static_assert(sizeof(SweepShapeBlock) == 24);
 
 	/// Flat quads on one plane, as a sign's letters are: drawn, never solid. They face the way right crossed with up does
 	struct SweepQuadSet
@@ -702,6 +707,101 @@ namespace gmxmap
 	};
 	static_assert(sizeof(SweepQuad) == 16);
 	inline constexpr float SweepQuadStep = 1.0f / 32.0f;
+
+	enum BuildingRoof : std::uint8_t
+	{
+		RoofFlat = 0,
+		/// Two slopes, along the building
+		RoofGabled = 1,
+		/// Four
+		RoofHipped = 2,
+	};
+
+	/// A building, which the game makes from its outline (gmxbuilding.h). Heights are from its cell's base
+	struct Building
+	{
+		/// The lowest ground at its walls, its floor and the top of its walls
+		float ground, floor, eave;
+		/// BUILDING_STYLES
+		std::uint16_t style;
+		std::uint8_t roof;
+		std::uint8_t pointCount;
+		/// Its cell's block's building points, anticlockwise seen from above
+		std::uint32_t pointFirst;
+		/// What its colour and windows are picked by
+		std::uint32_t seed;
+	};
+	static_assert(sizeof(Building) == 24);
+
+	struct BuildingPoint
+	{
+		/// From its cell's corner
+		std::int16_t x, y;
+	};
+	static_assert(sizeof(BuildingPoint) == 4);
+
+	inline constexpr std::uint32_t BuildingTints = 8;
+	/// A pitched roof rises this far at most, a big one is flat on top
+	inline constexpr float BuildingMostRoof = 260.0f;
+
+	/// BUILDING_STYLES
+	struct BuildingStyle
+	{
+		/// MATERIALS: the walls', the ground floor's or none, a flat roof's and a pitched one's, and a plain white one for
+		/// far off. A wall's texture has a window a bay across and a storey down, and is plain at its top left corner
+		std::uint32_t wall, ground, roofFlat, roofPitched, flat;
+		/// World units
+		float storeyHeight, bayWidth, parapet, overhang;
+		/// A pitched roof's rise over its run
+		float pitch;
+		/// World units per texel
+		float roofScale;
+		/// Texels a bay and a storey are, and the bays across a texture
+		float wallTexels[2], groundTexels[2];
+		std::int32_t wallTiles, groundTiles;
+		/// 0xAARRGGBB, one a building
+		std::uint32_t tints[BuildingTints];
+		std::uint32_t tintCount;
+		/// The walls' and roofs' mean colour, 0xAARRGGBB, linear
+		std::uint32_t wallColour, flatColour, pitchedColour;
+	};
+	static_assert(sizeof(BuildingStyle) == 116);
+
+	/// BUILDING_FAR: a square of level level, SweepCellSize * BuildingFarCells * 2^level across. A level has the ones of the
+	/// level under it, the small ones a quarter as many and twice as wide
+	struct BuildingFar
+	{
+		std::int32_t index[2];
+		std::uint32_t level;
+		std::uint32_t count;
+		/// The height its boxes are from
+		double base;
+		/// SWEEP_SHAPE_DATA: a Zstandard frame of its BuildingBoxes
+		std::uint64_t data;
+		std::uint32_t dataLength, reserved;
+		/// How far up and down from base they reach
+		float low, high;
+	};
+	static_assert(sizeof(BuildingFar) == 48);
+	inline constexpr int BuildingFarCells = 4;
+
+	struct BuildingBox
+	{
+		/// Its middle, in 65536ths of the square from its corner
+		std::uint16_t x, y;
+		/// Its bottom from the square's base, and how high it is
+		std::int16_t bottom;
+		std::uint16_t height;
+		/// Half its sides, and the way the long one goes in 256ths of a half turn
+		std::uint16_t halfLong, halfShort;
+		std::uint8_t turn;
+		/// A pitched roof's rise, in 4 units
+		std::uint8_t rise;
+		std::uint16_t reserved;
+		/// 0xAARRGGBB
+		std::uint32_t wall, roof;
+	};
+	static_assert(sizeof(BuildingBox) == 24);
 
 	struct SweepShapeVertex
 	{

@@ -50,6 +50,9 @@ namespace hammermesh
 	constexpr std::uint32_t CollisionTag = Tag( 'C', 'O', 'L', 'L' );
 	/// An InstancingHeader, the model's name, then a MeshInstance each place: MeshInstancing
 	constexpr std::uint32_t InstancingTag = Tag( 'I', 'N', 'S', 'T' );
+	/// A BuildingsHeader, its styles' names, each a u32 length then the characters, then a BuildingFace each face, packed
+	/// with zstd: MeshBuildings
+	constexpr std::uint32_t BuildingsTag = Tag( 'B', 'L', 'D', 'G' );
 	/// What a mesh or curve compiles to, its modifiers applied and a curve's geometry made: a mesh's chunks of its own. A
 	/// mesh without one compiles as it is
 	constexpr std::uint32_t BakedTag = Tag( 'B', 'A', 'K', 'D' );
@@ -1082,6 +1085,46 @@ namespace hammermesh
 		std::vector<MeshInstance> instances;
 	};
 
+	enum BuildingRoof : std::uint8_t
+	{
+		/// As its style has it
+		RoofFromStyle = 0,
+		RoofFlat = 1,
+		RoofGabled = 2,
+		RoofHipped = 3,
+	};
+
+	struct BuildingFace
+	{
+		/// From the highest ground at its walls to the top of its roof
+		float height;
+		/// In MeshBuildings::styles
+		std::uint16_t style;
+		/// BuildingRoof
+		std::uint8_t roof;
+		std::uint8_t reserved;
+		/// Picks its colour and where its windows start
+		std::uint32_t seed;
+	};
+	static_assert( sizeof( BuildingFace ) == 12 );
+
+	struct BuildingsHeader
+	{
+		std::uint32_t styles;
+		std::uint32_t faces;
+	};
+	static_assert( sizeof( BuildingsHeader ) == 8 );
+
+	/// A mesh whose faces are buildings' outlines on the ground: the compilers leave the mesh out and the game makes each
+	/// one's walls and roof
+	struct MeshBuildings
+	{
+		/// gmx_building_style entities' names
+		std::vector<std::string> styles;
+		/// One a face
+		std::vector<BuildingFace> faces;
+	};
+
 	struct Mesh
 	{
 		std::int32_t id = 0;
@@ -1094,6 +1137,8 @@ namespace hammermesh
 		bool hasBaked = false;
 		MeshInstancing instancing;
 		bool hasInstancing = false;
+		MeshBuildings buildings;
+		bool hasBuildings = false;
 
 		/// What the compilers build
 		const MeshData &Compiled() const { return hasBaked ? baked : data; }
@@ -1983,6 +2028,22 @@ namespace hammermesh
 				detail::Put( out, instancing.instances.data(), instancing.instances.size() * sizeof( MeshInstance ) );
 				detail::EndChunk( out, placed );
 			}
+			if ( mesh.hasBuildings )
+			{
+				const MeshBuildings &buildings = mesh.buildings;
+				auto start = detail::BeginChunk( out, BuildingsTag );
+				detail::PutValue( out, BuildingsHeader{ std::uint32_t( buildings.styles.size() ), std::uint32_t( buildings.faces.size() ) } );
+				for ( const std::string &style : buildings.styles )
+				{
+					detail::PutValue( out, std::uint32_t( style.size() ) );
+					detail::Put( out, style.data(), style.size() );
+				}
+				const std::size_t nSize = buildings.faces.size() * sizeof( BuildingFace );
+				std::vector<std::uint8_t> packed( ZSTD_compressBound( nSize ) );
+				packed.resize( ZSTD_compress( packed.data(), packed.size(), buildings.faces.data(), nSize, 3 ) );
+				detail::Put( out, packed.data(), packed.size() );
+				detail::EndChunk( out, start );
+			}
 			detail::EndChunk( out, start );
 		}
 		for ( const auto &curve : curves )
@@ -2194,6 +2255,28 @@ namespace hammermesh
 					if ( placed.count )
 						std::memcpy( instancing.instances.data(), inner.at + placed.modelLength, (std::size_t)placed.count * sizeof( MeshInstance ) );
 					mesh.hasInstancing = true;
+				}
+				if ( innerTag == BuildingsTag )
+				{
+					BuildingsHeader buildings{};
+					bool bRead = inner.Get( buildings ) && buildings.faces == mesh.data.FaceCount();
+					for ( std::uint32_t s = 0; s < buildings.styles && bRead; s++ )
+					{
+						std::uint32_t nLength = 0;
+						bRead = inner.Get( nLength ) && nLength <= (std::size_t)( inner.end - inner.at );
+						if ( bRead )
+							mesh.buildings.styles.emplace_back( reinterpret_cast<const char *>( inner.at ), nLength );
+						inner.at += bRead ? nLength : 0;
+					}
+					if ( bRead )
+					{
+						mesh.buildings.faces.resize( buildings.faces );
+						const std::size_t nSize = mesh.buildings.faces.size() * sizeof( BuildingFace );
+						bRead = ZSTD_decompress( mesh.buildings.faces.data(), nSize, inner.at, (std::size_t)( inner.end - inner.at ) ) == nSize;
+					}
+					if ( !bRead )
+						return fail( "a mesh's buildings are malformed" );
+					mesh.hasBuildings = true;
 				}
 			}
 			meshes.push_back( std::move( mesh ) );

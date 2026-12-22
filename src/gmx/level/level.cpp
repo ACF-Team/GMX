@@ -360,7 +360,8 @@ namespace gmx::level
 		if (!Read(map, gmxmap::SweepProfilesLump, sweeps.profiles, error) || !Read(map, gmxmap::SweepSectionsLump, sweeps.sections, error) ||
 			!Read(map, gmxmap::SweepPointsLump, sweeps.points, error) || !Read(map, gmxmap::SweepCellsLump, sweeps.cells, error) ||
 			!Read(map, gmxmap::SweepsLump, sweeps.sweeps, error) || !Read(map, gmxmap::SweepRowsLump, sweeps.rows, error) ||
-			!Read(map, gmxmap::SweepShapesLump, sweeps.shapes, error) || !Read(map, gmxmap::SweepQuadMaterialsLump, sweeps.quadMaterials, error))
+			!Read(map, gmxmap::SweepShapesLump, sweeps.shapes, error) || !Read(map, gmxmap::SweepQuadMaterialsLump, sweeps.quadMaterials, error) ||
+			!Read(map, gmxmap::BuildingStylesLump, sweeps.buildingStyles, error) || !Read(map, gmxmap::BuildingFarLump, sweeps.buildingFar, error))
 			return std::unexpected(error);
 		if (shapes)
 			sweeps.readShapeData = std::move(shapes);

@@ -379,6 +379,8 @@ namespace gmx::client
 			std::array<std::int32_t, 4> children{-1, -1, -1, -1};
 			/// SWEEP_CELLS
 			std::vector<std::uint32_t> cells;
+			/// BUILDING_FAR, its buildings as boxes, or gmxmap::NoIndex
+			std::uint32_t buildings = gmxmap::NoIndex;
 			/// Nothing coarser is drawn past it
 			bool last = false;
 		};
@@ -1396,7 +1398,7 @@ namespace gmx::client
 		gmxsweep::FarDetail SweepFarDetail(int farLevel)
 		{
 			auto scale = static_cast<float>(1 << farLevel);
-			return {SweepFarTolerance * scale, 4096.0f * scale, static_cast<float>(SweepReach * SweepFarNarrowest) * scale, farLevel < SweepFarShapeLevels};
+			return {SweepFarTolerance * scale, 4096.0f * scale, static_cast<float>(SweepReach * SweepFarNarrowest) * scale, farLevel < SweepFarShapeLevels, farLevel == 0};
 		}
 
 		double SweepFarLift(const level::Level& level, const math::Vector3d& point, int farLevel, bool last);
@@ -1448,6 +1450,28 @@ namespace gmx::client
 					auto& vertex = strips->vertices[v];
 					math::Vector3d point = node.corner + math::Vector3d{vertex.position[0], vertex.position[1], vertex.position[2]};
 					vertex.position[2] += static_cast<float>(SweepFarLift(level, point, node.level, node.last));
+				}
+				const auto& data = level.sweeps.Data();
+				if (node.buildings < data.buildingFar.size() && !data.buildingStyles.empty())
+				{
+					const auto& square = data.buildingFar[node.buildings];
+					gmxsweep::Cell boxes;
+					if (gmxsweep::BuildFarBuildings(data, square, data.buildingStyles[0].flat, boxes))
+					{
+						const auto base = static_cast<std::uint32_t>(strips->vertices.size());
+						const auto up = static_cast<float>(square.base - node.corner.z);
+						for (auto& vertex : boxes.vertices)
+						{
+							vertex.position[2] += up;
+							strips->vertices.push_back(vertex);
+						}
+						for (auto& part : boxes.parts)
+						{
+							for (auto& i : part.indices)
+								i += base;
+							strips->parts.push_back(std::move(part));
+						}
+					}
 				}
 				built = std::move(strips);
 			}
@@ -1503,6 +1527,7 @@ namespace gmx::client
 							v.normal = math::Normalized(math::Vector3d{nx, ny, nz}).ToFloat();
 							v.base[0] = in.uv[0];
 							v.base[1] = in.uv[1];
+							v.color = in.colour;
 							if (place.page >= 0)
 							{
 								auto at = level::GroundLightIn(level, under, corners[k]);
@@ -1558,13 +1583,21 @@ namespace gmx::client
 					node.bounds.max[axis] = std::max(node.bounds.max[axis], bounds.max[axis]);
 				}
 			}
+			int lastBuildings = 0;
+			std::map<std::tuple<int, std::int32_t, std::int32_t>, std::uint32_t> buildings;
+			for (std::uint32_t b = 0; b < sweeps.Data().buildingFar.size(); ++b)
+			{
+				const auto& square = sweeps.Data().buildingFar[b];
+				buildings[{static_cast<int>(square.level), square.index[0], square.index[1]}] = b;
+				lastBuildings = std::max(lastBuildings, static_cast<int>(square.level));
+			}
 			float widest = 0.0f;
 			for (const auto& sweep : sweeps.Data().sweeps)
 				widest = std::max(widest, sweep.width);
 			for (int farLevel = 1; current.size() > 1 && farLevel < 24; ++farLevel)
 			{
 				// a level past one that leaves everything out has nothing to add
-				if (SweepFarDetail(farLevel - 1).narrowest > widest)
+				if (SweepFarDetail(farLevel - 1).narrowest > widest && farLevel > lastBuildings)
 					break;
 				std::vector<std::int32_t> parents;
 				std::vector<std::pair<std::int32_t, std::int32_t>> parentPlaces;
@@ -1581,6 +1614,8 @@ namespace gmx::client
 						parent.bounds = nodes[static_cast<std::size_t>(current[k])].bounds;
 						parent.corner = {static_cast<double>(px) * SweepBlockSize * static_cast<double>(1 << farLevel),
 							static_cast<double>(py) * SweepBlockSize * static_cast<double>(1 << farLevel), nodes[static_cast<std::size_t>(current[k])].corner.z};
+						if (auto has = buildings.find({farLevel, px, py}); has != buildings.end())
+							parent.buildings = has->second;
 						parents.push_back(found->second);
 						parentPlaces.emplace_back(px, py);
 						nodes.push_back(std::move(parent));
@@ -2743,6 +2778,14 @@ namespace gmx::client
 				sweepMaterial(shape.material);
 			for (auto material : level.sweeps.Data().quadMaterials)
 				sweepMaterial(material);
+			for (const auto& style : level.sweeps.Data().buildingStyles)
+			{
+				for (auto material : {style.wall, style.ground, style.roofFlat, style.roofPitched, style.flat})
+				{
+					if (material < level.materials.size())
+						sweepMaterial(material);
+				}
+			}
 
 			Log::Info("map {}: {} meshes, {} ground nodes ({} drawn from the start), {} sweep cells, {} lightmap pages and {} prop sets made in {:.0f} ms",
 				level.name, graphics->drawn.size(), ground.nodes.size(), ground.meshes, graphics->sweeps.size(), graphics->pages.size(),

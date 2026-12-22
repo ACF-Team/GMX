@@ -34,6 +34,7 @@
 #include <filesystem>
 #include <functional>
 #include <map>
+#include <set>
 #include <numeric>
 #include <optional>
 #include <tuple>
@@ -2330,6 +2331,81 @@ namespace
 		AddTriangleMesh( mesh, storage );
 	}
 
+	std::uint32_t FlatMaterial();
+	std::uint32_t AverageColour( std::uint32_t material );
+
+	/// The map's gmx_building_style entities, by name, taken out of it
+	std::map<std::string, GmxcBuildingStyle> CollectBuildingStyles()
+	{
+		std::map<std::string, GmxcBuildingStyle> styles;
+		for ( int i = 0; i < num_entities; ++i )
+		{
+			entity_t *entity = &entities[i];
+			if ( strcmp( ValueForKey( entity, "classname" ), "gmx_building_style" ) )
+				continue;
+			GmxcBuildingStyle style;
+			gmxmap::BuildingStyle &record = style.record;
+			auto number = [&]( const char *key, double fallback ) {
+				const char *value = ValueForKey( entity, (char *)key );
+				return *value ? atof( value ) : fallback;
+			};
+			auto material = [&]( const char *key ) -> const MaterialInfo * {
+				const char *value = ValueForKey( entity, (char *)key );
+				return *value ? &MaterialOf( NormalizedPath( value ) ) : nullptr;
+			};
+			const MaterialInfo *wall = material( "wallmaterial" );
+			if ( !wall )
+			{
+				Warning( "gmxbsp: a gmx_building_style without a wall material is left out\n" );
+				entity->epairs = NULL;
+				continue;
+			}
+			record.wall = wall->index;
+			record.wallTiles = std::max( (int)number( "wallbays", 4 ), 1 );
+			record.wallTexels[0] = (float)wall->width / record.wallTiles;
+			record.wallTexels[1] = (float)( wall->height / std::max( number( "wallstoreys", 4 ), 1.0 ) );
+			record.ground = gmxmap::NoIndex;
+			record.groundTiles = 1;
+			if ( const MaterialInfo *ground = material( "groundmaterial" ) )
+			{
+				record.ground = ground->index;
+				record.groundTiles = std::max( (int)number( "groundbays", 4 ), 1 );
+				record.groundTexels[0] = (float)ground->width / record.groundTiles;
+				record.groundTexels[1] = (float)ground->height;
+			}
+			const MaterialInfo *flat = material( "roofmaterial" ), *pitched = material( "pitchedmaterial" );
+			record.roofFlat = flat ? flat->index : record.wall;
+			record.roofPitched = pitched ? pitched->index : record.roofFlat;
+			record.flat = FlatMaterial();
+			record.storeyHeight = (float)number( "storeyheight", 160 );
+			record.bayWidth = (float)number( "baywidth", 200 );
+			record.parapet = (float)number( "parapet", 40 );
+			record.overhang = (float)number( "overhang", 24 );
+			record.pitch = (float)tan( number( "roofpitch", 20 ) * M_PI / 180.0 );
+			record.roofScale = (float)number( "roofscale", 0.5 );
+			const std::string roof = ValueForKey( entity, "roof" );
+			style.roof = roof == "gabled" ? gmxmap::RoofGabled : roof == "hipped" ? gmxmap::RoofHipped : gmxmap::RoofFlat;
+			// "r g b, r g b, ..."
+			const char *at = ValueForKey( entity, "tints" );
+			int r, g, b;
+			while ( record.tintCount < gmxmap::BuildingTints && sscanf( at, "%d %d %d", &r, &g, &b ) == 3 )
+			{
+				auto linear = []( int c ) { return (std::uint32_t)std::lround( pow( std::clamp( c, 0, 255 ) / 255.0, 2.2 ) * 255.0 ); };
+				record.tints[record.tintCount++] = 0xFF000000u | linear( r ) << 16 | linear( g ) << 8 | linear( b );
+				const char *next = strchr( at, ',' );
+				if ( !next )
+					break;
+				at = next + 1;
+			}
+			record.wallColour = AverageColour( record.wall );
+			record.flatColour = AverageColour( record.roofFlat );
+			record.pitchedColour = AverageColour( record.roofPitched );
+			styles[ValueForKey( entity, "targetname" )] = style;
+			entity->epairs = NULL;
+		}
+		return styles;
+	}
+
 	/// Hammer's mesh and curve objects, from the .meshes file beside the VMF. Meshes compile (modifiers applied) to
 	/// lightmapped meshes, with what they collide as; one that places a model becomes its instances. A curve's geometry
 	/// lying on the ground is left for the game to make (gmxc_sweeps.h), the rest of it compiles as a mesh does
@@ -2337,6 +2413,14 @@ namespace
 	{
 		const GmxcObjects &objects = GmxcMapObjects( source );
 		int faces = 0, placed = 0, bakedMeshes = 0;
+		static const std::map<std::string, GmxcBuildingStyle> styles = CollectBuildingStyles();
+		std::set<std::string> missing;
+		auto styleOf = [&]( const std::string &name ) -> const GmxcBuildingStyle * {
+			const auto found = styles.find( name );
+			if ( found == styles.end() && missing.insert( name ).second )
+				Warning( "gmxbsp: no gmx_building_style is named %s, its buildings are left out\n", name.c_str() );
+			return found == styles.end() ? nullptr : &found->second;
+		};
 		for ( const auto &mesh : objects.meshes )
 		{
 			if ( mesh.hasInstancing )
@@ -2350,6 +2434,11 @@ namespace
 						instancing.shadows, true, instancing.fadeMin, instancing.fadeMax );
 					placed++;
 				}
+				continue;
+			}
+			if ( mesh.hasBuildings )
+			{
+				GmxcAddBuildings( mesh, styleOf );
 				continue;
 			}
 			AddMeshData( mesh.Compiled(), mesh.collision == hammermesh::CollisionFull );
@@ -3294,6 +3383,8 @@ void GmxcWrite()
 	lumps[gmxmap::SweepShapesLump].data = gmxmap::BytesOf( sweeps.shapes );
 	lumps[gmxmap::SweepShapeDataLump].data = sweeps.shapeData;
 	lumps[gmxmap::SweepQuadMaterialsLump].data = gmxmap::BytesOf( sweeps.quadMaterials );
+	lumps[gmxmap::BuildingStylesLump].data = gmxmap::BytesOf( sweeps.buildingStyles );
+	lumps[gmxmap::BuildingFarLump].data = gmxmap::BytesOf( sweeps.buildingFar );
 	lumps[gmxmap::MaterialsLump].data = gmxmap::BytesOf( builder.materials );
 	if ( builder.lighting == gmxmap::Realtime )
 	{

@@ -23,6 +23,7 @@ add_executable(gmx_tests
 	lua/addon_fixes_tests.cpp
 	mapbuild/gmxbsp_layout_tests.cpp
 	mapbuild/gmxmap_tests.cpp
+	mapbuild/gmxbuilding_tests.cpp
 	mapbuild/gmxsweep_tests.cpp
 	math/agreement_tests.cpp
 	math/convention_tests.cpp

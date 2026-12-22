@@ -1,7 +1,10 @@
-// gmximport <project>: OpenStreetMap roads and signs into a map: a curve object a road, swept along a shared profile,
-// and gmx_sign entities, in the map's region files. An import replaces the roads and signs of the one before.
+// gmximport <project>: OpenStreetMap roads, signs and buildings into a map: a curve object a road, swept along a shared
+// profile, gmx_sign entities, and mesh objects whose faces are buildings' outlines, in the map's region files. An import
+// replaces what the one before made.
 // The project file:
-//	"import" { "map" "x.vmf"  "roadrules" "roads.txt"  "signrules" "signs.txt"  "osm" { "file" "a.osm" } ... }
+//	"import" { "map" "x.vmf"  "roadrules" "roads.txt"  "signrules" "signs.txt"  "buildingrules" "buildings.txt"
+//		"osm" { "file" "a.osm" } ...  "buildings" { "file" "b.osm" } ... }
+// The building rules' file has a gmx_building_style for each of its "style" chunks too, which goes into the map
 
 #include "rules.h"
 
@@ -250,8 +253,10 @@ namespace
 	{
 		if ( chunk.name == "curve" )
 			return HasTag( chunk, "generated=" ) || ( chunk.Child( "editor" ) && !chunk.Child( "editor" )->Value( "osmways" ).empty() );
+		if ( chunk.name == "mesh" )
+			return HasTag( chunk, "generated=" );
 		if ( chunk.name == "entity" )
-			return chunk.Value( "classname" ) == "gmx_sign" && HasTag( chunk, "sign=" );
+			return ( chunk.Value( "classname" ) == "gmx_sign" && HasTag( chunk, "sign=" ) ) || HasTag( chunk, "generated=" );
 		return chunk.name == "osmimported";
 	}
 
@@ -437,6 +442,8 @@ namespace
 		text.End();
 		text.End();
 	}
+
+#include "buildings.inl"
 }
 
 int main( int argc, char **argv )
@@ -465,11 +472,13 @@ int main( int argc, char **argv )
 	const std::string mapPath = resolve( pProject->Value( "map" ) );
 	const std::string base = ( std::filesystem::path( mapPath ).parent_path() / std::filesystem::path( mapPath ).stem() ).string();
 	const std::string mapName = pProject->Value( "materials" ).empty() ? std::filesystem::path( mapPath ).stem().string() : pProject->Value( "materials" );
-	std::vector<std::string> files;
+	std::vector<std::string> files, buildingFiles;
 	for ( const Chunk::Item &item : pProject->items )
 	{
 		if ( item.pChunk && item.pChunk->name == "osm" )
 			files.push_back( resolve( item.pChunk->Value( "file" ) ) );
+		if ( item.pChunk && item.pChunk->name == "buildings" )
+			buildingFiles.push_back( resolve( item.pChunk->Value( "file" ) ) );
 	}
 	roadrules::Rules roadRules;
 	std::vector<signrules::Rule> signRules;
@@ -491,6 +500,22 @@ int main( int argc, char **argv )
 				signrules::LoadKey( signRules, item.key.c_str(), item.value.c_str() );
 		}
 	}
+	std::vector<BuildingRule> buildingRules;
+	std::vector<std::string> buildingStyles;
+	Chunk buildingsFile;
+	if ( !pProject->Value( "buildingrules" ).empty() )
+	{
+		buildingsFile = ReadChunks( resolve( pProject->Value( "buildingrules" ) ) );
+		if ( const Chunk *pRules = buildingsFile.Child( "buildingrules" ) )
+			buildingRules = LoadBuildingRules( *pRules );
+		for ( const BuildingRule &rule : buildingRules )
+		{
+			if ( !rule.style.empty() && std::find( buildingStyles.begin(), buildingStyles.end(), rule.style ) == buildingStyles.end() )
+				buildingStyles.push_back( rule.style );
+		}
+	}
+	if ( !buildingFiles.empty() && buildingRules.empty() )
+		Fail( "the project has buildings but no building rules" );
 	if ( files.empty() || roadRules.empty() )
 		Fail( "the project has no osm files or no road rules" );
 
@@ -506,7 +531,8 @@ int main( int argc, char **argv )
 	int nID = 0;
 	std::unordered_set<int> kept;
 	TakeOut( map, nID, kept );
-	const int nRoads = VisGroup( map, "Roads", "104 105 190" ), nBridges = VisGroup( map, "Bridges", "125 98 139" ), nProfiles = VisGroup( map, "Road Profiles", "215 148 197" );
+	const int nRoads = VisGroup( map, "Roads", "104 105 190" ), nBridges = VisGroup( map, "Bridges", "125 98 139" ), nProfiles = VisGroup( map, "Road Profiles", "215 148 197" ),
+			  nBuildings = buildingFiles.empty() ? 0 : VisGroup( map, "Buildings", "190 160 110" );
 	Chunk *pWorld = nullptr;
 	for ( Chunk::Item &item : map.items )
 	{
@@ -652,10 +678,46 @@ int main( int argc, char **argv )
 
 	// each region's roads and signs
 	const double RegionSize = 524288.0;
+	std::map<std::pair<int, int>, std::vector<hammermesh::Mesh>> buildingMeshes;
+	if ( !buildingFiles.empty() )
+	{
+		std::vector<std::map<std::pair<int, int>, RegionBuildings>> parts( buildingFiles.size() );
+		std::vector<std::string> errors( buildingFiles.size() );
+		ParallelFor( buildingFiles.size(), [&]( size_t i ) {
+			ReadBuildings( buildingFiles[i], buildingRules, buildingStyles, place, grounds, RegionSize, parts[i], errors[i] );
+		} );
+		std::map<std::pair<int, int>, RegionBuildings> byRegion;
+		size_t nCount = 0;
+		for ( size_t i = 0; i < parts.size(); i++ )
+		{
+			if ( !errors[i].empty() )
+				Fail( errors[i] );
+			for ( auto &[key, part] : parts[i] )
+			{
+				RegionBuildings &into = byRegion[key];
+				nCount += part.faces.size();
+				std::move( part.outlines.begin(), part.outlines.end(), std::back_inserter( into.outlines ) );
+				into.faces.insert( into.faces.end(), part.faces.begin(), part.faces.end() );
+			}
+			parts[i].clear();
+		}
+		std::vector<std::pair<const std::pair<int, int>, RegionBuildings> *> each;
+		for ( auto &entry : byRegion )
+		{
+			buildingMeshes[entry.first];
+			each.push_back( &entry );
+		}
+		ParallelFor( each.size(), [&]( size_t i ) {
+			buildingMeshes.at( each[i]->first ) = BuildingMeshes( each[i]->second, buildingStyles );
+			each[i]->second = RegionBuildings();
+		} );
+		printf( "           %zu buildings in %zu files\n", nCount, buildingFiles.size() );
+		done( "buildings read" );
+	}
 	struct Region
 	{
 		std::vector<uint32_t> roads;
-		int nFirstID = 0;
+		int nFirstID = 0, nFirstMeshID = 0;
 		int nSigns = 0;
 	};
 	std::map<std::pair<int, int>, Region> regions;
@@ -668,6 +730,8 @@ int main( int argc, char **argv )
 			box = { std::min( box[0], p.x ), std::min( box[1], p.y ), std::max( box[2], p.x ), std::max( box[3], p.y ) };
 		regions[{ (int)floor( ( box[1] + box[3] ) * 0.5 / RegionSize ), (int)floor( ( box[0] + box[2] ) * 0.5 / RegionSize ) }].roads.push_back( r );
 	}
+	for ( const auto &[key, made] : buildingMeshes )
+		regions[key];
 	const std::string regionFolder = base + "_regions";
 	std::error_code ec;
 	std::filesystem::create_directories( regionFolder, ec );
@@ -691,6 +755,12 @@ int main( int argc, char **argv )
 		region.nFirstID = nRoadID;
 		nRoadID += (int)region.roads.size();
 		list.push_back( { key, &region } );
+	}
+	for ( auto &[key, region] : regions )
+	{
+		const auto found = buildingMeshes.find( key );
+		region.nFirstMeshID = nID + 1;
+		nID += found == buildingMeshes.end() ? 0 : (int)found->second.size();
 	}
 	std::atomic<int> nSignID{ nID + 1 };
 	const std::string roadMaterial = mapName + "/road";
@@ -768,6 +838,27 @@ int main( int argc, char **argv )
 					regionCurves.push_back( std::move( curve ) );
 				}
 
+				const auto built = buildingMeshes.find( key );
+				if ( built != buildingMeshes.end() )
+				{
+					int nMeshID = pRegion->nFirstMeshID;
+					for ( hammermesh::Mesh &mesh : built->second )
+					{
+						mesh.id = nMeshID++;
+						text.Begin( "mesh" );
+						text.Key( "id", std::to_string( mesh.id ) );
+						text.Begin( "editor" );
+						text.Key( "color", "190 160 110" );
+						text.Key( "visgroupid", std::to_string( nBuildings ) );
+						text.Key( "visgroupshown", "1" );
+						text.Key( "visgroupautoshown", "1" );
+						text.Key( "tag", "generated=buildings" );
+						text.End();
+						text.End();
+						regionMeshes.push_back( std::move( mesh ) );
+					}
+				}
+
 				// its signs, from the roads in it and near it
 				const double x0 = key.second * RegionSize, y0 = key.first * RegionSize, flNear = 8192.0;
 				std::vector<signrules::Road> lines;
@@ -823,7 +914,7 @@ int main( int argc, char **argv )
 				std::error_code ignored;
 				// an editor's picture of the region as it was
 				std::filesystem::remove( path + ".preview", ignored );
-				if ( !bHand && pRegion->roads.empty() && !pRegion->nSigns )
+				if ( !bHand && pRegion->roads.empty() && !pRegion->nSigns && regionMeshes.empty() )
 				{
 					std::filesystem::remove( path + ".vmf", ignored );
 					std::filesystem::remove( path + ".meshes", ignored );
@@ -855,6 +946,24 @@ int main( int argc, char **argv )
 			text.Begin( "world" );
 			text.Items( *pWorld );
 			text.out += profileText.out;
+			text.End();
+		}
+		for ( const Chunk::Item &item : buildingsFile.items )
+		{
+			if ( !item.pChunk || item.pChunk->name != "style" )
+				continue;
+			text.Begin( "entity" );
+			text.Key( "id", std::to_string( ++nID + nSigns.load() ) );
+			text.Key( "classname", "gmx_building_style" );
+			for ( const Chunk::Item &key : item.pChunk->items )
+				text.Key( key.key == "name" ? "targetname" : key.key.c_str(), key.value );
+			text.Key( "origin", "0 0 0" );
+			text.Begin( "editor" );
+			text.Key( "color", "190 160 110" );
+			text.Key( "visgroupshown", "1" );
+			text.Key( "visgroupautoshown", "1" );
+			text.Key( "tag", "generated=buildingstyle" );
+			text.End();
 			text.End();
 		}
 		const std::vector<uint8_t> bytes = hammermesh::Write( meshes, curves, heightmaps );

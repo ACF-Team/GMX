@@ -109,6 +109,9 @@ namespace roadrules
 		SidesRight,
 	};
 
+	// how wide a marked lane is
+	inline constexpr double LaneMetres = 3.7;
+
 	// What a rule gives an object
 	struct Road
 	{

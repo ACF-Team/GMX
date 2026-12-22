@@ -26,8 +26,6 @@ namespace roadrules
 		// the profiles' sides go this far straight down, past ground that's lower beside the road
 		const double SkirtMetres = 2.4;
 		const double SidewalkMetres = 2.0;
-		// a lane of a one-way road, whose width is its lanes'
-		const double LaneMetres = 3.7;
 		// what a road with its lanes tagged has beside them: shoulders, gutters, parking
 		const double BesideLanesMetres = 2.5;
 		// how thick a bridge is, deck to underside

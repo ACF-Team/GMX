@@ -57,6 +57,7 @@ namespace
 	};
 
 #include "shape.inl"
+#include "merges.inl"
 
 	bool ReadWhole( const std::string &path, std::vector<uint8_t> &bytes )
 	{
@@ -767,6 +768,9 @@ int main( int argc, char **argv )
 	LiftBridges( roads, place );
 	TuckUnder( roads, place );
 	done( "bridges lifted" );
+	const size_t nLinedUp = MergeLines( roads, place ).Line();
+	printf( "           %zu splits and lane changes\n", nLinedUp );
+	done( "lanes lined up" );
 
 	// their profiles, in the map's own files
 	std::map<std::string, int> profileIDs;

@@ -12,6 +12,8 @@
 #include <functional>
 #include <map>
 
+#include "hammer/curvemerges.h"
+
 namespace curvegeometry
 {
 	namespace detail
@@ -32,8 +34,8 @@ namespace curvegeometry
 		}
 
 		// The pads of the roads' junctions: what each road loses to them (CurveJoins::cuts) and their surfaces
-		// decksAt gives the decks of the roads in a box, the corners of a stretch at a time
-		using DecksAt = std::function<void( double, double, double, double, const std::function<void( const DVector ( & )[4] )> & )>;
+		// decksAt gives the decks of the roads in a box, the corners of a stretch at a time and whose it is
+		using DecksAt = std::function<void( double, double, double, double, const std::function<void( const DVector ( & )[4], uint32_t )> & )>;
 		inline void MakePads( const std::vector<JoinCurve> &curves, const DecksAt &decksAt, std::vector<CurveJoins> &made )
 		{
 			const double PassOver = 64.0;
@@ -1280,6 +1282,82 @@ namespace curvegeometry
 					road.insert( road.end(), pieces.begin(), pieces.end() );
 				}
 
+				// a level road that only passes by has its own surface there
+				{
+					double x0 = DBL_MAX, y0 = DBL_MAX, x1 = -DBL_MAX, y1 = -DBL_MAX;
+					for ( const Flat &one : road )
+						x0 = std::min( x0, one.x0 ), y0 = std::min( y0, one.y0 ), x1 = std::max( x1, one.x1 ), y1 = std::max( y1, one.y1 );
+					struct Deck
+					{
+						uint32_t nCurve;
+						std::array<DVector, 4> p;
+					};
+					std::vector<Deck> others;
+					std::vector<uint32_t> joined;
+					for ( const Stretch &s : stretches )
+						joined.push_back( roads[s.nRoad].nCurve );
+					const std::vector<uint32_t> own = joined;
+					decksAt( x0, y0, x1, y1, [&]( const DVector ( &p )[4], uint32_t nCurve ) {
+						if ( std::find( own.begin(), own.end(), nCurve ) != own.end() )
+							return;
+						others.push_back( { nCurve, { p[0], p[1], p[2], p[3] } } );
+						// one that goes on from one of these isn't passing by
+						for ( const DVector &at : { ( p[0] + p[1] ) * 0.5, ( p[2] + p[3] ) * 0.5 } )
+						{
+							for ( const Stretch &s : stretches )
+							{
+								for ( const Row *pRow : { &roads[s.nRoad].rows.front(), &roads[s.nRoad].rows.back() } )
+								{
+									if ( pRow->flDistance >= s.d0 - 1.0 && pRow->flDistance <= s.d1 + 1.0 && std::hypot( at.x - pRow->position.x, at.y - pRow->position.y ) < 2.0 )
+										joined.push_back( nCurve );
+								}
+							}
+						}
+					} );
+					// nor is one that ends in it
+					uint32_t nLast = ~0u;
+					for ( const Deck &deck : others )
+					{
+						if ( deck.nCurve == nLast )
+							continue;
+						const uint32_t nCurve = nLast = deck.nCurve;
+						for ( const Spline &spline : curves[nCurve].pData->splines )
+						{
+							for ( uint32_t n : { spline.pointFirst, spline.pointFirst + spline.pointCount - 1 } )
+							{
+								const double *p = curves[nCurve].pData->points[n].position;
+								const DVector end( p[0], p[1], 0 );
+								for ( const Flat &one : road )
+								{
+									bool bIn = end.x > one.x0 - 32.0 && end.x < one.x1 + 32.0 && end.y > one.y0 - 32.0 && end.y < one.y1 + 32.0;
+									for ( size_t k = 0; bIn && k < one.p.size(); k++ )
+									{
+										const DVector &u = one.p[k], &v = one.p[( k + 1 ) % one.p.size()];
+										bIn = turn( u, v, end ) > -32.0 * std::hypot( v.x - u.x, v.y - u.y );
+									}
+									if ( bIn )
+										joined.push_back( nCurve );
+								}
+							}
+						}
+					}
+					for ( const Deck &deck : others )
+					{
+						if ( std::find( joined.begin(), joined.end(), deck.nCurve ) != joined.end() )
+							continue;
+						const DVector a = ( deck.p[0] + deck.p[1] ) * 0.5, way = ( deck.p[2] + deck.p[3] ) * 0.5 - a;
+						const DVector middle( ( x0 + x1 ) * 0.5, ( y0 + y1 ) * 0.5, 0 );
+						const double t = std::clamp( ( ( middle.x - a.x ) * way.x + ( middle.y - a.y ) * way.y ) / std::max( way.x * way.x + way.y * way.y, 1e-9 ), 0.0, 1.0 );
+						const DVector at = a + way * t;
+						if ( fabs( at.z - heightAt( at ) ) > 12.0 )
+							continue;
+						std::vector<Flat> flats;
+						addFlat( flats, { deck.p[0], deck.p[1], deck.p[2], deck.p[3] } );
+						for ( const Flat &flat : flats )
+							takeAway( road, flat );
+					}
+				}
+
 				// sidewalks along the kerbs that show
 				struct Side
 				{
@@ -1317,7 +1395,7 @@ namespace curvegeometry
 					Flat box = laid[0];
 					for ( const Flat &one : laid )
 						box.x0 = std::min( box.x0, one.x0 ), box.y0 = std::min( box.y0, one.y0 ), box.x1 = std::max( box.x1, one.x1 ), box.y1 = std::max( box.y1, one.y1 );
-					decksAt( box.x0, box.y0, box.x1, box.y1, [&]( const DVector ( &p )[4] ) {
+					decksAt( box.x0, box.y0, box.x1, box.y1, [&]( const DVector ( &p )[4], uint32_t ) {
 						// as high as this where it's nearest
 						const DVector a = ( p[0] + p[1] ) * 0.5, way = ( p[2] + p[3] ) * 0.5 - a;
 						const double t = std::clamp( ( ( ( box.x0 + box.x1 ) * 0.5 - a.x ) * way.x + ( ( box.y0 + box.y1 ) * 0.5 - a.y ) * way.y ) / std::max( way.x * way.x + way.y * way.y, 1e-9 ), 0.0, 1.0 );
@@ -1803,7 +1881,7 @@ namespace curvegeometry
 			for ( std::vector<CurveJoins::Gap> &gaps : made[nCurve].gaps )
 				detail::MergeGaps( gaps );
 		} );
-		detail::MakePads( curves, [&]( double x0, double y0, double x1, double y1, const std::function<void( const DVector ( & )[4] )> &fn ) {
+		detail::MakePads( curves, [&]( double x0, double y0, double x1, double y1, const std::function<void( const DVector ( & )[4], uint32_t )> &fn ) {
 			std::vector<uint32_t> near;
 			for ( int64_t y = (int64_t)floor( y0 / Cell ); y <= (int64_t)floor( y1 / Cell ); y++ )
 			{
@@ -1824,9 +1902,10 @@ namespace curvegeometry
 					return point.position + point.right * ( x * point.flRadius ) + DVector( 0, 0, deckHeights[span.nCurve] * point.flRadius );
 				};
 				const DVector p[4] = { at( span.a, deck.first ), at( span.a, deck.second ), at( span.b, deck.second ), at( span.b, deck.first ) };
-				fn( p );
+				fn( p, span.nCurve );
 			}
 		}, made );
+		detail::GiveWay( curves, made );
 		return made;
 	}
 }

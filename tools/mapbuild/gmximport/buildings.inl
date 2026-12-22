@@ -6,8 +6,8 @@
 	{
 		std::string name;
 		std::vector<roadrules::Condition> conditions;
-		// a gmx_building_style's name
-		std::string style;
+		// gmx_building_styles' names, one of them a building. Empty makes none
+		std::vector<std::string> styles;
 		// storeys without a height or levels tag, one of them a building
 		std::vector<int> storeys = { 1 };
 		double flStorey = 3.0;
@@ -15,7 +15,7 @@
 		double flLeast = 0.0, flMost = 1e30;
 	};
 
-	// Keys of the "buildingrules" chunk: "rule" starts one, then "condition" "tag|op|value", "style", "storeys" "1, 2",
+	// Keys of the "buildingrules" chunk: "rule" starts one, then "condition" "tag|op|value", "style" "a, b", "storeys" "1, 2",
 	// "storeyheight" and "area" "least most"
 	std::vector<BuildingRule> LoadBuildingRules( const Chunk &chunk )
 	{
@@ -38,7 +38,11 @@
 				rule.conditions.insert( rule.conditions.end(), one[0].conditions.begin(), one[0].conditions.end() );
 			}
 			else if ( item.key == "style" )
-				rule.style = item.value;
+			{
+				rule.styles.clear();
+				for ( const char *p = item.value.c_str(); *( p += strspn( p, ", " ) ); p += strcspn( p, "," ) )
+					rule.styles.push_back( std::string( p, strcspn( p, "," ) ) );
+			}
 			else if ( item.key == "storeyheight" )
 				rule.flStorey = std::max( atof( item.value.c_str() ), 1.0 );
 			else if ( item.key == "area" )
@@ -60,6 +64,102 @@
 			}
 		}
 		return rules;
+	}
+
+	// Named places on the map: areas by their outlines, and spots, each building's the nearest within reach. What a
+	// building is in counts as tags of it: "city" "Springfield"
+	struct Places
+	{
+		struct Area
+		{
+			std::string key, name;
+			std::vector<std::pair<double, double>> outline;
+			double x0 = 1e300, y0 = 1e300, x1 = -1e300, y1 = -1e300;
+		};
+		struct Spot
+		{
+			std::string key, name;
+			double x = 0.0, y = 0.0, flReach = 0.0;
+		};
+		std::vector<Area> areas;
+		std::vector<Spot> spots;
+
+		void AddTags( double x, double y, osm::Tags &tags ) const
+		{
+			for ( const Area &area : areas )
+			{
+				if ( x < area.x0 || y < area.y0 || x > area.x1 || y > area.y1 || !roadrules::TagOf( tags, area.key.c_str() ).empty() )
+					continue;
+				bool bIn = false;
+				for ( size_t i = 0, k = area.outline.size() - 1; i < area.outline.size(); k = i++ )
+				{
+					const auto &[ax, ay] = area.outline[i];
+					const auto &[bx, by] = area.outline[k];
+					if ( ( ay > y ) != ( by > y ) && x < ( bx - ax ) * ( y - ay ) / ( by - ay ) + ax )
+						bIn = !bIn;
+				}
+				if ( bIn )
+					tags.push_back( { area.key, area.name } );
+			}
+			std::map<std::string, std::pair<double, const Spot *>> nearest;
+			for ( const Spot &spot : spots )
+			{
+				const double d = ( spot.x - x ) * ( spot.x - x ) + ( spot.y - y ) * ( spot.y - y );
+				if ( d > spot.flReach * spot.flReach )
+					continue;
+				auto &best = nearest[spot.key];
+				if ( !best.second || d < best.first )
+					best = { d, &spot };
+			}
+			for ( const auto &[key, best] : nearest )
+			{
+				if ( roadrules::TagOf( tags, key.c_str() ).empty() )
+					tags.push_back( { key, best.second->name } );
+			}
+		}
+	};
+
+	// "area" { "key" "city" "name" "Springfield" "outline" "lat lon, lat lon, ..." } and
+	// "spot" { "key" "district" "name" "Old Town" "at" "lat lon" "reach" "metres" }
+	void LoadPlaces( const Chunk &chunk, const georef::Place &place, Places &out )
+	{
+		for ( const Chunk::Item &item : chunk.items )
+		{
+			if ( !item.pChunk )
+				continue;
+			const std::string &key = item.pChunk->Value( "key" ), &name = item.pChunk->Value( "name" );
+			if ( item.pChunk->name == "spot" )
+			{
+				Places::Spot spot{ key, name };
+				double lat = 0.0, lon = 0.0;
+				if ( sscanf( item.pChunk->Value( "at" ).c_str(), "%lf %lf", &lat, &lon ) != 2 )
+					continue;
+				georef::ToMap( place, lat, lon, spot.x, spot.y );
+				spot.flReach = georef::Units( place, atof( item.pChunk->Value( "reach" ).c_str() ) );
+				out.spots.push_back( std::move( spot ) );
+			}
+			else if ( item.pChunk->name == "area" )
+			{
+				Places::Area area{ key, name };
+				const std::string &outline = item.pChunk->Value( "outline" );
+				for ( const char *p = outline.c_str(); *p; )
+				{
+					char *pEnd;
+					const double lat = strtod( p, &pEnd );
+					if ( pEnd == p )
+						break;
+					const double lon = strtod( pEnd, &pEnd );
+					double x, y;
+					georef::ToMap( place, lat, lon, x, y );
+					area.outline.push_back( { x, y } );
+					area.x0 = std::min( area.x0, x ), area.x1 = std::max( area.x1, x );
+					area.y0 = std::min( area.y0, y ), area.y1 = std::max( area.y1, y );
+					p = pEnd + strspn( pEnd, ", " );
+				}
+				if ( area.outline.size() >= 3 )
+					out.areas.push_back( std::move( area ) );
+			}
+		}
 	}
 
 	// The buildings in one region of the map
@@ -92,7 +192,7 @@
 	}
 
 	// A file's buildings, by the region the middle of each is in
-	void ReadBuildings( const std::string &path, const std::vector<BuildingRule> &rules, const std::vector<std::string> &styles, const georef::Place &place,
+	void ReadBuildings( const std::string &path, const std::vector<BuildingRule> &rules, const std::vector<std::string> &styles, const Places &places, const georef::Place &place,
 		const std::vector<Ground> &grounds, double flRegion, std::map<std::pair<int, int>, RegionBuildings> &out, std::string &error )
 	{
 		osm::Data data;
@@ -126,20 +226,22 @@
 			area = fabs( area ) * 0.5 / ( flUnit * flUnit );
 			if ( points.size() < 3 || points.size() > 250 || area < 4.0 )
 				continue;
+			osm::Tags tags = way.tags;
+			places.AddTags( x, y, tags );
 			const BuildingRule *pRule = nullptr;
 			for ( const BuildingRule &rule : rules )
 			{
-				if ( area >= rule.flLeast && area < rule.flMost && roadrules::Matches( rule.conditions, way.tags ) )
+				if ( area >= rule.flLeast && area < rule.flMost && roadrules::Matches( rule.conditions, tags ) )
 				{
 					pRule = &rule;
 					break;
 				}
 			}
-			if ( !pRule || pRule->style.empty() )
+			if ( !pRule || pRule->styles.empty() )
 				continue;
 			hammermesh::BuildingFace face{};
 			face.seed = (uint32_t)( (uint64_t)way.id * 0x9E3779B97F4A7C15ull >> 32 );
-			face.style = (uint16_t)( std::find( styles.begin(), styles.end(), pRule->style ) - styles.begin() );
+			face.style = (uint16_t)( std::find( styles.begin(), styles.end(), pRule->styles[( face.seed >> 16 ) % pRule->styles.size()] ) - styles.begin() );
 			const std::string &roof = way.Tag( "roof:shape" );
 			face.roof = roof == "flat" ? hammermesh::RoofFlat : roof == "gabled" || roof == "gambrel" ? hammermesh::RoofGabled :
 				roof == "hipped" || roof == "half-hipped" || roof == "pyramidal" ? hammermesh::RoofHipped : hammermesh::RoofFromStyle;

@@ -2,7 +2,7 @@
 // profile, gmx_sign entities, and mesh objects whose faces are buildings' outlines, in the map's region files. An import
 // replaces what the one before made.
 // The project file:
-//	"import" { "map" "x.vmf"  "roadrules" "roads.txt"  "signrules" "signs.txt"  "buildingrules" "buildings.txt"
+//	"import" { "map" "x.vmf"  "roadrules" "roads.txt"  "signrules" "signs.txt"  "buildingrules" "buildings.txt"  "places" "places.txt"
 //		"osm" { "file" "a.osm" } ...  "buildings" { "file" "b.osm" } ... }
 // The building rules' file has a gmx_building_style for each of its "style" chunks too, which goes into the map
 
@@ -510,8 +510,11 @@ int main( int argc, char **argv )
 			buildingRules = LoadBuildingRules( *pRules );
 		for ( const BuildingRule &rule : buildingRules )
 		{
-			if ( !rule.style.empty() && std::find( buildingStyles.begin(), buildingStyles.end(), rule.style ) == buildingStyles.end() )
-				buildingStyles.push_back( rule.style );
+			for ( const std::string &style : rule.styles )
+			{
+				if ( std::find( buildingStyles.begin(), buildingStyles.end(), style ) == buildingStyles.end() )
+					buildingStyles.push_back( style );
+			}
 		}
 	}
 	if ( !buildingFiles.empty() && buildingRules.empty() )
@@ -683,8 +686,15 @@ int main( int argc, char **argv )
 	{
 		std::vector<std::map<std::pair<int, int>, RegionBuildings>> parts( buildingFiles.size() );
 		std::vector<std::string> errors( buildingFiles.size() );
+		Places places;
+		if ( !pProject->Value( "places" ).empty() )
+		{
+			const Chunk placesFile = ReadChunks( resolve( pProject->Value( "places" ) ) );
+			if ( const Chunk *pPlaces = placesFile.Child( "places" ) )
+				LoadPlaces( *pPlaces, place, places );
+		}
 		ParallelFor( buildingFiles.size(), [&]( size_t i ) {
-			ReadBuildings( buildingFiles[i], buildingRules, buildingStyles, place, grounds, RegionSize, parts[i], errors[i] );
+			ReadBuildings( buildingFiles[i], buildingRules, buildingStyles, places, place, grounds, RegionSize, parts[i], errors[i] );
 		} );
 		std::map<std::pair<int, int>, RegionBuildings> byRegion;
 		size_t nCount = 0;

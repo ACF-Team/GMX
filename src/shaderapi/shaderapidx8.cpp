@@ -10392,6 +10392,10 @@ void CShaderAPIDx8::SetVertexShaderViewProj()
 		
 		SetVertexShaderConstant( VERTEX_SHADER_VIEWPROJ, transpose, 4 );
 
+		D3DXMATRIX projection;
+		D3DXMatrixTranspose( &projection, &GetTransform( MATERIAL_PROJECTION ) );
+		Dx9Device()->SetDepthProjection( projection );
+
 		// If we're doing FastClip, the above viewproj matrix won't work well for
 		// vertex shaders which compute projPos.z, hence we'll compute a more useful
 		// viewproj and put the third row of it in another constant

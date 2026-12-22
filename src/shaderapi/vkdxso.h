@@ -88,4 +88,6 @@ struct DxsoState_t
 	float alphaRef[4];		// x
 	int clipMask[4];		// x: enabled user clip planes
 	float clipPlanes[8][4];
+	float depth[4];			// x: 1 where depth is reversed, y: 1 with depthRow, z: share nearer, w: depth nearer
+	float depthRow[4];		// the projection's z from w: a, b, and reversed: 1 - a, -b
 };

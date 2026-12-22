@@ -67,6 +67,8 @@ namespace gmx::client
 		constexpr const char* HardwareConfigVersion = "MaterialSystemHardwareConfig012";
 		/// The light passes' depth range: about 16 of the depth buffer's 24 bit steps nearer at the far end
 		constexpr float LightPassDepth = 1.0f - 1.0f / (1 << 20);
+		/// The same as a share of the distance, for GMX's shader API
+		constexpr float LightPassNearer = 1.0f / (1 << 18);
 		using mesh_desc::DrawSlot;
 		using mesh_desc::LockMeshSlot;
 		using mesh_desc::UnlockMeshSlot;
@@ -179,9 +181,10 @@ namespace gmx::client
 
 		constexpr int MaterialModel = 10;
 		constexpr int MaterialProjection = 1;
-		/// View depth the main view's is split at: GMX's world past it is drawn first, with the near plane there, then the
-		/// depth buffer is cleared and what's nearer drawn as the engine projects it. Its 24 bits are then about 0.3 units apart
-		/// at the split with a near plane of 3, and 0.6 units 200,000 units away.
+		/// Only without GMX's shader API, which keeps far depth as fine as near. The view depth the main view's is split at:
+		/// GMX's world past it is drawn first, with the near plane there, then the depth buffer is cleared and what's nearer
+		/// drawn as the engine projects it. Its 24 bits are then about 0.3 units apart at the split with a near plane of 3,
+		/// and 0.6 units 200,000 units away.
 		/// What's past it then goes in the depth buffer again as the engine projects it, depth only, so the engine's own
 		/// entities out there are hidden behind it
 		constexpr double DepthSplit = 4096.0;
@@ -4036,7 +4039,10 @@ namespace gmx::client
 				bool clipping = Virtual<bool (*)(void*, bool)>(c, layout.enableClippingSlot)(c, true);
 				Virtual<void (*)(void*, const float*)>(c, layout.pushCustomClipPlaneSlot)(c, clip.data());
 				// a hair nearer, or with the extra clip plane it fights the surfaces it lights for their depth
-				Virtual<void (*)(void*, float, float)>(c, layout.depthRangeSlot)(c, 0.0f, LightPassDepth);
+				auto* api = platform::ShaderApi();
+				bool nearer = api && QueueOnRenderThread([api] { api->SetDepthNearer(LightPassNearer); });
+				if (!nearer)
+					Virtual<void (*)(void*, float, float)>(c, layout.depthRangeSlot)(c, 0.0f, LightPassDepth);
 				Virtual<void (*)(void*, bool)>(c, layout.setFlashlightModeSlot)(c, true);
 				setState();
 				Virtual<void (*)(void*, int)>(c, layout.matrixModeSlot)(c, MaterialModel);
@@ -4066,7 +4072,10 @@ namespace gmx::client
 				world.Flush();
 				DrawGround(state, c, frame, eye, within);
 				Virtual<void (*)(void*, bool)>(c, layout.setFlashlightModeSlot)(c, false);
-				Virtual<void (*)(void*, float, float)>(c, layout.depthRangeSlot)(c, 0.0f, 1.0f);
+				if (nearer)
+					QueueOnRenderThread([api] { api->SetDepthNearer(0.0f); });
+				else
+					Virtual<void (*)(void*, float, float)>(c, layout.depthRangeSlot)(c, 0.0f, 1.0f);
 				Virtual<void (*)(void*)>(c, layout.popCustomClipPlaneSlot)(c);
 				Virtual<bool (*)(void*, bool)>(c, layout.enableClippingSlot)(c, clipping);
 				if (rect)
@@ -4306,7 +4315,7 @@ namespace gmx::client
 				ProfileTimer timer(ProfilePart::Lights);
 				DrawLights(state, c, frame, eye, visible);
 			};
-			auto split = waterView ? std::nullopt : SplitDepth(state, c, view);
+			auto split = waterView || platform::ShaderApi() ? std::nullopt : SplitDepth(state, c, view);
 			if (!split)
 			{
 				drawWorld(waters, std::nullopt);

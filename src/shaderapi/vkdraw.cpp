@@ -830,8 +830,9 @@ bool CVkDevice::PrepareDraw( D3DPRIMITIVETYPE type )
 	vkvp.y = (float)( m_Viewport.Y + m_Viewport.Height );
 	vkvp.width = (float)MAX( 1u, m_Viewport.Width );
 	vkvp.height = -(float)MAX( 1u, m_Viewport.Height );
-	vkvp.minDepth = m_Viewport.MinZ;
-	vkvp.maxDepth = m_Viewport.MaxZ;
+	const bool bReversed = IsDepthReversed();
+	vkvp.minDepth = bReversed ? 1.0f - m_Viewport.MaxZ : m_Viewport.MinZ;
+	vkvp.maxDepth = bReversed ? 1.0f - m_Viewport.MinZ : m_Viewport.MaxZ;
 	if ( changed( now.viewport, was.viewport ) )
 		vkCmdSetViewport( cmd, 0, 1, &vkvp );
 
@@ -866,6 +867,16 @@ bool CVkDevice::PrepareDraw( D3DPRIMITIVETYPE type )
 	now.depthTest = m_bRenderingDepth && rs[D3DRS_ZENABLE] != D3DZB_FALSE;
 	now.depthWrite = now.depthTest && rs[D3DRS_ZWRITEENABLE];
 	now.depthCompare = (VkCompareOp)( rs[D3DRS_ZFUNC] - 1 );
+	if ( bReversed )
+	{
+		switch ( now.depthCompare )
+		{
+		case VK_COMPARE_OP_LESS: now.depthCompare = VK_COMPARE_OP_GREATER; break;
+		case VK_COMPARE_OP_LESS_OR_EQUAL: now.depthCompare = VK_COMPARE_OP_GREATER_OR_EQUAL; break;
+		case VK_COMPARE_OP_GREATER: now.depthCompare = VK_COMPARE_OP_LESS; break;
+		case VK_COMPARE_OP_GREATER_OR_EQUAL: now.depthCompare = VK_COMPARE_OP_LESS_OR_EQUAL; break;
+		}
+	}
 	if ( changed( now.depthTest, was.depthTest ) )
 		vkCmdSetDepthTestEnable( cmd, now.depthTest );
 	if ( changed( now.depthWrite, was.depthWrite ) )
@@ -878,6 +889,13 @@ bool CVkDevice::PrepareDraw( D3DPRIMITIVETYPE type )
 	// without one and the shaders bias their lookups
 	if ( IsGmxCascadeTarget() )
 		bias = slope = 0.0f;
+	// a reversed surface's constant bias is the vertex shader's: Vulkan's steps get finer with a float's distance
+	const float reversedBias = bReversed ? -bias : 0.0f;
+	if ( bReversed )
+	{
+		bias = 0.0f;
+		slope = -slope;
+	}
 	now.depthBias = bias != 0.0f || slope != 0.0f;
 	if ( changed( now.depthBias, was.depthBias ) )
 		vkCmdSetDepthBiasEnable( cmd, now.depthBias );
@@ -975,6 +993,14 @@ bool CVkDevice::PrepareDraw( D3DPRIMITIVETYPE type )
 	}
 	state->clipMask[0] = rs[D3DRS_CLIPPLANEENABLE] & 0xFF;
 	memcpy( state->clipPlanes, m_ClipPlanes, sizeof( state->clipPlanes ) );
+	if ( bReversed )
+	{
+		state->depth[0] = 1.0f;
+		state->depth[1] = m_bDepthRow ? 1.0f : 0.0f;
+		state->depth[2] = m_flDepthNearer;
+		state->depth[3] = reversedBias;
+		memcpy( state->depthRow, m_DepthRow, sizeof( state->depthRow ) );
+	}
 	if ( changed( shaderState, cache.shaderState ) )
 	{
 		cache.shaderState = shaderState;
@@ -1161,6 +1187,21 @@ HRESULT CVkDevice::DrawIndexedPrimitiveUP( D3DPRIMITIVETYPE type, UINT minIndex,
 	SetStreamSource( 0, nullptr, 0, 0 );
 	SetIndices( nullptr );
 	return D3D_OK;
+}
+
+void CVkDevice::SetDepthProjection( const float *pMatrix )
+{
+	VK_LOCK();
+	// a perspective gives a point z = a * w + b, so reversed it's w - z = ( 1 - a ) * w - b, from w alone
+	const float *z = pMatrix + 8, *w = pMatrix + 12;
+	m_bDepthRow = z[0] == 0.0f && z[1] == 0.0f && w[0] == 0.0f && w[1] == 0.0f && fabsf( w[2] ) == 1.0f && w[3] == 0.0f && z[3] < 0.0f;
+	if ( !m_bDepthRow )
+		return;
+	float a = z[2] * w[2];
+	m_DepthRow[0] = a;
+	m_DepthRow[1] = z[3];
+	m_DepthRow[2] = 1.0f - a;
+	m_DepthRow[3] = -z[3];
 }
 
 void CVkDevice::SetGmxSunOnModel( bool bOn )

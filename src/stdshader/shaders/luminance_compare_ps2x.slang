@@ -45,7 +45,7 @@ PS_OUTPUT main( PS_INPUT i )
 
 	PS_OUTPUT o;
 	o.color.rgba = step( g_flComparisonMin, flLuminance ) * step( flLuminance, g_flComparisonMax );
-	o.depth = 0.0f;
+	o.depth = dx9_depth_output( 0.0f );
 	o.color = dx9_output( o.color, i.fragCoord, i.fog );
 	return o;
 }

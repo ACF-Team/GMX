@@ -849,7 +849,7 @@ bool CDxsoTranslator::Run( std::string &glsl, DxsoShaderInfo_t &info, std::strin
 
 	g += Fmt( "layout(std140, set = 0, binding = %d) uniform Consts\n{\n\tvec4 c[%d];\n\tivec4 i[16];\n\tuvec4 b[4];\n};\n\n",
 		IsPixel() ? DXSO_BINDING_PS_CONSTS : DXSO_BINDING_VS_CONSTS, IsPixel() ? 224 : 256 );
-	g += Fmt( "layout(std140, set = 0, binding = %d) uniform State\n{\n\tvec4 halfPixel;\n\tvec4 fogColor;\n\tvec4 fogParams;\n\tivec4 fogMode;\n\tivec4 alphaTest;\n\tvec4 alphaRef;\n\tivec4 clipMask;\n\tvec4 clipPlanes[8];\n};\n\n", DXSO_BINDING_STATE );
+	g += Fmt( "layout(std140, set = 0, binding = %d) uniform State\n{\n\tvec4 halfPixel;\n\tvec4 fogColor;\n\tvec4 fogParams;\n\tivec4 fogMode;\n\tivec4 alphaTest;\n\tvec4 alphaRef;\n\tivec4 clipMask;\n\tvec4 clipPlanes[8];\n\tvec4 depth;\n\tvec4 depthRow;\n};\n\n", DXSO_BINDING_STATE );
 
 	for ( int i = 0; i < 16; i++ )
 	{
@@ -944,6 +944,15 @@ bool CDxsoTranslator::Run( std::string &glsl, DxsoShaderInfo_t &info, std::strin
 		epilog += "\tfor (int k = 0; k < 8; k++)\n\t\tgl_ClipDistance[k] = ( clipMask.x & ( 1 << k ) ) != 0 ? dot( pos, clipPlanes[k] ) : 1.0;\n";
 		// d3d9 samples pixels at their corner, Vulkan at the center
 		epilog += "\tpos.xy += halfPixel.xy * pos.w;\n";
+		// dx9.slang's dx9_reverse
+		epilog +=
+			"\tif (depth.x != 0.0) {\n"
+			"\t\tfloat z = pos.w - pos.z;\n"
+			"\t\tif (depth.y != 0.0 && pos.w > 4.0 * depthRow.w && abs(pos.z - (depthRow.x * pos.w + depthRow.y)) <= 4e-6 * pos.w + 0.02)\n"
+			"\t\t\tz = depthRow.z * pos.w + depthRow.w;\n"
+			"\t\tfloat most = abs(z) / 1024.0;\n"
+			"\t\tpos.z = z + z * depth.z + clamp(depth.w * pos.w, -most, most);\n"
+			"\t}\n";
 		epilog += "\tgl_Position = pos;\n";
 	}
 	else
@@ -982,7 +991,7 @@ bool CDxsoTranslator::Run( std::string &glsl, DxsoShaderInfo_t &info, std::strin
 		if ( m_Info.bWritesDepth )
 		{
 			g += "vec4 oDepth = vec4(0.0);\n";
-			epilog += "\tgl_FragDepth = oDepth.x;\n";
+			epilog += "\tgl_FragDepth = depth.x != 0.0 ? 1.0 - oDepth.x : oDepth.x;\n";
 		}
 		if ( m_bUsesVPos )
 			init += "\tvPos = vec4(gl_FragCoord.xy - 0.5, 0.0, 0.0);\n";
@@ -1012,7 +1021,7 @@ bool CDxsoTranslator::Run( std::string &glsl, DxsoShaderInfo_t &info, std::strin
 					"\t\tif (fogMode.x == 1) {\n"
 					"\t\t\tf = vFog.x;\n"
 					"\t\t} else {\n"
-					"\t\t\tfloat d = fogMode.z != 0 ? 1.0 / gl_FragCoord.w : gl_FragCoord.z;\n"
+					"\t\t\tfloat d = fogMode.z != 0 ? 1.0 / gl_FragCoord.w : depth.x != 0.0 ? 1.0 - gl_FragCoord.z : gl_FragCoord.z;\n"
 					"\t\t\tf = fogMode.y == 3 ? ( fogParams.y - d ) * fogParams.w : fogMode.y == 1 ? exp( -d * fogParams.z ) : exp( -( d * fogParams.z ) * ( d * fogParams.z ) );\n"
 					"\t\t}\n"
 					"\t\toC0.rgb = mix(fogColor.rgb, oC0.rgb, clamp(f, 0.0, 1.0));\n"

@@ -47,6 +47,8 @@ static const VkFormatInfo_t s_Formats[] = {
 	{ VKFMT_INTZ,			VK_FORMAT_D24_UNORM_S8_UINT,	VK_FORMAT_UNDEFINED,			IDENT,						4, 1, true, true },
 	{ VKFMT_DF16,			VK_FORMAT_D16_UNORM,			VK_FORMAT_UNDEFINED,			IDENT,						2, 1, true, false },
 	{ VKFMT_DF24,			VK_FORMAT_X8_D24_UNORM_PACK32,	VK_FORMAT_UNDEFINED,			IDENT,						4, 1, true, false },
+	{ VKFMT_RD32S8,			VK_FORMAT_D32_SFLOAT_S8_UINT,	VK_FORMAT_UNDEFINED,			IDENT,						4, 1, true, true, true },
+	{ VKFMT_RD32,			VK_FORMAT_D32_SFLOAT,			VK_FORMAT_UNDEFINED,			IDENT,						4, 1, true, false, true },
 	// NULL render targets only exist so depth-only passes have a color target, nothing reads them
 	{ VKFMT_NULL,			VK_FORMAT_R8_UNORM,				VK_FORMAT_UNDEFINED,			IDENT,						1, 1, false, false },
 };

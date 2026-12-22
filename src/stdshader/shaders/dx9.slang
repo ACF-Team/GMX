@@ -76,6 +76,8 @@ float4 tex2D( Sampler2DShadow s, float2 t ) { return s.SampleCmp( t, 0 ).xxxx; }
 	float4 dx9_alphaRef;
 	int4 dx9_clipMask;
 	float4 dx9_clipPlanes[8];
+	float4 dx9_depth;			// x: 1 where depth is reversed, y: 1 with dx9_depthRow, z: share nearer, w: depth nearer
+	float4 dx9_depthRow;		// the projection's z from w: a, b, and reversed: 1 - a, -b
 };
 
 // HLSL matrices are column major, each register is a column
@@ -187,6 +189,18 @@ float4 dx_smoothstep( float4 a, float4 b, float4 x ) { return float4( dx_smooths
 
 #ifdef DX9_VERTEX_SHADER
 
+// Clip z for a depth buffer that's 1 at the near plane. w - z has lost the far end's digits by the time it's here,
+// so a z the projection made comes from w again. A shader's own z, as a sky's at the far plane, stays its own.
+float dx9_reverse( float4 pos )
+{
+	float z = pos.w - pos.z;
+	if ( dx9_depth.y != 0.0 && pos.w > 4.0 * dx9_depthRow.w && abs( pos.z - ( dx9_depthRow.x * pos.w + dx9_depthRow.y ) ) <= 4e-6 * pos.w + 0.02 )
+		z = dx9_depthRow.z * pos.w + dx9_depthRow.w;
+	// a decal's bias in depth is a longer way the further it is
+	float most = abs( z ) / 1024.0;
+	return z + z * dx9_depth.z + clamp( dx9_depth.w * pos.w, -most, most );
+}
+
 // The vs output position goes through this. d3d9 clips against the user planes in clip space,
 // and samples pixels at their corner where Vulkan uses the center.
 float4 dx9_position( float4 pos, out float clip[8] )
@@ -194,6 +208,8 @@ float4 dx9_position( float4 pos, out float clip[8] )
 	for ( int k = 0; k < 8; k++ )
 		clip[k] = ( dx9_clipMask.x & ( 1 << k ) ) != 0 ? dot( pos, dx9_clipPlanes[k] ) : 1.0;
 	pos.xy += dx9_halfPixel.xy * pos.w;
+	if ( dx9_depth.x != 0.0 )
+		pos.z = dx9_reverse( pos );
 	return pos;
 }
 
@@ -204,6 +220,9 @@ float4 dx9_color( float4 c )
 }
 
 #else
+
+// A ps depth output goes through this
+float dx9_depth_output( float z ) { return dx9_depth.x != 0.0 ? 1.0 - z : z; }
 
 void dx9_alpha_test( float a )
 {

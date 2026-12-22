@@ -132,4 +132,7 @@ public:
 	// state and shaders it was to be drawn with. Its vertex shader has to take GMX_WORLD_OFFSET. All
 	// bump or none, unless only their positions are used. draws stays the caller's
 	virtual void SetWorldDraws( const GmxWorldDraw *draws, int count ) = 0;
+
+	// Render thread, in order with the drawing: the draws after it have the depth of this share of their distance nearer
+	virtual void SetDepthNearer( float share ) = 0;
 };

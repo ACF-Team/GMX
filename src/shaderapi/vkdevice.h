@@ -80,6 +80,9 @@ class CVkTexture;
 // NVIDIA/ATI fourcc formats d3d9 drivers answer for
 #define VKFMT_NULL ( (D3DFORMAT)MAKEFOURCC( 'N', 'U', 'L', 'L' ) )
 #define VKFMT_INTZ ( (D3DFORMAT)MAKEFOURCC( 'I', 'N', 'T', 'Z' ) )
+// D24S8 and D24X8 for a depth surface, kept as float and 1 at the near plane. Nothing reads those as textures
+#define VKFMT_RD32S8 ( (D3DFORMAT)MAKEFOURCC( 'R', 'D', '3', 'S' ) )
+#define VKFMT_RD32 ( (D3DFORMAT)MAKEFOURCC( 'R', 'D', '3', '2' ) )
 #define VKFMT_RAWZ ( (D3DFORMAT)MAKEFOURCC( 'R', 'A', 'W', 'Z' ) )
 #define VKFMT_DF16 ( (D3DFORMAT)MAKEFOURCC( 'D', 'F', '1', '6' ) )
 #define VKFMT_DF24 ( (D3DFORMAT)MAKEFOURCC( 'D', 'F', '2', '4' ) )
@@ -98,6 +101,7 @@ struct VkFormatInfo_t
 	int bytesPerBlock;
 	int blockSize;			// 1 for uncompressed, 4 for BC
 	bool depth, stencil;
+	bool reversed;			// depth is 1 at the near plane, 0 at the far one
 };
 
 const VkFormatInfo_t *VkFormatInfo( D3DFORMAT fmt );
@@ -538,6 +542,12 @@ public:
 	void RestoreState( const SavedState_t &state );
 	static void ReleaseState( SavedState_t &state );
 
+	// the projection the vertex shader constants are from, transposed as they are
+	void SetDepthProjection( const float *pMatrix );
+	// draws the draws after it this share of their distance nearer
+	void SetDepthNearer( float share ) { m_flDepthNearer = share; }
+	bool IsDepthReversed() const { return m_bRenderingDepth && m_pDepthStencil->Texture()->Info()->reversed; }
+
 	// GMX's sun: what every draw gets at DXSO_BINDING_GMX_SUN, cascades null while they aren't bound
 	void SetGmxSun( const GmxSun_t &sun, CVkTexture *const *ppCascades );
 	// the sun as set, and its cascades at the pixel samplers from nFirstSampler on, read as depth. False while they
@@ -734,6 +744,9 @@ private:
 	int m_PSConstI[16][4];
 	BOOL m_PSConstB[16];
 	float m_ClipPlanes[8][4];
+	float m_DepthRow[4] = {};		// DxsoState_t's depthRow
+	bool m_bDepthRow = false;
+	float m_flDepthNearer = 0.0f;
 	D3DMATRIX m_Transforms[512];
 	D3DLIGHT9 m_Lights[8];
 	BOOL m_LightEnabled[8];

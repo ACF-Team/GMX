@@ -830,6 +830,12 @@ public:
 			s_pDevice->SetWorldDraws( draws, count );
 	}
 
+	void SetDepthNearer( float share ) override
+	{
+		if ( s_pDevice )
+			s_pDevice->SetDepthNearer( share );
+	}
+
 	bool VideoMemory( long long *used, long long *budget ) override
 	{
 		if ( !s_pDevice )

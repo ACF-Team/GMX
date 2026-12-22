@@ -819,9 +819,11 @@ HRESULT CVkDevice::CreateDepthStencilSurface( UINT w, UINT h, D3DFORMAT fmt, D3D
 {
 	VK_LOCK();
 	CVkTexture *pTex;
-	HRESULT hr = CreateTextureInternal( D3DRTYPE_TEXTURE, w, h, 1, 1, D3DUSAGE_DEPTHSTENCIL, fmt, D3DPOOL_DEFAULT, ms, &pTex );
+	D3DFORMAT kept = fmt == D3DFMT_D24S8 ? VKFMT_RD32S8 : fmt == D3DFMT_D24X8 ? VKFMT_RD32 : fmt;
+	HRESULT hr = CreateTextureInternal( D3DRTYPE_TEXTURE, w, h, 1, 1, D3DUSAGE_DEPTHSTENCIL, kept, D3DPOOL_DEFAULT, ms, &pTex );
 	if ( FAILED( hr ) )
 		return hr;
+	pTex->m_Format = fmt;
 	*ppSurface = pTex->Surface( 0, 0 );
 	return D3D_OK;
 }
@@ -1520,7 +1522,7 @@ HRESULT CVkDevice::Clear( DWORD count, const D3DRECT *pRects, DWORD flags, D3DCO
 	{
 		atts[n].aspectMask = ds;
 		atts[n].colorAttachment = 0;
-		atts[n].clearValue.depthStencil = { z, stencil & 0xff };
+		atts[n].clearValue.depthStencil = { IsDepthReversed() ? 1.0f - z : z, stencil & 0xff };
 		n++;
 	}
 	if ( n )

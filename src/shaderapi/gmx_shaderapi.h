@@ -45,6 +45,46 @@ struct GmxMemoryHeap
 	bool deviceLocal;
 };
 
+// A vertex of a world mesh
+struct GmxWorldVertex
+{
+	float position[3];
+	signed char normal[4];		// -127 to 127
+	float uv[2];				// of the material's texture, once across it
+	unsigned int color;			// 0xAARRGGBB
+};
+
+// One for a bump mapped material
+struct GmxWorldBumpVertex
+{
+	GmxWorldVertex vertex;
+	signed char tangentS[4];
+	signed char tangentT[4];
+};
+
+// Where a world mesh is
+struct GmxWorldMesh
+{
+	int block;
+	unsigned long long place;	// 0 for none
+	int vertexOffset;
+	unsigned int firstIndex;
+	bool wide;					// 32 bit indices
+	bool bump;					// of GmxWorldBumpVertex
+};
+
+// A run of a world mesh's triangles, and where the mesh is from the model matrix's origin
+struct GmxWorldDraw
+{
+	int block;
+	int vertexOffset;
+	unsigned int firstIndex;
+	unsigned int indexCount;
+	bool wide;
+	bool bump;
+	float offset[3];
+};
+
 class IGmxShaderApi
 {
 public:
@@ -82,4 +122,14 @@ public:
 	// cascades at the pixel samplers from firstSampler on, read as depth for the shader to compare. False while the
 	// cascades aren't to be read
 	virtual bool SunForShaders( GmxSunConstants &sun, int firstSampler ) = 0;
+
+	// Any thread: a mesh of the world's in video memory. False without a device or room
+	// bump: vertices are GmxWorldBumpVertex
+	virtual bool MakeWorldMesh( const void *vertices, int vertexCount, bool bump, const unsigned int *indices, int indexCount, GmxWorldMesh &mesh ) = 0;
+	// Render thread, in order with the drawing, once nothing draws it any more
+	virtual void FreeWorldMesh( const GmxWorldMesh &mesh ) = 0;
+	// Render thread, in order with the drawing: until it's called with null, a mesh drawn is these instead, with the
+	// state and shaders it was to be drawn with. Its vertex shader has to take GMX_WORLD_OFFSET. All
+	// bump or none, unless only their positions are used. draws stays the caller's
+	virtual void SetWorldDraws( const GmxWorldDraw *draws, int count ) = 0;
 };

@@ -812,6 +812,24 @@ public:
 		return bCascades;
 	}
 
+	bool MakeWorldMesh( const void *vertices, int vertexCount, bool bump, const unsigned int *indices, int indexCount, GmxWorldMesh &mesh ) override
+	{
+		mesh = {};
+		return s_pDevice && s_pDevice->MakeWorldMesh( vertices, vertexCount, bump, indices, indexCount, mesh );
+	}
+
+	void FreeWorldMesh( const GmxWorldMesh &mesh ) override
+	{
+		if ( s_pDevice )
+			s_pDevice->FreeWorldMesh( mesh );
+	}
+
+	void SetWorldDraws( const GmxWorldDraw *draws, int count ) override
+	{
+		if ( s_pDevice )
+			s_pDevice->SetWorldDraws( draws, count );
+	}
+
 	bool VideoMemory( long long *used, long long *budget ) override
 	{
 		if ( !s_pDevice )

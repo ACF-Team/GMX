@@ -18,6 +18,8 @@
 
 VK_DEFINE_HANDLE( VmaAllocator )
 VK_DEFINE_HANDLE( VmaAllocation )
+VK_DEFINE_HANDLE( VmaVirtualBlock )
+VK_DEFINE_NON_DISPATCHABLE_HANDLE( VmaVirtualAllocation )
 
 class CVkDevice;
 class CVkTexture;
@@ -586,6 +588,13 @@ public:
 	// all of a static buffer to the CPU, waits for it
 	void ReadBuffer( CVkBuffer *pBuf, void *pOut );
 	void FreeOldShadows();
+
+	// GMX's world meshes (vkworld.cpp)
+	bool MakeWorldMesh( const void *pVertices, int nVertices, bool bBump, const unsigned int *pIndices, int nIndices, GmxWorldMesh &mesh );
+	void FreeWorldMesh( const GmxWorldMesh &mesh );
+	void SetWorldDraws( const GmxWorldDraw *pDraws, int nDraws );
+	void DrawWorld();
+	void RetireWorld( bool bAll );
 	void GenerateMips( CVkTexture *pTex );
 	void DestroyLater( VkImage image, VmaAllocation alloc );
 	void DestroyLater( VkBuffer buffer, VmaAllocation alloc );
@@ -642,9 +651,51 @@ private:
 	CUtlVector<VkCommandBuffer> m_FreeCmds;
 	CUtlVector<VkFence> m_FreeFences;
 	CUtlVector<Garbage_t> m_Garbage;
+	// a buffer world meshes are in, and what of it is taken
+	struct WorldBlock_t
+	{
+		VkBuffer buffer;
+		VmaAllocation alloc;
+		VmaVirtualBlock space;
+	};
+	struct WorldGarbage_t
+	{
+		uint64_t n;
+		int block;
+		VmaVirtualAllocation place;
+	};
+	CUtlVector<WorldBlock_t> m_WorldBlocks;
+	CUtlVector<WorldGarbage_t> m_WorldGarbage;
+	// what world meshes are copied from, used again and again: giving one back takes the driver milliseconds
+	struct WorldStaging_t
+	{
+		VkBuffer buffer;
+		VmaAllocation alloc;
+		unsigned char *ptr;
+		VkDeviceSize size;
+		uint64_t lastUse;		// ~0 while a thread fills it
+	};
+	CUtlVector<WorldStaging_t> m_WorldStaging;
+	const GmxWorldDraw *m_pWorldDraws = nullptr;
+	int m_nWorldDraws = 0;
+	// the vertex streams a world draw has
+	static const uint32_t WORLD_OFFSET_STREAM = 13, WORLD_STREAM = 14;
 	friend class CVkBuffer;
 	// buffers with an m_pShadow, and where FreeOldShadows goes on from
 	CUtlVector<CVkBuffer *> m_Shadows;
+	// memory dynamic buffers discarded while the gpu had it, for the next discard once it doesn't: allocating it and
+	// giving it back takes the driver milliseconds
+	struct Spare_t
+	{
+		uint64_t lastUse;
+		double flSince;
+		UINT nSize;
+		bool bIndex;
+		VkBuffer buffer;
+		VmaAllocation alloc;
+		unsigned char *ptr;
+	};
+	CUtlVector<Spare_t> m_Spares;
 	int m_nShadowNext = 0;
 
 	D3DPRESENT_PARAMETERS m_Params;

@@ -119,6 +119,7 @@ add_library(gmx_shaderapi SHARED
 	vkdraw.cpp
 	vkpresent.cpp
 	vkquery.cpp
+	vkworld.cpp
 	vkcache.cpp
 	vknative.cpp
 	vkdxso.cpp

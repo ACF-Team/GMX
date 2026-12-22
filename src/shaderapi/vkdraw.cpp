@@ -597,7 +597,34 @@ bool CVkDevice::PrepareDraw( D3DPRIMITIVETYPE type )
 	key.vsVariant = vsVar;
 	key.psVariant = psVar;
 	uint32_t found = 0;
-	for ( int e = 0; e < m_pDecl->ElementCount() && key.nAttribs < 16; e++ )
+	if ( m_nWorldDraws )
+	{
+		static const struct { uint8_t usage, index; uint32_t stream; VkFormat format; uint16_t offset; } world[] = {
+			{ D3DDECLUSAGE_POSITION, 0, WORLD_STREAM, VK_FORMAT_R32G32B32_SFLOAT, offsetof( GmxWorldVertex, position ) },
+			{ D3DDECLUSAGE_NORMAL, 0, WORLD_STREAM, VK_FORMAT_R8G8B8A8_SNORM, offsetof( GmxWorldVertex, normal ) },
+			{ D3DDECLUSAGE_TEXCOORD, 0, WORLD_STREAM, VK_FORMAT_R32G32_SFLOAT, offsetof( GmxWorldVertex, uv ) },
+			{ D3DDECLUSAGE_COLOR, 0, WORLD_STREAM, VK_FORMAT_B8G8R8A8_UNORM, offsetof( GmxWorldVertex, color ) },
+			{ D3DDECLUSAGE_TANGENT, 0, WORLD_STREAM, VK_FORMAT_R8G8B8A8_SNORM, offsetof( GmxWorldBumpVertex, tangentS ) },
+			{ D3DDECLUSAGE_BINORMAL, 0, WORLD_STREAM, VK_FORMAT_R8G8B8A8_SNORM, offsetof( GmxWorldBumpVertex, tangentT ) },
+			// GMX_WORLD_OFFSET
+			{ D3DDECLUSAGE_TEXCOORD, 7, WORLD_OFFSET_STREAM, VK_FORMAT_R32G32B32_SFLOAT, 0 },
+		};
+		for ( const auto &w : world )
+		{
+			if ( ( w.usage == D3DDECLUSAGE_TANGENT || w.usage == D3DDECLUSAGE_BINORMAL ) && !m_pWorldDraws[0].bump )
+				continue;
+			for ( const DxsoSemantic_t &in : vsInfo.inputs )
+			{
+				if ( in.usage != w.usage || in.index != w.index )
+					continue;
+				found |= 1u << in.reg;
+				key.attribs[key.nAttribs++] = { (uint8_t)in.reg, (uint8_t)w.stream, w.offset, (uint32_t)w.format };
+				key.bindingMask |= 1u << w.stream;
+			}
+		}
+		key.instanceMask |= 1u << WORLD_OFFSET_STREAM;
+	}
+	for ( int e = 0; !m_nWorldDraws && e < m_pDecl->ElementCount() && key.nAttribs < 16; e++ )
 	{
 		const D3DVERTEXELEMENT9 &el = m_pDecl->Elements()[e];
 		for ( const DxsoSemantic_t &in : vsInfo.inputs )
@@ -1020,7 +1047,7 @@ bool CVkDevice::PrepareDraw( D3DPRIMITIVETYPE type )
 	// vertex streams
 	for ( uint32_t s = 0; s < 16; s++ )
 	{
-		if ( !( key.bindingMask & ( 1u << s ) ) )
+		if ( !( key.bindingMask & ( 1u << s ) ) || ( m_nWorldDraws && s != DUMMY_STREAM ) )
 			continue;
 		VkBuffer buf;
 		VkDeviceSize off, stride;
@@ -1075,6 +1102,11 @@ HRESULT CVkDevice::DrawPrimitive( D3DPRIMITIVETYPE type, UINT startVertex, UINT 
 HRESULT CVkDevice::DrawIndexedPrimitive( D3DPRIMITIVETYPE type, INT baseVertex, UINT minIndex, UINT numVertices, UINT startIndex, UINT primCount )
 {
 	VK_LOCK();
+	if ( primCount && m_nWorldDraws )
+	{
+		DrawWorld();
+		return D3D_OK;
+	}
 	if ( !primCount || !m_pIndices || !PrepareDraw( type ) )
 		return D3D_OK;
 	VkCommandBuffer cmd = Cmd();

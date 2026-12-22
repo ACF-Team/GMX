@@ -498,9 +498,20 @@ HRESULT CVkBuffer::Lock( UINT offset, UINT size, void **ppData, DWORD flags )
 		if ( flags & D3DLOCK_DISCARD )
 		{
 			// the gpu keeps the old memory, we get a fresh one like d3d9's discard
-			m_pDevice->DestroyLater( m_Buffer, m_Allocation );
+			CUtlVector<CVkDevice::Spare_t> &spares = m_pDevice->m_Spares;
+			spares.AddToTail( { m_nLastUse, Plat_FloatTime(), m_nSize, m_bIndex, m_Buffer, m_Allocation, m_pMapped } );
 			m_Buffer = VK_NULL_HANDLE;
-			if ( !Allocate() )
+			for ( int i = 0; i < spares.Count() && !m_Buffer; i++ )
+			{
+				const CVkDevice::Spare_t s = spares[i];
+				if ( s.nSize != m_nSize || s.bIndex != m_bIndex || !m_pDevice->IsSubmissionDone( s.lastUse ) )
+					continue;
+				m_Buffer = s.buffer;
+				m_Allocation = s.alloc;
+				m_pMapped = s.ptr;
+				spares.FastRemove( i );
+			}
+			if ( !m_Buffer && !Allocate() )
 				return D3DERR_OUTOFVIDEOMEMORY;
 			m_nLastUse = 0;
 		}

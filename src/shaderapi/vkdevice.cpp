@@ -412,7 +412,13 @@ ULONG CVkDevice::Release()
 		if ( m_CmdPool )
 			vkDestroyCommandPool( m_Device, m_CmdPool, nullptr );
 		if ( m_Allocator )
+		{
+			RetireWorld( true );
+			for ( Spare_t &s : m_Spares )
+				vmaDestroyBuffer( m_Allocator, s.buffer, s.alloc );
+			m_Spares.RemoveAll();
 			vmaDestroyAllocator( m_Allocator );
+		}
 		vkDestroyDevice( m_Device, nullptr );
 	}
 	delete this;
@@ -611,6 +617,7 @@ void CVkDevice::Retire()
 			vmaDestroyBuffer( m_Allocator, g.buffer, g.alloc );
 		m_Garbage.FastRemove( i );
 	}
+	RetireWorld( false );
 }
 
 void CVkDevice::WaitSubmission( uint64_t n )
@@ -1201,6 +1208,15 @@ void CVkDevice::FreeOldShadows()
 {
 	VK_LOCK();
 	const double flOld = Plat_FloatTime() - 3.0;
+	// one a frame of the spares nothing took in a while
+	for ( int i = 0; i < m_Spares.Count(); i++ )
+	{
+		if ( m_Spares[i].flSince > flOld - 7.0 )
+			continue;
+		DestroyLater( m_Spares[i].buffer, m_Spares[i].alloc );
+		m_Spares.FastRemove( i );
+		break;
+	}
 	for ( int i = 0; i < 64 && m_Shadows.Count(); i++ )
 	{
 		if ( m_nShadowNext >= m_Shadows.Count() )

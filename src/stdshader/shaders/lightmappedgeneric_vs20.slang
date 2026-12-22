@@ -51,6 +51,7 @@ struct VS_INPUT
 	float3 vTangentS					: TANGENT;
 	float3 vTangentT					: BINORMAL;
 	float4 vColor						: COLOR0;
+	GMX_WORLD_OFFSET
 };
 
 struct VS_OUTPUT
@@ -81,11 +82,12 @@ VS_OUTPUT main( const VS_INPUT v )
 	float3 vObjNormal;
 	DecompressVertex_Normal( v.vNormal, vObjNormal );
 
-	float3 worldPos = mul( float4( v.vPos, 1 ), cModel[0] );
+	float3 vPos = v.vPos + v.vWorldOffset;
+	float3 worldPos = mul( float4( vPos, 1 ), cModel[0] );
 
-	float4 vProjPos = mul( float4( v.vPos, 1 ), cModelViewProj );
+	float4 vProjPos = mul( float4( vPos, 1 ), cModelViewProj );
 	o.projPos = dx9_position( vProjPos, o.clip );
-	vProjPos.z = dot( float4( v.vPos, 1 ), cModelViewProjZ );
+	vProjPos.z = dot( float4( vPos, 1 ), cModelViewProjZ );
 
 	o.worldPos_projPosZ = float4( worldPos, vProjPos.z );
 

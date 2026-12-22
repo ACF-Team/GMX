@@ -31,6 +31,7 @@ struct VS_INPUT
 	// NORMALMAP
 	float3 vTangentS					: TANGENT;
 	float3 vTangentT					: BINORMAL;
+	GMX_WORLD_OFFSET
 };
 
 struct VS_OUTPUT
@@ -76,11 +77,11 @@ VS_OUTPUT main( const VS_INPUT v )
 	float3 eyeVector;
 
 	//Projection math HAS to match lightmappedgeneric_vs20.fxc's math exactly. Otherwise depth fighting errors occur on the 360
-	projPos = mul( float4( v.vPos, 1 ), cModelViewProj );
+	projPos = mul( float4( v.vPos + v.vWorldOffset, 1 ), cModelViewProj );
 	o.projPos = dx9_position( projPos, o.clip );
 	o.vProjPos.xyz = projPos.xyw;
 
-	worldPos = mul( float4( v.vPos, 1 ), cModel[0] );
+	worldPos = mul( float4( v.vPos + v.vWorldOffset, 1 ), cModel[0] );
 	worldNormal = mul( vObjNormal, Dx9Upper3x3( cModel[0] ) );
 	
 	o.worldPos_worldTransition = float4( worldPos.xyz, 1.0f );

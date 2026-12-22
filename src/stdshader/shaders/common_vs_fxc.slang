@@ -5,6 +5,9 @@
 
 #include "common_fxc.slang"
 
+// Where a world mesh of GMX's is from the model matrix's origin, an instance each. 0 for every other mesh
+#define GMX_WORLD_OFFSET float3 vWorldOffset : TEXCOORD7;
+
 // One compressed normals+tangents into a SHORT2 each (8 bytes total)
 // The other compresses them together, into a single UBYTE4 (4 bytes total)
 // FIXME: pick one or the other, compare lighting quality in important cases

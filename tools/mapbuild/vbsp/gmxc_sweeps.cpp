@@ -64,17 +64,12 @@ namespace
 		/// Heights in the world's, points from the cell's corner
 		std::vector<gmxmap::Building> buildings;
 		std::vector<gmxmap::BuildingPoint> buildingPoints;
-		/// Where the editor's vertices of them are
-		std::vector<DVector> expected;
 		DVector mins{ 1e300, 1e300, 1e300 }, maxs{ -1e300, -1e300, -1e300 };
 
-		void Expect( const DVector &p )
+		void Reach( const DVector &p )
 		{
 			mins = mins.Min( p );
 			maxs = maxs.Max( p );
-			// only for Check
-			if ( !g_bGMXFast )
-				expected.push_back( p );
 		}
 	};
 
@@ -84,13 +79,15 @@ namespace
 		std::map<std::pair<int, int>, PendingCell> cells;
 		std::map<std::string, std::uint32_t> profiles;
 		gmxsweep::Data data;
-		bool written = false;
 		/// Surface made in the game, baked as set, baked off the ground
 		double area[3] = {};
 		int curves = 0;
 		/// The styles buildings use, by where they are in data.buildingStyles
 		std::map<const GmxcBuildingStyle *, std::uint16_t> styles;
 		std::size_t buildings = 0;
+		/// What the game makes, and how far that is from the curves' geometry at most
+		std::size_t vertices = 0, triangles = 0;
+		double worst = 0.0;
 	};
 
 	State &Sweeps()
@@ -212,7 +209,7 @@ namespace
 				for ( const Section &section : sections )
 				{
 					for ( const ProfilePoint &p : section.points )
-						into.Expect( added.position + ( added.right * ( p.x + settings.flOffset ) + added.up * p.y ) * added.radius );
+						into.Reach( added.position + ( added.right * ( p.x + settings.flOffset ) + added.up * p.y ) * added.radius );
 				}
 			}
 			sweep.width = ( high - low ) * widest;
@@ -390,7 +387,7 @@ namespace
 				shape.vertices.push_back( vertex );
 			}
 			for ( std::uint32_t corner : triangle.corners )
-				into->Expect( sink.positions[corner] );
+				into->Reach( sink.positions[corner] );
 		}
 		flush();
 		return total;
@@ -556,11 +553,118 @@ namespace
 			thread.join();
 	}
 
-	/// The pending cells as the lumps' records
+	/// Each cell as the game makes it, against where the editor's vertices are: every one of either within
+	/// MatchTolerance of one of the other. The cells' records are data's from first on
+	void Check( const std::vector<PendingCell *> &cells, std::size_t first )
+	{
+		State &state = Sweeps();
+		const gmxsweep::Data &data = state.data;
+		struct Key
+		{
+			std::int64_t x, y, z;
+			bool operator==( const Key &other ) const { return x == other.x && y == other.y && z == other.z; }
+		};
+		struct KeyHash
+		{
+			std::size_t operator()( const Key &key ) const
+			{
+				return (std::size_t)( (std::uint64_t)key.x * 0x9E3779B97F4A7C15ull ^ (std::uint64_t)key.y * 0xC2B2AE3D27D4EB4Full ^
+									  (std::uint64_t)key.z * 0x165667B19E3779F9ull );
+			}
+		};
+		auto keyOf = []( const DVector &p ) { return Key{ (std::int64_t)floor( p.x ), (std::int64_t)floor( p.y ), (std::int64_t)floor( p.z ) }; };
+		using Grid = std::pmr::unordered_multimap<Key, DVector, KeyHash>;
+		// how far a point is from the nearest of a grid's, 1e30 with none within a unit
+		auto nearest = [&]( const Grid &grid, const DVector &p ) {
+			double best = 1e30;
+			const Key at = keyOf( p );
+			for ( std::int64_t x = at.x - 1; x <= at.x + 1; x++ )
+				for ( std::int64_t y = at.y - 1; y <= at.y + 1; y++ )
+					for ( std::int64_t z = at.z - 1; z <= at.z + 1; z++ )
+					{
+						const auto range = grid.equal_range( Key{ x, y, z } );
+						for ( auto it = range.first; it != range.second; ++it )
+							best = std::min( best, ( it->second - p ).Length() );
+					}
+			return best;
+		};
+		std::vector<double> off( cells.size(), 0.0 );
+		std::atomic<std::size_t> vertices{ 0 }, triangles{ 0 };
+		ForEach( cells.size(), [&]( std::size_t c ) {
+			const PendingCell &cell = *cells[c];
+			const gmxmap::SweepCell &record = data.cells[first + c];
+			double &worst = off[c];
+			thread_local gmxsweep::Cell built;
+			gmxsweep::Build( data, (std::uint32_t)( first + c ), built, ~std::size_t{ 0 }, false );
+			for ( const gmxsweep::Part &part : built.parts )
+				triangles += part.indices.size() / 3;
+			vertices += built.vertices.size();
+			if ( g_bGMXFast )
+				return;
+			// in a block its thread keeps: the tools' allocator is slow with every core in it at once
+			thread_local std::vector<std::byte> block( 32u << 20 );
+			std::pmr::monotonic_buffer_resource memory( block.data(), block.size() );
+			const DVector corner( record.index[0] * gmxmap::SweepCellSize, record.index[1] * gmxmap::SweepCellSize, record.base );
+			std::pmr::vector<DVector> points( &memory );
+			for ( const PendingSweep &sweep : cell.sweeps )
+			{
+				const gmxmap::SweepProfile &profile = data.profiles[sweep.profile];
+				for ( const PendingRow &row : sweep.rows )
+				{
+					for ( std::uint32_t s = profile.sectionFirst; s < profile.sectionFirst + profile.sectionCount; s++ )
+					{
+						for ( std::uint32_t p = data.sections[s].pointFirst; p < data.sections[s].pointFirst + data.sections[s].pointCount; p++ )
+							points.push_back( row.position + ( row.right * data.points[p].x + row.up * data.points[p].y ) * row.radius );
+					}
+				}
+			}
+			for ( const PendingShape &shape : cell.shapes )
+			{
+				for ( const PendingVertex &vertex : shape.vertices )
+					points.push_back( vertex.position );
+			}
+			for ( const PendingQuadSet &set : cell.quadSets )
+			{
+				for ( const gmxmap::SweepQuad &quad : set.quads )
+				{
+					for ( std::int16_t across : { quad.left, quad.right } )
+					{
+						for ( std::int16_t along : { quad.top, quad.bottom } )
+							points.push_back( set.origin + set.right * ( across * gmxmap::SweepQuadStep ) + set.up * ( along * gmxmap::SweepQuadStep ) );
+					}
+				}
+			}
+			Grid made( &memory ), expected( &memory );
+			made.reserve( built.vertices.size() );
+			expected.reserve( points.size() );
+			for ( const gmxsweep::Vertex &vertex : built.vertices )
+			{
+				const DVector p = corner + DVector( vertex.position[0], vertex.position[1], vertex.position[2] );
+				made.emplace( keyOf( p ), p );
+			}
+			for ( const DVector &p : points )
+				expected.emplace( keyOf( p ), p );
+			for ( const DVector &p : points )
+				worst = std::max( worst, nearest( made, p ) );
+			for ( const auto &entry : made )
+				worst = std::max( worst, nearest( expected, entry.second ) );
+		} );
+		for ( std::size_t c = 0; c < cells.size(); c++ )
+		{
+			state.worst = std::max( state.worst, off[c] );
+			if ( off[c] > MatchTolerance )
+				Error( "gmxbsp: the sweeps of the cell at %d %d come out %g units from the curves' geometry\n", data.cells[first + c].index[0], data.cells[first + c].index[1], off[c] );
+		}
+		state.vertices += vertices;
+		state.triangles += triangles;
+	}
+
+	/// The pending cells as the lumps' records, checked and let go some at a time
 	void Write()
 	{
 		State &state = Sweeps();
 		gmxsweep::Data &data = state.data;
+		std::vector<PendingCell *> batch;
 		// blocks packed on every core, so many at a time
 		std::vector<std::pair<std::size_t, std::vector<std::uint8_t>>> blocks;
 		std::size_t waiting = 0;
@@ -587,6 +691,10 @@ namespace
 			}
 			blocks.clear();
 			waiting = 0;
+			Check( batch, data.cells.size() - batch.size() );
+			for ( PendingCell *cell : batch )
+				*cell = {};
+			batch.clear();
 		};
 		for ( auto &[key, cell] : state.cells )
 		{
@@ -703,10 +811,17 @@ namespace
 				blocks.push_back( { data.cells.size(), std::move( block ) } );
 			}
 			data.cells.push_back( record );
-			if ( waiting > 256u << 20 )
+			batch.push_back( &cell );
+			if ( waiting > 128u << 20 || batch.size() >= 8192 )
 				pack();
 		}
 		pack();
+		if ( data.cells.empty() )
+			return;
+		Msg( "gmxbsp: %zu sweeps of %zu rows and %zu shapes in %zu cells, %zu profiles: %zu vertices and %zu triangles in the game\n", data.sweeps.size(),
+			data.rows.size(), data.shapes.size(), data.cells.size(), data.profiles.size(), state.vertices, state.triangles );
+		if ( !g_bGMXFast )
+			Msg( "gmxbsp: the game's are within %.4f units of the curves'\n", state.worst );
 	}
 
 	/// The buildings as boxes for far off, before Write takes their heights apart: a square of them a level at a time, the
@@ -845,89 +960,6 @@ namespace
 		}
 		Msg( "gmxbsp: %zu buildings in %zu styles, %zu boxes in %zu squares for far off\n", state.buildings, data.buildingStyles.size(), boxes, data.buildingFar.size() );
 	}
-
-	/// Each cell as the game makes it, against where the editor's vertices are: every one of either within
-	/// MatchTolerance of one of the other
-	void Check()
-	{
-		State &state = Sweeps();
-		const gmxsweep::Data &data = state.data;
-		struct Key
-		{
-			std::int64_t x, y, z;
-			bool operator==( const Key &other ) const { return x == other.x && y == other.y && z == other.z; }
-		};
-		struct KeyHash
-		{
-			std::size_t operator()( const Key &key ) const
-			{
-				return (std::size_t)( (std::uint64_t)key.x * 0x9E3779B97F4A7C15ull ^ (std::uint64_t)key.y * 0xC2B2AE3D27D4EB4Full ^
-									  (std::uint64_t)key.z * 0x165667B19E3779F9ull );
-			}
-		};
-		auto keyOf = []( const DVector &p ) { return Key{ (std::int64_t)floor( p.x ), (std::int64_t)floor( p.y ), (std::int64_t)floor( p.z ) }; };
-		using Grid = std::pmr::unordered_multimap<Key, DVector, KeyHash>;
-		// how far a point is from the nearest of a grid's, 1e30 with none within a unit
-		auto nearest = [&]( const Grid &grid, const DVector &p ) {
-			double best = 1e30;
-			const Key at = keyOf( p );
-			for ( std::int64_t x = at.x - 1; x <= at.x + 1; x++ )
-				for ( std::int64_t y = at.y - 1; y <= at.y + 1; y++ )
-					for ( std::int64_t z = at.z - 1; z <= at.z + 1; z++ )
-					{
-						const auto range = grid.equal_range( Key{ x, y, z } );
-						for ( auto it = range.first; it != range.second; ++it )
-							best = std::min( best, ( it->second - p ).Length() );
-					}
-			return best;
-		};
-		std::vector<const PendingCell *> cells;
-		for ( const auto &[key, cell] : state.cells )
-			cells.push_back( &cell );
-		std::vector<double> off( cells.size(), 0.0 );
-		std::atomic<std::size_t> vertices{ 0 }, triangles{ 0 };
-		ForEach( cells.size(), [&]( std::size_t c ) {
-			const PendingCell &cell = *cells[c];
-			const gmxmap::SweepCell &record = data.cells[c];
-			double &worst = off[c];
-			thread_local gmxsweep::Cell built;
-			gmxsweep::Build( data, (std::uint32_t)c, built, ~std::size_t{ 0 }, false );
-			for ( const gmxsweep::Part &part : built.parts )
-				triangles += part.indices.size() / 3;
-			vertices += built.vertices.size();
-			if ( g_bGMXFast )
-				return;
-			// in a block its thread keeps: the tools' allocator is slow with every core in it at once
-			thread_local std::vector<std::byte> block( 32u << 20 );
-			std::pmr::monotonic_buffer_resource memory( block.data(), block.size() );
-			const DVector corner( record.index[0] * gmxmap::SweepCellSize, record.index[1] * gmxmap::SweepCellSize, record.base );
-			Grid made( &memory ), expected( &memory );
-			made.reserve( built.vertices.size() );
-			expected.reserve( cell.expected.size() );
-			for ( const gmxsweep::Vertex &vertex : built.vertices )
-			{
-				const DVector p = corner + DVector( vertex.position[0], vertex.position[1], vertex.position[2] );
-				made.emplace( keyOf( p ), p );
-			}
-			for ( const DVector &p : cell.expected )
-				expected.emplace( keyOf( p ), p );
-			for ( const DVector &p : cell.expected )
-				worst = std::max( worst, nearest( made, p ) );
-			for ( const auto &entry : made )
-				worst = std::max( worst, nearest( expected, entry.second ) );
-		} );
-		double worst = 0.0;
-		for ( std::size_t c = 0; c < cells.size(); c++ )
-		{
-			worst = std::max( worst, off[c] );
-			if ( off[c] > MatchTolerance )
-				Error( "gmxbsp: the sweeps of the cell at %d %d come out %g units from the curves' geometry\n", data.cells[c].index[0], data.cells[c].index[1], off[c] );
-		}
-		Msg( "gmxbsp: %zu sweeps of %zu rows and %zu shapes in %zu cells, %zu profiles: %zu vertices and %zu triangles in the game\n", data.sweeps.size(),
-			data.rows.size(), data.shapes.size(), data.cells.size(), data.profiles.size(), vertices.load(), triangles.load() );
-		if ( !g_bGMXFast )
-			Msg( "gmxbsp: the game's are within %.4f units of the curves'\n", worst );
-	}
 }
 
 void GmxcAddSweepQuads( const std::vector<DVector> &corners, const std::vector<std::pair<double, double>> &texels, std::uint32_t material, bool collides )
@@ -988,7 +1020,7 @@ void GmxcAddSweepQuads( const std::vector<DVector> &corners, const std::vector<s
 			const double across[4] = { (double)quad.left, (double)quad.right, (double)quad.right, (double)quad.left };
 			const double along[4] = { (double)quad.top, (double)quad.top, (double)quad.bottom, (double)quad.bottom };
 			for ( int k = 0; k < 4; k++ )
-				cell->Expect( set->origin + set->right * ( across[k] * gmxmap::SweepQuadStep ) + set->up * ( along[k] * gmxmap::SweepQuadStep ) );
+				cell->Reach( set->origin + set->right * ( across[k] * gmxmap::SweepQuadStep ) + set->up * ( along[k] * gmxmap::SweepQuadStep ) );
 			continue;
 		}
 		std::vector<curvegeometry::FaceCorner> face;
@@ -999,7 +1031,7 @@ void GmxcAddSweepQuads( const std::vector<DVector> &corners, const std::vector<s
 	AddShape( sink, material, collides );
 }
 
-void GmxcSortCurves( const GmxcObjects &objects, bool bakeAll, const GmxcSweepHooks &hooks )
+void GmxcSortCurves( GmxcObjects &objects, bool bakeAll, const GmxcSweepHooks &hooks )
 {
 	State &state = Sweeps();
 	for ( std::size_t c = 0; c < objects.curves.size(); c++ )
@@ -1009,6 +1041,8 @@ void GmxcSortCurves( const GmxcObjects &objects, bool bakeAll, const GmxcSweepHo
 			SortCurve( curve, objects.file[c], bakeAll, hooks );
 		else if ( !curve.baked.Empty() )
 			hooks.bake( curve.baked, curve.collision != hammermesh::CollisionNone );
+		objects.file[c].resolved = {};
+		objects.curves[c].baked = {};
 	}
 	const double total = std::max( state.area[0] + state.area[1] + state.area[2], 1e-9 );
 	if ( state.curves )
@@ -1089,17 +1123,11 @@ void GmxcAddBuildings( const hammermesh::Mesh &mesh, const std::function<const G
 	}
 }
 
-const gmxsweep::Data &GmxcSweeps()
+gmxsweep::Data GmxcTakeSweeps()
 {
-	State &state = Sweeps();
-	if ( !state.written )
-	{
-		state.written = true;
-		WriteFar();
-		Write();
-		if ( !state.data.cells.empty() )
-			Check();
-		state.cells.clear();
-	}
-	return state.data;
+	WriteFar();
+	Write();
+	gmxsweep::Data data = std::move( Sweeps().data );
+	Sweeps() = State();
+	return data;
 }

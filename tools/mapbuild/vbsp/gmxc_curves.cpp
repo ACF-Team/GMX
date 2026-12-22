@@ -21,7 +21,7 @@ std::vector<hammermesh::Heightmap> GmxcTakeHeightmaps( const char *pszSource )
 	return std::move( Objects().heightmaps );
 }
 
-const GmxcObjects &GmxcMapObjects( const char *pszSource )
+GmxcObjects &GmxcMapObjects( const char *pszSource )
 {
 	GmxcObjects &objects = Objects();
 	static bool read = false;
@@ -88,8 +88,12 @@ const GmxcObjects &GmxcMapObjects( const char *pszSource )
 	}
 	if ( names.size() > 1 )
 		Msg( "gmxbsp: %d region files read\n", (int)names.size() - 1 );
+	return objects;
+}
 
-	objects.file = curvegeometry::ResolveFile( objects.curves );
+void GmxcResolveCurves( GmxcObjects &objects )
+{
+	objects.file = curvegeometry::ResolveFile( objects.curves, false );
 	int made = 0;
 	for ( size_t c = 0; c < objects.curves.size(); c++ )
 	{
@@ -109,5 +113,7 @@ const GmxcObjects &GmxcMapObjects( const char *pszSource )
 	}
 	if ( made )
 		Msg( "gmxbsp: %d curves' geometry made from their settings\n", made );
-	return objects;
+	// what it was resolved from: other curves' data stays, as bevels and tapers point to it
+	for ( hammermesh::Curve &curve : objects.curves )
+		std::vector<std::pair<std::string, std::string>>().swap( curve.settings );
 }

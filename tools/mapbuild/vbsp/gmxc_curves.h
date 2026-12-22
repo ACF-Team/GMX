@@ -10,15 +10,17 @@
 struct GmxcObjects
 {
 	std::vector<hammermesh::Mesh> meshes;
-	/// Each with its geometry in baked: Hammer's, or made here from its settings when the file leaves that to the compilers
+	/// Each with its geometry in baked, unless the file leaves that to the compilers
 	std::vector<hammermesh::Curve> curves;
-	/// By curve: its settings, and what the geometry made here is made from
+	/// By curve, from GmxcResolveCurves: its settings, and what the geometry made from them is made from
 	std::vector<curvegeometry::FileCurve> file;
 	/// The file's own, until they're taken
 	std::vector<hammermesh::Heightmap> heightmaps;
 };
 
-/// <source>.meshes' objects, read the first time. Empty without the file
-const GmxcObjects &GmxcMapObjects( const char *pszSource );
+/// <source>.meshes' objects, read the first time. Empty without the file. What's done with can be let go
+GmxcObjects &GmxcMapObjects( const char *pszSource );
+/// Fills in file from curves
+void GmxcResolveCurves( GmxcObjects &objects );
 /// Its heightmaps, out of it: they're big
 std::vector<hammermesh::Heightmap> GmxcTakeHeightmaps( const char *pszSource );

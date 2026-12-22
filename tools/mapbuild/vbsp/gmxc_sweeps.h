@@ -22,8 +22,8 @@ struct GmxcSweepHooks
 
 /// Each curve whose geometry is made from its settings, a part at a time: one set to be lit from the ground, or left to
 /// Auto and lying on it, goes to the sweep lumps, the rest to bake. bakeAll bakes them all. Curves with Hammer's own
-/// geometry bake as they are
-void GmxcSortCurves( const GmxcObjects &objects, bool bakeAll, const GmxcSweepHooks &hooks );
+/// geometry bake as they are. Lets go of what each is made from as it goes
+void GmxcSortCurves( GmxcObjects &objects, bool bakeAll, const GmxcSweepHooks &hooks );
 
 /// Quads the game makes with the sweeps of the cells they're in, without a lightmap of their own: four corners each,
 /// from the left top clockwise seen from the front, each with its texel. material is MATERIALS' index. Flat rectangles
@@ -42,4 +42,4 @@ void GmxcAddBuildings( const hammermesh::Mesh &mesh, const std::function<const G
 
 /// The sweep lumps of what GmxcSortCurves kept for them, checked against the editor's geometry: the game's meshes of
 /// them must come out where the editor's vertices are
-const gmxsweep::Data &GmxcSweeps();
+gmxsweep::Data GmxcTakeSweeps();

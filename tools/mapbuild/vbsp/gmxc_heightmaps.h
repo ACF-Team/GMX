@@ -35,8 +35,11 @@ void GmxcHeightmapMaterials( const char *pszMap, const GmxcMaterialLook &look, c
 /// Reads the heightmaps the VMF had with their heights from <source>.meshes, for GmxcOnGround until they're compiled
 void GmxcLoadHeightmaps( const char *pszSource );
 
+/// Moves their ground to the curves that shape it, once GmxcResolveCurves has been
+void GmxcShapeHeightmaps( const char *pszSource );
+
 /// Whether a point lies on a heightmap's ground: a little over it or under it, or in a cut the ground has along a curve.
-/// Between GmxcLoadHeightmaps and GmxcCompileHeightmaps
+/// Between GmxcShapeHeightmaps and GmxcCompileHeightmaps
 bool GmxcOnGround( const class DVector &point );
 
 /// The heightmaps compiled. materialIndex gives MATERIALS' index of a name

@@ -534,8 +534,8 @@ namespace curvegeometry
 		CurveJoins joins;
 	};
 	// Each of a file's curves with its settings read, and those the file has no geometry for resolved, their joins
-	// made as Hammer makes them
-	inline std::vector<FileCurve> ResolveFile( const std::vector<hammermesh::Curve> &curves );
+	// made as Hammer makes them. Without bKeepJoins each one's joins are let go once it's resolved
+	inline std::vector<FileCurve> ResolveFile( const std::vector<hammermesh::Curve> &curves, bool bKeepJoins = true );
 	// Whether a mesh is what Hammer made, by its record. False with what differs
 	inline bool MatchesBuilt( const hammermesh::MeshData &mesh, const hammermesh::CurveBuilt &built, std::string *pWhy = nullptr );
 	// The geometry of the curves a file leaves to the compilers, into their baked meshes. False with why when one
@@ -1564,7 +1564,7 @@ namespace curvegeometry
 	//-----------------------------------------------------------------------------
 	// A .meshes file's curves
 	//-----------------------------------------------------------------------------
-	inline std::vector<FileCurve> ResolveFile( const std::vector<hammermesh::Curve> &curves )
+	inline std::vector<FileCurve> ResolveFile( const std::vector<hammermesh::Curve> &curves, bool bKeepJoins )
 	{
 		std::vector<FileCurve> file( curves.size() );
 		std::unordered_map<int32_t, size_t> byId;
@@ -1617,6 +1617,8 @@ namespace curvegeometry
 				continue;
 			curve.resolved = Resolve( curves[c].data, curve.settings, curve.pBevel ? &curve.pBevel->data : nullptr,
 				curve.pTaper ? &curve.pTaper->data : nullptr, joins[c] );
+			if ( !bKeepJoins )
+				curve.joins = {};
 		}
 		return file;
 	}

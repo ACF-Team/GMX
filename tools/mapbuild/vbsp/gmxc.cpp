@@ -2411,7 +2411,7 @@ namespace
 	/// lying on the ground is left for the game to make (gmxc_sweeps.h), the rest of it compiles as a mesh does
 	void CollectMeshes()
 	{
-		const GmxcObjects &objects = GmxcMapObjects( source );
+		GmxcObjects &objects = GmxcMapObjects( source );
 		int faces = 0, placed = 0, bakedMeshes = 0;
 		static const std::map<std::string, GmxcBuildingStyle> styles = CollectBuildingStyles();
 		std::set<std::string> missing;
@@ -2421,8 +2421,9 @@ namespace
 				Warning( "gmxbsp: no gmx_building_style is named %s, its buildings are left out\n", name.c_str() );
 			return found == styles.end() ? nullptr : &found->second;
 		};
-		for ( const auto &mesh : objects.meshes )
+		for ( auto &entry : objects.meshes )
 		{
+			const hammermesh::Mesh mesh = std::move( entry );
 			if ( mesh.hasInstancing )
 			{
 				const hammermesh::MeshInstancing &instancing = mesh.instancing;
@@ -2448,8 +2449,12 @@ namespace
 			faces += (int)mesh.Compiled().FaceCount();
 			bakedMeshes++;
 		}
+		std::vector<hammermesh::Mesh>().swap( objects.meshes );
 		int bakedCurves = 0;
+		// the heightmaps first: read, they're smaller than in the file's objects
 		GmxcLoadHeightmaps( source );
+		GmxcResolveCurves( objects );
+		GmxcShapeHeightmaps( source );
 		GmxcSweepHooks hooks;
 		// lit live, a curve takes no light from the ground under it
 		hooks.onGround = g_Builder->lighting == gmxmap::Realtime ? []( const DVector & ) { return true; } : GmxcOnGround;
@@ -2460,6 +2465,7 @@ namespace
 			bakedCurves++;
 		};
 		GmxcSortCurves( objects, g_bGMXBakeCurves, hooks );
+		objects = {};
 		Msg( "gmxbsp: %d meshes and %d curves baked, %d faces\n", bakedMeshes, bakedCurves, faces );
 		if ( placed )
 			Msg( "gmxbsp: %d models placed by meshes\n", placed );
@@ -3373,18 +3379,23 @@ void GmxcWrite()
 	lumps[gmxmap::PiecesLump].data = gmxmap::BytesOf( pieces );
 	lumps[gmxmap::InstancesLump].data = gmxmap::BytesOf( instances );
 	lumps[gmxmap::SeasLump].data = gmxmap::BytesOf( seas );
-	const gmxsweep::Data &sweeps = GmxcSweeps();
-	lumps[gmxmap::SweepProfilesLump].data = gmxmap::BytesOf( sweeps.profiles );
-	lumps[gmxmap::SweepSectionsLump].data = gmxmap::BytesOf( sweeps.sections );
-	lumps[gmxmap::SweepPointsLump].data = gmxmap::BytesOf( sweeps.points );
-	lumps[gmxmap::SweepCellsLump].data = gmxmap::BytesOf( sweeps.cells );
-	lumps[gmxmap::SweepsLump].data = gmxmap::BytesOf( sweeps.sweeps );
-	lumps[gmxmap::SweepRowsLump].data = gmxmap::BytesOf( sweeps.rows );
-	lumps[gmxmap::SweepShapesLump].data = gmxmap::BytesOf( sweeps.shapes );
-	lumps[gmxmap::SweepShapeDataLump].data = sweeps.shapeData;
-	lumps[gmxmap::SweepQuadMaterialsLump].data = gmxmap::BytesOf( sweeps.quadMaterials );
-	lumps[gmxmap::BuildingStylesLump].data = gmxmap::BytesOf( sweeps.buildingStyles );
-	lumps[gmxmap::BuildingFarLump].data = gmxmap::BytesOf( sweeps.buildingFar );
+	gmxsweep::Data sweeps = GmxcTakeSweeps();
+	auto take = []( auto &records ) {
+		gmxmap::Bytes bytes = gmxmap::BytesOf( records );
+		records = std::decay_t<decltype( records )>();
+		return bytes;
+	};
+	lumps[gmxmap::SweepProfilesLump].data = take( sweeps.profiles );
+	lumps[gmxmap::SweepSectionsLump].data = take( sweeps.sections );
+	lumps[gmxmap::SweepPointsLump].data = take( sweeps.points );
+	lumps[gmxmap::SweepCellsLump].data = take( sweeps.cells );
+	lumps[gmxmap::SweepsLump].data = take( sweeps.sweeps );
+	lumps[gmxmap::SweepRowsLump].data = take( sweeps.rows );
+	lumps[gmxmap::SweepShapesLump].data = take( sweeps.shapes );
+	lumps[gmxmap::SweepShapeDataLump].data = std::move( sweeps.shapeData );
+	lumps[gmxmap::SweepQuadMaterialsLump].data = take( sweeps.quadMaterials );
+	lumps[gmxmap::BuildingStylesLump].data = take( sweeps.buildingStyles );
+	lumps[gmxmap::BuildingFarLump].data = take( sweeps.buildingFar );
 	lumps[gmxmap::MaterialsLump].data = gmxmap::BytesOf( builder.materials );
 	if ( builder.lighting == gmxmap::Realtime )
 	{
@@ -3406,14 +3417,10 @@ void GmxcWrite()
 	if ( !ReadWholeFile( fileName, stub ) )
 		Error( "gmxbsp: can't read back %s\n", fileName );
 	UnlightStubFaces( stub );
-	gmxmap::Bytes out;
 	std::string error;
-	if ( !gmxmap::Attach( stub, lumps, out, &error ) )
+	std::uint64_t size = 0;
+	if ( !gmxmap::AttachToFile( stub, lumps, fileName, size, &error ) )
 		Error( "gmxbsp: %s: %s\n", fileName, error.c_str() );
-	FILE *file = fopen( fileName, "wb" );
-	if ( !file || fwrite( out.data(), 1, out.size(), file ) != out.size() )
-		Error( "gmxbsp: can't write %s\n", fileName );
-	fclose( file );
 	double luxels = 0.0, lodLuxels = 0.0;
 	for ( const auto &mesh : meshes )
 		luxels += (double)mesh.chartWidth * mesh.chartHeight;
@@ -3421,7 +3428,7 @@ void GmxcWrite()
 		lodLuxels += (double)mesh.chartWidth * mesh.chartHeight;
 	Msg( "gmxbsp: wrote %s, %d tiles, %d meshes, %d vertices, %.1fM luxels in mesh charts and %.1fM in LOD ones, %d instances, %d heightmap chunks, %d seas, %.1f MB\n",
 		fileName, (int)tiles.size(), (int)meshes.size(), (int)vertices.size(), luxels / 1e6, lodLuxels / 1e6, (int)instances.size(), (int)heightmaps.chunks.size(),
-		(int)seas.size(), out.size() / 1048576.0 );
+		(int)seas.size(), size / 1048576.0 );
 	delete g_Builder;
 	g_Builder = nullptr;
 }

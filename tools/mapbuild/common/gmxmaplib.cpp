@@ -369,8 +369,9 @@ namespace gmxmap
 
 	namespace
 	{
-		/// replace: a directory the stub has is dropped instead of refused
-		bool Write(const Bytes& stock, const std::array<Lump, LumpCount>& lumps, bool replace, Bytes& out, std::string* error)
+		/// Everything before the GMX lumps, the directory at directoryAt still empty. replace: a directory the stub has is
+		/// dropped instead of refused
+		bool WriteStock(const Bytes& stock, bool replace, Bytes& out, std::size_t& directoryAt, std::string* error)
 		{
 			StockHeader header;
 			if (!StockHeaderOf(stock.data(), stock.size(), header))
@@ -436,7 +437,7 @@ namespace gmxmap
 			GameLumpEntry directoryEntry{DirectoryId, 0, DirectoryGameLumpVersion, static_cast<std::int32_t>(out.size()),
 				static_cast<std::int32_t>(sizeof(Directory))};
 			moved.push_back(directoryEntry);
-			auto directoryAt = out.size();
+			directoryAt = out.size();
 			out.resize(directoryAt + sizeof(Directory));
 			std::memcpy(out.data() + listAt, moved.data(), moved.size() * sizeof(GameLumpEntry));
 			written.lumps[StockGameLump].offset = static_cast<std::int32_t>(gameStart);
@@ -447,6 +448,14 @@ namespace gmxmap
 			copyLump(StockPakfileLump);
 			if (out.size() > 0x7FFFFFFFu)
 				return Fail(error, "the stock lumps end at %zu bytes, past the 2 GB their offsets reach", out.size());
+			std::memcpy(out.data(), &written, sizeof(StockHeader));
+			return true;
+		}
+
+		/// The GMX lumps from at on, each stretch given to put in turn, and the directory of them. done( i ) once a lump is
+		template <class Put, class Done>
+		Directory WriteLumps(const std::array<Lump, LumpCount>& lumps, std::uint64_t at, Put put, Done done)
+		{
 			Directory directory{};
 			directory.magic = DirectoryMagic;
 			directory.version = DirectoryVersion;
@@ -457,24 +466,38 @@ namespace gmxmap
 				entry.version = lumps[i].version;
 				if (lumps[i].data.empty())
 					continue;
-				Align(out, 16);
-				entry.offset = out.size();
+				static const std::uint8_t zeros[16] = {};
+				const auto gap = static_cast<std::size_t>(-static_cast<std::int64_t>(at) & 15);
+				put(zeros, gap);
+				at += gap;
+				entry.offset = at;
 				entry.fullLength = lumps[i].data.size();
 				Bytes packed;
 				if (lumps[i].compress && WriteChunked(lumps[i].data, packed) && packed.size() < lumps[i].data.size())
 				{
 					entry.length = packed.size();
 					entry.flags |= LumpCompressed | LumpChunked | LumpZstd;
-					out.insert(out.end(), packed.begin(), packed.end());
+					put(packed.data(), packed.size());
 				}
 				else
 				{
 					entry.length = lumps[i].data.size();
-					out.insert(out.end(), lumps[i].data.begin(), lumps[i].data.end());
+					put(lumps[i].data.data(), lumps[i].data.size());
 				}
+				at += entry.length;
+				done(i);
 			}
+			return directory;
+		}
+
+		bool Write(const Bytes& stock, const std::array<Lump, LumpCount>& lumps, bool replace, Bytes& out, std::string* error)
+		{
+			std::size_t directoryAt = 0;
+			if (!WriteStock(stock, replace, out, directoryAt, error))
+				return false;
+			const auto directory = WriteLumps(
+				lumps, out.size(), [&](const std::uint8_t* data, std::size_t size) { out.insert(out.end(), data, data + size); }, [](int) {});
 			std::memcpy(out.data() + directoryAt, &directory, sizeof(Directory));
-			std::memcpy(out.data(), &written, sizeof(StockHeader));
 			return true;
 		}
 	}
@@ -482,6 +505,28 @@ namespace gmxmap
 	bool Attach(const Bytes& stock, const std::array<Lump, LumpCount>& lumps, Bytes& out, std::string* error)
 	{
 		return Write(stock, lumps, false, out, error);
+	}
+
+	bool AttachToFile(const Bytes& stock, std::array<Lump, LumpCount>& lumps, const char* path, std::uint64_t& size, std::string* error)
+	{
+		Bytes head;
+		std::size_t directoryAt = 0;
+		if (!WriteStock(stock, false, head, directoryAt, error))
+			return false;
+		std::FILE* file = std::fopen(path, "wb");
+		if (!file)
+			return Fail(error, "can't be written");
+		bool good = true;
+		size = 0;
+		auto put = [&](const std::uint8_t* data, std::size_t length) {
+			good = good && std::fwrite(data, 1, length, file) == length;
+			size += length;
+		};
+		put(head.data(), head.size());
+		const auto directory = WriteLumps(lumps, head.size(), put, [&](int i) { Bytes().swap(lumps[i].data); });
+		good = good && std::fseek(file, static_cast<long>(directoryAt), SEEK_SET) == 0 && std::fwrite(&directory, sizeof(directory), 1, file) == 1;
+		good = std::fclose(file) == 0 && good;
+		return good || Fail(error, "can't be written whole, is the disk full?");
 	}
 
 	bool Rewrite(const Bytes& map, const std::array<Lump, LumpCount>& lumps, Bytes& out, std::string* error)

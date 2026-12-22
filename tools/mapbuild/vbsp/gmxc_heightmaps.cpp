@@ -808,7 +808,7 @@ static std::vector<Field> &Fields()
 	static std::vector<Field> s_Fields;
 	return s_Fields;
 }
-static bool s_bFieldsLoaded = false;
+static bool s_bFieldsLoaded = false, s_bFieldsShaped = false;
 
 void GmxcLoadHeightmaps( const char *pszSource )
 {
@@ -829,7 +829,14 @@ void GmxcLoadHeightmaps( const char *pszSource )
 		if ( found != data.end() )
 			*found = {};
 	}
-	data.clear();
+}
+
+void GmxcShapeHeightmaps( const char *pszSource )
+{
+	if ( s_bFieldsShaped )
+		return;
+	s_bFieldsShaped = true;
+	std::vector<Field> &fields = Fields();
 	for ( std::size_t n = 0; n < fields.size(); n++ )
 		ShapeUnderCurves( fields, n, GmxcMapObjects( pszSource ) );
 	ResolveOverlaps( fields );
@@ -856,6 +863,7 @@ void GmxcCompileHeightmaps( const char *pszSource, double tileSize, const std::f
 	if ( Sources().empty() )
 		return;
 	GmxcLoadHeightmaps( pszSource );
+	GmxcShapeHeightmaps( pszSource );
 	std::vector<Field> fields = std::move( Fields() );
 	Fields().clear();
 

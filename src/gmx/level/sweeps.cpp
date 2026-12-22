@@ -127,6 +127,20 @@ namespace gmx::level
 		return built;
 	}
 
+	BuiltSweeps Sweeps::Plain(std::uint32_t cell) const
+	{
+		gmxsweep::Cell made;
+		gmxsweep::Build(data_, cell, made, materialCount_, false);
+		gmxsweep::CellShapes shapes;
+		if (gmxsweep::UnpackShapes(data_, data_.cells[cell], shapes))
+			gmxsweep::AddBuildings(data_, shapes, false, made);
+		BuiltSweeps built;
+		built.corner = CornerOf(cell);
+		built.vertices = std::move(made.vertices);
+		built.parts = std::move(made.parts);
+		return built;
+	}
+
 	BuiltSweeps Sweeps::Far(const std::vector<std::uint32_t>& cells, const gmxsweep::FarDetail& detail, const math::Vector3d& corner) const
 	{
 		gmxsweep::Cell made;

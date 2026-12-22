@@ -185,6 +185,10 @@ namespace gmx::client
 		constexpr int ImpostorMips = 6;
 		/// A prop smaller on screen than this many pixels across is drawn as its impostor, a view's cell being 128
 		constexpr float ImpostorPixels = 120.0f;
+		/// One whose radius is under this many pixels isn't drawn
+		constexpr float LeastPixels = 0.75f;
+		/// A node this wide that's drawn as impostors goes to its children when its far ones are too small to
+		constexpr double LeastSplit = 32768.0;
 		/// The water's reflection and refraction leave props out from this many times ImpostorPixels
 		constexpr float WaterImpostorScale = 3.0f;
 
@@ -2417,6 +2421,33 @@ CaptureTargets CapturePs(CaptureOut i)
 		return count;
 	}
 
+	double PropFieldDistance(const PropField& field, const math::Vector3d& point, double reach)
+	{
+		double nearest = reach;
+		auto visit = [&](this auto& self, std::int32_t index) -> void {
+			const auto& node = field.nodes[static_cast<std::size_t>(index)];
+			double distance = partition::DistanceTo({node.min, node.max}, point);
+			if (distance >= nearest)
+				return;
+			if (node.leaf)
+			{
+				nearest = distance;
+				return;
+			}
+			for (auto child : node.children)
+			{
+				if (child >= 0)
+					self(child);
+			}
+		};
+		for (const auto& root : field.roots)
+		{
+			if (root.node >= 0)
+				visit(root.node);
+		}
+		return nearest;
+	}
+
 	std::shared_ptr<const PropField> PropFieldOf(std::span<const PropPlacement> placements, double tileSize)
 	{
 		if (!(tileSize > 0.0))
@@ -2550,6 +2581,7 @@ CaptureTargets CapturePs(CaptureOut i)
 					return;
 				math::Vector3d nearest{std::clamp(at.x, low.x, high.x), std::clamp(at.y, low.y, high.y), std::clamp(at.z, low.z, high.z)};
 				double distance = math::Length(nearest - at);
+				double farthest = distance + math::Length(high - low), wide = high.x - low.x;
 				double middle = seen.depth[3], spread = 0.0;
 				for (std::size_t axis = 0; axis < 3; ++axis)
 				{
@@ -2565,8 +2597,10 @@ CaptureTargets CapturePs(CaptureOut i)
 				{
 					if (done[range.kind])
 						continue;
-					if (range.fadeSq >= 0.0f && distance * distance >= range.fadeSq)
+					if ((range.fadeSq >= 0.0f && distance * distance >= range.fadeSq) || distance * LeastPixels >= range.radius * seen.pixelsAtOne)
 						marked.push_back(range.kind);
+					else if (!node.leaf && wide > LeastSplit && farthest * LeastPixels >= range.radius * seen.pixelsAtOne)
+						left = true;
 					// the water's reflection and refraction leave far props out
 					else if (distance * pixels >= range.radius * seen.pixelsAtOne && (waterView || ready(range.kind)))
 					{

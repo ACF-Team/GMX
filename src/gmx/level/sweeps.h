@@ -83,6 +83,10 @@ namespace gmx::level
 		/// A cell's triangles, made now when they aren't held. Any thread
 		std::shared_ptr<const BuiltSweeps> Built(std::uint32_t cell) const;
 
+		/// A cell's triangles with its buildings' walls and roofs alone (gmxsweep::AddBuildings, not full). Not held. Any
+		/// thread
+		BuiltSweeps Plain(std::uint32_t cell) const;
+
 		/// Cells as they're drawn far off (gmxsweep::BuildFar), from corner. Not held. Any thread
 		BuiltSweeps Far(const std::vector<std::uint32_t>& cells, const gmxsweep::FarDetail& detail, const math::Vector3d& corner) const;
 

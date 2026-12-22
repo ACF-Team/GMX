@@ -20,8 +20,10 @@
 #include "gmx/platform/d3d9_device_patch.h"
 #include "gmx/platform/module.h"
 #include "gmx/platform/process.h"
+#include "gmx/platform/shader_api_patch.h"
 #include "gmx/world/prop.h"
 #include "gmx/world/model_lighting.h"
+#include "shaderapi/gmx_shaderapi.h"
 
 #include <algorithm>
 #include <array>
@@ -351,6 +353,34 @@ namespace gmx::client
 			void* material = nullptr;
 			/// Its vertices have tangents
 			bool tangents = false;
+			/// Drawn from the shader API's world meshes: a mesh in the material's format to draw in their place, null to
+			/// make meshes of the material system's
+			void* carrier = nullptr;
+			float width = 1.0f;
+			float height = 1.0f;
+			bool alphaTested = false;
+		};
+
+		/// Sweeps in one world mesh of the shader API's: a cell's, or a far node's
+		struct WorldPart
+		{
+			/// MATERIALS
+			std::uint32_t material = 0;
+			std::uint32_t first = 0;
+			std::uint32_t count = 0;
+		};
+		struct WorldCell
+		{
+			GmxWorldMesh mesh{};
+			math::Vector3d corner;
+			/// In the world
+			partition::Bounds bounds;
+			/// In the order of their triangles, the alpha tested last
+			std::vector<WorldPart> parts;
+			/// Indices before the first alpha tested one
+			std::uint32_t solid = 0;
+			std::uint32_t triangles = 0;
+			std::uint32_t vertices = 0;
 		};
 
 		/// A sweep cell's triangles as drawn: a Drawn for each material and lightmap page they have, lit by the ground under
@@ -358,6 +388,7 @@ namespace gmx::client
 		struct SweepDraws
 		{
 			std::vector<Drawn> drawn;
+			std::vector<WorldCell> cells;
 			std::uint32_t vertices = 0;
 			bool made = false;
 			/// Prepared, waiting in Graphics::preparedSweeps
@@ -369,7 +400,8 @@ namespace gmx::client
 
 		/// A square of sweep cells drawn as one: at level 0 a block of cells, at level L 2^L blocks a side. Far off it's drawn
 		/// as strips, coarser the higher it is, and a block is drawn in full near the eye. Graphics::sweeps has its strips'
-		/// SweepDraws at its own place, and a block's cells in full as far again past the nodes
+		/// SweepDraws at its own place, a block's cells in full as far again past the nodes, and those with plain buildings
+		/// as far again past them
 		struct SweepFarNode
 		{
 			int level = 0;
@@ -401,16 +433,19 @@ namespace gmx::client
 			std::uint32_t index = 0;
 			math::Vector3d corner;
 			std::vector<Batch> batches;
+			std::vector<WorldCell> cells;
 		};
 
-		/// Prepares what's asked for by index on its own thread, in the order asked, a few ahead of the main thread at most
+		/// Prepares what's asked for by index on threads of its own, in the order asked, a few ahead of the main thread at most
 		template <class Prepared>
 		class Worker
 		{
 		public:
-			explicit Worker(std::function<Prepared(std::uint32_t)> prepare)
-				: prepare_(std::move(prepare)), thread_([this](std::stop_token stop) { Run(stop); })
+			explicit Worker(std::function<Prepared(std::uint32_t)> prepare, std::size_t threads = 1)
+				: prepare_(std::move(prepare)), ahead_(Ahead * threads)
 			{
+				for (std::size_t t = 0; t < threads; ++t)
+					threads_.emplace_back([this](std::stop_token stop) { Run(stop); });
 			}
 			Worker(const Worker&) = delete;
 			Worker& operator=(const Worker&) = delete;
@@ -421,9 +456,9 @@ namespace gmx::client
 				{
 					std::scoped_lock lock(mutex_);
 					queue_.assign(order.rbegin(), order.rend());
-					std::erase(queue_, current_);
+					std::erase_if(queue_, [&](std::uint32_t index) { return std::ranges::find(current_, index) != current_.end(); });
 				}
-				wake_.notify_one();
+				wake_.notify_all();
 			}
 
 			/// What's been prepared since the last take
@@ -434,8 +469,15 @@ namespace gmx::client
 					std::scoped_lock lock(mutex_);
 					taken.swap(done_);
 				}
-				wake_.notify_one();
+				wake_.notify_all();
 				return taken;
+			}
+
+			/// Stops it. What it had prepared
+			std::vector<Prepared> Stop()
+			{
+				threads_.clear();
+				return std::move(done_);
 			}
 
 		private:
@@ -444,30 +486,32 @@ namespace gmx::client
 				std::unique_lock lock(mutex_);
 				while (!stop.stop_requested())
 				{
-					if (queue_.empty() || done_.size() >= Ahead)
+					if (queue_.empty() || done_.size() >= ahead_)
 					{
-						wake_.wait(lock, stop, [&] { return !queue_.empty() && done_.size() < Ahead; });
+						wake_.wait(lock, stop, [&] { return !queue_.empty() && done_.size() < ahead_; });
 						continue;
 					}
-					current_ = queue_.back();
+					auto index = queue_.back();
 					queue_.pop_back();
+					current_.push_back(index);
 					lock.unlock();
-					auto prepared = prepare_(current_);
+					auto prepared = prepare_(index);
 					lock.lock();
-					current_ = NoNode;
+					std::erase(current_, index);
 					done_.push_back(std::move(prepared));
 				}
 			}
 
 			static constexpr std::size_t Ahead = 4;
 			std::function<Prepared(std::uint32_t)> prepare_;
+			std::size_t ahead_;
 			std::mutex mutex_;
 			std::condition_variable_any wake_;
 			/// Reversed: the next at the back
 			std::vector<std::uint32_t> queue_;
 			std::vector<Prepared> done_;
-			std::uint32_t current_ = NoNode;
-			std::jthread thread_;
+			std::vector<std::uint32_t> current_;
+			std::vector<std::jthread> threads_;
 		};
 
 		/// A LOD node's draws (level::Level::lodNodes): its own, and a level 1 node's tiles', and its bounds in the world with
@@ -555,7 +599,6 @@ namespace gmx::client
 			/// By LOD node, empty without a tree
 			std::vector<LodDraw> lod;
 			std::vector<PropPlacement> props;
-			std::vector<partition::Bounds> propBounds;
 			/// Each of the map's meshes, as drawn merged, for how near the view is to them
 			std::vector<partition::Bounds> meshBounds;
 			std::shared_ptr<const PropField> field;
@@ -570,6 +613,8 @@ namespace gmx::client
 			/// Cells asked for this frame, without meshes, and the vertices of those with
 			std::vector<std::uint32_t> sweepRequests;
 			std::size_t sweepVertices = 0;
+			/// The sweeps are drawn from the shader API's world meshes
+			bool worldMeshes = false;
 			/// Prepared, waiting for the main thread
 			std::vector<PreparedSweeps> preparedSweeps;
 			/// Last: they read the rest until they're gone
@@ -925,7 +970,8 @@ namespace gmx::client
 		}
 
 		/// The tangents the engine gives a surface: s along the texture's u, t along its v, both across the normal
-		void Tangents(std::vector<Vertex>& vertices, const std::vector<std::uint16_t>& indices)
+		template <class Index>
+		void Tangents(std::vector<Vertex>& vertices, const std::vector<Index>& indices)
 		{
 			std::vector<math::Vector3d> s(vertices.size()), t(vertices.size());
 			for (std::size_t i = 0; i + 2 < indices.size(); i += 3)
@@ -1033,6 +1079,8 @@ namespace gmx::client
 			node.waters.clear();
 		}
 
+		void FreeWorldCells(std::vector<WorldCell>& cells);
+
 		void Release(State& state)
 		{
 			if (!state.graphics)
@@ -1044,6 +1092,15 @@ namespace gmx::client
 					Virtual<void (*)(void*, void*)>(*context, layout.destroyStaticMeshSlot)(*context, drawn.mesh);
 				Virtual<void (*)(void*)>(drawn.material, layout.materialReleaseSlot)(drawn.material);
 			}
+			// nothing more is prepared
+			if (state.graphics->sweepWorker)
+			{
+				for (auto& prepared : state.graphics->sweepWorker->Stop())
+					FreeWorldCells(prepared.cells);
+			}
+			state.graphics->sweepWorker.reset();
+			for (auto& prepared : state.graphics->preparedSweeps)
+				FreeWorldCells(prepared.cells);
 			for (auto& draws : state.graphics->sweeps)
 			{
 				for (auto& drawn : draws.drawn)
@@ -1051,9 +1108,12 @@ namespace gmx::client
 					if (context)
 						Virtual<void (*)(void*, void*)>(*context, layout.destroyStaticMeshSlot)(*context, drawn.mesh);
 				}
+				FreeWorldCells(draws.cells);
 			}
 			for (auto& material : state.graphics->sweepMaterials)
 			{
+				if (material.carrier && context)
+					Virtual<void (*)(void*, void*)>(*context, layout.destroyStaticMeshSlot)(*context, material.carrier);
 				if (material.material)
 					Virtual<void (*)(void*)>(material.material, layout.materialReleaseSlot)(material.material);
 			}
@@ -1379,6 +1439,8 @@ namespace gmx::client
 		/// How far from the eye sweep cells are drawn, how long a frame makes their meshes for (a cell's at least), and their
 		/// vertices kept at most
 		constexpr double SweepReach = 131072.0;
+		/// Past this, a block's cells in full have their buildings' walls and roofs alone
+		constexpr double SweepFullReach = 40960.0;
 		constexpr auto SweepMeshTime = std::chrono::milliseconds(2);
 		constexpr std::size_t SweepVerticesKept = 6'000'000;
 
@@ -1406,13 +1468,144 @@ namespace gmx::client
 		/// A far node's triangles as drawn, by its place in Graphics::sweeps: its strips, or past the nodes its cells in full.
 		/// They're sorted by material and by the lightmap page of the ground under each: a triangle takes the light of the
 		/// chunk under its middle, its corners held inside that chunk. Any thread
+		/// A cell's or far node's triangles into world meshes, the bump mapped materials' into one of their own. Any thread
+		void AddWorldCell(const Graphics& graphics, const level::BuiltSweeps& built, PreparedSweeps& out)
+		{
+			auto* api = platform::ShaderApi();
+			if (!api)
+				return;
+			auto signedBytes = [](signed char (&bytes)[4], const float* from) {
+				for (int k = 0; k < 3; ++k)
+					bytes[k] = static_cast<signed char>(std::lround(std::clamp(from[k], -1.0f, 1.0f) * 127.0f));
+				bytes[3] = 0;
+			};
+			thread_local std::vector<GmxWorldBumpVertex> vertices;
+			thread_local std::vector<GmxWorldVertex> plain;
+			thread_local std::vector<std::uint32_t> indices, places;
+			for (bool bump : {false, true})
+			{
+				WorldCell cell;
+				cell.corner = built.corner;
+				cell.bounds = Empty;
+				vertices.clear();
+				indices.clear();
+				// where each of the cell's vertices went. A vertex is one material's
+				places.assign(built.vertices.size(), NoNode);
+				for (bool alphaTested : {false, true})
+				{
+					for (const auto& part : built.parts)
+					{
+						if (part.material >= graphics.sweepMaterials.size() || part.indices.empty())
+							continue;
+						const auto& material = graphics.sweepMaterials[part.material];
+						if (!material.carrier || material.tangents != bump || material.alphaTested != alphaTested)
+							continue;
+						auto first = static_cast<std::uint32_t>(indices.size());
+						auto firstVertex = static_cast<std::uint32_t>(vertices.size());
+						for (auto i : part.indices)
+						{
+							if (places[i] == NoNode)
+							{
+								places[i] = static_cast<std::uint32_t>(vertices.size());
+								const auto& in = built.vertices[i];
+								GmxWorldBumpVertex v{};
+								std::memcpy(v.vertex.position, in.position, sizeof(in.position));
+								float normal[3];
+								gmxmap::UnpackNormal(in.normal, normal[0], normal[1], normal[2]);
+								signedBytes(v.vertex.normal, normal);
+								v.vertex.uv[0] = in.uv[0] / material.width;
+								v.vertex.uv[1] = in.uv[1] / material.height;
+								v.vertex.color = in.colour;
+								vertices.push_back(v);
+								Grow(cell.bounds, built.corner + math::Vector3d{in.position[0], in.position[1], in.position[2]});
+							}
+							indices.push_back(places[i]);
+						}
+						if (bump)
+						{
+							std::vector<Vertex> whole(vertices.size() - firstVertex);
+							std::vector<std::uint32_t> of(indices.begin() + first, indices.end());
+							for (auto& i : of)
+								i -= firstVertex;
+							for (std::size_t v = 0; v < whole.size(); ++v)
+							{
+								const auto& in = vertices[firstVertex + v].vertex;
+								whole[v].position = {in.position[0], in.position[1], in.position[2]};
+								whole[v].normal = {in.normal[0] / 127.0f, in.normal[1] / 127.0f, in.normal[2] / 127.0f};
+								whole[v].base[0] = in.uv[0];
+								whole[v].base[1] = in.uv[1];
+							}
+							Tangents(whole, of);
+							for (std::size_t v = 0; v < whole.size(); ++v)
+							{
+								signedBytes(vertices[firstVertex + v].tangentS, &whole[v].tangentS.x);
+								signedBytes(vertices[firstVertex + v].tangentT, &whole[v].tangentT.x);
+							}
+						}
+						auto count = static_cast<std::uint32_t>(part.indices.size());
+						if (!cell.parts.empty() && cell.parts.back().material == part.material)
+							cell.parts.back().count += count;
+						else
+							cell.parts.push_back({part.material, first, count});
+					}
+					if (!alphaTested)
+						cell.solid = static_cast<std::uint32_t>(indices.size());
+				}
+				if (indices.empty())
+					continue;
+				cell.triangles = static_cast<std::uint32_t>(indices.size() / 3);
+				cell.vertices = static_cast<std::uint32_t>(vertices.size());
+				const void* made = vertices.data();
+				if (!bump)
+				{
+					plain.resize(vertices.size());
+					std::ranges::transform(vertices, plain.begin(), &GmxWorldBumpVertex::vertex);
+					made = plain.data();
+				}
+				if (api->MakeWorldMesh(made, static_cast<int>(vertices.size()), bump, indices.data(), static_cast<int>(indices.size()), cell.mesh))
+					out.cells.push_back(std::move(cell));
+			}
+		}
+
+		/// Lets go of world meshes once what's queued to draw them has been
+		void FreeWorldCells(std::vector<WorldCell>& cells)
+		{
+			std::vector<GmxWorldMesh> meshes;
+			for (const auto& cell : cells)
+				meshes.push_back(cell.mesh);
+			cells.clear();
+			if (meshes.empty())
+				return;
+			auto free = [meshes = std::move(meshes)] {
+				if (auto* api = platform::ShaderApi())
+				{
+					for (const auto& mesh : meshes)
+						api->FreeWorldMesh(mesh);
+				}
+			};
+			if (!QueueOnRenderThread(free))
+				free();
+		}
+
 		PreparedSweeps PrepareSweeps(const level::Level& level, const Graphics& graphics, std::uint32_t index)
 		{
 			PreparedSweeps out{index};
 			std::shared_ptr<const level::BuiltSweeps> built;
 			if (index >= graphics.sweepFar.size())
 			{
-				const auto& node = graphics.sweepFar[index - graphics.sweepFar.size()];
+				const auto& node = graphics.sweepFar[index % graphics.sweepFar.size()];
+				if (graphics.worldMeshes)
+				{
+					bool plain = index >= graphics.sweepFar.size() * 2;
+					for (auto cell : node.cells)
+					{
+						if (plain)
+							AddWorldCell(graphics, level.sweeps.Plain(cell), out);
+						else
+							AddWorldCell(graphics, *level.sweeps.Built(cell), out);
+					}
+					return out;
+				}
 				auto whole = std::make_shared<level::BuiltSweeps>();
 				whole->corner = node.corner;
 				for (auto cell : node.cells)
@@ -1476,6 +1669,11 @@ namespace gmx::client
 				built = std::move(strips);
 			}
 			out.corner = built->corner;
+			if (graphics.worldMeshes)
+			{
+				AddWorldCell(graphics, *built, out);
+				return out;
+			}
 			// by material and page, the batch being filled
 			std::map<std::pair<std::uint32_t, int>, std::size_t> filling;
 			// a batch's vertex made from a cell's vertex with a chunk's light
@@ -1648,12 +1846,18 @@ namespace gmx::client
 		}
 
 		/// A sweep cell's static meshes from what was prepared. Main thread
-		void MakeSweepMeshes(Graphics& graphics, void* context, const PreparedSweeps& prepared)
+		void MakeSweepMeshes(Graphics& graphics, void* context, PreparedSweeps& prepared)
 		{
 			auto& draws = graphics.sweeps[prepared.index];
 			draws.preparing = false;
 			if (draws.made)
+			{
+				FreeWorldCells(prepared.cells);
 				return;
+			}
+			draws.cells = std::move(prepared.cells);
+			for (const auto& cell : draws.cells)
+				draws.vertices += cell.vertices;
 			platform::DeviceMemoryTag tag("sweep meshes");
 			for (const auto& batch : prepared.batches)
 			{
@@ -2742,7 +2946,6 @@ namespace gmx::client
 				if (tileProps[t])
 				{
 					graphics->props.push_back({tileProps[t], level.Corner(*propTiles[t]), 0});
-					graphics->propBounds.push_back(level.BoundsOf(*propTiles[t]));
 				}
 			}
 
@@ -2750,7 +2953,7 @@ namespace gmx::client
 
 			// the materials the sweeps are drawn with. Their cells' meshes are made as the eye comes near
 			MakeSweepFar(level, *graphics);
-			graphics->sweeps.resize(graphics->sweepFar.size() * 2);
+			graphics->sweeps.resize(graphics->sweepFar.size() * 3);
 			graphics->sweepMaterials.resize(level.materials.size());
 			auto sweepMaterial = [&](std::uint32_t index) {
 				auto& held = graphics->sweepMaterials[index];
@@ -2763,7 +2966,19 @@ namespace gmx::client
 				// the mapping size precaches the material, which its vertex format needs
 				Virtual<int (*)(void*)>(material, layout.mappingWidthSlot)(material);
 				held = {material, (Virtual<std::uint64_t (*)(void*)>(material, layout.vertexFormatSlot)(material) & VertexTangents) != 0};
+				held.width = static_cast<float>(std::max(1, Virtual<int (*)(void*)>(material, layout.mappingWidthSlot)(material)));
+				held.height = static_cast<float>(std::max(1, Virtual<int (*)(void*)>(material, layout.mappingHeightSlot)(material)));
+				held.alphaTested = Virtual<bool (*)(void*)>(material, layout.isAlphaTestedSlot)(material);
+				// LightmappedGeneric's vertex shader takes a world mesh's place, others' don't
+				auto vmt = LoadVmt("materials/" + level.MaterialName(index) + ".vmt");
+				if (vmt && vmt->shader == "lightmappedgeneric")
+					held.carrier = MakeMesh(*context, material, std::vector<Vertex>(3), {0, 1, 2});
+				if (!held.carrier && graphics->worldMeshes)
+					Log::Info("map {}: its sweeps are drawn as the material system's meshes, {} ({}) can't be otherwise", level.name, level.MaterialName(index),
+						vmt ? vmt->shader : "no material file");
+				graphics->worldMeshes = graphics->worldMeshes && held.carrier;
 			};
+			graphics->worldMeshes = platform::ShaderApi() && graphics->pages.empty();
 			for (const auto& sweep : level.sweeps.Data().sweeps)
 			{
 				sweepMaterial(sweep.material);
@@ -2796,7 +3011,8 @@ namespace gmx::client
 			if (!level.sweeps.Empty())
 			{
 				graphics->sweepWorker = std::make_unique<Worker<PreparedSweeps>>(
-					[level = state.level, &made = *graphics](std::uint32_t cell) { return PrepareSweeps(*level, made, cell); });
+					[level = state.level, &made = *graphics](std::uint32_t cell) { return PrepareSweeps(*level, made, cell); },
+					std::clamp<std::size_t>(std::thread::hardware_concurrency() / 4, 1, 4));
 			}
 			state.graphics = std::move(graphics);
 		}
@@ -3271,10 +3487,13 @@ namespace gmx::client
 				{
 					if (timer.count > 0 && std::chrono::steady_clock::now() - started > SweepMeshTime)
 						break;
-					const auto& prepared = graphics.preparedSweeps[made];
+					auto& prepared = graphics.preparedSweeps[made];
 					// one not wanted lately waits until it's asked for again
 					if (graphics.sweeps[prepared.index].wanted + 2 < frame)
+					{
 						graphics.sweeps[prepared.index].preparing = false;
+						FreeWorldCells(prepared.cells);
+					}
 					else
 					{
 						MakeSweepMeshes(graphics, *context, prepared);
@@ -3302,6 +3521,7 @@ namespace gmx::client
 				auto& draws = graphics.sweeps[cell];
 				for (auto& drawn : draws.drawn)
 					Virtual<void (*)(void*, void*)>(*context, layout.destroyStaticMeshSlot)(*context, drawn.mesh);
+				FreeWorldCells(draws.cells);
 				graphics.sweepVertices -= draws.vertices;
 				draws = {};
 			}
@@ -3311,8 +3531,9 @@ namespace gmx::client
 		/// once the eye is as many times SweepReach from it as it has blocks a side, else its children, and a block within
 		/// SweepReach as its cells in full. What's wanted without meshes is asked for, seen or not, and what it's to take
 		/// over from is drawn until it's made
-		template <class Draw>
-		void DrawSweeps(State& state, const math::Vector3d& eye, const std::function<bool(const partition::Bounds&)>& visible, Draw&& draw)
+		template <class Draw, class DrawCell>
+		void DrawSweeps(State& state, const math::Vector3d& eye, const std::function<bool(const partition::Bounds&)>& visible, Draw&& draw, DrawCell&& drawCell,
+			bool nearOnly = false)
 		{
 			auto& graphics = *state.graphics;
 			if (graphics.sweepFar.empty())
@@ -3341,6 +3562,11 @@ namespace gmx::client
 					if (visible(drawn.bounds))
 						draw(drawn);
 				}
+				for (const auto& cell : graphics.sweeps[index].cells)
+				{
+					if (visible(cell.bounds))
+						drawCell(cell);
+				}
 			};
 			std::vector<std::int32_t> stack(graphics.sweepFarRoots.begin(), graphics.sweepFarRoots.end());
 			while (!stack.empty())
@@ -3353,17 +3579,31 @@ namespace gmx::client
 				bool seen = visible(node.bounds);
 				if (node.level == 0 && distance <= SweepReach)
 				{
-					if (have(nodeCount + n))
+					bool plain = graphics.worldMeshes && distance > SweepFullReach;
+					auto wanted = nodeCount * (plain ? 2 : 1) + n, other = nodeCount * (plain ? 1 : 2) + n;
+					if (have(wanted))
 					{
 						if (seen)
-							show(nodeCount + n);
+							show(wanted);
 					}
-					else if (graphics.sweeps[n].made && seen)
-						show(n);
+					else if (seen)
+					{
+						for (auto instead : {other, n})
+						{
+							if (graphics.sweeps[instead].made)
+							{
+								show(instead);
+								break;
+							}
+						}
+					}
 					continue;
 				}
 				if (distance > reach || node.level == 0)
 				{
+					// what's hidden behind it, or in its shadow, is nearer
+					if (nearOnly)
+						continue;
 					// its meshes are asked for a little before they're seen
 					if ((seen || distance < reach * 2.0) && have(n) && seen)
 						show(n);
@@ -3395,14 +3635,17 @@ namespace gmx::client
 			double nearest = reach;
 			for (const auto& bounds : state.graphics->meshBounds)
 				nearest = std::min(nearest, partition::DistanceTo(bounds, eye));
-			for (const auto& bounds : state.graphics->propBounds)
-				nearest = std::min(nearest, partition::DistanceTo(bounds, eye));
+			if (state.graphics->field)
+				nearest = PropFieldDistance(*state.graphics->field, eye, nearest);
 			for (const auto& sea : state.level->seas)
 			{
 				double dx = std::max({sea.areaMin[0] - eye.x, 0.0, eye.x - sea.areaMax[0]});
 				double dy = std::max({sea.areaMin[1] - eye.y, 0.0, eye.y - sea.areaMax[1]});
 				nearest = std::min(nearest, std::sqrt(dx * dx + dy * dy + (eye.z - sea.surface) * (eye.z - sea.surface)));
 			}
+			math::Vector3d around{nearest, nearest, nearest};
+			state.level->sweeps.ForEachCellTouching(partition::Bounds{eye - around, eye + around},
+				[&](std::uint32_t cell) { nearest = std::min(nearest, partition::DistanceTo(state.level->sweeps.BoundsOf(cell), eye)); });
 			const auto& ground = state.graphics->ground;
 			std::vector<std::int32_t> stack(ground.roots.begin(), ground.roots.end());
 			while (!stack.empty())
@@ -3697,6 +3940,80 @@ namespace gmx::client
 			return std::array{pixelX(left), pixelY(top), pixelX(right) + 1, pixelY(bottom) + 1};
 		}
 
+		/// World cells to draw, by material, or all as one for their depth
+		class WorldDraws
+		{
+		public:
+			WorldDraws(State& state, void* context, const math::Vector3d& frame, const math::Vector3d& eye)
+				: state_(state), context_(context), frame_(frame), eye_(eye)
+			{
+			}
+
+			void Add(const WorldCell& cell, bool depthOnly)
+			{
+				auto offset = (cell.corner - eye_).ToFloat();
+				auto add = [&](std::vector<GmxWorldDraw>& draws, std::uint32_t first, std::uint32_t count) {
+					draws.push_back({cell.mesh.block, cell.mesh.vertexOffset, cell.mesh.firstIndex + first, count, cell.mesh.wide, cell.mesh.bump, {offset.x, offset.y, offset.z}});
+				};
+				if (depthOnly && cell.solid)
+					add(depth_, 0, cell.solid);
+				for (const auto& part : cell.parts)
+				{
+					if (depthOnly && part.first < cell.solid)
+						continue;
+					if (part.material >= byMaterial_.size())
+						byMaterial_.resize(part.material + 1);
+					add(byMaterial_[part.material], part.first, part.count);
+				}
+			}
+
+			/// Draws them, from the eye: their places come out as near it as they are
+			void Flush()
+			{
+				const auto& materials = state_.graphics->sweepMaterials;
+				if (!depth_.empty())
+				{
+					auto carrier = std::ranges::find_if(materials, [](const SweepMaterial& material) { return material.carrier != nullptr; });
+					if (carrier != materials.end() && state_.writeZ)
+						Draw(state_.writeZ, carrier->carrier, std::move(depth_));
+				}
+				for (std::size_t m = 0; m < byMaterial_.size(); ++m)
+				{
+					if (!byMaterial_[m].empty())
+						Draw(materials[m].material, materials[m].carrier, std::move(byMaterial_[m]));
+				}
+				depth_.clear();
+				byMaterial_.clear();
+			}
+
+		private:
+			void Draw(void* material, void* carrier, std::vector<GmxWorldDraw> list)
+			{
+				std::ranges::sort(list, {}, [](const GmxWorldDraw& draw) { return std::tuple(draw.block, draw.wide, draw.bump); });
+				auto draws = std::make_shared<const std::vector<GmxWorldDraw>>(std::move(list));
+				auto* c = context_;
+				Virtual<void (*)(void*, void*, void*)>(c, layout.bindSlot)(c, material, nullptr);
+				if (material != state_.writeZ)
+					BindLight(state_, c, material, NoPage);
+				auto offset = eye_ - frame_;
+				Virtual<void (*)(void*)>(c, layout.pushMatrixSlot)(c);
+				Virtual<void (*)(void*, float, float, float)>(c, layout.translateSlot)(c, static_cast<float>(offset.x), static_cast<float>(offset.y),
+					static_cast<float>(offset.z));
+				if (QueueOnRenderThread([draws] { platform::ShaderApi()->SetWorldDraws(draws->data(), static_cast<int>(draws->size())); }))
+				{
+					Virtual<void (*)(void*, int, int)>(carrier, DrawSlot)(carrier, -1, 0);
+					QueueOnRenderThread([draws] { platform::ShaderApi()->SetWorldDraws(nullptr, 0); });
+				}
+				Virtual<void (*)(void*)>(c, layout.popMatrixSlot)(c);
+			}
+
+			State& state_;
+			void* context_;
+			math::Vector3d frame_, eye_;
+			std::vector<GmxWorldDraw> depth_;
+			std::vector<std::vector<GmxWorldDraw>> byMaterial_;
+		};
+
 		/// What the flashlights and dynamic lights reach, drawn again in flashlight mode, each light's pass scissored to
 		/// where it can be seen
 		void DrawLights(State& state, void* c, const math::Vector3d& frame, const math::Vector3d& eye,
@@ -3744,7 +4061,9 @@ namespace gmx::client
 					for (const auto& drawn : state.graphics->drawn)
 						draw(drawn);
 				}
-				DrawSweeps(state, eye, within, draw);
+				WorldDraws world(state, c, frame, eye);
+				DrawSweeps(state, eye, within, draw, [&](const WorldCell& cell) { world.Add(cell, false); });
+				world.Flush();
 				DrawGround(state, c, frame, eye, within);
 				Virtual<void (*)(void*, bool)>(c, layout.setFlashlightModeSlot)(c, false);
 				Virtual<void (*)(void*, float, float)>(c, layout.depthRangeSlot)(c, 0.0f, 1.0f);
@@ -3914,15 +4233,26 @@ namespace gmx::client
 								drawSeen(drawn);
 						}
 					}
-					// the sweeps lie on the ground: its depth does for theirs
-					if (meshes && !depthOnly)
+					if (meshes)
 					{
-						DrawSweeps(state, eye, visible, [&](const Drawn& drawn) {
-							draw(drawn);
-							++timer.count;
-							if (Profiling())
-								ProfileAdd(ProfilePart::SweepTriangles, 0.0, drawn.triangles);
-						});
+						WorldDraws world(state, c, frame, eye);
+						DrawSweeps(
+							state, eye, visible,
+							[&](const Drawn& drawn) {
+								draw(drawn, depthOnly);
+								++timer.count;
+								if (Profiling())
+									ProfileAdd(ProfilePart::SweepTriangles, 0.0, drawn.triangles);
+							},
+							[&](const WorldCell& cell) {
+								world.Add(cell, depthOnly);
+								++timer.count;
+								if (Profiling())
+									ProfileAdd(ProfilePart::SweepTriangles, 0.0, cell.triangles);
+							},
+							depthOnly);
+						world.Flush();
+						bound = nullptr;
 					}
 				}
 				{

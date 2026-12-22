@@ -73,6 +73,9 @@ namespace gmx::client
 	/// Null when there are none. Main thread
 	std::shared_ptr<const PropField> PropFieldOf(std::span<const PropPlacement> placements, double tileSize);
 
+	/// From a point in the world to the nearest of its tiles' props, by the boxes around them, up to reach
+	double PropFieldDistance(const PropField& field, const math::Vector3d& point, double reach);
+
 	/// The field's props in the view being drawn. mirrored for a view seen in a mirror, as water's reflection is, which
 	/// turns their faces inside out. waterView for the water's reflection or refraction. clip: a plane in clip space they're
 	/// cut by, what's on its negative side left out, reach: how deep in the view props are drawn, and from: how deep

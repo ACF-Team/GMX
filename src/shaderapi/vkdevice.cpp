@@ -561,8 +561,15 @@ uint64_t CVkDevice::Submit( VkSemaphore wait, VkSemaphore signal )
 	m_Cmd = VK_NULL_HANDLE;
 	m_UploadCmd = VK_NULL_HANDLE;
 	m_nSubmission++;
+	m_nDrawsRecorded = 0;
 	Retire();
 	return n;
+}
+
+void CVkDevice::DrawRecorded()
+{
+	if ( ++m_nDrawsRecorded >= 256 && !m_pActiveOcclusion )
+		Submit();
 }
 
 void CVkDevice::Retire()

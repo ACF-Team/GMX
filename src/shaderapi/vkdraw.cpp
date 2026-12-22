@@ -1082,6 +1082,7 @@ HRESULT CVkDevice::DrawIndexedPrimitive( D3DPRIMITIVETYPE type, INT baseVertex, 
 	m_pIndices->m_nLastUse = m_nSubmission;
 	UINT instances = ( m_StreamFreq[0] & D3DSTREAMSOURCE_INDEXEDDATA ) ? ( m_StreamFreq[0] & 0x3fffffff ) : 1;
 	vkCmdDrawIndexed( cmd, VertexCount( type, primCount ), instances ? instances : 1, startIndex, baseVertex, 0 );
+	DrawRecorded();
 	return D3D_OK;
 }
 

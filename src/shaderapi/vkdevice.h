@@ -581,6 +581,8 @@ public:
 	void UploadToTexture( CVkTexture *pTex, UINT layer, UINT level, const D3DBOX &box );
 	// a static buffer's CPU copy to its video memory, from offset for size bytes
 	void UploadToBuffer( CVkBuffer *pBuf, UINT offset, UINT size );
+	// after a draw: hands over what's recorded every so many, the gpu works on it while the rest is
+	void DrawRecorded();
 	// all of a static buffer to the CPU, waits for it
 	void ReadBuffer( CVkBuffer *pBuf, void *pOut );
 	void FreeOldShadows();
@@ -808,6 +810,8 @@ private:
 	PFN_vkCmdPushDescriptorSetKHR m_pfnPushDescriptorSet;
 	CUtlVector<UploadChunk_t> m_UploadChunks;
 	int m_nUploadChunk;
+	// draws recorded since the last submission
+	int m_nDrawsRecorded = 0;
 	CVkTexture *m_pDummyTextures[4];
 	CVkBuffer *m_pDummyVertices;
 	bool m_bUPActive;

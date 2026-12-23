@@ -844,6 +844,12 @@ public:
 			s_pDevice->SetWorldDraws( draws, count );
 	}
 
+	void SetPlainLook( const GmxPlainLook *look ) override
+	{
+		if ( s_pDevice )
+			s_pDevice->SetPlainLook( look );
+	}
+
 	void SetDepthNearer( float share ) override
 	{
 		if ( s_pDevice )

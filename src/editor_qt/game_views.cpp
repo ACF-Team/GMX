@@ -80,7 +80,9 @@ namespace gmx::editor
 					Copy(camera.Position(), out.eye);
 					out.nearest = 3.0;
 				}
-				out.level = shapes.level;
+				constexpr editor_view::Look looks[] = {editor_view::Look::Lines, editor_view::Look::Clay, editor_view::Look::Textured, editor_view::Look::Lit};
+				out.look = shapes.level ? looks[static_cast<int>(*shapes.level)] : editor_view::Look::None;
+				out.plain = shapes.plain;
 				out.back = shapes.back;
 				std::vector<editor_view::Triangle> triangles(shapes.triangles.size());
 				for (std::size_t i = 0; i < triangles.size(); ++i)

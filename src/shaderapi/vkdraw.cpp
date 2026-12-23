@@ -1,6 +1,7 @@
 // Draws: d3d9 state turned into Vulkan pipelines, dynamic state and push descriptors
 
 #include "vkdevice.h"
+#include "plain_frag.h"
 
 #include <string.h>
 #include <string>
@@ -51,10 +52,19 @@ struct PipelineKey_t
 	{
 		uint8_t enable, src, dst, op, srcA, dstA, opA, mask;
 	} blend[4];
-	uint8_t topologyClass, fillMode;
+	uint8_t topologyClass, fillMode, plain;
 	uint16_t instanceMask;		// streams stepped per instance
 };
 #pragma pack( pop )
+
+// plain.frag's
+struct PlainConstants_t
+{
+	float tint[4];
+	float view[4];
+	float range;
+	int clay;
+};
 
 // A draw's dynamic state
 struct DrawState_t
@@ -139,6 +149,9 @@ bool CVkDevice::InitDraw()
 	VkPipelineLayoutCreateInfo pci = { VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO };
 	pci.setLayoutCount = 1;
 	pci.pSetLayouts = &m_SetLayout;
+	const VkPushConstantRange plain = { VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof( PlainConstants_t ) };
+	pci.pushConstantRangeCount = 1;
+	pci.pPushConstantRanges = &plain;
 	if ( vkCreatePipelineLayout( m_Device, &pci, nullptr, &m_PipelineLayout ) != VK_SUCCESS )
 		return false;
 
@@ -270,6 +283,9 @@ void CVkDevice::ShutdownDraw()
 	for ( UploadChunk_t &c : m_UploadChunks )
 		vmaDestroyBuffer( m_Allocator, c.buffer, c.alloc );
 	m_UploadChunks.RemoveAll();
+	if ( m_PlainModule )
+		vkDestroyShaderModule( m_Device, m_PlainModule, nullptr );
+	m_PlainModule = VK_NULL_HANDLE;
 	if ( m_PipelineLayout )
 		vkDestroyPipelineLayout( m_Device, m_PipelineLayout, nullptr );
 	if ( m_SetLayout )
@@ -506,6 +522,21 @@ static VkStencilOpState StencilState( const DWORD *rs, bool bBack )
 	return s;
 }
 
+void CVkDevice::SetPlainLook( const GmxPlainLook *look )
+{
+	m_bPlain = look != nullptr;
+	if ( !look )
+		return;
+	m_PlainLook = *look;
+	if ( m_PlainModule )
+		return;
+	VkShaderModuleCreateInfo ci = { VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO };
+	ci.codeSize = sizeof( g_PlainPS );
+	ci.pCode = g_PlainPS;
+	if ( vkCreateShaderModule( m_Device, &ci, nullptr, &m_PlainModule ) != VK_SUCCESS )
+		m_bPlain = false;
+}
+
 bool CVkDevice::PrepareDraw( D3DPRIMITIVETYPE type )
 {
 	VK_LOCK();
@@ -523,6 +554,11 @@ bool CVkDevice::PrepareDraw( D3DPRIMITIVETYPE type )
 	// no pixel shader draws depth only, as DepthWrite does when nothing needs its colour
 	static const DxsoShaderInfo_t s_NoPixelShader = {};
 	bool bDepthOnly = !m_pPixelShader;
+	const bool bColor = !bDepthOnly && ( m_RenderStates[D3DRS_COLORWRITEENABLE] & 0xF );
+	// lines don't hide each other, and what a cut out surface is cut by is in its own shader
+	if ( m_bPlain && ( ( bColor && m_RenderStates[D3DRS_ALPHABLENDENABLE] ) || ( !bColor && m_PlainLook.lines ) ) )
+		return false;
+	const bool bPlain = m_bPlain && bColor && ( m_PlainLook.lines || !m_RenderStates[D3DRS_ALPHATESTENABLE] );
 	const DxsoShaderInfo_t &vsInfo = m_pVertexShader->Info();
 	const DxsoShaderInfo_t &psInfo = bDepthOnly ? s_NoPixelShader : m_pPixelShader->Info();
 	uint32_t psReads = bDepthOnly ? 0 : m_pPixelShader->NativeReads();
@@ -599,6 +635,12 @@ bool CVkDevice::PrepareDraw( D3DPRIMITIVETYPE type )
 	key.ps = bDepthOnly ? 0 : m_pPixelShader->Id();
 	key.vsVariant = vsVar;
 	key.psVariant = psVar;
+	if ( bPlain )
+	{
+		key.plain = 1;
+		key.ps = 0;
+		key.psVariant = DxsoVariant_t();
+	}
 	uint32_t found = 0;
 	const bool bPlants = m_nPlantBatch >= 0, bWorld = m_nWorldDraws || bPlants;
 	if ( bWorld )
@@ -682,7 +724,7 @@ bool CVkDevice::PrepareDraw( D3DPRIMITIVETYPE type )
 		key.depth = m_pDepthStencil->Texture()->Info()->format;
 	key.samples = m_pRenderTargets[0]->Texture()->m_MultiSample >= D3DMULTISAMPLE_2_SAMPLES ? m_pRenderTargets[0]->Texture()->m_MultiSample : 1;
 	key.topologyClass = type == D3DPT_POINTLIST ? 0 : ( type == D3DPT_LINELIST || type == D3DPT_LINESTRIP ) ? 1 : 2;
-	key.fillMode = (uint8_t)rs[D3DRS_FILLMODE];
+	key.fillMode = bPlain && m_PlainLook.lines ? (uint8_t)D3DFILL_WIREFRAME : (uint8_t)rs[D3DRS_FILLMODE];
 	if ( m_StreamFreq[0] & D3DSTREAMSOURCE_INDEXEDDATA )
 	{
 		for ( uint32_t s = 1; s < 16; s++ )
@@ -720,7 +762,9 @@ bool CVkDevice::PrepareDraw( D3DPRIMITIVETYPE type )
 		stages[1].pName = "main";
 		CVkShader::SpecData_t vsSpec, psSpec;
 		stages[0].pSpecializationInfo = m_pVertexShader->SpecInfo( vsSpec );
-		if ( !bDepthOnly )
+		if ( bPlain )
+			stages[1].module = m_PlainModule;
+		else if ( !bDepthOnly )
 			stages[1].pSpecializationInfo = m_pPixelShader->SpecInfo( psSpec );
 
 		VkVertexInputBindingDescription bindings[16];
@@ -825,6 +869,21 @@ bool CVkDevice::PrepareDraw( D3DPRIMITIVETYPE type )
 	if ( cache.boundPipeline != pipeline )
 		vkCmdBindPipeline( cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline );
 	cache.boundPipeline = pipeline;
+	if ( bPlain )
+	{
+		PlainConstants_t plain = {};
+		const VkFormatInfo_t *pTarget = m_pRenderTargets[0]->Texture()->Info();
+		const bool bLinear = m_bRenderingSRGB && pTarget->srgb;
+		for ( int i = 0; i < 4; i++ )
+			plain.tint[i] = bLinear && i < 3 ? powf( m_PlainLook.color[i], 2.2f ) : m_PlainLook.color[i];
+		plain.view[0] = m_PlainLook.halfSize[0];
+		plain.view[1] = m_PlainLook.halfSize[1];
+		plain.view[2] = (float)MAX( 1u, m_Viewport.Width );
+		plain.view[3] = (float)MAX( 1u, m_Viewport.Height );
+		plain.range = IsDepthReversed() ? -m_PlainLook.range : m_PlainLook.range;
+		plain.clay = !m_PlainLook.lines;
+		vkCmdPushConstants( cmd, m_PipelineLayout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof( plain ), &plain );
+	}
 
 	// dynamic state, y flipped so clip space matches d3d9
 	DrawState_t now;

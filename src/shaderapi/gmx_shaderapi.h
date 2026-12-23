@@ -152,6 +152,15 @@ struct GmxPlantView
 	bool hides;					// leave out what's hidden in the view CullWorldAgain was last for
 };
 
+// Surfaces drawn plain, for a view that shows shapes only
+struct GmxPlainLook
+{
+	bool lines;					// their edges in color, else as if they were clay of it, lit from beside the eye
+	float color[4];				// as shown on screen
+	float halfSize[2];			// half the view's width and height, one unit away or in an orthographic view
+	float range;				// how far an orthographic view's depth reaches, 0 for perspective
+};
+
 class IGmxShaderApi
 {
 public:
@@ -226,4 +235,7 @@ public:
 
 	// gmx_detail_distance
 	virtual float DetailDistance() = 0;
+
+	// Render thread, in order with the drawing: the draws after it are plain, or not with null. What's blended isn't drawn
+	virtual void SetPlainLook( const GmxPlainLook *look ) = 0;
 };

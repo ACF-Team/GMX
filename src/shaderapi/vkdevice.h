@@ -549,6 +549,7 @@ public:
 	void SetDepthProjection( const float *pMatrix );
 	// draws the draws after it this share of their distance nearer
 	void SetDepthNearer( float share ) { m_flDepthNearer = share; }
+	void SetPlainLook( const GmxPlainLook *look );
 	bool IsDepthReversed() const { return m_bRenderingDepth && m_pDepthStencil->Texture()->Info()->reversed; }
 
 	// GMX's sun: what every draw gets at DXSO_BINDING_GMX_SUN, cascades null while they aren't bound
@@ -828,6 +829,9 @@ private:
 	float m_DepthRow[4] = {};		// DxsoState_t's depthRow
 	bool m_bDepthRow = false;
 	float m_flDepthNearer = 0.0f;
+	bool m_bPlain = false;
+	GmxPlainLook m_PlainLook = {};
+	VkShaderModule m_PlainModule = VK_NULL_HANDLE;	// made when it's first needed
 	D3DMATRIX m_Transforms[512];
 	D3DLIGHT9 m_Lights[8];
 	BOOL m_LightEnabled[8];

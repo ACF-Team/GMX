@@ -226,9 +226,11 @@ namespace gmx::editor
 	ViewShapes ViewCanvas::Shapes() const
 	{
 		const auto& look = Look::Get();
-		const bool level = picture_->HasLevel() && panel_.state.shading >= Shading::Textured;
+		const bool level = picture_->HasLevel();
 		ViewShapes shapes;
-		shapes.level = level;
+		if (level)
+			shapes.level = panel_.state.shading;
+		shapes.plain = look(panel_.state.shading == Shading::Wireframe ? Color::ViewObject : Color::ViewBack).rgba();
 		shapes.back = look(Color::ViewBack).rgba();
 		shapes.lines = Grid();
 		const auto line = look(Color::ViewObject).rgba(), selected = look(Color::ViewSelected).rgba(), trigger = look(Color::ViewSelected).darker(125).rgba();

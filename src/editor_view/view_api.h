@@ -25,6 +25,16 @@ namespace gmx::editor_view
 		Color color;
 	};
 
+	enum class Look : int
+	{
+		/// Without the compiled map: only what's in the frame
+		None,
+		Lines,
+		Clay,
+		Textured,
+		Lit,
+	};
+
 	struct Frame
 	{
 		/// In pixels
@@ -40,8 +50,10 @@ namespace gmx::editor_view
 		double halfHeight;
 		/// Nothing nearer is drawn
 		double nearest;
-		/// Without it only what's in this frame is drawn
-		bool level;
+		/// How the compiled map is drawn
+		Look look;
+		/// Its edges, or what it's made of
+		Color plain;
 		/// Where there's nothing
 		Color back;
 
@@ -85,7 +97,7 @@ namespace gmx::editor_view
 	};
 
 	/// Another number with every change here
-	inline constexpr int Version = 1;
+	inline constexpr int Version = 2;
 	/// gmx_editor_view.dll's export. Null for another version
 	using GetRendererFn = Renderer* (*)(int version);
 	inline constexpr const char* GetRendererName = "GmxEditorRenderer";

@@ -2,6 +2,7 @@
 
 #include "editor_qt/logic/view_shapes.h"
 
+#include <optional>
 #include <vector>
 
 namespace gmx::editor
@@ -18,8 +19,10 @@ namespace gmx::editor
 		std::vector<ShapeLine> lines;
 		/// Never behind anything
 		std::vector<ShapeLine> over;
-		/// Whether the compiled map is drawn
-		bool level = false;
+		/// The compiled map as the shading has it, or none of it
+		std::optional<Shading> level;
+		/// Its colour in wireframe, or solid
+		ShapeColor plain = 0;
 		/// Where there's nothing
 		ShapeColor back = 0;
 	};

@@ -3,9 +3,11 @@
 
 #include "gmx/client/level_renderer.h"
 #include "gmx/client/level_view.h"
+#include "gmx/client/render_thread.h"
 #include "gmx/level/level_file.h"
 #include "gmx/log.h"
 #include "gmx/world/keyvalue_text.h"
+#include "shaderapi/gmx_shaderapi.h"
 
 #include <algorithm>
 #include <array>
@@ -32,6 +34,8 @@ namespace gmx::editor_view
 		public:
 			std::shared_ptr<const level::Level> level;
 			std::optional<Vector3d> sun;
+			/// The view being drawn shows shapes only
+			bool plain = false;
 
 			std::shared_ptr<const level::Level> Level() override { return level; }
 			void* Materials() override { return MaterialSystem(); }
@@ -45,6 +49,8 @@ namespace gmx::editor_view
 				return bytes;
 			}
 			std::optional<Vector3d> EnvSun() override { return sun; }
+			int SunQuality() override { return plain ? 0 : DrawHost::SunQuality(); }
+			float DetailDistance() override { return plain ? 0.0f : DrawHost::DetailDistance(); }
 		};
 
 		class Sink final : public LogSink
@@ -291,16 +297,31 @@ namespace gmx::editor_view
 				camera.fov = std::atan(std::tan(frame.fov * std::numbers::pi / 360.0) * camera.aspect) * 360.0 / std::numbers::pi;
 				camera.halfHeight = frame.halfHeight;
 				camera.zNear = frame.nearest;
+				// depths near enough each other for clay's light
+				if (frame.halfHeight > 0.0 && frame.look == Look::Clay)
+				{
+					const double reach = std::clamp(frame.halfHeight * 256.0, 65536.0, 400000.0);
+					camera.zNear = std::max(camera.zNear, -reach);
+					camera.zFar = reach;
+				}
 				auto over = [&](const client::LevelSpace& space) { DrawShapes(space, frame); };
 				const auto space = client::SpaceOf(camera);
-				if (frame.level && host_.level)
+				if (frame.look != Look::None && host_.level)
 				{
-					if (frame.halfHeight <= 0.0 && !sky_.name.empty())
+					const bool plain = frame.look == Look::Lines || frame.look == Look::Clay;
+					if (!plain && frame.halfHeight <= 0.0 && !sky_.name.empty())
 						DrawSky(sky_.name, sky_.paint, Rows(space.view), Rows(space.projection));
 					auto& view = views_[window];
 					if (!view)
 						view = std::make_unique<client::LevelView>();
-					view->Draw(camera, over);
+					if (plain)
+						SetPlain(frame, camera, space);
+					host_.plain = plain;
+					view->Draw(camera, [&](const client::LevelSpace& drawn) {
+						if (plain)
+							client::QueueOnRenderThread([this] { host_.ShaderApi()->SetPlainLook(nullptr); });
+						over(drawn);
+					});
 				}
 				else
 				{
@@ -321,6 +342,19 @@ namespace gmx::editor_view
 			};
 
 			static const double (&Rows(const client::LevelMatrix& matrix))[16] { return *reinterpret_cast<const double(*)[16]>(matrix.data()); }
+
+			void SetPlain(const Frame& frame, const client::LevelCamera& camera, const client::LevelSpace& space)
+			{
+				GmxPlainLook look{};
+				look.lines = frame.look == Look::Lines;
+				for (int i = 0; i < 3; ++i)
+					look.color[i] = static_cast<float>((frame.plain >> (16 - i * 8)) & 255) / 255.0f;
+				look.color[3] = 1.0f;
+				look.halfSize[0] = static_cast<float>(1.0 / space.projection[0]);
+				look.halfSize[1] = static_cast<float>(1.0 / space.projection[5]);
+				look.range = frame.halfHeight > 0.0 ? static_cast<float>(camera.zFar - camera.zNear) : 0.0f;
+				client::QueueOnRenderThread([this, look] { host_.ShaderApi()->SetPlainLook(&look); });
+			}
 
 			void TakeLoaded()
 			{

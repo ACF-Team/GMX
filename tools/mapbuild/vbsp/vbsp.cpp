@@ -5,6 +5,8 @@
 // $NoKeywords: $
 //=============================================================================//
 
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
 #include "vbsp.h"
 #include "gmxmaplib.h"
 #include "detail.h"
@@ -1667,6 +1669,11 @@ int RunVBSP( int argc, char **argv )
 	DeleteMaterialReplacementKeys();
 	ShutdownMaterialSystem();
 	CmdLib_Cleanup();
+#ifdef GMXC
+	// letting go of a big map takes seconds, and it's all gone with the program anyway
+	fflush( NULL );
+	TerminateProcess( GetCurrentProcess(), 0 );
+#endif
 	return 0;
 }
 

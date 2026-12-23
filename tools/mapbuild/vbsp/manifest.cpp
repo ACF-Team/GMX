@@ -450,7 +450,7 @@ bool CManifest::LoadVMFManifest( const char *pszFileName )
 
 	if ( eResult == ChunkFile_Ok )
 	{
-		int index = g_Maps.AddToTail( new CMapFile() );
+		int index = g_Maps.AddToTail( CMapFile::New() );
 		g_LoadingMap = g_Maps[ index ];
 		if ( g_MainMap == NULL )
 		{

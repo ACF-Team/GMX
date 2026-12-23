@@ -5,6 +5,8 @@
 // $NoKeywords: $
 //=============================================================================//
 
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
 #include "vbsp.h"
 #include "map_shared.h"
 #include "disp_vbsp.h"
@@ -61,33 +63,21 @@ char CMapFile::m_InstancePath[ MAX_PATH ] = "";
 int	CMapFile::m_InstanceCount = 0;
 int	CMapFile::c_areaportals = 0;
 
-void CMapFile::Init( void )
+CMapFile *CMapFile::New()
 {
+	CMapFile *map = (CMapFile *)VirtualAlloc( NULL, sizeof( CMapFile ), MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE );
+	if ( !map )
+		Error( "No memory for a map\n" );
 	entity_num = 0;
-	num_entities = 0;
+	map->m_StartMapOverlays = g_aMapOverlays.Count();
+	map->m_StartMapWaterOverlays = g_aMapWaterOverlays.Count();
+	map->g_ClipTexinfo = -1;
+	return map;
+}
 
-	nummapplanes = 0;
-	memset( mapplanes, 0, sizeof( mapplanes ) );
-
-	nummapbrushes = 0;
-	memset( mapbrushes, 0, sizeof( mapbrushes ) );
-
-	nummapbrushsides = 0;
-	memset( brushsides, 0, sizeof( brushsides ) );
-
-	memset( side_brushtextures, 0, sizeof( side_brushtextures ) );
-
-	memset( planehash, 0, sizeof( planehash ) );
-
-	m_ConnectionPairs = NULL;
-
-	m_StartMapOverlays = g_aMapOverlays.Count();
-	m_StartMapWaterOverlays = g_aMapWaterOverlays.Count();
-
-	c_boxbevels = 0;
-	c_edgebevels = 0;
-	c_clipbrushes = 0;
-	g_ClipTexinfo = -1;
+void CMapFile::Delete( CMapFile *map )
+{
+	VirtualFree( map, 0, MEM_RELEASE );
 }
 
 
@@ -2107,6 +2097,12 @@ void CMapFile::CheckForInstances( const char *pszFileName )
 		return;
 	}
 
+	bool bInstances = false;
+	for ( int i = 0; i < num_entities && !bInstances; i++ )
+		bInstances = !strcmp( ValueForKey( &entities[ i ], "classname" ), "func_instance" );
+	if ( !bInstances )
+		return;
+
 	char	GameInfoPath[ MAX_PATH ];
 
 	g_pFullFileSystem->RelativePathToFullPath( "gameinfo.txt", "MOD", GameInfoPath, sizeof( GameInfoPath ) );
@@ -2161,7 +2157,7 @@ void CMapFile::CheckForInstances( const char *pszFileName )
 					if ( LoadMapFile( InstancePath ) )
 					{
 						MergeInstance( &entities[ i ], g_LoadingMap );
-						delete g_LoadingMap;
+						CMapFile::Delete( g_LoadingMap );
 						bLoaded = true;
 					}
 				}
@@ -2720,7 +2716,7 @@ bool LoadMapFile( const char *pszFileName )
 		//
 		if (eResult == ChunkFile_Ok)
 		{
-			int index = g_Maps.AddToTail( new CMapFile() );
+			int index = g_Maps.AddToTail( CMapFile::New() );
 			g_LoadingMap = g_Maps[ index ];
 			if ( g_MainMap == NULL )
 			{

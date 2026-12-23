@@ -307,9 +307,9 @@ class CManifest;
 class CMapFile
 {
 public:
-			CMapFile( void ) { Init(); }
-
-	void	Init( void );
+	// GMX: one takes some 250 MB, nearly all of it zeros. New has them from the system without writing them
+	static CMapFile		*New();
+	static void			Delete( CMapFile *map );
 
 	void				AddPlaneToHash (plane_t *p);
 	int					CreateNewFloatPlane (DVector& normal, double dist);
@@ -388,6 +388,9 @@ public:
 
 	int					m_StartMapOverlays;
 	int					m_StartMapWaterOverlays;
+
+private:
+	CMapFile( void );
 };
 
 extern CMapFile	*g_MainMap;

@@ -249,6 +249,102 @@ namespace gmx::editor
 			Property property_;
 		};
 
+		/// A check that's a button of an icon or a letter
+		class IconCheck : public Field
+		{
+		public:
+			IconCheck(QWidget* parent, const Property& property) : Field(parent)
+			{
+				const bool letter = property.icon.size() == 1;
+				auto* layout = new QHBoxLayout(this);
+				layout->setContentsMargins(0, 0, 0, 0);
+				button_ = new Button(this, letter ? QString() : Q(property.icon), letter ? Q(property.icon) : QString());
+				button_->SetCentered();
+				if (!letter)
+					setFixedSize(Look::Get().Px(24), Look::Get().Px(24));
+				if (property.name != property.icon)
+					SetTip(*button_, Q(property.name));
+				layout->addWidget(button_);
+				Set(property);
+			}
+
+			void Set(const Property& property) override
+			{
+				const bool on = std::get<bool>(property.value);
+				button_->SetOn(on);
+				button_->setEnabled(property.set != nullptr);
+				button_->clicked = property.set ? std::function([set = property.set, on] { set(!on, false); }) : nullptr;
+			}
+
+		protected:
+			void showEvent(QShowEvent*) override
+			{
+				if (joinedLeft_)
+					button_->JoinLeft();
+			}
+
+		private:
+			Button* button_;
+		};
+
+		/// A curve from the left to the right
+		class GraphBox : public Field
+		{
+		public:
+			GraphBox(QWidget* parent, const Property& property) : Field(parent)
+			{
+				setFixedHeight(Look::Get().Px(88));
+				Set(property);
+			}
+
+			void Set(const Property& property) override
+			{
+				points_ = property.points;
+				update();
+			}
+
+		protected:
+			void paintEvent(QPaintEvent*) override
+			{
+				const auto& look = Look::Get();
+				QPainter painter(this);
+				DrawBox(painter, rect(), look(Color::Field), look(Color::Line), joinedLeft_, joinedAbove_);
+				auto line = look(Color::Line);
+				line.setAlphaF(0.4f);
+				for (int i = 1; i < 4; ++i)
+				{
+					painter.fillRect(width() * i / 4, 1, 1, height() - 2, line);
+					painter.fillRect(1, height() * i / 4, width() - 2, 1, line);
+				}
+				if (points_.size() < 2)
+					return;
+				const double edge = look.Px(8), wide = width() - 2.0 * edge, tall = height() - 2.0 * edge;
+				QPolygonF curve;
+				for (std::size_t i = 0; i < points_.size(); ++i)
+					curve.push_back({edge + wide * static_cast<double>(i) / static_cast<double>(points_.size() - 1), edge + tall * (1.0 - std::clamp(points_[i], 0.0, 1.0))});
+				auto under = curve;
+				under.push_back({curve.last().x(), height() - 1.0});
+				under.push_back({curve.first().x(), height() - 1.0});
+				painter.setRenderHint(QPainter::Antialiasing);
+				const auto color = look(Color::Selected);
+				auto fill = color;
+				fill.setAlphaF(0.2f);
+				painter.setPen(Qt::NoPen);
+				painter.setBrush(fill);
+				painter.drawPolygon(under);
+				painter.setBrush(Qt::NoBrush);
+				painter.setPen(QPen(color, 1.5 * look.Scale()));
+				painter.drawPolyline(curve);
+				painter.setPen(Qt::NoPen);
+				painter.setBrush(color);
+				for (const auto& end : {curve.first(), curve.last()})
+					painter.drawEllipse(end, look.Px(3), look.Px(3));
+			}
+
+		private:
+			std::vector<double> points_;
+		};
+
 		class ChoiceBox : public Field
 		{
 		public:
@@ -306,10 +402,15 @@ namespace gmx::editor
 					button->SetCentered();
 					if (!buttons_.empty())
 						button->JoinLeft();
-					// a long one gets more
-					layout->addWidget(button, button->sizeHint().width());
 					buttons_.push_back(button);
 				}
+				int widest = 0;
+				for (const auto* button : buttons_)
+					widest = std::max(widest, button->sizeHint().width());
+				// a long one gets more where they don't fit as wide as each other
+				const bool same = widest * static_cast<int>(buttons_.size()) <= Look::Get().Px(180);
+				for (auto* button : buttons_)
+					layout->addWidget(button, same ? 1 : button->sizeHint().width());
 				Set(property);
 			}
 
@@ -757,7 +858,9 @@ namespace gmx::editor
 		case Property::Kind::Number:
 			return new NumberField(parent, property);
 		case Property::Kind::Check:
-			return new CheckBox(parent, property);
+			return property.icon.empty() ? static_cast<Field*>(new CheckBox(parent, property)) : new IconCheck(parent, property);
+		case Property::Kind::Graph:
+			return new GraphBox(parent, property);
 		case Property::Kind::Choice:
 			return new ChoiceBox(parent, property);
 		case Property::Kind::Buttons:
@@ -791,6 +894,9 @@ namespace gmx::editor
 
 	QString NumberField::Shown() const
 	{
+		// a slider's don't jump about
+		if (property_.slider > 0.0)
+			return QString::number(property_.Number(), 'f', property_.decimals) + Q(property_.unit);
 		return Q(NumberText(property_.Number(), property_.decimals) + property_.unit);
 	}
 
@@ -799,12 +905,19 @@ namespace gmx::editor
 		const auto& look = Look::Get();
 		QPainter painter(this);
 		DrawBox(painter, rect(), look(over_ && property_.set ? Color::FieldHover : Color::Field), look(Color::Line), joinedLeft_, joinedAbove_);
+		if (property_.slider > 0.0)
+			painter.fillRect(QRectF(1, 1, (width() - 2) * Filled(property_.Number()), height() - 2), look(Color::Slider));
 		const int edge = look.Px(width() < look.Px(60) ? 4 : 9);
 		const auto inside = rect().adjusted(edge, 0, -edge, 0);
 		const auto name = Q(property_.name);
 		look.Text(painter, inside, name, look(Color::Label));
 		const int taken = name.isEmpty() ? 0 : look.TextWidth(name) + look.Px(6);
 		look.Text(painter, inside.adjusted(taken, 0, 0, 0), Shown(), look(property_.set ? Color::Text : Color::Dim), property_.atRight ? Qt::AlignRight : Qt::AlignLeft);
+	}
+
+	double NumberField::Filled(double value) const
+	{
+		return std::pow(std::clamp((value - property_.min) / (property_.max - property_.min), 0.0, 1.0), 1.0 / property_.slider);
 	}
 
 	void NumberField::enterEvent(QEnterEvent*)
@@ -869,7 +982,17 @@ namespace gmx::editor
 		if (const auto middle = mapToGlobal(rect().center()); std::abs(at.x() - middle.x()) > 200.0 && MoveMouse(*event, middle))
 			last_ = middle;
 		const double steps = moved_ / 10.0;
-		const double to = start_ + (property_.wholeSteps || event->modifiers() & Qt::ControlModifier ? std::round(steps) : steps) * property_.step;
+		const bool ctrl = event->modifiers() & Qt::ControlModifier;
+		double to = 0.0;
+		if (property_.slider > 0.0)
+		{
+			// as far as the mouse went
+			const double part = std::clamp(Filled(start_) + moved_ / std::max(1, width() - 2), 0.0, 1.0), unit = std::pow(10.0, ctrl ? -1 : -std::min(property_.decimals, 2));
+			to = property_.min + (property_.max - property_.min) * std::pow(part, property_.slider);
+			to = std::round(to / unit) * unit;
+		}
+		else
+			to = start_ + (property_.wholeSteps || ctrl ? std::round(steps) : steps) * property_.step;
 		if (std::clamp(to, property_.min, property_.max) == property_.Number())
 			return;
 		Put(to, changed_);

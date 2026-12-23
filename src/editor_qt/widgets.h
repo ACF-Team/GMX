@@ -174,6 +174,8 @@ namespace gmx::editor
 	private:
 		QString Shown() const;
 		void Put(double value, bool again);
+		/// How much of a slider is
+		double Filled(double value) const;
 
 		Property property_;
 		Line* editor_ = nullptr;

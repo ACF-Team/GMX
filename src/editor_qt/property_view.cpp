@@ -410,10 +410,14 @@ namespace gmx::editor
 		for (const auto& property : row.fields)
 		{
 			AddField(made, parent, property);
-			made.fields.back()->Join(fields->count() > 0, false);
-			fields->addWidget(made.fields.back(), property.kind == Property::Kind::Check ? 0 : 1);
+			// a letter is as wide as the others beside it
+			const bool check = property.kind == Property::Kind::Check, letter = check && property.icon.size() == 1, icon = check && property.icon.size() > 1;
+			if (icon && fields->count() > 0)
+				fields->addSpacing(look.Px(4));
+			made.fields.back()->Join(fields->count() > 0 && !icon, false);
+			fields->addWidget(made.fields.back(), check && !letter ? 0 : 1);
 		}
-		if (!row.fields.empty() && row.fields.back().kind == Property::Kind::Check)
+		if (!row.fields.empty() && row.fields.back().kind == Property::Kind::Check && row.fields.back().icon.empty())
 			fields->addStretch(1);
 		line->addLayout(fields, 1);
 		layout.addLayout(line);

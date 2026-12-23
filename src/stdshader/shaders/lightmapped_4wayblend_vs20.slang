@@ -67,7 +67,8 @@ VS_OUTPUT main( const VS_INPUT v )
 	DecompressVertex_Normal( v.vNormal, vObjNormal );
 
 	float3 worldPos = mul( float4( v.vPos, 1 ), cModel[0] );
-	float4 vProjPos = mul( float4( worldPos, 1 ), cViewProj );
+	// as lightmappedgeneric_flashlight_vs20's to the last digit, or lights on it flicker far from the frame's origin
+	float4 vProjPos = mul( float4( v.vPos.xyz, 1 ), cModelViewProj );
 	o.projPos = dx9_position( vProjPos, o.clip );
 	o.worldPos_projPosZ = float4( worldPos, vProjPos.z );
 

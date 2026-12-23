@@ -143,14 +143,14 @@
 		1 : "Yes"
 	]
 	lightradius(float) : "Light Radius" : "0" : "0: Earth's"
-	gascolor(color255) : "Gas Color" : "45 104 255"
+	gascolor(color255) : "Gas Color" : "56 112 255"
 	gas(float) : "Gas" : "1" : "1: Earth's"
 	hazecolor(color255) : "Haze Color" : "255 255 255"
 	haze(float) : "Haze" : "1" : "1: Earth's"
 	hazedark(float) : "Haze Darkness" : "1"
 	hazeforward(float) : "Haze Glow" : "0.8" : "Around the sun, -1 to 1"
 	hazefalloff(float) : "Haze Fall Off" : "0" : "0: Earth's"
-	ozonecolor(color255) : "Ozone Color" : "255 184 8" : "The light it takes"
+	ozonecolor(color255) : "Ozone Color" : "255 184 1" : "The light it takes"
 	ozone(float) : "Ozone" : "1" : "1: Earth's"
 ]
 
@@ -162,12 +162,12 @@
 	share(float) : "Air at Low" : "-1" : "1: as at sea level. -1: no change"
 	falloff(float) : "Fall Off at Low" : "0" : "0: smooth"
 	added(float) : "Added Air" : "0" : "1: as at sea level"
-	gascolor(color255) : "Gas Color" : "45 104 255"
+	gascolor(color255) : "Gas Color" : "56 112 255"
 	gas(float) : "Gas" : "0"
 	hazecolor(color255) : "Haze Color" : "255 255 255"
 	haze(float) : "Haze" : "0"
 	hazedark(float) : "Haze Darkness" : "1"
-	ozonecolor(color255) : "Ozone Color" : "255 184 8" : "The light it takes"
+	ozonecolor(color255) : "Ozone Color" : "255 184 1" : "The light it takes"
 	ozone(float) : "Ozone" : "0"
 ]
 

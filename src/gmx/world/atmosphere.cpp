@@ -268,8 +268,9 @@ namespace gmx::world
 		air.falloff = 7.93 * kilometre;
 		air.hazeFalloff = 1.2 * kilometre;
 		air.lightRadius = 6360.0 * kilometre;
-		// S. Hillaire, A Scalable and Production Ready Sky and Atmosphere Rendering Technique, 2020, table 1
-		air.makeup.gas = math::Vector3d{5.802e-6, 13.558e-6, 33.1e-6} / metre;
+		// The haze is S. Hillaire's, A Scalable and Production Ready Sky and Atmosphere Rendering Technique, 2020, table 1.
+		// The gas and ozone are fitted to skies made with the whole spectrum, by day and at dusk
+		air.makeup.gas = math::Vector3d{56.0, 112.0, 255.0} * (32.66e-6 / 255.0) / metre;
 		air.makeup.haze = math::Vector3d{3.996e-6, 3.996e-6, 3.996e-6} / metre;
 		air.makeup.hazeTaken = math::Vector3d{4.40e-6, 4.40e-6, 4.40e-6} / metre;
 
@@ -291,8 +292,7 @@ namespace gmx::world
 			layer(85.0, 100.0, 10.0, 6.7098e-6, 6.031),
 		};
 		// ozone: as much of it over the ground as Hillaire's 30 km high tent, over the whole stratosphere
-		// Its red is the light a screen's red is, around 610 nm, where ozone takes the most. His is 680 nm, and purple at dusk
-		air.layers[1].makeup.taken = math::Vector3d{255.0, 184.0, 8.0} * (2.60e-6 / 255.0) * EarthOzoneShare / metre;
+		air.layers[1].makeup.taken = math::Vector3d{255.0, 184.0, 1.0} * (2.405e-6 / 255.0) * EarthOzoneShare / metre;
 		return air;
 	}
 }

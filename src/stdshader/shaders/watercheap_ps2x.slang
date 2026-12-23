@@ -202,7 +202,7 @@ float4 main( PS_INPUT i ) : SV_Target
 	{
 		// in place of a cubemap of one hour
 		if ( dx9_airWorld[0].w != 0.0 )
-			specularLighting = GmxAirMirrored( reflectVect );
+			specularLighting = GmxAirMirrored( reflectVect ) + GmxSunOnWater( worldSpaceEye, worldSpaceNormal );
 		waterColour *= GmxWaterLight();
 	}
 	specularLighting *= g_ReflectTint.xyz;

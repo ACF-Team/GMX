@@ -12,7 +12,7 @@ namespace gmx::world
 	{
 		constexpr math::Vector3d White{255.0, 255.0, 255.0};
 		/// Earth's gas and ozone, brightest at 255
-		constexpr math::Vector3d GasBlue{45.0, 104.0, 255.0}, OzoneOrange{255.0, 184.0, 8.0};
+		constexpr math::Vector3d GasBlue{56.0, 112.0, 255.0}, OzoneOrange{255.0, 184.0, 1.0};
 
 		constexpr math::Vector3d One(double value)
 		{
@@ -89,7 +89,7 @@ namespace gmx::world
 		constexpr double UsualSideFade = 0.25, UsualBlend = 0.25;
 
 		/// Earth's makeup by its brightest channel, for a metre
-		constexpr double EarthGas = 33.1e-6, EarthHaze = 3.996e-6, EarthHazeTaken = 4.40e-6, EarthOzone = 2.60e-6;
+		constexpr double EarthGas = 32.66e-6, EarthHaze = 3.996e-6, EarthHazeTaken = 4.40e-6, EarthOzone = 2.405e-6;
 
 		/// A part's keys. What isn't a number is as if it wasn't set
 		struct Keys

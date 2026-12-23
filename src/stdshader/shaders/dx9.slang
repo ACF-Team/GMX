@@ -256,20 +256,20 @@ float4 dx9_output( float4 color )
 [[vk::binding( 30, 0 )]] Sampler3D gmx_airLefts;
 [[vk::binding( 31, 0 )]] Sampler2D gmx_airAround;
 
-// The air's light as a photograph has it: more contrast and deeper colours, and what's too bright keeps its colour. Has to
-// agree with sky.frag's Film
+// The air's light as a photograph has it: more contrast, bright colours go over into white. Has to agree with sky.frag's
+// Film and vkdxso.cpp's air_film
 float3 GmxAirFilm( float3 light )
 {
 	float earthly = dx9_airSky[2].w;
-	light = 0.3 * pow( max( light, 0.0 ) / 0.27, 1.4 );
-	// red and blue light together make white, not green, but for three lone colours
-	light = max( lerp( dot( light, float3( 0.2126, 0.7152, 0.0722 ) ).xxx, light, 1.2 ), 0.0 );
-	light.g = lerp( light.g, min( light.g, 0.42 * ( light.r + light.b ) + 0.16 * max( light.r, light.b ) ), earthly );
-	float most = max( light.r, max( light.g, light.b ) );
-	if ( most <= 0.35 )
-		return light;
-	float shown = 0.35 + 0.55 * ( 1.0 - exp( ( 0.35 - most ) / 1.1 ) );
-	return lerp( light * ( shown / most ), float3( shown, shown, shown ), clamp( ( most - 2.0 ) / 60.0, 0.0, 0.06 ) );
+	light = max( light, 0.0 );
+	light = 0.33 * pow( lerp( light, dot( light, 1.0 / 3.0 ).xxx, 0.1 ) / 0.27, 1.45 );
+	light = 0.78 * ( 1.0 - exp( -light / 0.78 ) );
+	light = ( light - 0.08 * dot( light, 1.0 / 3.0 ) ) / 0.92;
+	light = max( lerp( dot( light, float3( 0.2126, 0.7152, 0.0722 ) ).xxx, light, 1.22 ), 0.0 );
+	// no green between a sunset's orange and the blue over it
+	float over = light.g - 0.46 * light.r - 0.54 * light.b, wide = 0.08 * max( light.r, max( light.g, light.b ) );
+	light.g = max( light.g - earthly * 0.5 * ( over + sqrt( over * over + wide * wide ) ), 0.0 );
+	return light;
 }
 
 // What the sky pass draws that way when nothing's in front, sky.frag's

@@ -25,7 +25,7 @@ TEST(AirLight, StraightDownIsWhatTheAirLeaves)
 {
 	// the gas over sea level is as deep as its scale height at that density, 8.4 km or so
 	const auto through = Earth().Through(0.0, 1.0);
-	const Vector3d gas{5.802e-6, 13.558e-6, 33.1e-6};
+	const Vector3d gas{7.172e-6, 14.345e-6, 32.66e-6};
 	for (std::size_t i = 0; i < 3; ++i)
 	{
 		const double least = gas[i] * 8000.0 + 8.4e-6 * 1200.0, most = least + gas[i] * 900.0 + 0.045;

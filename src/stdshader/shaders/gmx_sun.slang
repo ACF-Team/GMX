@@ -155,6 +155,19 @@ float3 GmxWaterLight()
 {
 	return gmx_sky.w == 0.0 ? float3( 1.0, 1.0, 1.0 ) : saturate( gmx_sky.rgb + gmx_sunColour.rgb * saturate( gmx_sunDirection.z ) );
 }
+
+// The sun on waves that are too small to see. eye is the way to the eye
+float3 GmxSunOnWater( float3 eye, float3 normal )
+{
+	if ( gmx_sky.w == 0.0 )
+		return float3( 0.0, 0.0, 0.0 );
+	// how steep they are, C. Cox and W. Munk, in a light wind
+	const float steep = 0.02;
+	float up = max( dot( normalize( eye + gmx_sunDirection.xyz ), normalize( normal ) ), 0.05 );
+	float share = exp( ( 1.0 - 1.0 / ( up * up ) ) / steep ) / ( 4.0 * 3.14159265 * steep * max( eye.z, 0.12 ) );
+	float3 light = 0.6 * gmx_sunColour.rgb * share;
+	return light / ( 1.0 + light );
+}
 #endif
 
 // What the debug modes draw in place of the surface's colour

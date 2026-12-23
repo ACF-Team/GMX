@@ -87,14 +87,14 @@ static const char *DXSO_AIR = R"(
 vec3 air_film(vec3 light)
 {
 	float earthly = airSky[2].w;
-	light = 0.3 * pow(max(light, vec3(0.0)) / 0.27, vec3(1.4));
-	light = max(mix(vec3(dot(light, vec3(0.2126, 0.7152, 0.0722))), light, 1.2), vec3(0.0));
-	light.g = mix(light.g, min(light.g, 0.42 * (light.r + light.b) + 0.16 * max(light.r, light.b)), earthly);
-	float most = max(light.r, max(light.g, light.b));
-	if (most <= 0.35)
-		return light;
-	float shown = 0.35 + 0.55 * (1.0 - exp((0.35 - most) / 1.1));
-	return mix(light * (shown / most), vec3(shown), clamp((most - 2.0) / 60.0, 0.0, 0.06));
+	light = max(light, vec3(0.0));
+	light = 0.33 * pow(mix(light, vec3(dot(light, vec3(1.0 / 3.0))), 0.1) / 0.27, vec3(1.45));
+	light = 0.78 * (1.0 - exp(-light / 0.78));
+	light = (light - 0.08 * dot(light, vec3(1.0 / 3.0))) / 0.92;
+	light = max(mix(vec3(dot(light, vec3(0.2126, 0.7152, 0.0722))), light, 1.22), vec3(0.0));
+	float over = light.g - 0.46 * light.r - 0.54 * light.b, wide = 0.08 * max(light.r, max(light.g, light.b));
+	light.g = max(light.g - earthly * 0.5 * (over + sqrt(over * over + wide * wide)), 0.0);
+	return light;
 }
 
 vec3 air_behind(vec3 way)

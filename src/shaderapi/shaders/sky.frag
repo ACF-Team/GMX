@@ -89,14 +89,17 @@ vec3 Stars( vec3 way, float pixel )
 	return sum;
 }
 
+// What a sun's half size is drawn as over what it is
+const float DISC = 1.6;
+
 void Disc( int s, vec3 way, inout vec3 sky_ )
 {
 	const vec3 star = StarWay( s, vec3( 0.0 ) );
-	const float size = max( stars[s].light.w, ground.w * 0.75 ), off = length( way - star ), away = off / size, edge = ground.w / size;
-	const float part = clamp( ( 1.0 - away ) / edge + 0.5, 0.0, 1.0 );
+	const float size = max( stars[s].light.w * DISC, ground.w * 0.75 ), off = length( way - star ), away = off / size;
 	if ( off > 0.5 )
 		return;
-	vec3 light = stars[s].light.rgb / max( max( stars[s].light.r, stars[s].light.g ), max( stars[s].light.b, 1e-12 ) ), glare = light;
+	const float all = max( max( stars[s].light.r, stars[s].light.g ), max( stars[s].light.b, 1e-12 ) );
+	vec3 light = stars[s].light.rgb / all, glare = light;
 	for ( int i = 0; i < count.x; i++ )
 	{
 		const Atmosphere a = airs[i];
@@ -104,33 +107,37 @@ void Disc( int s, vec3 way, inout vec3 sky_ )
 		light *= ToStar( a, spot, vec3( 0.0 ), way, way, 0.0, 1e-7 );
 		glare *= ToStar( a, spot, vec3( 0.0 ), way, star, 0.0, stars[s].light.w );
 	}
-	// far brighter than can be shown: white high up, and in the colour the air leaves it further down, darker to its edge
-	const float most = max( light.r, max( light.g, light.b ) ), glares = max( glare.r, max( glare.g, glare.b ) );
-	if ( most > 0.0 && part > 0.0 )
-	{
-		const vec3 shown = mix( light / most, vec3( 1.0 ), smoothstep( 0.0, 0.65, most ) ) * mix( 0.85, 1.15, smoothstep( 0.0, 0.25, most ) );
-		const float in_ = sqrt( max( 1.0 - away * away, 0.0 ) );
-		sky_ = mix( sky_, max( shown * pow( vec3( max( in_, 0.05 ) ), vec3( 0.1, 0.2, 0.3 ) ), sky_ * 1.1 ), part );
-	}
-	// what a bright light does in an eye
-	const float near = off / max( stars[s].light.w, 0.00465 );
+	// the glow in an eye or a lens, less of it from a low sun
+	const float glares = max( glare.r, max( glare.g, glare.b ) ), near = max( off - size, 0.0 ) / max( stars[s].light.w, 0.00465 );
 	if ( glares > 0.0 )
-		sky_ += glare * mix( 1.0, 0.35 / glares, 0.4 ) * ( 0.45 * exp( -near * near * 0.18 ) + 0.3 / ( 1.0 + near * near * 0.12 ) * max( 1.0 - off * 2.0, 0.0 ) );
+	{
+		const float close = ( 0.6 * exp( -near / 2.2 ) + 0.3 * exp( -near / 8.0 ) ) * mix( 0.6, 1.0, smoothstep( 0.02, 0.6, glares ) );
+		const float wide = 0.12 / ( 1.0 + near * near / 256.0 ) * max( 1.0 - off * 2.0, 0.0 );
+		const vec3 glow = pow( glare / glares, vec3( 0.45 ) ) * ( ( close + wide ) * smoothstep( 0.0, 0.01, glares ) );
+		sky_ += glow * max( 1.0 - sky_, vec3( 0.0 ) );
+	}
+	// far brighter than can be shown: white high up, and in the colour the air leaves it further down, darker to its edge
+	const float most = max( light.r, max( light.g, light.b ) ), part = clamp( ( 1.0 - away ) * size / ground.w + 0.5, 0.0, 1.0 );
+	if ( most > 1e-7 && part > 0.0 )
+	{
+		const float high = smoothstep( 0.1, 1.0, most ), in_ = sqrt( max( 1.0 - away * away, 0.0 ) );
+		const vec3 shown = mix( pow( light / most, vec3( 0.18 ) ), vec3( 1.0 ), high ) * ( 1.0 - ( 1.0 - in_ ) * ( 1.0 - high ) * vec3( 0.0, 0.12, 0.3 ) );
+		sky_ = mix( sky_, max( shown, sky_ ), part );
+	}
 }
 
 // GmxAirFilm in dx9.slang
 vec3 Film( vec3 light )
 {
 	const float earthly = target.w;
-	light = 0.3 * pow( max( light, vec3( 0.0 ) ) / 0.27, vec3( 1.4 ) );
-	// red and blue light together make white, not green, but for three lone colours
-	light = max( mix( vec3( dot( light, vec3( 0.2126, 0.7152, 0.0722 ) ) ), light, 1.2 ), vec3( 0.0 ) );
-	light.g = mix( light.g, min( light.g, 0.42 * ( light.r + light.b ) + 0.16 * max( light.r, light.b ) ), earthly );
-	float most = max( light.r, max( light.g, light.b ) );
-	if ( most <= 0.35 )
-		return light;
-	float shown = 0.35 + 0.55 * ( 1.0 - exp( ( 0.35 - most ) / 1.1 ) );
-	return mix( light * ( shown / most ), vec3( shown ), clamp( ( most - 2.0 ) / 60.0, 0.0, 0.06 ) );
+	light = max( light, vec3( 0.0 ) );
+	light = 0.33 * pow( mix( light, vec3( dot( light, vec3( 1.0 / 3.0 ) ) ), 0.1 ) / 0.27, vec3( 1.45 ) );
+	light = 0.78 * ( 1.0 - exp( -light / 0.78 ) );
+	light = ( light - 0.08 * dot( light, vec3( 1.0 / 3.0 ) ) ) / 0.92;
+	light = max( mix( vec3( dot( light, vec3( 0.2126, 0.7152, 0.0722 ) ) ), light, 1.22 ), vec3( 0.0 ) );
+	const float over = light.g - 0.46 * light.r - 0.54 * light.b, wide = 0.08 * max( light.r, max( light.g, light.b ) );
+	light.g = max( light.g - earthly * 0.5 * ( over + sqrt( over * over + wide * wide ) ), 0.0 );
+	return light;
 }
 
 void main()

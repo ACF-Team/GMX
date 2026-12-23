@@ -1,5 +1,7 @@
 #include "editor/object.h"
 
+#include <algorithm>
+#include <cmath>
 #include <type_traits>
 
 namespace gmx::editor
@@ -64,7 +66,7 @@ namespace gmx::editor
 				{
 					bytes += sizeof(tiles[0]);
 					if (tiles[i] && !(was && i < was->size() && (*was)[i] == tiles[i]))
-						bytes += sizeof(*tiles[i]) + tiles[i]->values.size() * sizeof(float);
+						bytes += sizeof(*tiles[i]) + tiles[i]->Size() * sizeof(std::uint16_t);
 				}
 			};
 			for (std::size_t i = 0; i < heightmap.layers.size(); ++i)
@@ -90,6 +92,46 @@ namespace gmx::editor
 		{
 			return sizeof(copies) + copies.instances.size() * sizeof(hammermesh::MeshInstance);
 		}
+	}
+
+	HeightTile HeightTile::Of(std::uint32_t x, std::uint32_t y, std::uint16_t channel, std::span<const float> values)
+	{
+		HeightTile tile{x, y, channel, 0.0f, 0.0f, {}};
+		float low = 0.0f, high = 0.0f;
+		bool any = false;
+		for (float value : values)
+		{
+			if (!std::isfinite(value))
+				continue;
+			low = any ? std::min(low, value) : value;
+			high = any ? std::max(high, value) : value;
+			any = true;
+		}
+		tile.base = low;
+		// a step that's a power of two and a base that's a multiple of it, few enough of them for a float to hold each
+		// value whole
+		if (high > low)
+		{
+			const double most = std::max(std::abs(double(low)), std::abs(double(high)));
+			int power = std::max(static_cast<int>(std::ceil(std::log2((double(high) - low) / 65535.0))), static_cast<int>(std::ceil(std::log2(most))) - 23);
+			for (;; ++power)
+			{
+				const double step = std::ldexp(1.0, power), base = std::floor(low / step) * step;
+				if ((high - base) / step > 65535.0)
+					continue;
+				tile.base = static_cast<float>(base);
+				tile.step = static_cast<float>(step);
+				break;
+			}
+		}
+		tile.numbers.reserve(values.size());
+		for (float value : values)
+		{
+			const float good = std::isfinite(value) ? value : tile.base;
+			const long number = tile.step > 0.0f ? std::lround((good - tile.base) / tile.step) : 0;
+			tile.numbers.push_back(static_cast<std::uint16_t>(std::clamp(number, 0L, 65535L)));
+		}
+		return tile;
 	}
 
 	std::size_t Cost(const Object& object, const Object* before)

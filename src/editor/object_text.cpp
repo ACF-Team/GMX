@@ -12,6 +12,7 @@ namespace gmx::editor
 	namespace
 	{
 		using namespace hammermesh;
+		using editor::HeightTile;
 
 		// The numbers of an array's elements. fn takes each by reference
 		template <class Fn, class T>
@@ -210,6 +211,8 @@ namespace gmx::editor
 			}
 
 			TextWriter& Text() { return text_; }
+			const Blocks& Store() const { return blocks_; }
+			std::vector<std::string>& Names() { return names_; }
 
 		private:
 			template <class List>
@@ -364,6 +367,8 @@ namespace gmx::editor
 			void Get(std::vector<std::string>& list) { list = GetNames(); }
 
 			TextReader& Text() { return text_; }
+			const Blocks& Store() const { return blocks_; }
+			std::vector<std::string>& Names() { return names_; }
 
 		private:
 			CurvePoint GetPoint()
@@ -402,13 +407,38 @@ namespace gmx::editor
 
 		bool Same(const FaceMapping& a, const FaceMapping& b) { return a == b; }
 
+		// without what an editor keeps in one, which another thread may be putting there
+		MeshData Arrays(const MeshData& mesh)
+		{
+			MeshData copy;
+			copy.materials = mesh.materials;
+			copy.positions = mesh.positions;
+			copy.edges = mesh.edges;
+			copy.faceFirst = mesh.faceFirst;
+			copy.faceSize = mesh.faceSize;
+			copy.cornerVerts = mesh.cornerVerts;
+			copy.cornerEdges = mesh.cornerEdges;
+			copy.colours = mesh.colours;
+			copy.blends = mesh.blends;
+			copy.hiddenVertices = mesh.hiddenVertices;
+			copy.faceMaterials = mesh.faceMaterials;
+			copy.faceMappings = mesh.faceMappings;
+			copy.lightmapScales = mesh.lightmapScales;
+			copy.smoothingGroups = mesh.smoothingGroups;
+			copy.hiddenFaces = mesh.hiddenFaces;
+			copy.uvs = mesh.uvs;
+			copy.groups = mesh.groups;
+			copy.defaultMapping = mesh.defaultMapping;
+			return copy;
+		}
+
 		void PutMesh(Writer& out, const MeshData& original)
 		{
 			const MeshData* mesh = &original;
 			MeshData ordered;
 			if (!CornersInOrder(original))
 			{
-				ordered = original;
+				ordered = Arrays(original);
 				CompactCorners(ordered);
 				RebuildEdges(ordered);
 				mesh = &ordered;
@@ -419,7 +449,7 @@ namespace gmx::editor
 			if (!Same(data.defaultMapping, MeshData{}.defaultMapping))
 				PutMapping(text, data.defaultMapping);
 			out.Put("vertices", data.positions);
-			// small: a line of vertices a face. The edges are made again from the corners but where that takes a while
+			// small: a line of vertices a face. The edges are made again from the corners
 			if (data.CornerCount() * sizeof(std::uint32_t) <= LineArrayBytes && data.FaceCount() * sizeof(std::uint32_t) <= LineArrayBytes)
 			{
 				if (data.FaceCount())
@@ -448,11 +478,6 @@ namespace gmx::editor
 			{
 				out.Put("facesizes", data.faceSize);
 				out.Put("corners", data.cornerVerts);
-				if (data.CornerCount() * sizeof(std::uint32_t) > TextArrayBytes)
-				{
-					out.Put("edges", data.edges);
-					out.Put("corneredges", data.cornerEdges);
-				}
 			}
 			out.Put("colors", data.colours);
 			out.Put("blends", data.blends);
@@ -529,10 +554,6 @@ namespace gmx::editor
 			}
 			else if (word == "corners")
 				in.Get(data.cornerVerts);
-			else if (word == "edges")
-				in.Get(data.edges);
-			else if (word == "corneredges")
-				in.Get(data.cornerEdges);
 			else if (word == "colors")
 				in.Get(data.colours);
 			else if (word == "blends")
@@ -583,43 +604,92 @@ namespace gmx::editor
 				good = good && fits(group.weights, vertices);
 			for (std::size_t c = 0; good && c < corners; ++c)
 				good = data.cornerVerts[c] < vertices;
-			if (good && data.edges.empty() && data.cornerEdges.empty())
-				RebuildEdges(data);
-			good = good && data.cornerEdges.size() == corners;
-			for (std::size_t c = 0; good && c < corners; ++c)
-				good = data.cornerEdges[c] < data.edges.size();
-			for (std::size_t e = 0; good && e < data.edges.size(); ++e)
-				good = data.edges[e].a < vertices && data.edges[e].b < vertices;
 			if (!good)
 				text.Fail("a mesh over this doesn't fit together");
+			RebuildEdges(data);
 		}
 
-		void PutTile(Writer& out, const HeightTile& tile)
+		constexpr std::size_t TilesPerBlock = 16;
+
+		// A line a tile, and its numbers in a block with those of the ones near it
+		void PutTiles(Writer& out, std::string_view name, const std::vector<HeightTilePtr>& tiles)
 		{
+			if (tiles.empty())
+				return;
 			auto& text = out.Text();
-			text.Line("tile");
-			text.Number(tile.x).Number(tile.y).Number(tile.channel);
+			std::vector<std::string> names((tiles.size() + TilesPerBlock - 1) / TilesPerBlock);
+			Parallel(names.size(), [&](std::size_t b) {
+				thread_local std::vector<std::uint16_t> numbers;
+				numbers.clear();
+				for (std::size_t i = b * TilesPerBlock; i < std::min(tiles.size(), (b + 1) * TilesPerBlock); ++i)
+					numbers.insert(numbers.end(), tiles[i]->numbers.begin(), tiles[i]->numbers.end());
+				names[b] = out.Store().Store(std::as_bytes(std::span(numbers)), sizeof(std::uint16_t));
+			});
+			text.Line(name);
+			text.Number(tiles.size());
 			text.In();
-			out.Put("values", tile.values);
+			for (const auto& tile : tiles)
+			{
+				text.LineOf(tile->x);
+				text.Number(tile->y).Number(tile->channel).Number(tile->base).Number(tile->step);
+			}
+			for (const auto& block : names)
+				text.Line(block);
 			text.Out();
+			out.Names().insert(out.Names().end(), names.begin(), names.end());
 		}
 
-		HeightTilePtr GetTile(Reader& in)
+		std::vector<HeightTilePtr> GetTiles(Reader& in, const HeightGrid& grid)
 		{
 			auto& text = in.Text();
 			const auto depth = text.Depth();
-			auto tile = std::make_shared<HeightTile>();
-			tile->x = text.Number<std::uint32_t>();
-			tile->y = text.Number<std::uint32_t>();
-			tile->channel = text.Number<std::uint16_t>();
+			const auto count = text.Number<std::size_t>();
 			text.Next();
+			std::vector<std::shared_ptr<HeightTile>> tiles;
+			std::vector<std::string> names;
+			std::vector<std::size_t> sizes;
 			while (text.At(depth + 1))
 			{
-				if (text.Word() != "values")
-					text.Fail("not something a tile has");
-				in.Get(tile->values);
+				if (tiles.size() < count)
+				{
+					auto& tile = *tiles.emplace_back(std::make_shared<HeightTile>());
+					tile.x = text.Number<std::uint32_t>();
+					tile.y = text.Number<std::uint32_t>();
+					tile.channel = text.Number<std::uint16_t>();
+					tile.base = text.Number<float>();
+					tile.step = text.Number<float>();
+					std::uint32_t width = 0, height = 0;
+					TileSize(grid, tile.x, tile.y, width, height);
+					if (!width || !height || std::size_t(width) * height > (std::size_t(1) << 26))
+						text.Fail("a tile that isn't on the heightmap");
+					sizes.push_back(std::size_t(width) * height);
+				}
+				else
+					names.emplace_back(text.Word());
+				text.Next();
 			}
-			return tile;
+			if (tiles.size() != count || names.size() != (count + TilesPerBlock - 1) / TilesPerBlock)
+				text.Fail("some of a heightmap is missing");
+			Parallel(names.size(), [&](std::size_t b) {
+				const auto first = b * TilesPerBlock, end = std::min(count, first + TilesPerBlock);
+				std::size_t all = 0;
+				for (std::size_t i = first; i < end; ++i)
+					all += sizes[i];
+				if (!Blocks::IsName(names[b]) || in.Store().SizeOf(names[b]) != all * sizeof(std::uint16_t))
+					throw std::runtime_error("a heightmap's block isn't as big as it should be");
+				thread_local std::vector<std::uint16_t> numbers;
+				numbers.resize(all);
+				in.Store().Load(names[b], std::as_writable_bytes(std::span(numbers)));
+				auto at = numbers.begin();
+				for (std::size_t i = first; i < end; ++i)
+				{
+					const auto next = at + static_cast<std::ptrdiff_t>(sizes[i]);
+					tiles[i]->numbers.assign(at, next);
+					at = next;
+				}
+			});
+			in.Names().insert(in.Names().end(), names.begin(), names.end());
+			return {tiles.begin(), tiles.end()};
 		}
 
 		void PutSettings(TextWriter& text, const Settings& settings)
@@ -680,15 +750,10 @@ namespace gmx::editor
 				text.In();
 				PutSettings(text, layer.settings);
 				text.Out();
-				for (const auto& tile : layer.tiles)
-					PutTile(out, *tile);
+				PutTiles(out, "tiles", layer.tiles);
 				text.Out();
 			}
-			text.Line("result");
-			text.In();
-			for (const auto& tile : heightmap->result)
-				PutTile(out, *tile);
-			text.Out();
+			PutTiles(out, "result", heightmap->result);
 			text.Out();
 		}
 
@@ -799,37 +864,17 @@ namespace gmx::editor
 						word = text.Word();
 						if (word == "settings")
 							layer.settings = GetSettings(text);
-						else if (word == "tile")
-							layer.tiles.push_back(GetTile(in));
+						else if (word == "tiles")
+							layer.tiles = GetTiles(in, heightmap->grid);
 						else
 							text.Fail("not something a layer has");
 					}
 				}
 				else if (word == "result")
-				{
-					text.Next();
-					while (text.At(depth + 2))
-					{
-						if (text.Word() != "tile")
-							text.Fail("not something a heightmap has");
-						heightmap->result.push_back(GetTile(in));
-					}
-				}
+					heightmap->result = GetTiles(in, heightmap->grid);
 				else
 					text.Fail("not something a heightmap has");
 			}
-			auto check = [&](const std::vector<HeightTilePtr>& tiles) {
-				for (const auto& tile : tiles)
-				{
-					std::uint32_t width = 0, height = 0;
-					TileSize(heightmap->grid, tile->x, tile->y, width, height);
-					if (!width || !height || tile->values.size() != std::size_t(width) * height)
-						text.Fail("a heightmap over this doesn't fit together");
-				}
-			};
-			for (const auto& layer : heightmap->layers)
-				check(layer.tiles);
-			check(heightmap->result);
 			return heightmap;
 		}
 

@@ -101,7 +101,7 @@ namespace
 	bool SameTiles(const std::vector<HeightTilePtr>& a, const std::vector<HeightTilePtr>& b)
 	{
 		return std::ranges::equal(a, b, [](const HeightTilePtr& x, const HeightTilePtr& y) {
-			return x->x == y->x && x->y == y->y && x->channel == y->channel && SameBytes(x->values, y->values);
+			return *x == *y;
 		});
 	}
 
@@ -206,11 +206,10 @@ namespace
 			Heightmap heightmap;
 			heightmap.grid = {300, 257, 256, 0};
 			auto tile = [&](std::uint32_t x, std::uint32_t y, std::uint32_t count, std::uint16_t channel) {
-				auto made = std::make_shared<hammermesh::HeightTile>();
-				made->x = x, made->y = y, made->channel = channel;
+				std::vector<float> values;
 				for (std::uint32_t i = 0; i < count; ++i)
-					made->values.push_back(static_cast<float>(random()) * 1e-3f);
-				return HeightTilePtr(made);
+					values.push_back(static_cast<float>(random()) * 1e-3f);
+				return std::make_shared<const HeightTile>(HeightTile::Of(x, y, channel, values));
 			};
 			heightmap.layers = {{{{"kind", "noise"}}, {tile(1, 1, 44, 0)}}, {}};
 			heightmap.result = {tile(0, 0, 65536, 0), tile(1, 0, 44 * 256, 0x101)};

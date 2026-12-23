@@ -188,11 +188,10 @@ TEST(EditorSpeed, DISABLED_SpatialIndex)
 	}
 	for (int i = 0; i < 4; ++i)
 	{
-		hammermesh::HeightTile tile;
-		tile.values.assign(256 * 256, float(i));
+		const std::vector<float> values(256 * 256, float(i));
 		Heightmap ground;
 		ground.grid = {256, 256, 256, 0};
-		ground.result.push_back(std::make_shared<const hammermesh::HeightTile>(std::move(tile)));
+		ground.result.push_back(std::make_shared<const HeightTile>(HeightTile::Of(0, 0, hammermesh::ChannelHeight, values)));
 		Object object;
 		object.shape = std::make_shared<const Heightmap>(std::move(ground));
 		object.settings = std::make_shared<const Settings>(Settings{{"size", "10000000 10000000"}});

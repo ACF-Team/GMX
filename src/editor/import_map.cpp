@@ -541,6 +541,13 @@ namespace gmx::editor
 			return tag == MaterialsTag || tag == SizesTag || tag == DefaultMappingTag || tag == VerticesTag || tag == FacesTag || tag == CornersTag || tag == VertexGroupsTag;
 		}
 
+		HeightTilePtr Numbered(hammermesh::HeightTile& tile)
+		{
+			auto made = std::make_shared<const HeightTile>(HeightTile::Of(tile.x, tile.y, tile.channel, tile.values));
+			std::vector<float>().swap(tile.values);
+			return made;
+		}
+
 		/// Turns a part's text and geometry into objects
 		class PartReader
 		{
@@ -1307,7 +1314,7 @@ namespace gmx::editor
 				auto& data = heightmaps_[*geometry];
 				heightmap.grid = data.grid;
 				for (auto& tile : data.baked)
-					heightmap.result.push_back(std::make_shared<const hammermesh::HeightTile>(std::move(tile)));
+					heightmap.result.push_back(Numbered(tile));
 				for (auto& stored : data.layers)
 				{
 					auto place = std::ranges::find(layerIds, stored.id);
@@ -1322,10 +1329,9 @@ namespace gmx::editor
 						std::ranges::copy_if(heightmap.result, std::back_inserter(tiles), [](const HeightTilePtr& tile) { return tile->channel == hammermesh::ChannelHeight; });
 					for (auto& tile : stored.tiles)
 					{
-						const auto same = std::ranges::find_if(heightmap.result, [&](const HeightTilePtr& other) {
-							return other->x == tile.x && other->y == tile.y && other->channel == tile.channel && other->values == tile.values;
-						});
-						tiles.push_back(same != heightmap.result.end() ? *same : std::make_shared<const hammermesh::HeightTile>(std::move(tile)));
+						auto made = Numbered(tile);
+						const auto same = std::ranges::find_if(heightmap.result, [&](const HeightTilePtr& other) { return *other == *made; });
+						tiles.push_back(same != heightmap.result.end() ? *same : std::move(made));
 					}
 				}
 				Leave(Kind::Heightmap, *geometry, object.id, true);

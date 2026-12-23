@@ -16,7 +16,7 @@ namespace gmx::editor
 	/// Arrays up to this many bytes are lines anyone can read
 	inline constexpr std::size_t LineArrayBytes = 1024;
 	/// Up to this many they're packed in a word, bigger ones are blocks
-	inline constexpr std::size_t TextArrayBytes = 65536;
+	inline constexpr std::size_t TextArrayBytes = 262144;
 
 	/// The text of shapes with blocks, which take reading all of them to write again. Any thread
 	class ShapeTexts

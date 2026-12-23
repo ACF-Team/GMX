@@ -6,7 +6,9 @@
 
 #include "hammer/hammermesh.h"
 
+#include <cstdint>
 #include <memory>
+#include <span>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -55,8 +57,25 @@ namespace gmx::editor
 		hammermesh::MeshBuildings values;
 	};
 
-	/// One channel of a square of points. Copies of a heightmap share the squares that are the same
-	using HeightTilePtr = std::shared_ptr<const hammermesh::HeightTile>;
+	/// One channel of a square of points, each base + number * step
+	struct HeightTile
+	{
+		std::uint32_t x = 0, y = 0;
+		/// hammermesh::TileChannel
+		std::uint16_t channel = 0;
+		float base = 0.0f, step = 0.0f;
+		/// Row by row
+		std::vector<std::uint16_t> numbers;
+
+		/// As near to these values as the numbers can be. Values a tile gave come back the same
+		static HeightTile Of(std::uint32_t x, std::uint32_t y, std::uint16_t channel, std::span<const float> values);
+		std::size_t Size() const { return numbers.size(); }
+		float operator[](std::size_t i) const { return base + static_cast<float>(numbers[i]) * step; }
+
+		bool operator==(const HeightTile&) const = default;
+	};
+	/// Copies of a heightmap share the squares that are the same
+	using HeightTilePtr = std::shared_ptr<const HeightTile>;
 
 	struct HeightLayer
 	{

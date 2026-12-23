@@ -647,7 +647,9 @@ TEST(EditorImport, Heightmaps)
 	EXPECT_EQ(object->placement.angles, Vector3d(0.0, 90.0, 0.0));
 	EXPECT_EQ(ValueOf(*object, "size"), "299 255");
 	ASSERT_EQ(heightmap.result.size(), 2u);
-	EXPECT_EQ(heightmap.result[0]->values, tile.values);
+	ASSERT_EQ(heightmap.result[0]->Size(), tile.values.size());
+	for (std::size_t i = 0; i < tile.values.size(); ++i)
+		EXPECT_EQ((*heightmap.result[0])[i], tile.values[i]);
 	ASSERT_EQ(heightmap.layers.size(), 3u);
 	// what's the same is there once
 	ASSERT_EQ(heightmap.layers[0].tiles.size(), 1u);

@@ -83,14 +83,15 @@ namespace gmx::editor
 			std::atomic<std::size_t> bytes = 0, files = 0;
 			Parallel(changed.size(), [&](std::size_t i) {
 				const auto part = changed[i];
-				TextWriter text;
+				thread_local TextWriter text;
+				text.Clear();
 				names[part].clear();
 				for (std::size_t b = part * buckets; b < (part + 1) * buckets; ++b)
 				{
 					for (const auto& object : objects.At(b))
 						WriteObject(text, *object, blocks_, names[part], texts_);
 				}
-				auto lines = text.Take();
+				const auto lines = text.View();
 				empty[i] = lines.empty();
 				if (lines.empty())
 					return;

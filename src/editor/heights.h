@@ -43,7 +43,7 @@ namespace gmx::editor
 		Side Against(const Region& region) const;
 
 	private:
-		const std::vector<float>* TileAt(const std::vector<const std::vector<float>*>& tiles, std::uint32_t x, std::uint32_t y) const;
+		const HeightTile* TileAt(const std::vector<const HeightTile*>& tiles, std::uint32_t x, std::uint32_t y) const;
 		double HeightAt(std::uint32_t x, std::uint32_t y) const;
 		Cells CellsOf(std::uint32_t tileX, std::uint32_t tileY) const;
 
@@ -52,7 +52,7 @@ namespace gmx::editor
 		double sizeX_ = 0.0, sizeY_ = 0.0;
 		double stepX_ = 0.0, stepY_ = 0.0;
 		// a tile's values each, null for one that's flat at 0
-		std::vector<const std::vector<float>*> heights_, holes_;
+		std::vector<const HeightTile*> heights_, holes_;
 		// lowest and highest
 		std::vector<std::pair<float, float>> ranges_;
 	};

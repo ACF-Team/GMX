@@ -67,6 +67,18 @@ namespace gmx::editor
 			End();
 			return std::move(text_);
 		}
+		std::string_view View()
+		{
+			End();
+			return text_;
+		}
+		/// To start over in the memory it has
+		void Clear()
+		{
+			text_.clear();
+			depth_ = 0;
+			open_ = false;
+		}
 		/// Lines written before, at any depth of their own
 		void Append(std::string_view lines)
 		{

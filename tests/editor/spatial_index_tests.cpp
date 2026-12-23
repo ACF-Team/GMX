@@ -79,17 +79,16 @@ namespace
 				// one is left out, flat
 				if (x == 2 && y == 1)
 					continue;
-				hammermesh::HeightTile tile{x, y, hammermesh::ChannelHeight, {}};
+				std::vector<float> values;
 				std::uint32_t width, height;
 				hammermesh::TileSize(ground.grid, x, y, width, height);
 				for (std::uint32_t i = 0; i < width * height; ++i)
-					tile.values.push_back(static_cast<float>(random.Between(-50, 50)));
-				ground.result.push_back(std::make_shared<const hammermesh::HeightTile>(tile));
+					values.push_back(static_cast<float>(random.Between(-50, 50)));
+				ground.result.push_back(std::make_shared<const HeightTile>(HeightTile::Of(x, y, hammermesh::ChannelHeight, values)));
 				if (x == 1 && y == 1)
 				{
-					tile.channel = hammermesh::ChannelHoles;
-					std::ranges::fill(tile.values, 1.0f);
-					ground.result.push_back(std::make_shared<const hammermesh::HeightTile>(std::move(tile)));
+					std::ranges::fill(values, 1.0f);
+					ground.result.push_back(std::make_shared<const HeightTile>(HeightTile::Of(x, y, hammermesh::ChannelHoles, values)));
 				}
 			}
 		}

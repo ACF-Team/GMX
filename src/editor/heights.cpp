@@ -28,16 +28,12 @@ namespace gmx::editor
 
 		Range RangeOf(const HeightTilePtr& tile)
 		{
-			static Kept<hammermesh::HeightTile, Range> ranges;
+			static Kept<HeightTile, Range> ranges;
 			return *ranges.Of(tile, [&] {
-				Range range{0.0f, 0.0f};
-				if (!tile->values.empty())
-					range = {tile->values[0], tile->values[0]};
-				for (float value : tile->values)
-				{
-					range.first = value < range.first ? value : range.first;
-					range.second = value > range.second ? value : range.second;
-				}
+				if (tile->numbers.empty())
+					return Range{0.0f, 0.0f};
+				const auto [low, high] = std::ranges::minmax(tile->numbers);
+				Range range{tile->base + static_cast<float>(low) * tile->step, tile->base + static_cast<float>(high) * tile->step};
 				return range;
 			});
 		}
@@ -107,21 +103,21 @@ namespace gmx::editor
 			std::uint32_t width = 0, height = 0;
 			if (tile)
 				TileSize(grid_, tile->x, tile->y, width, height);
-			if (!width || tile->values.size() < std::size_t(width) * height)
+			if (!width || tile->Size() < std::size_t(width) * height)
 				continue;
 			const std::size_t at = std::size_t(tile->y) * across_ + tile->x;
 			if (tile->channel == ChannelHeight)
 			{
-				heights_[at] = &tile->values;
+				heights_[at] = tile.get();
 				tiles.push_back(&tile);
 			}
 			else if (tile->channel == ChannelHoles)
-				holes_[at] = &tile->values;
+				holes_[at] = tile.get();
 		}
 		ForEach(tiles.size(), 64, Threads::All, [&](std::size_t i) { ranges_[std::size_t((*tiles[i])->y) * across_ + (*tiles[i])->x] = RangeOf(*tiles[i]); });
 	}
 
-	const std::vector<float>* Heights::TileAt(const std::vector<const std::vector<float>*>& tiles, std::uint32_t x, std::uint32_t y) const
+	const HeightTile* Heights::TileAt(const std::vector<const HeightTile*>& tiles, std::uint32_t x, std::uint32_t y) const
 	{
 		return tiles[std::size_t(y / grid_.tilePoints) * across_ + x / grid_.tilePoints];
 	}

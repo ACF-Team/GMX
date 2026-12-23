@@ -2,6 +2,8 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
+#include <cmath>
 #include <map>
 #include <random>
 #include <stdexcept>
@@ -246,4 +248,29 @@ TEST(EditorDocument, UndoStaysUnderItsLimit)
 	EXPECT_GE(steps, 8);
 	EXPECT_LE(steps, 10);
 	EXPECT_TRUE(document.Objects().Find(id));
+}
+
+TEST(EditorHeightTile, WhatItGivesComesBackTheSame)
+{
+	std::mt19937 random(7);
+	for (int round = 0; round < 200; ++round)
+	{
+		std::vector<float> values;
+		const float middle = std::ldexp(1.0f, static_cast<int>(random() % 24)), size = std::ldexp(1.0f, static_cast<int>(random() % 30) - 12);
+		for (int i = 0; i < 300; ++i)
+			values.push_back(middle + size * (static_cast<float>(random()) / 4294967296.0f - 0.5f));
+		auto tile = HeightTile::Of(1, 2, 0, values);
+		const auto step = std::max(tile.step, std::ldexp(1.0f, -40));
+		std::vector<float> again;
+		for (std::size_t i = 0; i < tile.Size(); ++i)
+		{
+			EXPECT_NEAR(tile[i], values[i], step);
+			again.push_back(tile[i]);
+		}
+		auto second = HeightTile::Of(1, 2, 0, again);
+		for (std::size_t i = 0; i < tile.Size(); ++i)
+			ASSERT_EQ(second[i], tile[i]);
+	}
+	const std::vector<float> flat(9, -3.5f);
+	EXPECT_EQ(HeightTile::Of(0, 0, 0, flat)[8], -3.5f);
 }

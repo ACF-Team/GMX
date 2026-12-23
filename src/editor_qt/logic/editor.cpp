@@ -573,6 +573,18 @@ namespace gmx::editor
 		});
 	}
 
+	void Editor::Pick(std::size_t library, std::string item)
+	{
+		picked[library] = std::move(item);
+		Tell(What::Tools);
+	}
+
+	const std::string& Editor::Material() const
+	{
+		static const std::string fallback = "dev/dev_measuregeneric01";
+		return picked[0].empty() ? fallback : picked[0];
+	}
+
 	void Editor::SetGrid(double size)
 	{
 		grid = std::clamp(size, 0.125, 16384.0);

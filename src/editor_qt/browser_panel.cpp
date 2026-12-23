@@ -188,7 +188,7 @@ namespace gmx::editor
 					look.Icon(painter, Q(panel_.app.editor.libraries[static_cast<std::size_t>(panel_.library_)].icon),
 						QRect(picture.center().x() - size / 2, picture.center().y() - size / 2, size, size), look(Color::Dim));
 				}
-				if (item == panel_.picked_)
+				if (item == panel_.Picked())
 				{
 					painter.setPen(QPen(look(Color::Selected), look.Px(3), Qt::SolidLine, Qt::SquareCap, Qt::MiterJoin));
 					const double half = look.Px(3) / 2.0;
@@ -240,7 +240,7 @@ namespace gmx::editor
 				}
 				return;
 			}
-			panel_.picked_ = i >= 0 ? items_[static_cast<std::size_t>(i)] : std::string();
+			panel_.app.editor.Pick(static_cast<std::size_t>(panel_.library_), i >= 0 ? items_[static_cast<std::size_t>(i)] : std::string());
 			viewport()->update();
 		}
 
@@ -392,5 +392,7 @@ namespace gmx::editor
 	{
 		if (what == Editor::What::Map)
 			Fill();
+		else if (what == Editor::What::Tools)
+			items_->viewport()->update();
 	}
 }

@@ -43,6 +43,8 @@ namespace gmx::editor
 		double x = 0.0;
 		double y = 0.0;
 		std::string text;
+		/// In a dark box, its middle at the place
+		bool boxed = false;
 	};
 
 	/// What marks are drawn in

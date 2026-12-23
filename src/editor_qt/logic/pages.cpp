@@ -537,6 +537,8 @@ namespace gmx::editor
 		}
 		if (tab == 1)
 		{
+			if (const auto own = editor.toolPanels.find(editor.tool); own != editor.toolPanels.end())
+				return own->second();
 			const auto* tool = editor.commands.Find(editor.tool);
 			auto grid = Number({}, editor.grid, 1.0, [&editor](double to, bool) { editor.SetGrid(to); });
 			grid.min = 0.125;

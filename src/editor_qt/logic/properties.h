@@ -78,6 +78,8 @@ namespace gmx::editor
 		std::string label;
 		std::vector<Property> fields;
 		std::vector<std::vector<std::string>> lines;
+		/// Before each line. Empty for none
+		std::vector<std::string> icons;
 		int picked = -1;
 		std::function<void(int line)> pick;
 		/// For lines with a picture before them

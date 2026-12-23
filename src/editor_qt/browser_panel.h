@@ -31,6 +31,7 @@ namespace gmx::editor
 		void Pick(int library);
 		void Fill();
 
+		const std::string& Picked() const { return app.editor.picked[static_cast<std::size_t>(library_)]; }
 		std::string& Folder() { return folders_[static_cast<std::size_t>(library_)]; }
 
 		int library_ = 0;
@@ -38,7 +39,6 @@ namespace gmx::editor
 		std::array<std::string, 4> folders_;
 		/// "All" while there's no such folder
 		std::string shown_;
-		std::string picked_;
 		/// Only ones from the map, only favorites
 		bool inMap_ = false;
 		bool favorite_ = false;

@@ -249,6 +249,11 @@ namespace gmx::editor
 		Keymap keymap{commands};
 		EntityInfos entities;
 		std::array<Library, 4> libraries;
+		/// Of each library, what the browser has picked for the tools. Empty for none
+		std::array<std::string, 4> picked;
+		void Pick(std::size_t library, std::string item);
+		/// The material tools use
+		const std::string& Material() const;
 		struct Fgd
 		{
 			std::string file;
@@ -287,6 +292,8 @@ namespace gmx::editor
 		std::map<std::string, std::function<OperationPtr(const Pointer& at)>> toolDrags;
 		/// Clicking, without a drag. True when that was for it
 		std::map<std::string, std::function<bool(const Pointer& at)>> toolClicks;
+		/// What the sidebar's Tool tab has for a tool in place of the grid
+		std::map<std::string, std::function<PropertyPanels()>> toolPanels;
 		/// Over the views, the last one on top
 		std::vector<std::unique_ptr<Handles>> handles;
 		std::string tool = "tool.select_box";

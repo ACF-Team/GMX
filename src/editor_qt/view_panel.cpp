@@ -402,6 +402,14 @@ namespace gmx::editor
 		for (const auto& each : shapes.texts)
 		{
 			const auto text = Q(each.text);
+			if (each.boxed)
+			{
+				const int wide = look.TextWidth(text) + look.Px(12), tall = look.Px(19);
+				const QRect box(static_cast<int>(middle_.x() + each.x) - wide / 2, static_cast<int>(middle_.y() + each.y) - tall / 2, wide, tall);
+				painter.fillRect(box, QColor(38, 38, 38, 235));
+				look.Text(painter, box, text, look(Color::ViewText), Qt::AlignHCenter);
+				continue;
+			}
 			const QRect line(static_cast<int>(middle_.x() + each.x), static_cast<int>(middle_.y() + each.y), look.Px(200), look.Px(19));
 			for (const auto& by : {QPoint(1, 1), QPoint(0, 1), QPoint(-1, 0), QPoint(1, 0), QPoint(0, 2)})
 				look.Text(painter, line.translated(by), text, QColor(0, 0, 0, 110));

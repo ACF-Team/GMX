@@ -165,6 +165,12 @@ namespace gmx::editor
 					continue;
 				}
 				line.adjust(look.Px(8), 0, -look.Px(8), 0);
+				if (static_cast<std::size_t>(i) < row_.icons.size())
+				{
+					const int size = look.Px(16);
+					look.Icon(painter, Q(row_.icons[static_cast<std::size_t>(i)]), QRect(line.x(), line.y() + (line.height() - size) / 2, size, size), color);
+					line.adjust(look.Px(21), 0, 0, 0);
+				}
 				for (std::size_t column = 0; column < texts.size() && column < columns.size(); ++column)
 				{
 					const auto [from, room] = columns[column];

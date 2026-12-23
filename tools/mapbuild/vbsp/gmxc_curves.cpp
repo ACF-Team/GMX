@@ -21,13 +21,20 @@ std::vector<hammermesh::Heightmap> GmxcTakeHeightmaps( const char *pszSource )
 	return std::move( Objects().heightmaps );
 }
 
+static bool s_bRead = false;
+
+GmxcObjects &GmxcOwnObjects()
+{
+	s_bRead = true;
+	return Objects();
+}
+
 GmxcObjects &GmxcMapObjects( const char *pszSource )
 {
 	GmxcObjects &objects = Objects();
-	static bool read = false;
-	if ( read )
+	if ( s_bRead )
 		return objects;
-	read = true;
+	s_bRead = true;
 	// the file beside the map, and those of a world partition's regions in <map>_regions
 	std::vector<std::string> names = { std::string( pszSource ) + ".meshes" };
 	std::error_code ec;
@@ -68,7 +75,8 @@ GmxcObjects &GmxcMapObjects( const char *pszSource )
 	{
 		if ( !parts[n].error.empty() )
 			Error( "gmxbsp: %s: %s\n", names[n].c_str(), parts[n].error.c_str() );
-		objects.meshes.insert( objects.meshes.end(), std::make_move_iterator( parts[n].meshes.begin() ), std::make_move_iterator( parts[n].meshes.end() ) );
+		for ( hammermesh::Mesh &mesh : parts[n].meshes )
+			objects.meshes.emplace_back().mesh = std::move( mesh );
 		objects.curves.insert( objects.curves.end(), std::make_move_iterator( parts[n].curves.begin() ), std::make_move_iterator( parts[n].curves.end() ) );
 		std::move( parts[n].heightmaps.begin(), parts[n].heightmaps.end(), std::back_inserter( objects.heightmaps ) );
 		parts[n] = Part();

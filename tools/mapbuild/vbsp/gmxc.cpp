@@ -16,6 +16,7 @@
 #include "gmxc_heightmaps.h"
 #include "gmxc_curves.h"
 #include "gmxc_buildings.h"
+#include "gmxc_source.h"
 #include "gmxc_sweeps.h"
 #include "hammer/hammermesh.h"
 #include "hammer/signgeometry.h"
@@ -315,6 +316,8 @@ namespace
 	{
 		auto &builder = *g_Builder;
 		auto lower = NormalizedPath( name.c_str() );
+		if ( lower.size() >= TEXTURE_NAME_LENGTH )
+			Error( "gmxbsp: a material's name is too long: %s\n", lower.c_str() );
 		auto found = builder.materialInfo.find( lower );
 		if ( found != builder.materialInfo.end() )
 			return found->second;
@@ -602,7 +605,8 @@ namespace
 		return true;
 	}
 
-	void CollectBrush( mapbrush_t *b )
+	/// Its faces aren't drawn without bDrawn
+	void CollectBrush( mapbrush_t *b, bool bDrawn = true )
 	{
 		auto &builder = *g_Builder;
 		if ( b->numsides <= 0 || !( b->contents & PieceContents ) )
@@ -627,8 +631,10 @@ namespace
 			if ( !side.bevel && side.winding )
 				in.points.assign( side.winding->p, side.winding->p + side.winding->numpoints );
 			in.drawn = !in.bevel && in.points.size() >= 3 && !( side.surf & UndrawnSurfaces ) && texture.name[0];
-			if ( in.drawn )
+			// a VMF's all have an id
+			if ( in.drawn && side.id )
 				builder.drawnSides[side.id] = { in.points, in.normal, in.dist, in.texture };
+			in.drawn = in.drawn && bDrawn;
 		}
 		AddBrush( sides, b->contents, b->mins, b->maxs );
 	}
@@ -647,6 +653,8 @@ namespace
 		const Vector *vectors = nullptr;
 		const float *dists = nullptr;
 		const float *alphas = nullptr;
+		/// The corners' texels, null for where the texture has them
+		const std::array<double, 2> *texels = nullptr;
 	};
 
 	/// A displacement as triangles in its tile's colliding mesh of its material: CCoreDispInfo built as
@@ -659,8 +667,8 @@ namespace
 		const auto &material = MaterialOf( disp.texture.name );
 		auto &mesh = tile.meshes[material.index | DisplacementMesh];
 		const auto &texture = disp.texture;
-		double originU = TextureOrigin( DotProduct( tile.corner, texture.u ) + texture.shiftU, material.width );
-		double originV = TextureOrigin( DotProduct( tile.corner, texture.v ) + texture.shiftV, material.height );
+		double originU = TextureOrigin( disp.texels ? disp.texels[0][0] : DotProduct( tile.corner, texture.u ) + texture.shiftU, material.width );
+		double originV = TextureOrigin( disp.texels ? disp.texels[0][1] : DotProduct( tile.corner, texture.v ) + texture.shiftV, material.height );
 
 		CCoreDispInfo core;
 		CCoreDispSurface *surf = core.GetSurface();
@@ -673,8 +681,9 @@ namespace
 		{
 			const DVector &p = disp.corners[i];
 			surf->SetPoint( i, ToVector( p - tile.corner ) );
-			surf->SetTexCoord( i, Vector2D( (float)( DotProduct( p, texture.u ) + texture.shiftU - originU ),
-				(float)( DotProduct( p, texture.v ) + texture.shiftV - originV ) ) );
+			double u = disp.texels ? disp.texels[i][0] : DotProduct( p, texture.u ) + texture.shiftU;
+			double v = disp.texels ? disp.texels[i][1] : DotProduct( p, texture.v ) + texture.shiftV;
+			surf->SetTexCoord( i, Vector2D( (float)( u - originU ), (float)( v - originV ) ) );
 		}
 		surf->SetPointStart( ToVector( disp.start - tile.corner ) );
 		surf->FindSurfPointStartIndex();
@@ -776,6 +785,54 @@ namespace
 		in.vectors = vectors;
 		in.dists = dists;
 		in.alphas = disp.alphaValues;
+		AddDisplacement( in );
+	}
+
+	/// One of a .gmxmap's: its base face is the one between its corners
+	void CollectDisplacement( const gmxc::MapDisplacement &disp )
+	{
+		const int side = ( 1 << disp.power ) + 1, last = side - 1;
+		auto at = [&]( int i, int j ) {
+			const gmxc::MapPoint &p = disp.points[i * side + j];
+			return DVector( p[0], p[1], p[2] );
+		};
+		DisplacementInput in;
+		const int corners[4][2] = { { 0, 0 }, { last, 0 }, { last, last }, { 0, last } };
+		std::array<double, 2> texels[4];
+		for ( int k = 0; k < 4; ++k )
+		{
+			in.corners[k] = at( corners[k][0], corners[k][1] );
+			texels[k] = disp.texels[corners[k][0] * side + corners[k][1]];
+		}
+		in.start = in.corners[0];
+		in.texels = texels;
+		in.texture.name = disp.material;
+		in.texture.luxelU = DVector( disp.axes[0][0], disp.axes[0][1], disp.axes[0][2] );
+		in.texture.luxelV = DVector( disp.axes[1][0], disp.axes[1][1], disp.axes[1][2] );
+		VectorNormalize( in.texture.luxelU );
+		VectorNormalize( in.texture.luxelV );
+		in.texture.luxelSize = disp.lightmapScale;
+		const textureref_t &material = textureref[FindMiptex( NormalizedPath( disp.material.c_str() ).c_str() )];
+		if ( material.flags & UndrawnSurfaces )
+			return;
+		in.contents = material.contents;
+		in.power = disp.power;
+		std::vector<Vector> vectors( side * side );
+		std::vector<float> dists( side * side );
+		for ( int i = 0; i < side; ++i )
+		{
+			const double down = (double)i / last;
+			const DVector from = in.corners[0] + ( in.corners[1] - in.corners[0] ) * down, to = in.corners[3] + ( in.corners[2] - in.corners[3] ) * down;
+			for ( int j = 0; j < side; ++j )
+			{
+				Vector v = ToVector( at( i, j ) - ( from + ( to - from ) * ( (double)j / last ) ) );
+				dists[i * side + j] = VectorNormalize( v );
+				vectors[i * side + j] = v;
+			}
+		}
+		in.vectors = vectors.data();
+		in.dists = dists.data();
+		in.alphas = disp.alphas.data();
 		AddDisplacement( in );
 	}
 
@@ -2066,8 +2123,16 @@ namespace
 	}
 
 	/// One mesh's faces as triangle meshes, one per lightmap scale. Colours and blends from its vertices
-	void AddMeshData( const hammermesh::MeshData &data, bool bCollides, const char *pszMaterialOverride = nullptr )
+	/// matrix: to the world, for one that isn't in it
+	void AddMeshData( const hammermesh::MeshData &data, bool bCollides, const char *pszMaterialOverride = nullptr, const double ( *matrix )[4] = nullptr )
 	{
+		// inside out
+		bool mirrored = false;
+		if ( matrix )
+		{
+			auto column = [&]( int k ) { return DVector( matrix[0][k], matrix[1][k], matrix[2][k] ); };
+			mirrored = DotProduct( CrossProduct( column( 0 ), column( 1 ) ), column( 2 ) ) < 0.0;
+		}
 		std::map<int, gmxc::TriangleMesh> outputs;
 		// each output's vertices made from a mesh vertex: faces share them where their corners are the same
 		std::map<int, std::unordered_map<std::uint32_t, std::vector<std::uint32_t>>> made;
@@ -2095,6 +2160,8 @@ namespace
 				vertex.position[0] = position.x;
 				vertex.position[1] = position.y;
 				vertex.position[2] = position.z;
+				for ( int axis = 0; matrix && axis < 3; ++axis )
+					vertex.position[axis] = matrix[axis][0] * position.x + matrix[axis][1] * position.y + matrix[axis][2] * position.z + matrix[axis][3];
 				const hammermesh::Float2 uv = data.Uv( c );
 				double u = uv.u, v = uv.v;
 				if ( mapping.mapping == hammermesh::BrushMapping )
@@ -2124,7 +2191,7 @@ namespace
 			{
 				gmxc::MeshTriangle out3{};
 				for ( int c = 0; c < 3; ++c )
-					out3.vertices[c] = corners[triangle[k + c] - nFirst];
+					out3.vertices[mirrored ? 2 - c : c] = corners[triangle[k + c] - nFirst];
 				out3.material = nMaterial;
 				out.triangles.push_back( out3 );
 			}
@@ -2563,7 +2630,8 @@ namespace
 		};
 		for ( auto &entry : objects.meshes )
 		{
-			const hammermesh::Mesh mesh = std::move( entry );
+			const gmxc::MapMesh own = std::move( entry );
+			const hammermesh::Mesh &mesh = own.mesh;
 			if ( mesh.hasInstancing )
 			{
 				const hammermesh::MeshInstancing &instancing = mesh.instancing;
@@ -2587,14 +2655,14 @@ namespace
 				GmxcAddBuildings( mesh, styleOf );
 				continue;
 			}
-			AddMeshData( mesh.Compiled(), mesh.collision == hammermesh::CollisionFull );
+			AddMeshData( mesh.Compiled(), mesh.collision == hammermesh::CollisionFull, nullptr, own.matrix );
 			// the collision mesh collides, unseen
 			if ( mesh.collision == hammermesh::CollisionSimplified && !mesh.collisionMesh.Empty() )
-				AddMeshData( mesh.collisionMesh, true, "tools/toolsnodraw" );
+				AddMeshData( mesh.collisionMesh, true, "tools/toolsnodraw", own.matrix );
 			faces += (int)mesh.Compiled().FaceCount();
 			bakedMeshes++;
 		}
-		std::vector<hammermesh::Mesh>().swap( objects.meshes );
+		std::vector<gmxc::MapMesh>().swap( objects.meshes );
 		int bakedCurves = 0;
 		// the heightmaps first: read, they're smaller than in the file's objects
 		GmxcLoadHeightmaps( g_szInput );
@@ -2715,12 +2783,29 @@ void GmxcCollect()
 	entity_t *world = &entities[0];
 	for ( int i = 0; i < world->numbrushes; ++i )
 		CollectBrush( &g_MainMap->mapbrushes[world->firstbrush + i] );
+	std::vector<gmxc::MapDisplacement> displacements;
+	if ( gmxc::MapSource *map = GmxcOpenedMap() )
+	{
+		std::vector<gmxc::MapMesh> &meshes = GmxcOwnObjects().meshes;
+		for ( size_t i = 0; i < map->SolidCount(); ++i )
+		{
+			gmxc::MapSolid solid = map->TakeSolid( i );
+			for ( const gmxc::MapBrush &brush : solid.brushes )
+				GmxcLoadBrush( brush, [&]( mapbrush_t &b ) { CollectBrush( &b, brush.drawn ); } );
+			for ( gmxc::MapDisplacement &disp : solid.displacements )
+				displacements.push_back( std::move( disp ) );
+			for ( gmxc::MapMesh &mesh : solid.meshes )
+				meshes.push_back( std::move( mesh ) );
+		}
+	}
 	// vbsp keeps a displacement's brush out of the world, and its displacement here
 	for ( int i = 0; i < nummapdispinfo; ++i )
 	{
 		if ( mapdispinfo[i].entitynum == 0 )
 			CollectDisplacement( mapdispinfo[i] );
 	}
+	for ( const gmxc::MapDisplacement &disp : displacements )
+		CollectDisplacement( disp );
 	if ( !builder.importMap.empty() )
 		ImportMap( world );
 	// they're the GMX map's: the stub keeps none
@@ -2753,7 +2838,22 @@ void GmxcCollect()
 		else if ( !strcmp( className, "info_overlay_accessor" ) )
 			entity->epairs = NULL;
 	}
-	signs += CollectRegionSigns();
+	if ( gmxc::MapSource *map = GmxcOpenedMap() )
+	{
+		GmxcTakeOwnEntities( [&]( entity_t &entity ) {
+			const bool isSign = !strcmp( ValueForKey( &entity, "classname" ), "gmx_sign" );
+			isSign ? CollectSign( &entity ) : CollectStaticProp( &entity );
+			++( isSign ? signs : props );
+		} );
+		GmxcObjects &objects = GmxcOwnObjects();
+		for ( hammermesh::Mesh &mesh : map->TakePlaced() )
+			objects.meshes.emplace_back().mesh = std::move( mesh );
+		objects.curves = map->TakeCurves();
+		for ( const std::string &line : map->Warnings() )
+			Warning( "gmxbsp: %s\n", line.c_str() );
+	}
+	else
+		signs += CollectRegionSigns();
 	CollectMeshes();
 	MakeStubBrush( world );
 	g_MainMap->entities[0] = *world;

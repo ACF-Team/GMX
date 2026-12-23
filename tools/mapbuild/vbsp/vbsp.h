@@ -346,6 +346,8 @@ public:
 	ChunkFileResult_t	FinishSolid( mapbrush_t *b, LoadEntity_t *pLoadEntity );
 	void				BeginSide( LoadSide_t *pSideInfo );
 	void				FinishSide( LoadSide_t *pSideInfo );
+	// GMX: what was loaded after there were that many of each goes
+	void				Forget( int planes, int brushes, int sides );
 	void				TestExpandBrushes(void);
 
 	static char			m_InstancePath[ MAX_PATH ];

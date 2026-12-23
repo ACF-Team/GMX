@@ -32,6 +32,7 @@ add_executable(gmx_tests
 	level/surface_patches_tests.cpp
 	lua/addon_fixes_tests.cpp
 	mapbuild/gmxbsp_layout_tests.cpp
+	mapbuild/gmxc_map_tests.cpp
 	mapbuild/gmxmap_tests.cpp
 	mapbuild/gmxrecipes_tests.cpp
 	mapbuild/gmxfoliage_tests.cpp
@@ -91,6 +92,9 @@ target_link_libraries(gmx_tests PRIVATE gmx gmx_bsp gmx_editor gmx_editor_logic 
 # the map tools' simplifier, which gmx.dll doesn't have
 target_sources(gmx_tests PRIVATE ${PROJECT_SOURCE_DIR}/src/gmx/world/mesh_simplify.cpp ${GMX_MESHOPT_DIR}/simplifier.cpp ${GMX_MESHOPT_DIR}/allocator.cpp)
 target_include_directories(gmx_tests PRIVATE ${GMX_MESHOPT_DIR})
+# gmxbsp's reading of the editor's maps
+target_sources(gmx_tests PRIVATE ${PROJECT_SOURCE_DIR}/tools/mapbuild/vbsp/gmxc_map.cpp ${PROJECT_SOURCE_DIR}/tools/mapbuild/vbsp/gmxc_convex.cpp)
+target_include_directories(gmx_tests PRIVATE ${PROJECT_SOURCE_DIR}/tools/mapbuild/vbsp)
 # the mesh file the map tools share with the editor
 target_include_directories(gmx_tests SYSTEM PRIVATE ${PROJECT_SOURCE_DIR}/third_party/hammer-retooled/public ${GMX_ZSTD_DIR})
 # the vector hammer/curvegeometry.h works in

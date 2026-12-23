@@ -1060,6 +1060,8 @@ void PrintCommandLine( int argc, char **argv )
 // gmxc.cpp: the world taken out of the loaded map, then written as GMX lumps into the stub vbsp wrote
 void GmxcCollect();
 void GmxcWrite();
+// gmxc_source.cpp: a .gmxmap in place of a VMF
+void GmxcOpenMap( const char *pszFileName );
 #endif
 
 int RunVBSP( int argc, char **argv )
@@ -1566,8 +1568,19 @@ int RunVBSP( int argc, char **argv )
 		if ( !FileExists( name ) )
 		{
 			V_SetExtension( name, ".vmf", sizeof( name ) );
+#ifdef GMXC
+			if ( !FileExists( name ) )
+				V_SetExtension( name, ".gmxmap", sizeof( name ) );
+#endif
 		}
 	}
+
+#ifdef GMXC
+	pszExtension = V_GetFileExtension( name );
+	const bool bGmxMap = pszExtension && !V_stricmp( pszExtension, "gmxmap" );
+	if ( bGmxMap && ( onlyents || onlyprops ) )
+		Error( "gmxbsp: -onlyents and -onlyprops take a .vmf\n" );
+#endif
 
 	// if we're combining materials, load the script file
 	if ( g_ReplaceMaterials )
@@ -1646,9 +1659,14 @@ int RunVBSP( int argc, char **argv )
 			AddBufferToPak( GetPakFile(), "stale.txt", "stale", strlen( "stale" ) + 1, false );
 		}
 
-		LoadMapFile (name);
 #ifdef GMXC
+		if ( bGmxMap )
+			GmxcOpenMap( name );
+		else
+			LoadMapFile (name);
 		GmxcCollect();
+#else
+		LoadMapFile (name);
 #endif
 		WorldVertexTransitionFixup();
 		if( ( g_nDXLevel == 0 ) || ( g_nDXLevel >= 70 ) )
@@ -1702,6 +1720,16 @@ int main (int argc, char **argv)
 {
 	// Install an exception handler.
 	SetupDefaultToolsMinidumpHandler();
+#ifdef GMXC
+	try
+	{
+		return RunVBSP( argc, argv );
+	}
+	catch ( const std::exception &e )
+	{
+		Error( "gmxbsp: %s\n", e.what() );
+	}
+#endif
 	return RunVBSP( argc, argv );
 }
 

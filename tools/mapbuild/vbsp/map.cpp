@@ -2969,6 +2969,36 @@ void CMapFile::FinishSide( LoadSide_t *pSideInfo )
 }
 
 
+void CMapFile::Forget( int planes, int brushes, int sides )
+{
+	// from the last one back, each is the first of its hash's
+	for ( int i = nummapplanes - 1; i >= planes; i-- )
+	{
+		plane_t **pp = &planehash[PlaneHash( mapplanes[i].dist )];
+		while ( *pp && *pp != &mapplanes[i] )
+			pp = &(*pp)->hash_chain;
+		if ( *pp )
+			*pp = mapplanes[i].hash_chain;
+	}
+	nummapplanes = planes;
+	// with one that wasn't kept, just past them
+	memset( &mapbrushes[brushes], 0, ( nummapbrushes + 1 - brushes ) * sizeof( mapbrush_t ) );
+	nummapbrushes = brushes;
+	for ( int i = sides; i < nummapbrushsides; i++ )
+	{
+		side_t &side = brushsides[i];
+		if ( side.winding )
+			FreeWinding( side.winding );
+		side.winding = NULL;
+		side.pMapDisp = NULL;
+		side.planenum = side.texinfo = side.contents = side.surf = side.id = 0;
+		side.smoothingGroups = 0;
+		side.bevel = side.visible = side.tested = false;
+	}
+	nummapbrushsides = sides;
+}
+
+
 //-----------------------------------------------------------------------------
 // Purpose: 
 // Input  : szKey - 

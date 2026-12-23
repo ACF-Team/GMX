@@ -715,6 +715,13 @@ namespace gmx::editor
 			event->accept();
 	}
 
+	void Line::mouseDoubleClickEvent(QMouseEvent* event)
+	{
+		QLineEdit::mouseDoubleClickEvent(event);
+		if (number)
+			selectAll();
+	}
+
 	void Line::focusOutEvent(QFocusEvent* event)
 	{
 		QLineEdit::focusOutEvent(event);
@@ -887,6 +894,7 @@ namespace gmx::editor
 		if (editor_ || !property_.set)
 			return;
 		editor_ = new Line(this);
+		editor_->number = true;
 		editor_->setGeometry(rect());
 		editor_->setText(Q(NumberText(property_.Number(), std::max(property_.decimals, 6))));
 		editor_->selectAll();

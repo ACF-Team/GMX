@@ -102,6 +102,8 @@ namespace gmx::editor
 		std::function<void(bool apply)> done;
 		/// Tab, or with Shift. Null to only end it
 		std::function<void(bool back)> next;
+		/// A double click picks a whole number, its minus too
+		bool number = false;
 
 		void End(bool apply);
 		/// Called by the application for every focus change
@@ -111,6 +113,7 @@ namespace gmx::editor
 		bool event(QEvent*) override;
 		void keyPressEvent(QKeyEvent*) override;
 		void focusOutEvent(QFocusEvent*) override;
+		void mouseDoubleClickEvent(QMouseEvent*) override;
 
 	private:
 		QPointer<QWidget> before_;

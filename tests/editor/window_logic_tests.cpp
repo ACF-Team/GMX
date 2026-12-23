@@ -770,8 +770,8 @@ TEST(EditorState, ADragPutBackIsNoUndo)
 	OpenSample(editor);
 	ViewState view;
 	const auto origin = SidebarPanels(editor, view, 0)[0].rows[0].fields[0];
-	EXPECT_EQ(origin.max, 1048576.0);
-	EXPECT_EQ(origin.min, -1048576.0);
+	EXPECT_EQ(origin.max, 16777216.0);
+	EXPECT_EQ(origin.min, -16777216.0);
 	origin.set(origin.Number() + 8.0, false);
 	origin.set(origin.Number(), true);
 	EXPECT_FALSE(editor.commands.CanRun("edit.undo"));

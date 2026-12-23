@@ -369,11 +369,20 @@ namespace
 		CHECK(view->state.camera.Name() == "Top Orthographic");
 		CHECK(editor.speed == speed);
 		view->state.camera = camera;
+		// its minus goes too
+		Click(*numbers()[1], {150, 12});
+		Mouse(*QApplication::focusWidget(), QEvent::MouseButtonDblClick, {150, 12}, Qt::LeftButton, Qt::LeftButton);
+		Mouse(*QApplication::focusWidget(), QEvent::MouseButtonRelease, {150, 12}, Qt::LeftButton, Qt::NoButton);
+		type("77");
+		Press(*QApplication::focusWidget(), Qt::Key_Return);
+		CHECK(editor.Active()->placement.origin.y == 77.0);
+		editor.commands.Run("edit.undo");
+		Settle(app);
 		// more than a map can have
 		Click(*numbers()[0], {50, 12});
 		type("1e30");
 		Press(*QApplication::focusWidget(), Qt::Key_Return);
-		CHECK(editor.Active()->placement.origin.x == 1048576.0);
+		CHECK(editor.Active()->placement.origin.x == 16777216.0);
 		editor.commands.Run("edit.undo");
 		editor.commands.Run("edit.undo");
 		Settle(app);

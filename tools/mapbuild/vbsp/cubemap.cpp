@@ -444,6 +444,14 @@ void CreateDefaultCubemaps( bool bHDR )
 
 	// Now that the bits are in place, compute the spheremaps...
 	pDstCubemap->GenerateSpheremap();
+#ifdef GMXC
+	// vtf.lib leaves a few of an HDR one's texels unset. The faces are black, so it is as well
+	for ( int iFrame = 0; bHDR && iFrame < pDstCubemap->FrameCount(); ++iFrame )
+	{
+		for ( int iMip = 0; iMip < pDstCubemap->MipCount(); ++iMip )
+			memset( pDstCubemap->ImageData( iFrame, CUBEMAP_FACE_SPHEREMAP, iMip ), 0, pDstCubemap->ComputeMipSize( iMip ) );
+	}
+#endif
 
 	if( !bHDR )
 	{

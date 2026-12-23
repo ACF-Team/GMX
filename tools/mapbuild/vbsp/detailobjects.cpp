@@ -531,6 +531,7 @@ static void AddDetailToLump( const char* pModelName, const DVector& pt, const QA
 	int i = s_DetailObjectLump.AddToTail( );
 
 	DetailObjectLump_t& objectLump = s_DetailObjectLump[i];
+	memset( &objectLump, 0, sizeof( objectLump ) );
 	objectLump.m_DetailModel = AddDetailDictLump( pModelName );
 	VectorCopy( angles, objectLump.m_Angles );
 	objectLump.m_Origin = ToVector( pt );
@@ -564,6 +565,7 @@ static void AddDetailSpriteToLump( const DVector &vecOrigin, const QAngle &vecAn
 	}
 
 	DetailObjectLump_t& objectLump = s_DetailObjectLump[i];
+	memset( &objectLump, 0, sizeof( objectLump ) );
 	objectLump.m_DetailModel = AddDetailSpriteDictLump( pPos, pTex );
 	VectorCopy( vecAngles, objectLump.m_Angles );
 	objectLump.m_Origin = ToVector( vecOrigin );

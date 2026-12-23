@@ -12,14 +12,10 @@ namespace gmx::editor
 	/// The Properties editor's tabs
 	enum class Tab
 	{
-		World,
 		Object,
 		Entity,
 		Connections,
-		Modifiers,
-		Mesh,
 		Material,
-		Physics,
 	};
 
 	struct TabInfo
@@ -28,7 +24,7 @@ namespace gmx::editor
 		const char* icon;
 		const char* name;
 	};
-	/// The ones the active object has
+	/// The ones the active object has something in
 	std::vector<TabInfo> TabsFor(const Editor& editor);
 
 	/// What a tab shows

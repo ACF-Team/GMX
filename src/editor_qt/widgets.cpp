@@ -34,16 +34,19 @@ namespace gmx::editor
 				setAttribute(Qt::WA_TransparentForMouseEvents);
 			}
 
-			void Show(const QRect& over, const QString& name, const QString& key)
+			void Show(const QRect& over, const QString& name, const QString& key, TipPlace place)
 			{
 				const auto& look = Look::Get();
 				name_ = name;
 				key_ = key;
 				resize(look.TextWidth(name) + (key.isEmpty() ? 0 : look.TextWidth(key) + look.Px(14)) + look.Px(20) + 1, look.Px(29));
-				QPoint at(over.left(), over.bottom() + look.Px(6));
+				const bool beside = place == TipPlace::Beside;
+				QPoint at = beside ? QPoint(over.right() + look.Px(6), over.center().y() - height() / 2) : QPoint(over.left(), over.bottom() + look.Px(6));
 				if (const auto* screen = QGuiApplication::screenAt(over.center()))
 				{
 					const auto all = screen->availableGeometry();
+					if (beside && at.x() + width() > all.right())
+						at.setX(over.left() - width() - look.Px(6));
 					at.setX(std::clamp(at.x(), all.left(), std::max(all.left(), all.right() - width())));
 					if (at.y() + height() > all.bottom())
 						at.setY(over.top() - height() - look.Px(6));
@@ -77,13 +80,19 @@ namespace gmx::editor
 		public:
 			using QObject::QObject;
 
+			static TipFilter& Get()
+			{
+				static TipFilter filter;
+				return filter;
+			}
+
 			bool eventFilter(QObject* watched, QEvent* event) override
 			{
 				auto* widget = static_cast<QWidget*>(watched);
 				if (event->type() == QEvent::Enter && !QApplication::activePopupWidget())
 				{
 					const auto name = widget->property("tipName").toString();
-					ShowTip({widget->mapToGlobal(QPoint()), widget->size()}, name, widget->property("tipKey").toString());
+					ShowTip({widget->mapToGlobal(QPoint()), widget->size()}, name, widget->property("tipKey").toString(), static_cast<TipPlace>(widget->property("tipPlace").toInt()));
 				}
 				else if (event->type() == QEvent::Leave || event->type() == QEvent::MouseButtonPress || event->type() == QEvent::Hide)
 					HideTip();
@@ -301,6 +310,7 @@ namespace gmx::editor
 				{
 					const auto& value = property.choices[i].value;
 					buttons_[i]->SetOn(value == std::get<std::string>(property.value));
+					buttons_[i]->setEnabled(property.set != nullptr);
 					buttons_[i]->clicked = property.set ? std::function([set = property.set, value] { set(value, false); }) : nullptr;
 				}
 			}
@@ -381,15 +391,21 @@ namespace gmx::editor
 		};
 	}
 
-	void SetTip(QWidget& widget, const QString& name, const QString& key)
+	void SetTip(QWidget& widget, const QString& name, const QString& key, TipPlace place)
 	{
-		static TipFilter filter;
 		widget.setProperty("tipName", name);
 		widget.setProperty("tipKey", key);
-		widget.installEventFilter(&filter);
+		widget.setProperty("tipPlace", static_cast<int>(place));
+		widget.installEventFilter(&TipFilter::Get());
 	}
 
-	void ShowTip(const QRect& over, const QString& name, const QString& key)
+	void ShowTipOn(QWidget& widget, const QRect& part, const QString& name, const QString& key)
+	{
+		widget.installEventFilter(&TipFilter::Get());
+		ShowTip({widget.mapToGlobal(part.topLeft()), part.size()}, name, key);
+	}
+
+	void ShowTip(const QRect& over, const QString& name, const QString& key, TipPlace place)
 	{
 		if (name.isEmpty())
 			return HideTip();
@@ -398,7 +414,7 @@ namespace gmx::editor
 			tip = new Tip;
 			QObject::connect(qApp, &QCoreApplication::aboutToQuit, tip, [] { delete tip; });
 		}
-		tip->Show(over, name, key);
+		tip->Show(over, name, key, place);
 	}
 
 	void HideTip()
@@ -675,7 +691,7 @@ namespace gmx::editor
 			return;
 		property_.value = value;
 		update();
-		if (auto set = property_.set)
+		if (auto set = property_.set; set && !(property_.atEnd && dragging_))
 			set(value, again);
 	}
 
@@ -733,6 +749,8 @@ namespace gmx::editor
 		setCursor(Qt::SizeHorCursor);
 		if (!dragged)
 			Type();
+		else if (property_.atEnd && changed_)
+			Put(property_.Number(), true);
 	}
 
 	void NumberField::focusInEvent(QFocusEvent* event)

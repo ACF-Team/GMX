@@ -43,7 +43,7 @@ namespace gmx::editor
 			Sub("Map", {Run("snap.toggle"), Run("grid.smaller"), Run("grid.bigger"), Run("texture.lock"), Line, Run("map.entity_report"), Run("map.check"), Run("map.information"),
 						Run("map.go_to"), Line, Run("map.properties"), Line, Run("map.play")}),
 			Sub("View", {Run("view.toolbar"), Run("view.sidebar"), Line, Run("view.frame_selected"), Run("view.frame_all"), Line, Run("view.quad")}),
-			Sub("Window", {Run("window.new"), Run("window.fullscreen"), Line, Run("window.next_layout"), Run("window.previous_layout")}),
+			Sub("Window", {Run("window.new"), Run("window.fullscreen"), Line, Run("window.next_layout"), Run("window.previous_layout"), Run("window.reset_layout")}),
 			Sub("Help", {Run("help.about_qt")}),
 		};
 	}

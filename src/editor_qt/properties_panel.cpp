@@ -78,7 +78,7 @@ namespace gmx::editor
 			if (i < 0)
 				HideTip();
 			else
-				ShowTip({mapToGlobal(Place(i).topLeft()), Place(i).size()}, tabs_[static_cast<std::size_t>(i)].name, {});
+				ShowTip({mapToGlobal(Place(i).topLeft()), Place(i).size()}, tabs_[static_cast<std::size_t>(i)].name, {}, TipPlace::Beside);
 		}
 
 		void leaveEvent(QEvent*) override
@@ -91,7 +91,7 @@ namespace gmx::editor
 	private:
 		PropertiesPanel& panel_;
 		std::vector<TabInfo> tabs_;
-		Tab on_ = Tab::World;
+		Tab on_ = Tab::Object;
 		int over_ = -1;
 	};
 
@@ -113,6 +113,8 @@ namespace gmx::editor
 			const auto& look = Look::Get();
 			QPainter painter(this);
 			const int size = look.Px(16);
+			if (name_.isEmpty())
+				return;
 			look.Icon(painter, icon_, QRect(0, look.Px(4), size, size), look(icon_ == "folder" ? Color::Folder : Color::Text));
 			look.Text(painter, {look.Px(22), 0, width() - look.Px(22), look.Px(24)}, name_, look(Color::Text), Qt::AlignLeft, true);
 		}
@@ -124,7 +126,7 @@ namespace gmx::editor
 
 	PropertiesPanel::PropertiesPanel(Application& app, AreaHost& host, int area, const std::string& state) : Panel(app, host, area)
 	{
-		if (const auto tab = ParseNumber(state); tab && *tab >= 0.0 && *tab <= static_cast<double>(Tab::Physics))
+		if (const auto tab = ParseNumber(state); tab && *tab >= 0.0 && *tab <= static_cast<double>(Tab::Material))
 			tab_ = static_cast<Tab>(static_cast<int>(*tab));
 		const auto& look = Look::Get();
 		auto* layout = new QVBoxLayout(this);
@@ -156,6 +158,8 @@ namespace gmx::editor
 		inside->addWidget(view_);
 		inside->addStretch(1);
 		scroll_->setWidget(body);
+		// as wide as there's room, whatever's in it
+		body->setMinimumWidth(1);
 		auto palette = scroll_->palette();
 		palette.setColor(QPalette::Window, look(Color::Panel));
 		scroll_->setPalette(palette);
@@ -181,7 +185,7 @@ namespace gmx::editor
 		auto tabs = TabsFor(app.editor);
 		auto shown = tab_;
 		if (std::ranges::find(tabs, shown, &TabInfo::tab) == tabs.end())
-			shown = app.editor.Active() ? Tab::Object : Tab::World;
+			shown = Tab::Object;
 		tabs_->Set(std::move(tabs), shown);
 		auto page = PageFor(app.editor, shown);
 		title_->Set(Q(page.icon), Q(page.title));

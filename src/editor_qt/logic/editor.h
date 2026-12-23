@@ -116,6 +116,7 @@ namespace gmx::editor
 			std::function<void()> fullscreen;
 			std::function<void()> newWindow;
 			std::function<void(int by)> layout;
+			std::function<void()> resetLayout;
 			std::function<void()> quadView;
 			std::function<void()> toolbar;
 			std::function<void(bool sideBySide)> splitArea;

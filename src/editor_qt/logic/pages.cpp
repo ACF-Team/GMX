@@ -402,7 +402,6 @@ namespace gmx::editor
 			panel.rows.push_back(Row({}, {ButtonFor(editor, "material.fit", "Fit")}));
 			panel.rows.push_back(Row("Treat as One", {Check(true, nullptr)}));
 			page.panels.push_back(std::move(panel));
-			page.panels.push_back({"Collision", {}, false, nullptr, nullptr});
 			return page;
 		}
 	}
@@ -433,28 +432,25 @@ namespace gmx::editor
 
 	std::vector<TabInfo> TabsFor(const Editor& editor)
 	{
-		constexpr TabInfo world{Tab::World, "world", "World"};
 		const auto* object = editor.Active();
 		if (!object)
-			return {world};
-		std::vector<TabInfo> tabs{world, {Tab::Object, "object", "Object"}};
+			return {};
+		std::vector<TabInfo> tabs{{Tab::Object, "object", "Object"}};
 		if (object->entity)
+		{
 			tabs.push_back({Tab::Entity, "entity", "Entity"});
-		if (IsFolder(*object))
-			return tabs;
-		tabs.push_back({Tab::Connections, "connections", "Connections"});
-		tabs.push_back({Tab::Modifiers, "wrench", "Modifiers"});
-		tabs.push_back({Tab::Mesh, "mesh", "Data"});
-		tabs.push_back({Tab::Material, "material", "Material"});
-		tabs.push_back({Tab::Physics, "physics", "Physics"});
+			tabs.push_back({Tab::Connections, "connections", "Connections"});
+		}
+		if (const auto* mesh = std::get_if<MeshPtr>(&object->shape); mesh && *mesh)
+			tabs.push_back({Tab::Material, "material", "Material"});
 		return tabs;
 	}
 
 	Page PageFor(Editor& editor, Tab tab)
 	{
 		const auto* object = editor.Active();
-		if (tab == Tab::World || !object)
-			return {"world", editor.Name(), {}, {}};
+		if (!object)
+			return {};
 		Page page{IconOf(*object), object->name.Str(), {}, {}};
 		const auto* info = object->entity ? editor.entities.Find(object->entity->classname) : nullptr;
 		switch (tab)

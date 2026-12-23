@@ -52,6 +52,8 @@ namespace gmx::editor
 		std::string icon;
 		/// A number at the right end of its field
 		bool atRight = false;
+		/// A drag only sets it once it's let go of
+		bool atEnd = false;
 		/// Null for one that can't be changed. again is true while the same drag goes on
 		std::function<void(const Value& value, bool again)> set;
 

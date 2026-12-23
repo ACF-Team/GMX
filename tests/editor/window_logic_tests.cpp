@@ -3,6 +3,7 @@
 #include "editor_qt/logic/numbers.h"
 #include "editor_qt/logic/pages.h"
 #include "editor_qt/logic/sample.h"
+#include "editor_qt/logic/settings.h"
 #include "editor_qt/logic/store.h"
 #include "editor_qt/logic/theme.h"
 
@@ -339,8 +340,16 @@ TEST(EditorAreas, AlwaysFillTheWindow)
 			// as the window, which doesn't split what's too small for two
 			const auto where = std::ranges::find(placed, pick(), &Areas::Placed::id);
 			const bool roomy = where->rect.width > 300 && where->rect.height > 200;
-			switch (random() % 6)
+			switch (random() % 7)
 			{
+			case 5:
+			{
+				// joining never makes an area, but what's left of the one that's taken
+				const auto count = placed.size();
+				if (areas.Join(pick(), pick(), all))
+					EXPECT_LE(areas.Count(), count + 1);
+				break;
+			}
 			case 0:
 			case 1:
 				if (roomy)
@@ -390,6 +399,62 @@ TEST(EditorAreas, AlwaysFillTheWindow)
 			EXPECT_EQ(parsed->Count(), placed.size());
 		}
 	}
+}
+
+TEST(EditorAreas, JoinGrowsIntoTheNextOne)
+{
+	const Rect all{0, 0, 1000, 1000};
+	auto joined = [&](const char* text, const char* id, const char* over) {
+		auto areas = *Areas::Parse(text);
+		int from = 0, to = 0;
+		for (const auto& each : areas.Place(all))
+		{
+			from = areas.Find(each.id)->kind == id ? each.id : from;
+			to = areas.Find(each.id)->kind == over ? each.id : to;
+		}
+		const auto before = areas.Text();
+		if (!areas.Join(from, to, all))
+		{
+			EXPECT_EQ(areas.Text(), before);
+			return std::string("no");
+		}
+		EXPECT_EQ(areas.Find(from)->kind, id);
+		return areas.Text();
+	};
+	// the others stay where they are
+	EXPECT_EQ(joined("row(0.25 a{} 0.25 b{} 0.5 c{})", "b", "c"), "row(0.25 a{} 0.75 b{})");
+	EXPECT_EQ(joined("row(0.25 a{} 0.25 b{} 0.5 c{})", "b", "a"), "row(0.5 b{} 0.5 c{})");
+	EXPECT_EQ(joined("row(0.25 a{} 0.25 b{} 0.5 c{})", "a", "c"), "no");
+	EXPECT_EQ(joined("row(0.25 a{} 0.75 b{})", "a", "a"), "no");
+	// four of them
+	EXPECT_EQ(joined("row(0.5 column(0.5 a{} 0.5 b{}) 0.5 column(0.5 c{} 0.5 d{}))", "a", "c"), "column(0.5 a{} 0.5 row(0.5 b{} 0.5 d{}))");
+	EXPECT_EQ(joined("row(0.5 column(0.5 a{} 0.5 b{}) 0.5 column(0.503 c{} 0.497 d{}))", "a", "c"), "column(0.5 a{} 0.5 row(0.5 b{} 0.5 d{}))");
+	// over a longer one, which keeps the rest
+	EXPECT_EQ(joined("row(0.5 column(0.25 a{} 0.75 b{}) 0.5 c{})", "a", "c"), "column(0.25 a{} 0.75 row(0.5 b{} 0.5 c{}))");
+	EXPECT_EQ(joined("row(0.5 column(0.25 a{} 0.5 b{} 0.25 c{}) 0.5 d{})", "b", "d"), "column(0.25 row(0.5 a{} 0.5 d{}) 0.5 b{} 0.25 row(0.5 c{} 0.5 d{}))");
+	// over a shorter one, its own rest goes to the next
+	EXPECT_EQ(joined("row(0.25 a{} 0.75 column(0.25 b{} 0.75 c{}))", "a", "b"), "column(0.25 a{} 0.75 c{})");
+	EXPECT_EQ(joined("row(0.5 column(0.75 a{} 0.25 b{}) 0.5 column(0.25 c{} 0.75 d{}))", "a", "c"), "column(0.25 a{} 0.75 row(0.5 b{} 0.5 d{}))");
+}
+
+TEST(EditorAreas, AnotherKindAndBackKeepsItsState)
+{
+	auto areas = *Areas::Parse("row(0.5 view{the camera} 0.5 view{})");
+	const auto id = areas.Place({0, 0, 100, 100}).front().id;
+	areas.SetKind(id, "browser");
+	EXPECT_EQ(areas.Find(id)->state, "");
+	areas.Find(id)->state = "0 All";
+	areas.SetFull(id);
+	EXPECT_EQ(areas.Text(), "row(0.5 browser!{0 All}view{the camera} 0.5 view{})");
+	auto parsed = Areas::Parse(areas.Text());
+	ASSERT_TRUE(parsed);
+	EXPECT_EQ(parsed->Text(), areas.Text());
+	const auto same = parsed->Full();
+	ASSERT_NE(same, 0);
+	parsed->SetKind(same, "view");
+	EXPECT_EQ(parsed->Find(same)->state, "the camera");
+	parsed->Close(same);
+	EXPECT_EQ(parsed->Full(), 0);
 }
 
 TEST(EditorAreas, EdgesInLineMoveTogether)
@@ -760,6 +825,25 @@ TEST(EditorState, EntitySettings)
 	EXPECT_EQ(Search(page.panels, "LIP")[0].rows.size(), 1u);
 }
 
+TEST(EditorState, NoTabWithNothingInIt)
+{
+	Editor editor;
+	OpenSample(editor);
+	int objects = 0;
+	editor.Map().Objects().ForEach([&](const ObjectPtr& object) {
+		editor.selection.Only(object->id);
+		++objects;
+		for (const auto& tab : TabsFor(editor))
+		{
+			const auto page = PageFor(editor, tab.tab);
+			EXPECT_FALSE(page.top.empty() && page.panels.empty()) << tab.name << " of " << object->name.Str();
+		}
+	});
+	EXPECT_GT(objects, 0);
+	editor.selection.Clear();
+	EXPECT_TRUE(TabsFor(editor).empty());
+}
+
 TEST(EditorState, ViewStateText)
 {
 	ViewState view;
@@ -784,6 +868,55 @@ TEST(EditorStore, TextRoundTrips)
 	EXPECT_EQ(read.Get("layout.Layout"), "row(1 view{a\\b}\n 1 x{})");
 	EXPECT_EQ(read.Number("scale", 1.0), 1.25);
 	EXPECT_EQ(read.Number("theme", 3.0), 3.0);
+}
+
+TEST(EditorStore, NamesWithSpaces)
+{
+	Store store;
+	store.Set("favorite.my models/a \\ b.mdl", "1");
+	store.Set("windows.0", "1 2 3");
+	store.Set("windows.1", "4");
+	store.Set("windowsill", "5");
+	const auto parsed = Store::Parse(store.Text());
+	EXPECT_EQ(parsed.Get("favorite.my models/a \\ b.mdl"), "1");
+	EXPECT_EQ(parsed.Get("windows.0"), "1 2 3");
+	EXPECT_EQ(parsed.Under("windows."), (std::vector<std::string>{"0", "1"}));
+}
+
+TEST(EditorStore, SettingsComeBack)
+{
+	Store store;
+	{
+		Editor editor;
+		editor.fgds = {{"a.fgd", "A", true}, {"b.fgd", "B", true}};
+		editor.commands.Run("tool.tweak");
+		editor.commands.Run("snap.toggle");
+		editor.commands.Run("texture.lock");
+		editor.SetGrid(32.0);
+		editor.SetSpeed(500.0);
+		SetFgd(editor, store, 1, false);
+		AddFgd(editor, store, "c:/my files/c.fgd");
+		KeepSettings(editor, store);
+	}
+	store = Store::Parse(store.Text());
+	Editor editor;
+	TakeSettings(editor, store);
+	EXPECT_EQ(editor.tool, "tool.tweak");
+	EXPECT_FALSE(editor.snap);
+	EXPECT_FALSE(editor.textureLock);
+	EXPECT_EQ(editor.grid, 32.0);
+	EXPECT_EQ(editor.speed, 500.0);
+	editor.fgds = {{"a.fgd", "A", true}, {"b.fgd", "B", true}};
+	TakeFgds(editor, store);
+	TakeFgds(editor, store);
+	ASSERT_EQ(editor.fgds.size(), 3u);
+	EXPECT_TRUE(editor.fgds[0].on);
+	EXPECT_FALSE(editor.fgds[1].on);
+	EXPECT_EQ(editor.fgds[2].file, "c:/my files/c.fgd");
+	// one that can't be used stays unpicked
+	store.Set("tool", "tool.knife");
+	TakeSettings(editor, store);
+	EXPECT_EQ(editor.tool, "tool.tweak");
 }
 
 TEST(EditorTheme, FilesHaveEveryColor)

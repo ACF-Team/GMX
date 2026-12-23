@@ -56,6 +56,7 @@ namespace gmx::editor
 		add("window.fullscreen", "Toggle Window Fullscreen", window_, "", "", [this] { window.fullscreen(); }, Has(window.fullscreen));
 		add("window.next_layout", "Next Workspace", window_, "Ctrl Page Down", "", [this] { window.layout(1); }, Has(window.layout));
 		add("window.previous_layout", "Previous Workspace", window_, "Ctrl Page Up", "", [this] { window.layout(-1); }, Has(window.layout));
+		add("window.reset_layout", "Reset Workspace", window_, "", "", [this] { window.resetLayout(); }, Has(window.resetLayout));
 		add("area.split_vertical", "Vertical Split", window_, "", "", [this] { window.splitArea(true); }, Has(window.splitArea));
 		add("area.split_horizontal", "Horizontal Split", window_, "", "", [this] { window.splitArea(false); }, Has(window.splitArea));
 		add("area.maximize", "Toggle Maximize Area", window_, "Ctrl Space", "", [this] { window.maximizeArea(); }, Has(window.maximizeArea));
@@ -145,15 +146,19 @@ namespace gmx::editor
 			const char* id;
 			const char* text;
 			const char* icon;
+			bool made = false;
 		};
-		for (const auto& each : {Tool{"tool.select_box", "Select Box", "select_box"}, Tool{"tool.tweak", "Tweak", "cursor"}, Tool{"tool.move", "Move", "move"},
+		for (const auto& each : {Tool{"tool.select_box", "Select Box", "select_box", true}, Tool{"tool.tweak", "Tweak", "cursor", true}, Tool{"tool.move", "Move", "move"},
 				 Tool{"tool.rotate", "Rotate", "rotate"}, Tool{"tool.scale", "Scale", "scale"}, Tool{"tool.block", "Block Tool", "box"},
 				 Tool{"tool.clip", "Clipping Tool", "clip"}, Tool{"tool.curve", "Curve", "curve"}, Tool{"tool.entity", "Entity Tool", "entity"},
 				 Tool{"tool.material", "Texture Application", "paint"}, Tool{"tool.measure", "Measure", "measure"},
 				 Tool{"tool.extrude", "Extrude Region", "extrude"}, Tool{"tool.inset", "Inset Faces", "inset"}, Tool{"tool.bevel", "Bevel", "bevel"},
 				 Tool{"tool.loop_cut", "Loop Cut", "loop_cut"}, Tool{"tool.knife", "Knife", "knife"}, Tool{"tool.poly_build", "Poly Build", "poly_build"},
 				 Tool{"tool.edge_slide", "Edge Slide", "edge_slide"}})
-			add(each.id, each.text, window_, "", each.icon, [this, id = each.id] { tool = id; Tell(What::Tools); }, nullptr, [this, id = each.id] { return tool == id; });
+		{
+			add(each.id, each.text, window_, "", each.icon, each.made ? std::function<void()>([this, id = each.id] { tool = id; Tell(What::Tools); }) : nullptr, nullptr,
+				[this, id = each.id] { return tool == id; });
+		}
 	}
 
 	void Editor::AddViewCommands()

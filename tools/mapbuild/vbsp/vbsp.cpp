@@ -27,6 +27,7 @@
 extern float		g_maxLightmapDimension;
 
 char		source[1024];
+char		g_szInput[1024];
 char		mapbase[ 64 ];
 char		name[1024];
 char		materialPath[1024];
@@ -1076,6 +1077,7 @@ int RunVBSP( int argc, char **argv )
 	CmdLib_InitFileSystem( argv[ argc-1 ] );
 
 	Q_StripExtension( ExpandArg( argv[ argc-1 ] ), source, sizeof( source ) );
+	V_strncpy( g_szInput, source, sizeof( g_szInput ) );
 	Q_FileBase( source, mapbase, sizeof( mapbase ) );
 	strlwr( mapbase );
 
@@ -1339,6 +1341,16 @@ int RunVBSP( int argc, char **argv )
 			g_bGMXFast = true;
 			gmxmap::PackLevel = 1;
 		}
+#ifdef GMXC
+		else if ( !Q_stricmp( argv[i], "-out" ) && i < argc - 1 )
+		{
+			V_MakeAbsolutePath( source, sizeof( source ), argv[++i], "." );
+			V_StripExtension( source, source, sizeof( source ) );
+			V_snprintf( mapFile, sizeof( mapFile ), "%s.bsp", source );
+			Q_FileBase( source, mapbase, sizeof( mapbase ) );
+			strlwr( mapbase );
+		}
+#endif
 		else if ( !Q_stricmp( argv[i], "-gmxdump" ) && i < argc - 1 )
 		{
 			V_strncpy( g_szGMXDump, argv[++i], sizeof( g_szGMXDump ) );
@@ -1413,6 +1425,9 @@ int RunVBSP( int argc, char **argv )
 			"                        and embed all assets in this directory into the compiled\n"
 			"                        map\n"
 			"\n"
+#ifdef GMXC
+			"  -out <file>  : Write this .bsp, not one beside the map.\n"
+#endif
 			"  -vproject <directory> : Override the VPROJECT environment variable.\n"
 			"  -game <directory>     : Same as -vproject.\n"
 			"\n" );

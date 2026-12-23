@@ -426,6 +426,8 @@ extern	bool		g_bAllowDynamicPropsAsStatic;
 extern	char		outbase[32];
 
 extern	char	source[1024];
+// GMX: the map that's read, without its extension. source is the one that's written
+extern	char	g_szInput[1024];
 extern char		mapbase[ 64 ];
 extern CUtlVector<int> g_SkyAreas;
 

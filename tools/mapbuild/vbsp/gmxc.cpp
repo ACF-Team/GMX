@@ -1133,7 +1133,7 @@ namespace
 		if ( !*file || file[0] == '/' || file[0] == '\\' || ( file[0] && file[1] == ':' ) )
 			return file;
 		char folder[1024];
-		V_strncpy( folder, source, sizeof( folder ) );
+		V_strncpy( folder, g_szInput, sizeof( folder ) );
 		V_StripFilename( folder );
 		return std::string( folder ) + ( *folder ? "/" : "" ) + file;
 	}
@@ -2146,7 +2146,7 @@ namespace
 	{
 		std::vector<std::string> names;
 		std::error_code ec;
-		for ( const auto &entry : std::filesystem::directory_iterator( std::string( source ) + "_regions", ec ) )
+		for ( const auto &entry : std::filesystem::directory_iterator( std::string( g_szInput ) + "_regions", ec ) )
 		{
 			if ( entry.path().extension() == ".vmf" )
 				names.push_back( entry.path().string() );
@@ -2549,7 +2549,7 @@ namespace
 	/// lying on the ground is left for the game to make (gmxc_sweeps.h), the rest of it compiles as a mesh does
 	void CollectMeshes()
 	{
-		GmxcObjects &objects = GmxcMapObjects( source );
+		GmxcObjects &objects = GmxcMapObjects( g_szInput );
 		int faces = 0, placed = 0, bakedMeshes = 0;
 		// placed once the ground has its shape
 		std::vector<hammermesh::MeshFoliage> foliage;
@@ -2597,9 +2597,9 @@ namespace
 		std::vector<hammermesh::Mesh>().swap( objects.meshes );
 		int bakedCurves = 0;
 		// the heightmaps first: read, they're smaller than in the file's objects
-		GmxcLoadHeightmaps( source );
+		GmxcLoadHeightmaps( g_szInput );
 		GmxcResolveCurves( objects );
-		GmxcShapeHeightmaps( source );
+		GmxcShapeHeightmaps( g_szInput );
 		for ( const hammermesh::MeshFoliage &plants : foliage )
 			AddFoliage( plants );
 		std::vector<hammermesh::MeshFoliage>().swap( foliage );
@@ -2665,7 +2665,7 @@ static void PackFolder( const std::string &folder, int &packed )
 void GmxcCollect()
 {
 	char mapName[MAX_PATH];
-	V_FileBase( source, mapName, sizeof( mapName ) );
+	V_FileBase( g_szInput, mapName, sizeof( mapName ) );
 	// the map's own materials and models go with it
 	for ( const char *folder : { "materials/", "models/" } )
 	{
@@ -2674,6 +2674,8 @@ void GmxcCollect()
 		if ( packed )
 			Msg( "gmxbsp: %d files of %s%s packed\n", packed, folder, mapName );
 	}
+	// what's made for it goes by the name it's played by
+	V_FileBase( source, mapName, sizeof( mapName ) );
 	GmxcHeightmapMaterials(
 		mapName,
 		[]( const std::string &material, std::string &baseTexture, int &width, int &height, std::string &surfaceProp ) {
@@ -3443,7 +3445,7 @@ void GmxcWrite()
 	world.worldGeneration = builder.worldGeneration;
 	world.lightCompression = builder.lightCompression;
 	GmxcHeightmaps heightmaps;
-	GmxcCompileHeightmaps( source, builder.tileSize, []( const std::string &name ) { return MaterialOf( name ).index; }, heightmaps );
+	GmxcCompileHeightmaps( g_szInput, builder.tileSize, []( const std::string &name ) { return MaterialOf( name ).index; }, heightmaps );
 
 	std::vector<gmxmap::Tile> tiles;
 	std::vector<gmxmap::Mesh> meshes;

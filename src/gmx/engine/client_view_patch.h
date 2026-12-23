@@ -1,5 +1,6 @@
 #pragma once
 
+#include "gmx/math/frustum.h"
 #include "gmx/math/vector.h"
 #include "gmx/patching/patch.h"
 
@@ -27,14 +28,8 @@ namespace gmx::engine
 	using WorldListsDrawnFn = void (*)(unsigned long flags, const math::Vector3d& view);
 	void OnWorldListsDrawn(WorldListsDrawnFn drawn);
 
-	struct FrustumPlane
-	{
-		math::Vector3f normal;
-		float distance = 0.0f;
-	};
-
-	/// g_Frustum, the view's, in the frame's coordinates. A point is inside where normal . point >= distance for all six
-	std::optional<std::array<FrustumPlane, 6>> ViewFrustum();
+	/// g_Frustum, the view's, in the frame's coordinates
+	std::optional<math::Frustum> ViewFrustum();
 
 	/// Water the view sees, as VisibleFogVolumeInfo_t has it
 	struct ViewWater

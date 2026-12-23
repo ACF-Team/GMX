@@ -202,13 +202,13 @@ namespace gmx::engine
 		Current().water = queries;
 	}
 
-	std::optional<std::array<FrustumPlane, 6>> ViewFrustum()
+	std::optional<math::Frustum> ViewFrustum()
 	{
 		const auto& state = Current();
 		const auto* frustum = state.frustum;
 		if (!frustum)
 			return std::nullopt;
-		std::array<FrustumPlane, FrustumPlanes> planes;
+		math::Frustum planes;
 		for (int i = 0; i < FrustumPlanes; ++i)
 		{
 			const auto* plane = frustum + i * state.layout.planeSize;

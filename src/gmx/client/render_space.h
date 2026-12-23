@@ -1,7 +1,5 @@
 #pragma once
 
-#include "gmx/client/client_binary.h"
-
 #include <array>
 #include <optional>
 
@@ -19,16 +17,17 @@ namespace gmx::client
 		bool World() const { return view3D && modelIdentity; }
 	};
 
-	void SetRenderSpaceBinary(const ClientBinary& binary);
+	/// Where the IMaterialSystem is kept, and the slots of its GetRenderContext and its context's GetMatrix
+	void SetRenderSpace(void* const* materials, int getRenderContextSlot, int getMatrixSlot);
 
-	/// What the current render context has. Until the binary is set, a 3D view with no model matrix
+	/// What the current render context has. Until SetRenderSpace, a 3D view with no model matrix
 	RenderSpace CurrentRenderSpace();
 
 	/// The current render context's projection times its view, as the material system keeps matrices: row major, for
-	/// column vectors. Nullopt until the binary is set
+	/// column vectors. Nullopt until SetRenderSpace
 	std::optional<std::array<float, 16>> CurrentViewProjection();
 
-	/// The current render context's projection, row major for column vectors. Nullopt until the binary is set
+	/// The current render context's projection, row major for column vectors. Nullopt until SetRenderSpace
 	std::optional<std::array<float, 16>> CurrentProjection();
 
 	/// Where the current view's eye is, from its view matrix
@@ -54,7 +53,7 @@ namespace gmx::client
 		std::array<unsigned char, 3> colour{};
 	};
 
-	/// Nullopt until the binary is set. Main thread
+	/// Nullopt until SetRenderSpace. Main thread
 	std::optional<ViewFog> CurrentFog();
 
 	/// The HDR tone mapping scale shaders multiply their colour by, 1 without HDR. Main thread

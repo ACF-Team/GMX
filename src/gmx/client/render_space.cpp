@@ -17,8 +17,17 @@ namespace gmx::client
 		using RenderContextFn = void (*)(void* context);
 		using GetMatrixFn = void (*)(void* context, int mode, Matrix* out);
 
-		const ClientBinary* binary_ = nullptr;
-		ClientBinary stored_;
+		/// IMatRenderContext's AddRef and Release, which Lua's bindings call around using it
+		constexpr int RenderContextAddRefSlot = 0;
+		constexpr int RenderContextReleaseSlot = 1;
+		/// MaterialMatrixMode_t's MATERIAL_VIEW, MATERIAL_PROJECTION and MATERIAL_MODEL
+		constexpr int MaterialView = 0;
+		constexpr int MaterialProjection = 1;
+		constexpr int MaterialModel = 10;
+
+		void* const* materials_ = nullptr;
+		int getRenderContextSlot_ = 0;
+		int getMatrixSlot_ = 0;
 
 		template <class Fn>
 		Fn Virtual(void* object, int slot)
@@ -82,12 +91,12 @@ namespace gmx::client
 		template <class Fn>
 		auto WithContext(Fn fn) -> std::optional<decltype(fn(static_cast<void*>(nullptr)))>
 		{
-			if (!binary_ || !binary_->materialSystemGlobal)
+			if (!materials_)
 				return std::nullopt;
-			auto* materials = *reinterpret_cast<void**>(binary_->materialSystemGlobal);
+			auto* materials = *materials_;
 			if (!materials)
 				return std::nullopt;
-			auto* context = Virtual<GetRenderContextFn>(materials, binary_->getRenderContextSlot)(materials);
+			auto* context = Virtual<GetRenderContextFn>(materials, getRenderContextSlot_)(materials);
 			if (!context)
 				return std::nullopt;
 			Virtual<RenderContextFn>(context, RenderContextAddRefSlot)(context);
@@ -109,18 +118,18 @@ namespace gmx::client
 
 	std::optional<std::array<float, 16>> CurrentViewProjection()
 	{
-		if (!binary_ || !binary_->materialSystemGlobal)
+		if (!materials_)
 			return std::nullopt;
-		auto* materials = *reinterpret_cast<void**>(binary_->materialSystemGlobal);
+		auto* materials = *materials_;
 		if (!materials)
 			return std::nullopt;
-		auto* context = Virtual<GetRenderContextFn>(materials, binary_->getRenderContextSlot)(materials);
+		auto* context = Virtual<GetRenderContextFn>(materials, getRenderContextSlot_)(materials);
 		if (!context)
 			return std::nullopt;
 		Virtual<RenderContextFn>(context, RenderContextAddRefSlot)(context);
 		Matrix view{};
 		Matrix projection{};
-		auto getMatrix = Virtual<GetMatrixFn>(context, binary_->getMatrixSlot);
+		auto getMatrix = Virtual<GetMatrixFn>(context, getMatrixSlot_);
 		getMatrix(context, MaterialView, &view);
 		getMatrix(context, MaterialProjection, &projection);
 		Virtual<RenderContextFn>(context, RenderContextReleaseSlot)(context);
@@ -136,7 +145,7 @@ namespace gmx::client
 	{
 		return WithContext([](void* context) {
 			Matrix out{};
-			Virtual<GetMatrixFn>(context, binary_->getMatrixSlot)(context, MaterialProjection, &out);
+			Virtual<GetMatrixFn>(context, getMatrixSlot_)(context, MaterialProjection, &out);
 			return out;
 		});
 	}
@@ -145,7 +154,7 @@ namespace gmx::client
 	{
 		auto view = WithContext([](void* context) {
 			Matrix out{};
-			Virtual<GetMatrixFn>(context, binary_->getMatrixSlot)(context, MaterialView, &out);
+			Virtual<GetMatrixFn>(context, getMatrixSlot_)(context, MaterialView, &out);
 			return out;
 		});
 		if (!view)
@@ -188,26 +197,27 @@ namespace gmx::client
 		}).value_or(1.0f);
 	}
 
-	void SetRenderSpaceBinary(const ClientBinary& binary)
+	void SetRenderSpace(void* const* materials, int getRenderContextSlot, int getMatrixSlot)
 	{
-		stored_ = binary;
-		binary_ = &stored_;
+		materials_ = materials;
+		getRenderContextSlot_ = getRenderContextSlot;
+		getMatrixSlot_ = getMatrixSlot;
 	}
 
 	RenderSpace CurrentRenderSpace()
 	{
-		if (!binary_ || !binary_->materialSystemGlobal)
+		if (!materials_)
 			return {};
-		auto* materials = *reinterpret_cast<void**>(binary_->materialSystemGlobal);
+		auto* materials = *materials_;
 		if (!materials)
 			return {};
-		auto* context = Virtual<GetRenderContextFn>(materials, binary_->getRenderContextSlot)(materials);
+		auto* context = Virtual<GetRenderContextFn>(materials, getRenderContextSlot_)(materials);
 		if (!context)
 			return {};
 		Virtual<RenderContextFn>(context, RenderContextAddRefSlot)(context);
 		Matrix view{};
 		Matrix model{};
-		auto getMatrix = Virtual<GetMatrixFn>(context, binary_->getMatrixSlot);
+		auto getMatrix = Virtual<GetMatrixFn>(context, getMatrixSlot_);
 		getMatrix(context, MaterialView, &view);
 		getMatrix(context, MaterialModel, &model);
 		Virtual<RenderContextFn>(context, RenderContextReleaseSlot)(context);

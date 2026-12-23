@@ -1,8 +1,8 @@
 #include "gmx/client/render_thread.h"
 
+#include "gmx/client/draw_host.h"
 #include "gmx/client/render_thread_sites.h"
 #include "gmx/log.h"
-#include "gmx/platform/d3d9_device_patch.h"
 
 #include <windows.h>
 #include <d3d9.h>
@@ -18,8 +18,6 @@ namespace gmx::client
 {
 	namespace
 	{
-		constexpr const char* MaterialSystemVersion = "VMaterialSystem080";
-
 		template <class Fn>
 		Fn Virtual(void* object, int slot)
 		{
@@ -47,7 +45,7 @@ namespace gmx::client
 		/// The device's state around the work. Render thread
 		void Run(const std::function<void(IDirect3DDevice9& device)>& work)
 		{
-			auto* device = static_cast<IDirect3DDevice9*>(platform::GameDevice());
+			auto* device = HostNow().Device();
 			if (!device)
 				return;
 			thread_local IDirect3DStateBlock9* saved = nullptr;
@@ -121,9 +119,7 @@ namespace gmx::client
 			if (!module)
 				return false;
 			state.checked = true;
-			using CreateInterfaceFn = void* (*)(const char* name, int* code);
-			auto create = reinterpret_cast<CreateInterfaceFn>(GetProcAddress(reinterpret_cast<HMODULE>(module), "CreateInterface"));
-			state.materials = create ? create(MaterialSystemVersion, nullptr) : nullptr;
+			state.materials = HostNow().Materials();
 			auto headers = module + *reinterpret_cast<const std::int32_t*>(module + 0x3c);
 			auto size = *reinterpret_cast<const std::uint32_t*>(headers + 0x50);
 			std::span<const std::byte> image(reinterpret_cast<const std::byte*>(module), size);
@@ -148,7 +144,7 @@ namespace gmx::client
 		bool Queue(std::function<void(IDirect3DDevice9& device)> work, std::function<void()> plain)
 		{
 			auto& state = Current();
-			if (!platform::GameDevice() || !Ready(state))
+			if (!HostNow().Device() || !Ready(state))
 				return false;
 			auto* context = Virtual<void* (*)(void*)>(state.materials, state.getRenderContextSlot)(state.materials);
 			if (!context)

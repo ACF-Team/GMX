@@ -9,12 +9,11 @@
 #include <string_view>
 #include <vector>
 
-// The game's files, through its own file system's search paths: VPKs, mounted content and the map's pakfile
+// The files a level is drawn from, as the host reads them (client/draw_host.h)
 
 namespace gmx::client
 {
-	/// Lower case with forward slashes
-	std::string Normalized(std::string_view name);
+	using world::Normalized;
 
 	/// Nullopt when it isn't there or doesn't read whole
 	std::optional<std::vector<std::uint8_t>> ReadGameFile(const std::string& name);

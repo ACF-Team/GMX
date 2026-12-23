@@ -1,16 +1,15 @@
 #include "gmx/client/static_props.h"
 
+#include "gmx/client/draw_host.h"
 #include "gmx/client/frame_profile.h"
 #include "gmx/client/game_files.h"
 #include "gmx/client/level_renderer.h"
 #include "gmx/client/render_space.h"
 #include "gmx/client/render_thread.h"
-#include "gmx/engine/double_queries.h"
 #include "gmx/log.h"
 #include "gmx/client/sun_light_hlsl.h"
-#include "gmx/platform/d3d9_device_patch.h"
+#include "gmx/platform/device_memory.h"
 #include "gmx/platform/process.h"
-#include "gmx/platform/shader_api_patch.h"
 #include "gmx/world/prop.h"
 #include "gmx/world/model_lighting.h"
 #include "gmx/world/studio_model.h"
@@ -2657,7 +2656,7 @@ CaptureTargets CapturePs(CaptureOut i)
 		}
 	}
 
-	void DrawPropField(const std::shared_ptr<const PropField>& field, bool mirrored, bool waterView, std::optional<WaterSide> side,
+	void DrawPropField(const std::shared_ptr<const PropField>& field, const math::Vector3d& frame, bool mirrored, bool waterView, std::optional<WaterSide> side,
 		std::optional<std::array<float, 4>> clip, double reach, double from, bool depthOnly)
 	{
 		if (!field || field->placements.empty())
@@ -2665,7 +2664,6 @@ CaptureTargets CapturePs(CaptureOut i)
 		auto viewProjection = CurrentViewProjection();
 		if (!viewProjection)
 			return;
-		auto frame = engine::ClientFrame().value_or(math::Vector3d{});
 		auto fog = FogConstants();
 		auto eye = CurrentEye().value_or(std::array<float, 3>{});
 		OnRenderThread([field, viewProjection = *viewProjection, frame, fog, eye, mirrored, waterView, side, clip, reach, from,
@@ -2706,7 +2704,7 @@ CaptureTargets CapturePs(CaptureOut i)
 				// the sun and its shadow maps, as the world's shaders get them. Not while a shadow map is drawn
 				float constants[SunRegisterCount][4]{};
 				GmxSunConstants sun{};
-				auto* api = platform::ShaderApi();
+				auto* api = HostNow().ShaderApi();
 				bool cascades = api && !depthOnly && api->SunForShaders(sun, SunFirstSampler);
 				if (api && !depthOnly)
 					SunRegisters(sun, cascades, constants);

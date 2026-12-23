@@ -63,6 +63,7 @@ add_library(gmx STATIC
 	gmx/boot.cpp
 	gmx/engine/partition_binary.cpp
 	gmx/engine/double_queries.cpp
+	gmx/engine/game_files.cpp
 	gmx/engine/handshake_patch.cpp
 	gmx/engine/level_switch_patch.cpp
 	gmx/engine/map_bounds.cpp
@@ -95,7 +96,6 @@ add_library(gmx STATIC
 	gmx/patches.cpp
 	gmx/update/self_update.cpp
 	gmx/patching/patch_registry.cpp
-	gmx/client/game_files.cpp
 	gmx/server/constraint_sources_patch.cpp
 	gmx/server/coord_limit_patch.cpp
 	gmx/server/server_scopes_patch.cpp
@@ -153,6 +153,9 @@ if(WIN32)
 		gmx/client/client_lua_patch.cpp
 		gmx/client/vgui_status.cpp
 		gmx/client/detail_objects.cpp
+		gmx/client/draw_host.cpp
+		gmx/client/game_drawing.cpp
+		gmx/client/game_files.cpp
 		gmx/client/effect_data.cpp
 		gmx/client/far_entities.cpp
 		gmx/client/far_plane_patch.cpp
@@ -176,6 +179,7 @@ if(WIN32)
 		gmx/platform/windows/module_watcher.cpp
 		gmx/platform/windows/background_window.cpp
 		gmx/platform/windows/d3d9_device_patch.cpp
+		gmx/platform/windows/device_memory.cpp
 		gmx/platform/windows/shader_api_patch.cpp
 		gmx/platform/windows/sockets.cpp
 		gmx/platform/windows/watchpoints.cpp

@@ -143,4 +143,12 @@ namespace gmx::world
 			out.parameters[key] = value;
 		return out;
 	}
+
+	std::string Normalized(std::string_view name)
+	{
+		std::string out(name);
+		for (auto& c : out)
+			c = c == '\\' ? '/' : static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+		return out;
+	}
 }

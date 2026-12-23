@@ -11,6 +11,9 @@
 
 namespace gmx::world
 {
+	/// Lower case with forward slashes
+	std::string Normalized(std::string_view name);
+
 	struct Vmt
 	{
 		/// Lower case, as "vertexlitgeneric"

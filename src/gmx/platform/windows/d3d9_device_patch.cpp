@@ -92,9 +92,6 @@ namespace gmx::platform
 		/// What WatchTexturesMade passes the textures made on this thread to
 		thread_local const std::function<void(void* texture)>* textureWatch = nullptr;
 
-		/// The DeviceMemoryTag of this thread's, null for none
-		thread_local const char* memoryTag = nullptr;
-
 		/// Resources still alive: how many, and their bytes in video and in system memory. Managed ones are in both
 		struct Usage
 		{
@@ -278,6 +275,7 @@ namespace gmx::platform
 		void Tally(IDirect3DResource9* resource, const std::string& kind, long long bytes, D3DPOOL pool)
 		{
 			Usage usage{1, pool == D3DPOOL_SYSTEMMEM || pool == D3DPOOL_SCRATCH ? 0 : bytes, pool == D3DPOOL_DEFAULT ? 0 : bytes};
+			const char* memoryTag = DeviceMemoryTag::Current();
 			auto* counted = new Counted(memoryTag ? memoryTag : "untagged", memoryTag ? std::format("{}: {}", memoryTag, kind) : kind, usage);
 			resource->SetPrivateData(TallyGuid, counted, sizeof(IUnknown*), D3DSPD_IUNKNOWN);
 			// the resource holds it, or it goes now
@@ -686,16 +684,6 @@ namespace gmx::platform
 		if (api)
 			api->WatchTexturesMade(outer ? +forward : nullptr, nullptr);
 		textureWatch = outer;
-	}
-
-	DeviceMemoryTag::DeviceMemoryTag(const char* name) : outer_(memoryTag)
-	{
-		memoryTag = name;
-	}
-
-	DeviceMemoryTag::~DeviceMemoryTag()
-	{
-		memoryTag = outer_;
 	}
 
 	void LogDeviceMemory()

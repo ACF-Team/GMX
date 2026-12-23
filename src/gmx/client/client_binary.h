@@ -83,13 +83,6 @@ namespace gmx::client
 	/// IClientEntityList: GetClientEntity(index), GetClientEntityFromHandle(handle)
 	inline constexpr int GetClientEntitySlot = 3;
 	inline constexpr int GetClientEntityFromHandleSlot = 4;
-	/// IMatRenderContext's AddRef and Release, which Lua's bindings call around using it, and MaterialMatrixMode_t's
-	/// MATERIAL_VIEW, MATERIAL_PROJECTION and MATERIAL_MODEL
-	inline constexpr int RenderContextAddRefSlot = 0;
-	inline constexpr int RenderContextReleaseSlot = 1;
-	inline constexpr int MaterialView = 0;
-	inline constexpr int MaterialProjection = 1;
-	inline constexpr int MaterialModel = 10;
 	/// NUM_ENT_ENTRIES: networked entities first (MAX_EDICTS of them), then client-only ones
 	inline constexpr int EntityEntries = 1 << 14;
 	inline constexpr int NetworkedEntries = 1 << 13;

@@ -3,7 +3,7 @@
 #include "gmx/client/client_binary.h"
 #include "gmx/client/client_frame_sites.h"
 #include "gmx/client/detail_objects.h"
-#include "gmx/client/level_renderer.h"
+#include "gmx/client/game_drawing.h"
 #include "gmx/client/model_lighting_patch.h"
 #include "gmx/client/sea_water.h"
 #include "gmx/vphysics/level_physics.h"
@@ -410,7 +410,7 @@ namespace gmx::client
 				}
 				// a stock server: what a GMX world left behind, its drawing and physics, goes
 				vphysics::UpdateClientLevelPhysics();
-				UpdateLevelRenderer();
+				UpdateGameDrawing();
 				UpdateModelLighting();
 				return;
 			}
@@ -431,7 +431,7 @@ namespace gmx::client
 				if (!level::CurrentLevel())
 				{
 					vphysics::UpdateClientLevelPhysics();
-					UpdateLevelRenderer();
+					UpdateGameDrawing();
 					UpdateModelLighting();
 				}
 				return;
@@ -442,7 +442,7 @@ namespace gmx::client
 			auto position = math::Vector3d(*abs) + *frame;
 			state.player = position;
 			vphysics::UpdateClientLevelPhysics(position);
-			UpdateLevelRenderer();
+			UpdateGameDrawing();
 			UpdateModelLighting();
 			std::optional<std::pair<math::Vector3d, math::Vector3d>> map;
 			if (auto bounds = engine::MapBounds())
@@ -484,7 +484,7 @@ namespace gmx::client
 				return;
 			ReleaseDetailObjects();
 			vphysics::UpdateClientLevelPhysics();
-			UpdateLevelRenderer();
+			UpdateGameDrawing();
 			UpdateModelLighting();
 		}
 
@@ -556,7 +556,7 @@ namespace gmx::client
 		state.binary = *binary;
 		state.layout = *layout;
 		vphysics::SetClientEnvironment(reinterpret_cast<void* const*>(state.binary.physicsEnvironmentGlobal));
-		if (auto renderer = InstallLevelRenderer(); !renderer)
+		if (auto renderer = InstallGameDrawing(); !renderer)
 			return renderer;
 		if (auto water = InstallSeaWater(); !water)
 			return water;

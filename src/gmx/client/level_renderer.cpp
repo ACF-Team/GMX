@@ -1,6 +1,7 @@
 #include "gmx/client/level_renderer.h"
 
 #include "gmx/client/detail_objects.h"
+#include "gmx/client/draw_host.h"
 #include "gmx/client/frame_profile.h"
 #include "gmx/client/game_files.h"
 #include "gmx/client/level_renderer_sites.h"
@@ -10,18 +11,12 @@
 #include "gmx/client/sun_shadows.h"
 #include "gmx/client/plants.h"
 #include "gmx/client/static_props.h"
-#include "gmx/client/world_effects_patch.h"
 #include "gmx/client/world_overlays.h"
-#include "gmx/engine/client_view_patch.h"
-#include "gmx/engine/double_queries.h"
 #include "gmx/level/level.h"
 #include "gmx/level/level_trace.h"
 #include "gmx/log.h"
-#include "gmx/memory/code.h"
-#include "gmx/platform/d3d9_device_patch.h"
-#include "gmx/platform/module.h"
+#include "gmx/platform/device_memory.h"
 #include "gmx/platform/process.h"
-#include "gmx/platform/shader_api_patch.h"
 #include "gmx/world/ground_look.h"
 #include "gmx/world/prop.h"
 #include "gmx/world/model_lighting.h"
@@ -61,15 +56,11 @@ namespace gmx::client
 {
 	namespace
 	{
-		// IMaterialSystem
-		constexpr const char* MaterialSystemVersion = "VMaterialSystem080";
 		/// The engine's depth only material (WriteZ_DX9), which writes no colour
 		constexpr const char* WriteZMaterial = "engine/writez";
 		/// RT_SIZE_NO_CHANGE and MATERIAL_RT_DEPTH_NONE
 		constexpr int RenderTargetSizeAsGiven = 0;
 		constexpr int RenderTargetNoDepth = 2;
-		// IMaterialSystemHardwareConfig
-		constexpr const char* HardwareConfigVersion = "MaterialSystemHardwareConfig012";
 		/// The light passes' depth range: about 16 of the depth buffer's 24 bit steps nearer at the far end
 		constexpr float LightPassDepth = 1.0f - 1.0f / (1 << 20);
 		/// The same as a share of the distance, for GMX's shader API
@@ -243,14 +234,6 @@ namespace gmx::client
 			T value;
 			std::memcpy(&value, base + offset, sizeof(T));
 			return value;
-		}
-
-		void* Interface(const char* module, const char* version)
-		{
-			using CreateInterfaceFn = void* (*)(const char* name, int* code);
-			auto* handle = GetModuleHandleA(module);
-			auto create = handle ? reinterpret_cast<CreateInterfaceFn>(GetProcAddress(handle, "CreateInterface")) : nullptr;
-			return create ? create(version, nullptr) : nullptr;
 		}
 
 		/// BeginRender and EndRender around what's done with it
@@ -656,9 +639,6 @@ namespace gmx::client
 			std::unique_ptr<Worker<PreparedSweeps>> sweepWorker;
 		};
 
-		/// ConVar::SetValue(int)
-		using SetIntValueFn = void (*)(void* convar, int value);
-
 		/// A sea's surface over a square in the world
 		struct SeaArea
 		{
@@ -674,9 +654,6 @@ namespace gmx::client
 
 		struct State
 		{
-			/// mat_fullbright and its SetValue(int), as the engine sets it for an unlit level
-			void* fullbright = nullptr;
-			SetIntValueFn setFullbright = nullptr;
 			/// A level with baked light hasn't been drawn yet
 			bool firstDraw = false;
 			void* materials = nullptr;
@@ -926,7 +903,7 @@ namespace gmx::client
 			// a render target can't be compressed
 			if (format != Dxt1)
 			{
-				platform::WatchTexturesMade(
+				HostNow().WatchTexturesMade(
 					[&] {
 						texture = Virtual<void* (*)(void*, const char*, int, int, int, int, int, unsigned, unsigned)>(state.materials, layout.createRenderTargetSlot)(
 							state.materials, name.c_str(), page.width, page.height, RenderTargetSizeAsGiven, format, RenderTargetNoDepth, TextureFlags, 0);
@@ -1577,7 +1554,7 @@ namespace gmx::client
 		/// A cell's or far node's triangles into world meshes, the bump mapped materials' into one of their own. Any thread
 		void AddWorldCell(const Graphics& graphics, const level::BuiltSweeps& built, PreparedSweeps& out)
 		{
-			auto* api = platform::ShaderApi();
+			auto* api = HostNow().ShaderApi();
 			if (!api)
 				return;
 			auto signedBytes = [](signed char (&bytes)[4], const float* from) {
@@ -1703,7 +1680,7 @@ namespace gmx::client
 			if (meshes.empty())
 				return;
 			auto free = [meshes = std::move(meshes)] {
-				if (auto* api = platform::ShaderApi())
+				if (auto* api = HostNow().ShaderApi())
 				{
 					for (const auto& mesh : meshes)
 						api->FreeWorldMesh(mesh);
@@ -2785,7 +2762,7 @@ namespace gmx::client
 		void Build(State& state, const level::Level& level)
 		{
 			auto started = std::chrono::steady_clock::now();
-			state.resets = platform::DeviceResets();
+			state.resets = HostNow().DeviceResets();
 			RenderContext context(state.materials);
 			if (!context)
 				return;
@@ -3152,7 +3129,7 @@ namespace gmx::client
 					held.carrier = MakeMesh(*context, held.material, std::vector<Vertex>(3), {0, 1, 2});
 				}
 			}
-			graphics->worldMeshes = platform::ShaderApi() && graphics->pages.empty();
+			graphics->worldMeshes = HostNow().ShaderApi() && graphics->pages.empty();
 			for (const auto& sweep : level.sweeps.Data().sweeps)
 			{
 				sweepMaterial(sweep.material);
@@ -3169,7 +3146,7 @@ namespace gmx::client
 			Log::Info("map {}: {} meshes, {} ground nodes ({} drawn from the start), {} sweep cells, {} lightmap pages and {} prop sets made in {:.0f} ms",
 				level.name, graphics->drawn.size(), ground.nodes.size(), ground.meshes, graphics->sweeps.size(), graphics->pages.size(),
 				graphics->props.size(), std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count());
-			platform::LogDeviceMemory();
+			HostNow().LogDeviceMemory();
 			graphics->worker = std::make_unique<Worker<PreparedDrawn>>(
 				[level = state.level, &made = *graphics](std::uint32_t index) { return Prepare(*level, made, index); });
 			if (!level.sweeps.Empty())
@@ -3181,62 +3158,12 @@ namespace gmx::client
 			state.graphics = std::move(graphics);
 		}
 
-		/// Where the engine sets mat_fullbright 1 for a map without lighting data: after printing "Level unlit", lea rcx,
-		/// mat_fullbright then call ConVar::SetValue(int) (engine.dll 0x1800f05b2 in 2026.12.03). A GMX map's stub is such a
-		/// map, though its world can have light
-		void FindFullbright(State& state)
-		{
-			auto engine = platform::FindLoadedModule("engine.dll");
-			if (!engine)
-				return;
-			auto message = sites::LevelUnlitMessage.Get();
-			auto reach = sites::FullbrightReach.Get();
-			if (!message || !reach)
-			{
-				Log::Warning("level renderer: {}, mat_fullbright stays as the engine sets it", !message ? message.error() : reach.error());
-				return;
-			}
-			auto image = engine->image;
-			auto text = std::search(image.begin(), image.end(), reinterpret_cast<const std::byte*>(message->data()),
-				reinterpret_cast<const std::byte*>(message->data() + message->size()));
-			if (text == image.end())
-			{
-				Log::Warning("level renderer: engine.dll has no \"Level unlit\" message, mat_fullbright stays as the engine sets it");
-				return;
-			}
-			auto messageAt = engine->base + static_cast<std::uintptr_t>(text - image.begin());
-			auto code = reinterpret_cast<std::uintptr_t>(engine->code.data());
-			for (std::size_t i = 0; i + 7 <= engine->code.size(); ++i)
-			{
-				auto at = code + i;
-				// lea rcx, [rip + message]
-				if (ReadAt<std::uint8_t>(at) != 0x48 || ReadAt<std::uint8_t>(at + 1) != 0x8D || ReadAt<std::uint8_t>(at + 2) != 0x0D ||
-					RelativeTarget(at + 3) != messageAt)
-					continue;
-				for (std::uintptr_t next = at + 7; next < at + static_cast<std::uintptr_t>(*reach); ++next)
-				{
-					auto lea = sites::FullbrightConVar.ResolveAt(next);
-					if (!lea)
-						continue;
-					auto convar = lea->Capture<std::uintptr_t>("convar");
-					auto call = CallTarget(next + 7);
-					if (!convar || !call)
-						break;
-					state.fullbright = reinterpret_cast<void*>(*convar);
-					state.setFullbright = reinterpret_cast<SetIntValueFn>(*call);
-					return;
-				}
-				break;
-			}
-			Log::Warning("level renderer: mat_fullbright not found after the \"Level unlit\" message, it stays as the engine sets it");
-		}
-
 		/// The light a map load reads: the one the material system draws with
 		level::LightRange LightRangeNow()
 		{
 			auto& state = Current();
 			if (!state.hardware)
-				state.hardware = Interface("materialsystem.dll", HardwareConfigVersion);
+				state.hardware = HostNow().HardwareConfig();
 			if (!state.hardware)
 				return level::LightRange::None;
 			return HdrType(state) != 0 ? level::LightRange::Hdr : level::LightRange::Ldr;
@@ -3264,7 +3191,7 @@ namespace gmx::client
 		}
 
 		/// Whether any of the box is inside every plane
-		bool InView(const std::array<engine::FrustumPlane, 6>& frustum, const math::Vector3d& mins, const math::Vector3d& maxs)
+		bool InView(const math::Frustum& frustum, const math::Vector3d& mins, const math::Vector3d& maxs)
 		{
 			for (const auto& plane : frustum)
 			{
@@ -3329,7 +3256,7 @@ namespace gmx::client
 		void DrawGround(State& state, void* c, const math::Vector3d& frame, const math::Vector3d& eye,
 			const std::function<bool(const partition::Bounds&)>& visible, bool looks, bool reflection)
 		{
-			auto* api = looks ? platform::ShaderApi() : nullptr;
+			auto* api = looks ? HostNow().ShaderApi() : nullptr;
 			void* lookedMaterial = nullptr;
 			ProfileGpuTimer gpu(ProfilePart::GpuGround);
 			bool profiling = Profiling();
@@ -3423,7 +3350,7 @@ namespace gmx::client
 
 		/// The surfaces of the seas over the ground nodes DrawGround would draw that are in the view, widened by
 		/// SeaSightMargin, as squares. Past SeaAreasKept they're merged into squares of a grid over them all
-		std::vector<SeaArea> SeaNearView(const State& state, const std::array<engine::FrustumPlane, 6>& frustum, const math::Vector3d& frame,
+		std::vector<SeaArea> SeaNearView(const State& state, const math::Frustum& frustum, const math::Vector3d& frame,
 			const math::Vector3d& eye)
 		{
 			const auto& ground = state.graphics->ground;
@@ -4252,10 +4179,10 @@ namespace gmx::client
 					continue;
 				Virtual<void (*)(void*, void*, void*)>(c, layout.bindSlot)(c, held.material, nullptr);
 				BindLight(state, c, held.material, NoPage);
-				if (QueueOnRenderThread([b] { platform::ShaderApi()->SetPlantDraws(static_cast<int>(b)); }))
+				if (QueueOnRenderThread([b] { HostNow().ShaderApi()->SetPlantDraws(static_cast<int>(b)); }))
 				{
 					Virtual<void (*)(void*, int, int)>(held.carrier, DrawSlot)(held.carrier, -1, 0);
-					QueueOnRenderThread([] { platform::ShaderApi()->SetPlantDraws(-1); });
+					QueueOnRenderThread([] { HostNow().ShaderApi()->SetPlantDraws(-1); });
 				}
 			}
 			Virtual<void (*)(void*)>(c, layout.popMatrixSlot)(c);
@@ -4298,7 +4225,7 @@ namespace gmx::client
 			/// Draws them and what between draws, leaving out what's hidden behind either
 			void FlushSeen(const std::function<void()>& between)
 			{
-				auto* api = platform::ShaderApi();
+				auto* api = HostNow().ShaderApi();
 				auto fromEye = ClipFrom(eye_, frame_);
 				if (!api || !api->CullsWorld() || !fromEye || !depth_.empty())
 				{
@@ -4390,10 +4317,10 @@ namespace gmx::client
 				Virtual<void (*)(void*)>(c, layout.pushMatrixSlot)(c);
 				Virtual<void (*)(void*, float, float, float)>(c, layout.translateSlot)(c, static_cast<float>(offset.x), static_cast<float>(offset.y),
 					static_cast<float>(offset.z));
-				if (QueueOnRenderThread([draws, first, count] { platform::ShaderApi()->SetWorldDraws(draws->data() + first, static_cast<int>(count)); }))
+				if (QueueOnRenderThread([draws, first, count] { HostNow().ShaderApi()->SetWorldDraws(draws->data() + first, static_cast<int>(count)); }))
 				{
 					Virtual<void (*)(void*, int, int)>(carrier, DrawSlot)(carrier, -1, 0);
-					QueueOnRenderThread([draws] { platform::ShaderApi()->SetWorldDraws(nullptr, 0); });
+					QueueOnRenderThread([draws] { HostNow().ShaderApi()->SetWorldDraws(nullptr, 0); });
 				}
 				Virtual<void (*)(void*)>(c, layout.popMatrixSlot)(c);
 			}
@@ -4427,7 +4354,7 @@ namespace gmx::client
 				bool clipping = Virtual<bool (*)(void*, bool)>(c, layout.enableClippingSlot)(c, true);
 				Virtual<void (*)(void*, const float*)>(c, layout.pushCustomClipPlaneSlot)(c, clip.data());
 				// a hair nearer, or with the extra clip plane it fights the surfaces it lights for their depth
-				auto* api = platform::ShaderApi();
+				auto* api = HostNow().ShaderApi();
 				bool nearer = api && QueueOnRenderThread([api] { api->SetDepthNearer(LightPassNearer); });
 				if (!nearer)
 					Virtual<void (*)(void*, float, float)>(c, layout.depthRangeSlot)(c, 0.0f, LightPassDepth);
@@ -4470,7 +4397,7 @@ namespace gmx::client
 					Virtual<void (*)(void*, int, int, int, int, bool)>(c, layout.setScissorRectSlot)(c, 0, 0, 0, 0, false);
 			};
 
-			for (const auto& [handle, shadow] : WorldShadows())
+			for (const auto& [handle, shadow] : HostNow().Shadows())
 			{
 				if (!shadow.flashlight || !shadow.enabled || !shadow.projections)
 					continue;
@@ -4482,10 +4409,10 @@ namespace gmx::client
 				auto clip = nearPlane(depth);
 				auto moved = shadow.frame - frame;
 				clip[3] += static_cast<float>(clip[0] * moved.x + clip[1] * moved.y + clip[2] * moved.z);
-				pass(*reach, clip, [&, handle] { SetFlashlightRenderState(handle); });
+				pass(*reach, clip, [&, handle] { HostNow().SetFlashlight(handle); });
 			}
 
-			auto lights = ActiveWorldLights();
+			auto lights = HostNow().Lights();
 			if (lights.empty() || !LightCookie(state))
 				return;
 			for (const auto& light : lights)
@@ -4510,265 +4437,260 @@ namespace gmx::client
 					face(forward, CookieFov());
 			}
 		}
+	}
 
-		void Draw(unsigned long flags, const math::Vector3d& view)
+	void DrawLevel(unsigned long flags, const math::Vector3d& view, const math::Vector3d& frame, const std::optional<math::Frustum>& frustum)
+	{
+		auto& state = Current();
+		// the sun's shadow maps are GMX's own: a flashlight's shadow views leave the world out
+		auto sunEye = (flags & ShadowDepthPass) ? SunShadowPassEye() : std::nullopt;
+		if (((flags & ShadowDepthPass) && !sunEye) || !state.graphics || !state.materials)
+			return;
+		if (state.firstDraw)
 		{
-			auto& state = Current();
-			// the sun's shadow maps are GMX's own: a flashlight's shadow views leave the world out
-			auto sunEye = (flags & ShadowDepthPass) ? SunShadowPassEye() : std::nullopt;
-			if (((flags & ShadowDepthPass) && !sunEye) || !state.graphics || !state.materials)
-				return;
-			if (state.firstDraw)
+			state.firstDraw = false;
+			HostNow().LitLevelDrawn();
+		}
+		RenderContext context(state.materials);
+		if (!context)
+			return;
+		auto* c = *context;
+		// a sun pass picks its detail by the main view's eye
+		auto eye = (sunEye ? *sunEye : view) + frame;
+		if (!sunEye)
+			state.graphics->zoom = ViewZoom();
+		if (!(flags & (ReflectionPass | RefractionPass)) && !sunEye)
+		{
+			state.view = ViewClearance{view.ToFloat(), Clearance(state, eye, ViewClearanceReach)};
+			state.graphics->eye = eye;
+			if (!state.seaSight || state.seaSight->frame != state.graphics->ground.frame || state.seaSight->eye != eye)
 			{
-				state.firstDraw = false;
-				if (state.setFullbright)
-					state.setFullbright(state.fullbright, 0);
+				state.seaSight = State::SeaSight{eye, state.graphics->ground.frame, frustum.has_value(),
+					frustum ? SeaNearView(state, *frustum, frame, eye) : std::vector<SeaArea>{}};
 			}
-			RenderContext context(state.materials);
-			if (!context)
-				return;
-			auto* c = *context;
-			auto frame = engine::ClientFrame().value_or(math::Vector3d{});
-			// a sun pass picks its detail by the main view's eye
-			auto eye = (sunEye ? *sunEye : view) + frame;
-			auto frustum = engine::ViewFrustum();
-			if (!sunEye)
-				state.graphics->zoom = ViewZoom();
-			if (!(flags & (ReflectionPass | RefractionPass)) && !sunEye)
+		}
+		// one side of the view's water, as the engine draws its own leaves
+		std::optional<WaterSide> side;
+		if (((flags & AboveWater) != 0) != ((flags & UnderWater) != 0))
+		{
+			if (auto water = SeaSeenFrom(view, frame))
+				side = WaterSide{water->height, (flags & AboveWater) != 0};
+		}
+		bool waterView = (flags & (ReflectionPass | RefractionPass)) != 0;
+		// in the water's reflection and refraction, what shows through the seas the view saw. A reflection's eye is under
+		// the surface
+		const std::vector<SeaArea>* through = nullptr;
+		if (waterView && side && state.seaSight && state.seaSight->known && state.seaSight->frame + 1 >= state.graphics->ground.frame)
+		{
+			const auto& sight = *state.seaSight;
+			double surface = side->height + frame.z;
+			double seenFrom = (flags & ReflectionPass) ? 2.0 * surface - eye.z : eye.z;
+			bool eyeSide = (flags & ReflectionPass) == 0 || eye.z < surface;
+			if (eyeSide && std::hypot(eye.x - sight.eye.x, eye.y - sight.eye.y) <= SeaSightMove && std::abs(seenFrom - sight.eye.z) <= SeaSightMove)
+				through = &sight.areas;
+		}
+		// in a split view, the depths the section being drawn reaches
+		double nearest = 0.0, farthest = std::numeric_limits<double>::infinity();
+		std::optional<std::array<double, 4>> depth;
+		std::function<bool(const partition::Bounds&)> visible = [&](const partition::Bounds& bounds) {
+			if (side && (side->above ? bounds.max.z - frame.z < side->height : bounds.min.z - frame.z > side->height))
+				return false;
+			if (through && !SeenThroughSeas(*through, eye, bounds))
+				return false;
+			if (depth)
 			{
-				state.view = ViewClearance{view.ToFloat(), Clearance(state, eye, ViewClearanceReach)};
-				state.graphics->eye = eye;
-				if (!state.seaSight || state.seaSight->frame != state.graphics->ground.frame || state.seaSight->eye != eye)
-				{
-					state.seaSight = State::SeaSight{eye, state.graphics->ground.frame, frustum.has_value(),
-						frustum ? SeaNearView(state, *frustum, frame, eye) : std::vector<SeaArea>{}};
-				}
-			}
-			// one side of the view's water, as the engine draws its own leaves
-			std::optional<WaterSide> side;
-			if (((flags & AboveWater) != 0) != ((flags & UnderWater) != 0))
-			{
-				if (auto water = SeaSeenFrom(view))
-					side = WaterSide{water->height, (flags & AboveWater) != 0};
-			}
-			bool waterView = (flags & (ReflectionPass | RefractionPass)) != 0;
-			// in the water's reflection and refraction, what shows through the seas the view saw. A reflection's eye is under
-			// the surface
-			const std::vector<SeaArea>* through = nullptr;
-			if (waterView && side && state.seaSight && state.seaSight->known && state.seaSight->frame + 1 >= state.graphics->ground.frame)
-			{
-				const auto& sight = *state.seaSight;
-				double surface = side->height + frame.z;
-				double seenFrom = (flags & ReflectionPass) ? 2.0 * surface - eye.z : eye.z;
-				bool eyeSide = (flags & ReflectionPass) == 0 || eye.z < surface;
-				if (eyeSide && std::hypot(eye.x - sight.eye.x, eye.y - sight.eye.y) <= SeaSightMove && std::abs(seenFrom - sight.eye.z) <= SeaSightMove)
-					through = &sight.areas;
-			}
-			// in a split view, the depths the section being drawn reaches
-			double nearest = 0.0, farthest = std::numeric_limits<double>::infinity();
-			std::optional<std::array<double, 4>> depth;
-			std::function<bool(const partition::Bounds&)> visible = [&](const partition::Bounds& bounds) {
-				if (side && (side->above ? bounds.max.z - frame.z < side->height : bounds.min.z - frame.z > side->height))
+				auto [from, to] = DepthRange(*depth, bounds.min - frame, bounds.max - frame);
+				if (from > farthest || to < nearest)
 					return false;
-				if (through && !SeenThroughSeas(*through, eye, bounds))
-					return false;
-				if (depth)
-				{
-					auto [from, to] = DepthRange(*depth, bounds.min - frame, bounds.max - frame);
-					if (from > farthest || to < nearest)
-						return false;
-				}
-				return !frustum || InView(*frustum, bounds.min - frame, bounds.max - frame);
-			};
-			Virtual<void (*)(void*, int)>(c, layout.matrixModeSlot)(c, MaterialModel);
-			if (!state.writeZ)
-			{
-				state.writeZ = Virtual<void* (*)(void*, const char*, const char*, bool, const char*)>(state.materials, layout.findMaterialSlot)(state.materials,
-					WriteZMaterial, "Other textures", true, nullptr);
-				if (state.writeZ)
-					Virtual<void (*)(void*)>(state.writeZ, layout.materialAddRefSlot)(state.writeZ);
 			}
-			void* bound = nullptr;
-			auto draw = [&](const Drawn& drawn, bool depthOnly = false) {
-				// depth only, a mesh needs its own material just for alpha testing
-				auto* material = depthOnly && state.writeZ && !Virtual<bool (*)(void*)>(drawn.material, layout.isAlphaTestedSlot)(drawn.material) ? state.writeZ
-																																			  : drawn.material;
-				if (material != bound)
-				{
-					Virtual<void (*)(void*, void*, void*)>(c, layout.bindSlot)(c, material, nullptr);
-					bound = material;
-				}
-				if (material == drawn.material)
-					BindLight(state, c, drawn.material, drawn.page);
-				auto offset = drawn.corner - frame;
-				Virtual<void (*)(void*)>(c, layout.pushMatrixSlot)(c);
-				Virtual<void (*)(void*, float, float, float)>(c, layout.translateSlot)(c, static_cast<float>(offset.x), static_cast<float>(offset.y),
-					static_cast<float>(offset.z));
-				Virtual<void (*)(void*, int, int)>(drawn.mesh, DrawSlot)(drawn.mesh, -1, 0);
-				Virtual<void (*)(void*)>(c, layout.popMatrixSlot)(c);
+			return !frustum || InView(*frustum, bounds.min - frame, bounds.max - frame);
+		};
+		Virtual<void (*)(void*, int)>(c, layout.matrixModeSlot)(c, MaterialModel);
+		if (!state.writeZ)
+		{
+			state.writeZ = Virtual<void* (*)(void*, const char*, const char*, bool, const char*)>(state.materials, layout.findMaterialSlot)(state.materials,
+				WriteZMaterial, "Other textures", true, nullptr);
+			if (state.writeZ)
+				Virtual<void (*)(void*)>(state.writeZ, layout.materialAddRefSlot)(state.writeZ);
+		}
+		void* bound = nullptr;
+		auto draw = [&](const Drawn& drawn, bool depthOnly = false) {
+			// depth only, a mesh needs its own material just for alpha testing
+			auto* material = depthOnly && state.writeZ && !Virtual<bool (*)(void*)>(drawn.material, layout.isAlphaTestedSlot)(drawn.material) ? state.writeZ
+																																		  : drawn.material;
+			if (material != bound)
+			{
+				Virtual<void (*)(void*, void*, void*)>(c, layout.bindSlot)(c, material, nullptr);
+				bound = material;
+			}
+			if (material == drawn.material)
+				BindLight(state, c, drawn.material, drawn.page);
+			auto offset = drawn.corner - frame;
+			Virtual<void (*)(void*)>(c, layout.pushMatrixSlot)(c);
+			Virtual<void (*)(void*, float, float, float)>(c, layout.translateSlot)(c, static_cast<float>(offset.x), static_cast<float>(offset.y),
+				static_cast<float>(offset.z));
+			Virtual<void (*)(void*, int, int)>(drawn.mesh, DrawSlot)(drawn.mesh, -1, 0);
+			Virtual<void (*)(void*)>(c, layout.popMatrixSlot)(c);
+		};
+		bool meshes = !ProfileSkips(ProfilePart::Meshes);
+		auto drawOpaque = [&](std::optional<std::array<float, 4>> propClip, bool depthOnly) {
+			auto drawGround = [&] {
+				ProfileTimer timer(ProfilePart::Ground);
+				if (!ProfileSkips(ProfilePart::Ground))
+					DrawGround(state, c, frame, eye, visible, !depthOnly, (flags & ReflectionPass) != 0);
+				bound = nullptr;
 			};
-			bool meshes = !ProfileSkips(ProfilePart::Meshes);
-			auto drawOpaque = [&](std::optional<std::array<float, 4>> propClip, bool depthOnly) {
-				auto drawGround = [&] {
-					ProfileTimer timer(ProfilePart::Ground);
-					if (!ProfileSkips(ProfilePart::Ground))
-						DrawGround(state, c, frame, eye, visible, !depthOnly, (flags & ReflectionPass) != 0);
-					bound = nullptr;
+			bool grounded = false;
+			{
+				ProfileTimer timer(ProfilePart::Meshes);
+				ProfileGpuTimer gpu(ProfilePart::GpuMeshes);
+				auto drawSeen = [&](const Drawn& drawn) {
+					if (visible(drawn.bounds) && DrawnReady(*state.graphics, drawn))
+					{
+						draw(drawn, depthOnly);
+						++timer.count;
+						if (Profiling())
+							ProfileAdd(drawn.lod ? ProfilePart::LodTriangles : ProfilePart::TileTriangles, 0.0, drawn.triangles);
+					}
 				};
-				bool grounded = false;
+				if (meshes && !state.graphics->lod.empty())
+					DrawLod(*state.level, *state.graphics, eye, LodScale() * state.graphics->zoom * (waterView ? WaterLodScale : depthOnly ? DepthLodScale : 1.0), visible,
+							drawSeen);
+				else if (meshes)
 				{
-					ProfileTimer timer(ProfilePart::Meshes);
-					ProfileGpuTimer gpu(ProfilePart::GpuMeshes);
-					auto drawSeen = [&](const Drawn& drawn) {
-						if (visible(drawn.bounds) && DrawnReady(*state.graphics, drawn))
-						{
+					for (const auto& drawn : state.graphics->drawn)
+					{
+						if (!drawn.translucent)
+							drawSeen(drawn);
+					}
+				}
+				if (meshes)
+				{
+					WorldDraws world(state, c, frame, eye);
+					DrawSweeps(
+						state, eye, visible,
+						[&](const Drawn& drawn) {
 							draw(drawn, depthOnly);
 							++timer.count;
 							if (Profiling())
-								ProfileAdd(drawn.lod ? ProfilePart::LodTriangles : ProfilePart::TileTriangles, 0.0, drawn.triangles);
-						}
-					};
-					if (meshes && !state.graphics->lod.empty())
-						DrawLod(*state.level, *state.graphics, eye, LodScale() * state.graphics->zoom * (waterView ? WaterLodScale : depthOnly ? DepthLodScale : 1.0), visible,
-								drawSeen);
-					else if (meshes)
+								ProfileAdd(ProfilePart::SweepTriangles, 0.0, drawn.triangles);
+						},
+						[&](const WorldCell& cell) {
+							world.Add(cell, depthOnly);
+							++timer.count;
+							if (Profiling())
+								ProfileAdd(ProfilePart::SweepTriangles, 0.0, cell.triangles);
+						},
+						sunEye ? SweepPass::Shadow : depthOnly ? SweepPass::Depth : SweepPass::Seen);
+					// a view that isn't the player's own would only get in the way of what was seen the last time
+					if (depthOnly || waterView || !HostNow().ShaderApi())
+						world.Flush();
+					else
 					{
-						for (const auto& drawn : state.graphics->drawn)
-						{
-							if (!drawn.translucent)
-								drawSeen(drawn);
-						}
+						world.FlushSeen(drawGround);
+						grounded = true;
 					}
-					if (meshes)
-					{
-						WorldDraws world(state, c, frame, eye);
-						DrawSweeps(
-							state, eye, visible,
-							[&](const Drawn& drawn) {
-								draw(drawn, depthOnly);
-								++timer.count;
-								if (Profiling())
-									ProfileAdd(ProfilePart::SweepTriangles, 0.0, drawn.triangles);
-							},
-							[&](const WorldCell& cell) {
-								world.Add(cell, depthOnly);
-								++timer.count;
-								if (Profiling())
-									ProfileAdd(ProfilePart::SweepTriangles, 0.0, cell.triangles);
-							},
-							sunEye ? SweepPass::Shadow : depthOnly ? SweepPass::Depth : SweepPass::Seen);
-						// a view that isn't the player's own would only get in the way of what was seen the last time
-						if (depthOnly || waterView || !platform::ShaderApi())
-							world.Flush();
-						else
-						{
-							world.FlushSeen(drawGround);
-							grounded = true;
-						}
-						bound = nullptr;
-					}
-				}
-				if (!grounded)
-					drawGround();
-				if (!waterView && (sunEye || !depthOnly) && !ProfileSkips(ProfilePart::Props))
-				{
-					DrawPlants(state, c, eye, frame, sunEye.has_value(), visible);
 					bound = nullptr;
 				}
-				{
-					ProfileTimer timer(ProfilePart::Props);
-					ProfileGpuTimer gpu(ProfilePart::GpuProps);
-					if (!ProfileSkips(ProfilePart::Props))
-						DrawPropField(state.graphics->field, (flags & ReflectionPass) != 0, waterView, side, propClip, farthest, nearest, depthOnly);
-				}
-			};
-			if (sunEye)
-			{
-				drawOpaque(std::nullopt, true);
-				return;
 			}
-			auto drawWorld = [&](bool waters, std::optional<std::array<float, 4>> propClip) {
-				drawOpaque(propClip, false);
+			if (!grounded)
+				drawGround();
+			if (!waterView && (sunEye || !depthOnly) && !ProfileSkips(ProfilePart::Props))
+			{
+				DrawPlants(state, c, eye, frame, sunEye.has_value(), visible);
+				bound = nullptr;
+			}
+			{
+				ProfileTimer timer(ProfilePart::Props);
+				ProfileGpuTimer gpu(ProfilePart::GpuProps);
+				if (!ProfileSkips(ProfilePart::Props))
+					DrawPropField(state.graphics->field, frame, (flags & ReflectionPass) != 0, waterView, side, propClip, farthest, nearest, depthOnly);
+			}
+		};
+		if (sunEye)
+		{
+			drawOpaque(std::nullopt, true);
+			return;
+		}
+		auto drawWorld = [&](bool waters, std::optional<std::array<float, 4>> propClip) {
+			drawOpaque(propClip, false);
+			{
+				ProfileTimer timer(ProfilePart::Meshes);
+				for (const auto& drawn : state.graphics->drawn)
 				{
-					ProfileTimer timer(ProfilePart::Meshes);
-					for (const auto& drawn : state.graphics->drawn)
+					if (meshes && drawn.translucent && visible(drawn.bounds) && DrawnReady(*state.graphics, drawn))
 					{
-						if (meshes && drawn.translucent && visible(drawn.bounds) && DrawnReady(*state.graphics, drawn))
-						{
-							draw(drawn);
-							++timer.count;
-						}
+						draw(drawn);
+						++timer.count;
 					}
 				}
-				if (waters)
-					DrawWaters(state, c, frame, eye);
-			};
-			// water's surface, not into its own reflection or refraction
-			bool waters = (flags & WaterSurfacePass) && !waterView;
-			// decals, shadows and lights, not in the water's views
-			auto drawOver = [&] {
-				if (waterView)
-					return;
-				{
-					ProfileTimer timer(ProfilePart::Overlays);
-					DrawWorldOverlays(c, frame, visible);
-				}
-				{
-					ProfileTimer timer(ProfilePart::Details);
-					DrawDetailObjects(frame, eye, visible);
-				}
-				ProfileTimer timer(ProfilePart::Lights);
-				DrawLights(state, c, frame, eye, visible);
-			};
-			auto split = waterView || platform::ShaderApi() ? std::nullopt : SplitDepth(state, c, view);
-			if (!split)
-			{
-				drawWorld(waters, std::nullopt);
-				drawOver();
+			}
+			if (waters)
+				DrawWaters(state, c, frame, eye);
+		};
+		// water's surface, not into its own reflection or refraction
+		bool waters = (flags & WaterSurfacePass) && !waterView;
+		// decals, shadows and lights, not in the water's views
+		auto drawOver = [&] {
+			if (waterView)
 				return;
-			}
-			depth = split->depth;
-			if (split->beyond)
 			{
-				// what's past the split, the sea's surface with it, then the depth buffer for what's nearer
-				Virtual<void (*)(void*, int)>(c, layout.matrixModeSlot)(c, MaterialProjection);
-				Virtual<void (*)(void*, const ViewMatrix*)>(c, layout.loadMatrixSlot)(c, &*split->beyond);
-				Virtual<void (*)(void*, int)>(c, layout.matrixModeSlot)(c, MaterialModel);
-				nearest = DepthSplit * 0.98;
-				drawWorld(true, std::nullopt);
-				nearest = 0.0;
-				Virtual<void (*)(void*, int)>(c, layout.matrixModeSlot)(c, MaterialProjection);
-				Virtual<void (*)(void*, const ViewMatrix*)>(c, layout.loadMatrixSlot)(c, &split->projection);
-				Virtual<void (*)(void*, int)>(c, layout.matrixModeSlot)(c, MaterialModel);
-				Virtual<void (*)(void*, bool, bool, bool)>(c, layout.clearBuffersSlot)(c, false, true, false);
+				ProfileTimer timer(ProfilePart::Overlays);
+				DrawWorldOverlays(c, frame, visible);
 			}
-			bool clipping = Virtual<bool (*)(void*, bool)>(c, layout.enableClippingSlot)(c, true);
-			Virtual<void (*)(void*, const float*)>(c, layout.pushCustomClipPlaneSlot)(c, split->nearPlane.data());
-			farthest = DepthSplit;
-			drawWorld(waters, split->nearClip);
+			{
+				ProfileTimer timer(ProfilePart::Details);
+				DrawDetailObjects(frame, eye, visible);
+			}
+			ProfileTimer timer(ProfilePart::Lights);
+			DrawLights(state, c, frame, eye, visible);
+		};
+		auto split = waterView || HostNow().ShaderApi() ? std::nullopt : SplitDepth(state, c, view);
+		if (!split)
+		{
+			drawWorld(waters, std::nullopt);
 			drawOver();
-			Virtual<void (*)(void*)>(c, layout.popCustomClipPlaneSlot)(c);
-			Virtual<bool (*)(void*, bool)>(c, layout.enableClippingSlot)(c, clipping);
-			if (split->beyond)
-			{
-				Virtual<void (*)(void*, bool, bool)>(c, layout.overrideColorWriteSlot)(c, true, false);
-				Virtual<void (*)(void*, bool, bool)>(c, layout.overrideAlphaWriteSlot)(c, true, false);
-				nearest = DepthSplit * 0.98;
-				farthest = std::numeric_limits<double>::infinity();
-				drawOpaque(std::nullopt, true);
-				Virtual<void (*)(void*, bool, bool)>(c, layout.overrideAlphaWriteSlot)(c, false, true);
-				Virtual<void (*)(void*, bool, bool)>(c, layout.overrideColorWriteSlot)(c, false, true);
-			}
+			return;
+		}
+		depth = split->depth;
+		if (split->beyond)
+		{
+			// what's past the split, the sea's surface with it, then the depth buffer for what's nearer
+			Virtual<void (*)(void*, int)>(c, layout.matrixModeSlot)(c, MaterialProjection);
+			Virtual<void (*)(void*, const ViewMatrix*)>(c, layout.loadMatrixSlot)(c, &*split->beyond);
+			Virtual<void (*)(void*, int)>(c, layout.matrixModeSlot)(c, MaterialModel);
+			nearest = DepthSplit * 0.98;
+			drawWorld(true, std::nullopt);
+			nearest = 0.0;
+			Virtual<void (*)(void*, int)>(c, layout.matrixModeSlot)(c, MaterialProjection);
+			Virtual<void (*)(void*, const ViewMatrix*)>(c, layout.loadMatrixSlot)(c, &split->projection);
+			Virtual<void (*)(void*, int)>(c, layout.matrixModeSlot)(c, MaterialModel);
+			Virtual<void (*)(void*, bool, bool, bool)>(c, layout.clearBuffersSlot)(c, false, true, false);
+		}
+		bool clipping = Virtual<bool (*)(void*, bool)>(c, layout.enableClippingSlot)(c, true);
+		Virtual<void (*)(void*, const float*)>(c, layout.pushCustomClipPlaneSlot)(c, split->nearPlane.data());
+		farthest = DepthSplit;
+		drawWorld(waters, split->nearClip);
+		drawOver();
+		Virtual<void (*)(void*)>(c, layout.popCustomClipPlaneSlot)(c);
+		Virtual<bool (*)(void*, bool)>(c, layout.enableClippingSlot)(c, clipping);
+		if (split->beyond)
+		{
+			Virtual<void (*)(void*, bool, bool)>(c, layout.overrideColorWriteSlot)(c, true, false);
+			Virtual<void (*)(void*, bool, bool)>(c, layout.overrideAlphaWriteSlot)(c, true, false);
+			nearest = DepthSplit * 0.98;
+			farthest = std::numeric_limits<double>::infinity();
+			drawOpaque(std::nullopt, true);
+			Virtual<void (*)(void*, bool, bool)>(c, layout.overrideAlphaWriteSlot)(c, false, true);
+			Virtual<void (*)(void*, bool, bool)>(c, layout.overrideColorWriteSlot)(c, false, true);
 		}
 	}
 
-	std::expected<void, std::string> InstallLevelRenderer()
+	std::expected<void, std::string> StartLevelRenderer()
 	{
 		if (auto taken = TakeLayout(); !taken)
 			return taken;
-		FindFullbright(Current());
 		level::SetLightRangeSource(&LightRangeNow);
-		engine::OnWorldListsDrawn(&Draw);
 		return {};
 	}
 
@@ -4782,9 +4704,9 @@ namespace gmx::client
 			Virtual<void (*)(void*)>(page, layout.textureDeleteIfUnreferencedSlot)(page);
 			return true;
 		});
-		auto level = level::CurrentLevel();
+		auto level = HostNow().Level();
 		// the lightmap pages' render targets come back empty
-		if (state.graphics && state.resets != platform::DeviceResets())
+		if (state.graphics && state.resets != HostNow().DeviceResets())
 		{
 			Log::Info("map {}: the device was reset, its graphics are made again", state.level ? state.level->name : "");
 			Release(state);
@@ -4802,8 +4724,8 @@ namespace gmx::client
 		}
 		if (!state.materials)
 		{
-			state.materials = Interface("materialsystem.dll", MaterialSystemVersion);
-			state.hardware = Interface("materialsystem.dll", HardwareConfigVersion);
+			state.materials = HostNow().Materials();
+			state.hardware = HostNow().HardwareConfig();
 			if (!state.materials)
 				return;
 		}
@@ -4813,7 +4735,6 @@ namespace gmx::client
 		state.level = level;
 		if (level)
 			Build(state, *level);
-		// the engine set mat_fullbright for the unlit stub, a world with light turns it off
 		state.firstDraw = state.graphics && level->light.Lit();
 	}
 
@@ -4841,17 +4762,16 @@ namespace gmx::client
 	{
 		auto& state = Current();
 		if (!state.hardware)
-			state.hardware = Interface("materialsystem.dll", HardwareConfigVersion);
+			state.hardware = HostNow().HardwareConfig();
 		return HdrType(state);
 	}
 
-	std::optional<SeenWater> SeaSeenFrom(const math::Vector3d& eye)
+	std::optional<SeenWater> SeaSeenFrom(const math::Vector3d& eye, const math::Vector3d& frame)
 	{
 		const auto& state = Current();
 		if (!state.level)
 			return std::nullopt;
 		const auto& level = *state.level;
-		auto frame = engine::ClientFrame().value_or(math::Vector3d{});
 		auto at = eye + frame;
 		std::optional<SeenWater> best;
 		for (std::size_t i = 0; i < level.seas.size(); ++i)
@@ -4876,36 +4796,34 @@ namespace gmx::client
 		return state.graphics ? state.graphics->ground.made : 0;
 	}
 
-	bool SeaMaybeInView(const math::Vector3d& eye)
+	bool SeaMaybeInView(const math::Vector3d& eye, const math::Vector3d& frame)
 	{
 		const auto& state = Current();
 		if (!state.seaSight || !state.graphics)
 			return true;
 		const auto& sight = *state.seaSight;
-		auto at = eye + engine::ClientFrame().value_or(math::Vector3d{});
+		auto at = eye + frame;
 		if (sight.frame + 1 < state.graphics->ground.frame || math::Length(at - sight.eye) > SeaSightMove)
 			return true;
 		return !sight.known || !sight.areas.empty();
 	}
 
-	std::optional<SeenWater> SeaById(int id)
+	std::optional<SeenWater> SeaById(int id, const math::Vector3d& frame)
 	{
 		const auto& state = Current();
 		auto index = static_cast<std::size_t>(id - SeaWaterIds);
 		if (!state.level || id < SeaWaterIds || index >= state.level->seas.size())
 			return std::nullopt;
-		auto frame = engine::ClientFrame().value_or(math::Vector3d{});
 		const auto& sea = state.level->seas[index];
 		return SeenWater{id, false, 0.0, sea.surface - frame.z, state.level->MaterialName(sea.surfaceMaterial)};
 	}
 
-	bool BoxInSea(int id, const math::Vector3d& mins, const math::Vector3d& maxs)
+	bool BoxInSea(int id, const math::Vector3d& mins, const math::Vector3d& maxs, const math::Vector3d& frame)
 	{
 		const auto& state = Current();
 		auto index = static_cast<std::size_t>(id - SeaWaterIds);
 		if (!state.level || id < SeaWaterIds || index >= state.level->seas.size())
 			return false;
-		auto frame = engine::ClientFrame().value_or(math::Vector3d{});
 		const auto& sea = state.level->seas[index];
 		auto lo = mins + frame, hi = maxs + frame;
 		return lo.x <= sea.areaMax[0] && hi.x >= sea.areaMin[0] && lo.y <= sea.areaMax[1] && hi.y >= sea.areaMin[1] && lo.z <= sea.surface &&

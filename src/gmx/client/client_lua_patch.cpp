@@ -888,7 +888,7 @@ namespace gmx::client
 			return std::unexpected(binary.error());
 		auto& state = Current();
 		state.binary = *binary;
-		SetRenderSpaceBinary(*binary);
+		SetRenderSpace(reinterpret_cast<void* const*>(binary->materialSystemGlobal), binary->getRenderContextSlot, binary->getMatrixSlot);
 		SetFarEntitiesBinary(*binary, image);
 		OnFrameMoved(&FrameMoved);
 		OnRendered(&Rendered);

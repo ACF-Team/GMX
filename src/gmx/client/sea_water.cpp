@@ -1,11 +1,11 @@
 #include "gmx/client/sea_water.h"
 
+#include "gmx/client/draw_host.h"
 #include "gmx/client/game_files.h"
 #include "gmx/client/level_renderer.h"
 #include "gmx/client/sea_water_sites.h"
 #include "gmx/engine/client_view_patch.h"
-
-#include <windows.h>
+#include "gmx/engine/double_queries.h"
 
 #include <array>
 #include <map>
@@ -15,7 +15,6 @@ namespace gmx::client
 {
 	namespace
 	{
-		constexpr const char* MaterialSystemVersion = "VMaterialSystem080";
 		// MaterialFogMode_t
 		constexpr int FogNone = 0;
 		constexpr int FogLinear = 1;
@@ -132,11 +131,16 @@ namespace gmx::client
 			return Material(top.bottom, "Other textures");
 		}
 
+		math::Vector3d Frame()
+		{
+			return engine::ClientFrame().value_or(math::Vector3d{});
+		}
+
 		bool SeenFrom(const math::Vector3d& eye, engine::ViewWater& out)
 		{
-			auto water = SeaSeenFrom(eye);
+			auto water = SeaSeenFrom(eye, Frame());
 			// the engine draws a reflection for any water it's told of that's near enough or $forceexpensive
-			if (!water || (!water->eyeIn && !SeaMaybeInView(eye)))
+			if (!water || (!water->eyeIn && !SeaMaybeInView(eye, Frame())))
 				return false;
 			const auto& material = Seen(water->material, water->eyeIn);
 			if (!material.material)
@@ -149,7 +153,7 @@ namespace gmx::client
 		{
 			auto& state = Current();
 			const auto& slots = state.slots;
-			auto water = SeaById(id);
+			auto water = SeaById(id, Frame());
 			auto* context = Virtual<void* (*)(void*)>(state.materials, slots.getRenderContext)(state.materials);
 			if (!context)
 				return;
@@ -168,6 +172,11 @@ namespace gmx::client
 				Virtual<void (*)(void*, int)>(context, slots.fogMode)(context, FogNone);
 			Virtual<void (*)(void*)>(context, slots.endRender)(context);
 		}
+
+		bool BoxIn(int id, const math::Vector3d& mins, const math::Vector3d& maxs)
+		{
+			return BoxInSea(id, mins, maxs, Frame());
+		}
 	}
 
 	std::expected<void, std::string> InstallSeaWater()
@@ -177,13 +186,10 @@ namespace gmx::client
 		if (!slots)
 			return std::unexpected(slots.error());
 		state.slots = *slots;
-		auto* module = GetModuleHandleA("materialsystem.dll");
-		using CreateInterfaceFn = void* (*)(const char* name, int* code);
-		auto create = module ? reinterpret_cast<CreateInterfaceFn>(GetProcAddress(module, "CreateInterface")) : nullptr;
-		state.materials = create ? create(MaterialSystemVersion, nullptr) : nullptr;
+		state.materials = HostNow().Materials();
 		if (!state.materials)
 			return std::unexpected("no material system");
-		engine::SetWaterQueries({&SeenFrom, &SetFog, &BoxInSea});
+		engine::SetWaterQueries({&SeenFrom, &SetFog, &BoxIn});
 		return {};
 	}
 }

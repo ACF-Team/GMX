@@ -1,7 +1,7 @@
 #include "gmx/vphysics/level_physics.h"
 
-#include "gmx/client/game_files.h"
 #include "gmx/engine/double_queries.h"
+#include "gmx/engine/game_files.h"
 #include "gmx/hooking/detour.h"
 #include "gmx/level/level.h"
 #include "gmx/log.h"
@@ -17,6 +17,7 @@
 #include "gmx/vphysics/placement_cells.h"
 #include "gmx/vphysics/static_objects.h"
 #include "gmx/vphysics/vphysics_patch.h"
+#include "gmx/world/vmt.h"
 
 #include <algorithm>
 #include <array>
@@ -1953,10 +1954,10 @@ namespace gmx::vphysics
 			const auto& record = level->models[m];
 			if (!wanted[m] || record.kind != gmxmap::StudioModel)
 				continue;
-			auto path = client::Normalized(level->String(record.name));
+			auto path = world::Normalized(level->String(record.name));
 			if (path.ends_with(".mdl"))
 				path.resize(path.size() - 4);
-			auto bytes = client::ReadGameFile(path + ".phy");
+			auto bytes = engine::ReadGameFile(path + ".phy");
 			// phyheader_t: its size, id, solid count and checksum
 			if (!bytes || bytes->size() < 16)
 				continue;

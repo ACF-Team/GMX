@@ -1,5 +1,6 @@
 #include "gmx/client/detail_objects.h"
 
+#include "gmx/client/draw_host.h"
 #include "gmx/client/game_files.h"
 #include "gmx/client/render_thread.h"
 #include "gmx/client/sun_light_hlsl.h"
@@ -9,8 +10,7 @@
 #include "gmx/level/level.h"
 #include "gmx/level/level_trace.h"
 #include "gmx/log.h"
-#include "gmx/platform/d3d9_device_patch.h"
-#include "gmx/platform/shader_api_patch.h"
+#include "gmx/platform/device_memory.h"
 #include "gmx/world/ground_look.h"
 #include "gmx/world/keyvalue_text.h"
 #include "gmx/world/vtf.h"
@@ -1014,19 +1014,18 @@ float4 Ps(VsOut i, float2 pixel : VPOS) : COLOR
 	void DrawDetailObjects(const math::Vector3d& frame, const math::Vector3d& eye, const std::function<bool(const partition::Bounds&)>& visible)
 	{
 		auto& state = Current();
-		auto level = level::CurrentLevel();
+		auto level = HostNow().Level();
 		if (level.get() != state.level)
 			Setup(state, level);
 		if (!level || state.types.empty() || !state.sheet)
 			return;
-		if (int resets = platform::DeviceResets(); resets != state.resets)
+		if (int resets = HostNow().DeviceResets(); resets != state.resets)
 		{
 			state.resets = resets;
 			RetireCells(state);
 			OnRenderThread([](IDirect3DDevice9&) { ReleaseShared(GpuNow()); });
 		}
-		auto* shaderApi = platform::ShaderApi();
-		const double share = shaderApi ? shaderApi->DetailDistance() : 1.0;
+		const double share = HostNow().DetailDistance();
 		const double reach = state.reach * share, fadeStart = state.fadeStart * share;
 		if (reach <= 0.0)
 			return;
@@ -1079,7 +1078,7 @@ float4 Ps(VsOut i, float2 pixel : VPOS) : COLOR
 			{
 				float constants[SunRegisterCount][4]{};
 				GmxSunConstants sun{};
-				if (auto* api = platform::ShaderApi())
+				if (auto* api = HostNow().ShaderApi())
 				{
 					bool cascades = api->SunForShaders(sun, SunFirstSampler);
 					SunRegisters(sun, cascades, constants);

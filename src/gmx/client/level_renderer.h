@@ -1,6 +1,7 @@
 #pragma once
 
 #include "gmx/level/surface_patches.h"
+#include "gmx/math/frustum.h"
 #include "gmx/math/vector.h"
 
 #include <expected>
@@ -33,10 +34,15 @@
 
 namespace gmx::client
 {
-	std::expected<void, std::string> InstallLevelRenderer();
+	/// Once, after SetDrawHost and before a level's loaded
+	std::expected<void, std::string> StartLevelRenderer();
 
-	/// Main thread, once a frame: makes the current map's graphics when it changes
+	/// Main thread, once a frame: makes the host's level's graphics when it changes
 	void UpdateLevelRenderer();
+
+	/// The level in the render context's view and projection. flags are the engine's DrawWorldLists', view the eye in the
+	/// frame, frustum the view's in the frame, null when it isn't known. Any number of views a frame. Main thread
+	void DrawLevel(unsigned long flags, const math::Vector3d& view, const math::Vector3d& frame, const std::optional<math::Frustum>& frustum);
 
 	/// HDRType_t: 0 none, 1 integer, 2 float. Main thread
 	int CurrentHdrType();
@@ -83,13 +89,13 @@ namespace gmx::client
 	};
 
 	/// The sea an eye in the frame is in, else the nearest. Main thread
-	std::optional<SeenWater> SeaSeenFrom(const math::Vector3d& eye);
-	std::optional<SeenWater> SeaById(int id);
+	std::optional<SeenWater> SeaSeenFrom(const math::Vector3d& eye, const math::Vector3d& frame);
+	std::optional<SeenWater> SeaById(int id, const math::Vector3d& frame);
 	/// How far an eye can be from the last view's and still go by what that view saw of the seas
 	inline constexpr double SeaSightMove = 512.0;
 	/// False when the last view the map was drawn into, from near an eye in the frame, had no sea's surface in or near
 	/// it. Main thread
-	bool SeaMaybeInView(const math::Vector3d& eye);
+	bool SeaMaybeInView(const math::Vector3d& eye, const math::Vector3d& frame);
 	/// Whether a box in the frame reaches into that sea, under its surface. Main thread
-	bool BoxInSea(int id, const math::Vector3d& mins, const math::Vector3d& maxs);
+	bool BoxInSea(int id, const math::Vector3d& mins, const math::Vector3d& maxs, const math::Vector3d& frame);
 }

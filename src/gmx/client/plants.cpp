@@ -1,9 +1,9 @@
 #include "gmx/client/plants.h"
 
+#include "gmx/client/draw_host.h"
 #include "gmx/client/game_files.h"
 #include "gmx/client/render_thread.h"
 #include "gmx/log.h"
-#include "gmx/platform/shader_api_patch.h"
 #include "gmx/world/studio_model.h"
 
 #include "gmxmap.h"
@@ -39,7 +39,7 @@ namespace gmx::client
 
 	std::unique_ptr<Plants> Plants::Of(const std::shared_ptr<const level::Level>& level)
 	{
-		auto* api = platform::ShaderApi();
+		auto* api = HostNow().ShaderApi();
 		if (!level || level->foliage.empty() || !api)
 			return nullptr;
 		if (!api->PlantsReady())
@@ -135,7 +135,7 @@ namespace gmx::client
 			return nullptr;
 		std::ranges::stable_sort(parts, {}, [](const GmxPlantPart& part) { return std::tuple(part.batch, part.block, part.wide); });
 		auto set = [models, parts] {
-			if (auto* now = platform::ShaderApi())
+			if (auto* now = HostNow().ShaderApi())
 				now->SetPlantModels(models.data(), static_cast<int>(models.size()), parts.data(), static_cast<int>(parts.size()));
 		};
 		if (!QueueOnRenderThread(set))
@@ -152,7 +152,7 @@ namespace gmx::client
 		for (const auto& [index, held] : cells_)
 			meshes.push_back(held.mesh);
 		auto free = [meshes = std::move(meshes)] {
-			if (auto* api = platform::ShaderApi())
+			if (auto* api = HostNow().ShaderApi())
 			{
 				api->SetPlantModels(nullptr, 0, nullptr, 0);
 				for (const auto& mesh : meshes)
@@ -165,7 +165,7 @@ namespace gmx::client
 
 	bool Plants::Pick(const View& view, const std::function<bool(const partition::Bounds&)>& visible)
 	{
-		auto* api = platform::ShaderApi();
+		auto* api = HostNow().ShaderApi();
 		if (!api)
 			return false;
 		std::vector<GmxPlantCell> cells;

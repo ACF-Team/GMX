@@ -1,12 +1,10 @@
 #include "gmx/client/world_overlays.h"
 
+#include "gmx/client/draw_host.h"
 #include "gmx/client/level_renderer.h"
 #include "gmx/client/mesh_desc.h"
-#include "gmx/client/world_effects_patch.h"
 #include "gmx/client/world_overlays_sites.h"
 #include "gmx/level/surface_patches.h"
-
-#include <windows.h>
 
 #include <algorithm>
 #include <array>
@@ -21,8 +19,6 @@ namespace gmx::client
 {
 	namespace
 	{
-		constexpr const char* MaterialSystemVersion = "VMaterialSystem080";
-
 		/// Vertices a dynamic mesh is given at once
 		constexpr int DynamicVertices = 30000;
 		/// How far over the surfaces they're drawn
@@ -138,12 +134,7 @@ namespace gmx::client
 		{
 			auto& state = Current();
 			if (!state.materials)
-			{
-				using CreateInterfaceFn = void* (*)(const char* name, int* code);
-				auto* module = GetModuleHandleA("materialsystem.dll");
-				auto create = module ? reinterpret_cast<CreateInterfaceFn>(GetProcAddress(module, "CreateInterface")) : nullptr;
-				state.materials = create ? create(MaterialSystemVersion, nullptr) : nullptr;
-			}
+				state.materials = HostNow().Materials();
 			return state.materials;
 		}
 
@@ -384,15 +375,15 @@ namespace gmx::client
 				state.shadows.clear();
 				state.level = &level;
 			}
-			if (auto clears = WorldDecalClears(); clears != state.clears)
+			if (auto clears = HostNow().DecalClears(); clears != state.clears)
 			{
 				state.clears = clears;
 				ClearDecals(state);
 			}
-			for (const auto& shot : TakeWorldDecals())
+			for (const auto& shot : HostNow().TakeDecals())
 				AddDecal(state, level, light, shot);
 
-			const auto& shadows = WorldShadows();
+			const auto& shadows = HostNow().Shadows();
 			std::erase_if(state.shadows, [&](const auto& entry) { return !shadows.contains(entry.first); });
 			for (const auto& [handle, shadow] : shadows)
 			{
@@ -402,7 +393,7 @@ namespace gmx::client
 				if (made.projections == shadow.projections)
 					continue;
 				made.projections = shadow.projections;
-				if (const auto* info = ShadowInfoOf(handle))
+				if (const auto* info = HostNow().ShadowInfoOf(handle))
 					MakeShadow(made, level, light, *info, shadow.frame);
 			}
 		}
@@ -412,7 +403,7 @@ namespace gmx::client
 	{
 		auto& state = Current();
 		const auto& slots = KnownSlots();
-		auto level = level::CurrentLevel();
+		auto level = HostNow().Level();
 		const auto* light = CurrentLightLayout();
 		if (!slots.known || !level || !light)
 		{
@@ -435,7 +426,7 @@ namespace gmx::client
 			}
 		}
 
-		const auto& shadows = WorldShadows();
+		const auto& shadows = HostNow().Shadows();
 		for (const auto& [handle, made] : state.shadows)
 		{
 			auto found = shadows.find(handle);

@@ -286,6 +286,16 @@ namespace gmx::editor
 		return along(FrontOf(mesh, face, linear)) ? Alignment::Face : Alignment::None;
 	}
 
+	bool FacesItself(const MeshData& mesh, std::uint32_t face, const Matrix3x4d& matrix)
+	{
+		const auto& mapping = mesh.Mapping(face);
+		if (mapping.mapping != hammermesh::BrushMapping)
+			return false;
+		const auto texture = TextureOf(mapping, matrix, {});
+		const auto through = math::Normalized(math::Cross(texture.axes[0], texture.axes[1]));
+		return std::abs(math::Dot(through, FrontOf(mesh, face, Linear(matrix)))) > 1.0 - 1e-6;
+	}
+
 	void AlignTextures(const MappedFaces& on, Alignment to, const TextureSizes& sizes)
 	{
 		auto& mesh = on.mesh;

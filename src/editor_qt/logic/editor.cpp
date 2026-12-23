@@ -328,12 +328,19 @@ namespace gmx::editor
 		return false;
 	}
 
+	void Editor::KeepTool()
+	{
+		if (mode != Mode::Sculpt)
+			(mode == Mode::Object ? objectTool_ : editTool_) = tool;
+	}
+
 	void Editor::SetMode(Mode to)
 	{
 		Cancel();
 		last_.reset();
 		if (editing_)
 			shown_.ids.push_back(editing_);
+		KeepTool();
 		mode = to;
 		editing_ = to != Mode::Object ? selection.Active() : Id{};
 		linked_.reset();
@@ -344,7 +351,7 @@ namespace gmx::editor
 			partsHistory_.Start(Map().State(), editing_, *parts_);
 		shown_.ids.push_back(editing_);
 		shown_.selection = true;
-		tool = SculptedGround(*this) ? ground.tool : to == Mode::Sculpt ? InfoOf(sculpt.kind).id : "tool.select_box";
+		tool = SculptedGround(*this) ? ground.tool : to == Mode::Sculpt ? InfoOf(sculpt.kind).id : to == Mode::Edit ? editTool_ : objectTool_;
 		Tell(What::Tools);
 	}
 
@@ -352,6 +359,7 @@ namespace gmx::editor
 	{
 		if (mode == Mode::Object || (Active() && selection.Active() == editing_ && (std::holds_alternative<MeshPtr>(Active()->shape) || SculptedGround(*this))))
 			return false;
+		KeepTool();
 		mode = Mode::Object;
 		shown_.ids.push_back(editing_);
 		shown_.selection = true;
@@ -359,7 +367,7 @@ namespace gmx::editor
 		parts_.reset();
 		linked_.reset();
 		linkedMesh_.reset();
-		tool = "tool.select_box";
+		tool = objectTool_;
 		return true;
 	}
 
@@ -633,7 +641,7 @@ namespace gmx::editor
 
 	const std::string& Editor::Material() const
 	{
-		static const std::string fallback = "dev/dev_measuregeneric01";
+		static const std::string fallback = "dev/dev_measuregeneric01b";
 		return picked[0].empty() ? fallback : picked[0];
 	}
 
@@ -740,8 +748,15 @@ namespace gmx::editor
 			Object folder;
 			folder.id = id;
 			folder.name = "Group";
-			if (const auto* active = Active())
-				folder.folder = active->folder;
+			// where all of them are, else where the active one is
+			std::optional<Id> shared;
+			for (auto each : selection.Ids())
+			{
+				const auto& found = draft.Find(each);
+				if (found && !selection.Has(found->folder))
+					shared = !shared || *shared == found->folder ? found->folder : Id{};
+			}
+			folder.folder = shared.value_or(Id{});
 			for (auto each : selection.Ids())
 			{
 				const auto& found = draft.Find(each);

@@ -202,6 +202,7 @@ namespace gmx::editor
 					auto* button = CommandButton(this, app, command, true);
 					part.push_back(button);
 					buttons_.emplace_back(button, command);
+					button->clicked = [&app, command] { app.Run(InMode(command, app.editor.mode)); };
 					if (command == "grid.smaller")
 						part.push_back(MakeGrid());
 				}
@@ -230,8 +231,9 @@ namespace gmx::editor
 		{
 			for (const auto& [button, command] : buttons_)
 			{
-				button->setEnabled(app_.editor.commands.CanRun(command));
-				button->SetOn(app_.editor.commands.IsOn(command));
+				const auto id = InMode(command, app_.editor.mode);
+				button->setEnabled(app_.editor.commands.CanRun(id));
+				button->SetOn(app_.editor.commands.IsOn(id));
 			}
 			grid_->text = Q(NumberText(app_.editor.grid));
 			grid_->update();
@@ -635,6 +637,13 @@ namespace gmx::editor
 			const bool edit = app_.editor.mode == Mode::Edit;
 			constexpr const char* menus[] = {"Vertex Menu", "Edge Menu", "Face Menu"};
 			std::vector<std::pair<const char*, const char*>> does{{"mouse_left", "Select"}, {"mouse_middle", "Rotate View"}, {"mouse_right", edit ? menus[app_.editor.selectMode] : "Object Menu"}};
+			const auto mouse = MouseOf(app_.editor.tool);
+			if (!mouse.left.empty())
+				does[0].second = mouse.left.c_str();
+			if (!mouse.right.empty())
+				does[2].second = mouse.right.c_str();
+			if (!mouse.key.empty())
+				does.emplace_back(mouse.key.c_str(), mouse.with.c_str());
 			if (app_.editor.mode == Mode::Sculpt)
 				does = {{"mouse_left", "Sculpt"}, {"mouse_middle", "Rotate View"}, {"Ctrl", "Subtract"}, {"Shift", "Smooth"}};
 			if (const auto tool = SculptedGround(app_.editor) ? GroundToolOf(app_.editor.tool) : std::nullopt)

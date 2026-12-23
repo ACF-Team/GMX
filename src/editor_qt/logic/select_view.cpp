@@ -571,12 +571,15 @@ namespace gmx::editor
 		for (const auto& piece : area.Pieces())
 			regions.push_back(RegionOf(camera, view.height, piece));
 		std::vector<ObjectPtr> objects;
+		PickChoice choice;
+		if (view.shading == Shading::Wireframe)
+			choice.lines = [](const Object&) { return true; };
 		if (regions.size() == 1)
-			objects = PickIn(editor.Map(), editor.Places(), regions.front());
+			objects = PickIn(editor.Map(), editor.Places(), regions.front(), false, choice);
 		else
 		{
 			std::vector<std::vector<ObjectPtr>> found(regions.size());
-			ForEach(regions.size(), 1, Threads::All, [&](std::size_t i) { found[i] = PickIn(editor.Map(), editor.Places(), regions[i], false, {}, Threads::One); });
+			ForEach(regions.size(), 1, Threads::All, [&](std::size_t i) { found[i] = PickIn(editor.Map(), editor.Places(), regions[i], false, choice, Threads::One); });
 			for (auto& some : found)
 				std::ranges::move(some, std::back_inserter(objects));
 			const auto id = [](const ObjectPtr& object) { return object->id; };

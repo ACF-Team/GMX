@@ -22,4 +22,18 @@ namespace gmx::editor
 	std::vector<std::vector<std::string>> Tools(Mode mode, bool terrain = false);
 	/// Commands of the bar at the top, in groups
 	std::vector<std::vector<std::string>> TopBar();
+
+	/// What the left and right mouse buttons do in a view, and a key with them. Empty for nothing of its own
+	struct ToolMouse
+	{
+		std::string left;
+		std::string right;
+		std::string key;
+		std::string with;
+	};
+	ToolMouse MouseOf(const std::string& tool);
+	/// Edit Mode's own of a command for objects, else the command
+	std::string InMode(const std::string& command, Mode mode);
+	/// The command whose keys do what a tool does. Empty for none
+	std::string CommandOf(const std::string& tool);
 }

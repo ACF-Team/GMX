@@ -248,6 +248,9 @@ namespace gmx::editor
 			palette.setColor(QPalette::Disabled, role, (*this)(Color::Dim));
 		qApp->setPalette(palette);
 		qApp->setFont(Font());
+		// Windows has its own for these
+		for (const char* widget : {"QMenu", "QMenuBar", "QMessageBox", "QMessageBoxLabel", "QToolButton", "QTipLabel", "QAbstractItemView"})
+			qApp->setFont(Font(), widget);
 		qApp->setStyleSheet(Style());
 	}
 

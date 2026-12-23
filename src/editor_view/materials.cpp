@@ -347,6 +347,9 @@ namespace gmx::editor_view
 		config.SetFlag(MATSYS_VIDCFG_FLAGS_NO_WAIT_FOR_VSYNC, false);
 		config.SetFlag(MATSYS_VIDCFG_FLAGS_ENABLE_HDR, true);
 		config.m_nAASamples = 4;
+		// a view over all screens
+		config.m_WindowedSizeLimitWidth = static_cast<unsigned>(GetSystemMetrics(SM_CXVIRTUALSCREEN));
+		config.m_WindowedSizeLimitHeight = static_cast<unsigned>(GetSystemMetrics(SM_CYVIRTUALSCREEN));
 		config.dxSupportLevel = 95;
 		config.m_nForceAnisotropicLevel = 16;
 		// what the lightmap pages' gamma comes from, SetMode fills the white one with it

@@ -154,6 +154,7 @@ namespace gmx::editor
 			std::function<void()> resetLayout;
 			std::function<void()> quadView;
 			std::function<void()> toolbar;
+			std::function<bool()> hasToolbar;
 			/// Of the active object, in the object list
 			std::function<void()> rename;
 			std::function<void()> showActive;
@@ -347,6 +348,8 @@ namespace gmx::editor
 		/// Over the views, the last one on top
 		std::vector<std::unique_ptr<Handles>> handles;
 		std::string tool = "tool.select_box";
+		/// Of a face aligned to the world and itself both, whether it was the face that was asked for
+		bool alignedToFace = false;
 		GroundBrushes ground;
 		/// In the active object's materials
 		int materialSlot = 0;
@@ -452,6 +455,10 @@ namespace gmx::editor
 		bool changed_ = false;
 		bool changing_ = false;
 		std::optional<RunningOperation> running_;
+		/// The tool each mode was left with
+		std::string objectTool_ = "tool.select_box";
+		std::string editTool_ = "tool.select_box";
+		void KeepTool();
 		std::optional<LastOperation> last_;
 		/// Its own edit is being made
 		bool keeping_ = false;

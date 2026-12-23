@@ -167,6 +167,9 @@ namespace gmx::editor
 		class Header;
 		class Operation;
 
+		Mode mode_ = Mode::Object;
+		/// The sidebar's before Sculpt Mode
+		std::optional<int> sculptTab_;
 		ViewCanvas* canvas_;
 		Header* header_;
 		Operation* operation_;

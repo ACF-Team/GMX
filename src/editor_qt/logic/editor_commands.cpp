@@ -115,7 +115,7 @@ namespace gmx::editor
 			bool made = false;
 			const char* keys = "";
 		};
-		for (const auto& each : {Tool{"tool.select_box", "Select Box", "select_box", true}, Tool{"tool.tweak", "Tweak", "cursor", true}, Tool{"tool.move", "Move", "move", true},
+		for (const auto& each : {Tool{"tool.select_box", "Select Box", "select_box", true, "W, Shift S"}, Tool{"tool.tweak", "Tweak", "cursor", true}, Tool{"tool.move", "Move", "move", true},
 				 Tool{"tool.rotate", "Rotate", "rotate", true}, Tool{"tool.scale", "Scale", "scale", true}, Tool{"tool.block", "Block Tool", "box", true, "Shift B"},
 				 Tool{"tool.clip", "Clipping Tool", "clip", true, "Shift X"}, Tool{"tool.curve", "Curve", "curve"}, Tool{"tool.entity", "Entity Tool", "entity", true, "Shift E"},
 				 Tool{"tool.material", "Texture Application", "paint", true, "Shift T"}, Tool{"tool.measure", "Measure", "measure", true, "Shift M"},
@@ -151,9 +151,15 @@ namespace gmx::editor
 			}
 			return box;
 		};
-		add("view.frame_all", "Frame All", "Home", "", camera([this](Camera& at) { at.Frame(map_.places->Bounds(), view->width, view->height); }));
-		commands.Add({"view.frame_selected", "Frame Selected", place, ParseKeys("Numpad ."), {}, camera([this, selected](Camera& at) {
-			at.Frame(selected(), view->width, view->height);
+		// the header covers a strip at the top
+		auto frame = [this](Camera& at, const Box& box) {
+			constexpr double header = 34.0;
+			at.Frame(box, view->width, view->height);
+			at.distance *= view->height / std::max(view->height - 2.0 * header, view->height * 0.5);
+		};
+		add("view.frame_all", "Frame All", "Home", "", camera([frame, this](Camera& at) { frame(at, map_.places->Bounds()); }));
+		commands.Add({"view.frame_selected", "Frame Selected", place, ParseKeys("Numpad ."), {}, camera([frame, selected](Camera& at) {
+			frame(at, selected());
 		}), [this] { return view && !selection.Empty(); }});
 		struct SideKey
 		{
@@ -196,7 +202,7 @@ namespace gmx::editor
 		add("view.zoom_in", "Zoom In", "Numpad +", "", camera([this](Camera&) { ZoomAt(*this, *view, 1.0 / 1.2, 0.0, 0.0); }, false), nullptr, true);
 		add("view.zoom_out", "Zoom Out", "Numpad -", "", camera([this](Camera&) { ZoomAt(*this, *view, 1.2, 0.0, 0.0); }, false), nullptr, true);
 		add("view.sidebar", "Sidebar", "N", "", [this] { view->sidebar = !view->sidebar; Tell(What::View); }, [this] { return view && view->sidebar; });
-		commands.Add({"view.toolbar", "Toolbar", place, ParseKeys("T"), {}, [this] { window.toolbar(); }, Has(window.toolbar)});
+		commands.Add({"view.toolbar", "Toolbar", place, ParseKeys("T"), {}, [this] { window.toolbar(); }, Has(window.toolbar), [this] { return window.hasToolbar && window.hasToolbar(); }});
 		commands.Add({"view.quad", "Toggle Quad View", place, ParseKeys("Ctrl Alt Q"), {}, [this] { window.quadView(); }, [this] { return view && window.quadView; }});
 		commands.Add({"view.walk", "Walk Navigation", place, ParseKeys("Shift `"), "walk", [this] { window.fly(); }, [this] { return view && window.fly; }});
 

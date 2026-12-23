@@ -1723,6 +1723,12 @@ void CShaderDeviceDx8::SetPresentParameters( void* hWnd, int nAdapter, const Sha
 				// we want to allocate enough memory to deal with any resizing...
 				m_PresentParameters.BackBufferWidth = mode.m_nWidth;
 				m_PresentParameters.BackBufferHeight = mode.m_nHeight;
+				// one of several windows can be over more than one screen
+				if ( info.m_bUsingMultipleWindows )
+				{
+					m_PresentParameters.BackBufferWidth = MAX( mode.m_nWidth, info.m_nWindowedSizeLimitWidth );
+					m_PresentParameters.BackBufferHeight = MAX( mode.m_nHeight, info.m_nWindowedSizeLimitHeight );
+				}
 			}
 		}
 		else

@@ -1,5 +1,8 @@
 #include "editor_qt/logic/menus.h"
 
+#include <functional>
+#include <map>
+
 #include "editor/files.h"
 #include "editor_qt/logic/edge_operations.h"
 #include "editor_qt/logic/select.h"
@@ -164,5 +167,40 @@ namespace gmx::editor
 	{
 		return {{"file.open", "file.save"}, {"edit.undo", "edit.redo"}, {"edit.cut", "edit.copy", "edit.paste"}, {"object.group", "object.ungroup"},
 			{"object.hide", "object.hide_unselected", "object.show_hidden"}, {"snap.toggle", "grid.smaller", "grid.bigger"}, {"texture.lock"}};
+	}
+
+	ToolMouse MouseOf(const std::string& tool)
+	{
+		static const std::map<std::string, ToolMouse, std::less<>> all{
+			{"tool.block", {"Draw", {}, {}, {}}},
+			{"tool.clip", {"Clip", {}, {}, {}}},
+			{"tool.entity", {"Place", {}, {}, {}}},
+			{"tool.material", {"Paint", "Pick", "Shift", "Whole Object"}},
+			{"tool.measure", {"Measure", {}, {}, {}}},
+			{"tool.extrude", {"Extrude", {}, {}, {}}},
+			{"tool.inset", {"Inset", {}, {}, {}}},
+			{"tool.bevel", {"Bevel", {}, {}, {}}},
+			{"tool.loop_cut", {"Loop Cut", {}, {}, {}}},
+			{"tool.knife", {"Cut", {}, {}, {}}},
+			{"tool.edge_slide", {"Slide", {}, {}, {}}},
+			{"tool.poly_build", {"Build", {}, {}, {}}},
+		};
+		const auto found = all.find(tool);
+		return found != all.end() ? found->second : ToolMouse{};
+	}
+
+	std::string InMode(const std::string& command, Mode mode)
+	{
+		static const std::map<std::string, std::string, std::less<>> all{{"object.hide", "mesh.hide"}, {"object.hide_unselected", "mesh.hide_unselected"}, {"object.show_hidden", "mesh.reveal"}};
+		const auto found = mode == Mode::Edit ? all.find(command) : all.end();
+		return found != all.end() ? found->second : command;
+	}
+
+	std::string CommandOf(const std::string& tool)
+	{
+		static const std::map<std::string, std::string, std::less<>> all{{"tool.move", "object.move"}, {"tool.rotate", "object.rotate"}, {"tool.scale", "object.scale"}, {"tool.extrude", "mesh.extrude"},
+			{"tool.inset", "mesh.inset"}, {"tool.bevel", "mesh.bevel_edges"}, {"tool.loop_cut", "mesh.loop_cut"}, {"tool.knife", "mesh.knife"}, {"tool.edge_slide", "mesh.edge_slide"}};
+		const auto found = all.find(tool);
+		return found != all.end() ? found->second : std::string();
 	}
 }

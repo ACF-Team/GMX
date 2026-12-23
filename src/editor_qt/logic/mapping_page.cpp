@@ -4,6 +4,7 @@
 #include "editor/mapping.h"
 #include "editor_qt/logic/edge_operations.h"
 
+#include <cmath>
 #include <deque>
 #include <numeric>
 
@@ -127,16 +128,28 @@ namespace gmx::editor
 		const auto matrix = MatrixOf(object->placement);
 		const auto sizes = SizesIn(editor);
 		const auto alignment = AlignmentOf(mesh, face, matrix);
-		const auto texture = TextureOf(mesh.Mapping(face), matrix, SizeFor(mesh, face, sizes));
+		auto texture = TextureOf(mesh.Mapping(face), matrix, SizeFor(mesh, face, sizes));
+		// whole textures of it make no difference
+		const auto whole = SizeFor(mesh, face, sizes);
+		for (int side = 0; side < 2; ++side)
+		{
+			const double size = side ? whole.height : whole.width;
+			auto& shift = texture.shift[side];
+			shift = std::fmod(shift, size);
+			if (std::abs(shift) < 1.0e-3 || size - std::abs(shift) < 1.0e-3)
+				shift = 0.0;
+		}
 
 		Property align;
 		align.kind = Property::Kind::Buttons;
 		align.choices = {{"world", "World"}, {"face", "Face"}, {"uv", "UV"}};
-		align.value = std::string(alignment == Alignment::World ? "world" : alignment == Alignment::Face ? "face" : alignment == Alignment::Uv ? "uv" : "");
+		const bool both = alignment == Alignment::World && editor.alignedToFace && FacesItself(mesh, face, matrix);
+		align.value = std::string(both ? "face" : alignment == Alignment::World ? "world" : alignment == Alignment::Face ? "face" : alignment == Alignment::Uv ? "uv" : "");
 		if (usable)
 		{
 			align.set = [&editor](const Value& to, bool) {
 				const auto& text = std::get<std::string>(to);
+				editor.alignedToFace = text == "face";
 				ChangeAll(editor, false, [&](std::span<const MappedFaces> on) {
 					for (const auto& each : on)
 						AlignTextures(each, text == "world" ? Alignment::World : text == "face" ? Alignment::Face : Alignment::Uv, SizesIn(editor));

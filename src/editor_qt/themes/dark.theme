@@ -24,8 +24,8 @@ folder #e3b341
 overlay #303030ee
 view_header #2b2b2be0
 view_back #3d3d3d
-view_line #ffffff2a
-view_line_fine #ffffff10
+view_line #ffffff1c
+view_line_fine #ffffff0a
 view_object #b9b9b9
 view_solid #8c8c8c
 view_selected #ff8c14

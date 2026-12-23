@@ -93,7 +93,9 @@ namespace gmx::editor
 			}
 		};
 		add();
-		// inside a trigger's lines, and what the view is in
+		// inside a trigger's lines, and what the view is in. In wireframe only lines are there
+		if (view.shading == Shading::Wireframe)
+			return found;
 		choice.lines = nullptr;
 		choice.backs = true;
 		add();

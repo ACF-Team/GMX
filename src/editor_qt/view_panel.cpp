@@ -318,7 +318,9 @@ namespace gmx::editor
 			shapes.meshes = !wires;
 			if (lines)
 				shapes.marks.push_back({bit(MarkLayer::Wire), pixel, 1.0f, true, 0.0f});
-			shapes.marks.push_back({bit(MarkLayer::Selected), 2.0f * pixel, 1.0f, true, 0.0f});
+			// through things only faintly
+			shapes.marks.push_back({bit(MarkLayer::Selected), 2.0f * pixel, wires ? 1.0f : 0.25f, true, 0.0f});
+			shapes.marks.push_back({bit(MarkLayer::Selected), 2.0f * pixel, 1.0f, wires, 0.6f});
 			shapes.marks.push_back({bit(MarkLayer::EditFaces), 1.0f, 1.0f, through, 0.3f});
 			shapes.marks.push_back({bit(MarkLayer::EditEdges), 1.25f * pixel, 1.0f, through, 0.6f});
 			shapes.marks.push_back({bit(MarkLayer::EditVertices), 6.0f * pixel, 1.0f, through, 0.9f});
@@ -422,7 +424,7 @@ namespace gmx::editor
 			}
 			const QRect line(static_cast<int>(middle_.x() + each.x), static_cast<int>(middle_.y() + each.y), look.Px(200), look.Px(19));
 			for (const auto& by : {QPoint(1, 1), QPoint(0, 1), QPoint(-1, 0), QPoint(1, 0), QPoint(0, 2)})
-				look.Text(painter, line.translated(by), text, QColor(0, 0, 0, 110));
+				look.Text(painter, line.translated(by), text, QColor(0, 0, 0, 170));
 			look.Text(painter, line, text, look(Color::ViewText));
 		}
 		if (!state.overlays)
@@ -440,7 +442,7 @@ namespace gmx::editor
 			for (const auto& text : lines)
 			{
 				const QRect line(left, y, std::max(0, width() - inset_ - left - ball), look.Px(19));
-				auto shadow = QColor(0, 0, 0, 110);
+				auto shadow = QColor(0, 0, 0, 170);
 				for (const auto& by : {QPoint(1, 1), QPoint(0, 1), QPoint(-1, 0), QPoint(1, 0), QPoint(0, 2)})
 					look.Text(painter, line.translated(by), text, shadow);
 				look.Text(painter, line, text, look(Color::ViewText));
@@ -1307,24 +1309,40 @@ namespace gmx::editor
 			};
 			const auto namesWidth = [&] { return names.front()->isHidden() ? 0 : widthOf(names, 0) + gap; };
 			const auto needed = [&] { return gap + widthOf(left_, gap) + namesWidth() + widthOf({hamburger_}, gap) + widthOf(middle_, gap) + widthOf(right_, gap) + widthOf(shading_, gap); };
-			const std::function<void()> steps[] = {
-				[&] { (brush_ ? brush_ : orientation_)->SetText({}); },
-				[&] { show(middle_, false); },
-				[&] { walk_->hide(); },
-				[&] { modeButton_->SetText({}); },
-				[&] { show(names, false); hamburger_->show(); },
-				[&] { shading_.front()->hide(); shadings_->show(); },
-				[&] { show(right_, false); },
-				[&] { show(std::vector<QWidget*>(left_.begin() + 2, left_.end()), false); },
-				[&] { shadings_->hide(); },
-				[&] { modeButton_->hide(); },
-				[&] { hamburger_->hide(); },
-			};
-			for (const auto& step : steps)
+			// what gives way first, and how it comes back
+			struct Step
 			{
-				if (needed() <= width())
-					break;
-				step();
+				std::function<void()> give;
+				std::function<void()> back;
+			};
+			std::vector<Step> steps;
+			if (brush_)
+				steps.push_back({[&] { brush_->SetText({}); }, [&] { brush_->SetText(Q(editor.commands.Find(brushShown_)->text)); }});
+			else
+				steps.push_back({[&] { orientation_->SetText({}); }, [&] { orientation_->SetText(Q(placed_)); }});
+			// the last one goes first
+			for (auto widget = middle_.rbegin(); widget != middle_.rend(); ++widget)
+				steps.push_back({[widget = *widget] { widget->hide(); }, [widget = *widget] { widget->show(); }});
+			steps.push_back({[&] { walk_->hide(); }, [&] { walk_->show(); }});
+			steps.push_back({[&] { modeButton_->SetText({}); }, [&] { modeButton_->SetText(ModeName()); }});
+			steps.push_back({[&] { show(names, false); hamburger_->show(); }, [&] { show(names, true); hamburger_->hide(); }});
+			steps.push_back({[&] { shading_.front()->hide(); shadings_->show(); }, [&] { shading_.front()->show(); shadings_->hide(); }});
+			steps.push_back({[&] { show(right_, false); }, [&] { show(right_, true); walk_->hide(); }});
+			steps.push_back({[&] { show(std::vector<QWidget*>(left_.begin() + 2, left_.end()), false); }, [&] { show(std::vector<QWidget*>(left_.begin() + 2, left_.end()), true); }});
+			steps.push_back({[&] { shadings_->hide(); }, [&] { shadings_->show(); }});
+			steps.push_back({[&] { modeButton_->hide(); }, [&] { modeButton_->show(); }});
+			steps.push_back({[&] { hamburger_->hide(); }, [&] { hamburger_->show(); }});
+			std::size_t given = 0;
+			while (given < steps.size() && needed() > width())
+				steps[given++].give();
+			// a wide one that went may leave room for those before it
+			for (std::size_t i = given; i-- > 0 && given < 9;)
+			{
+				if (i + 1 == given)
+					continue;
+				steps[i].back();
+				if (needed() > width())
+					steps[i].give();
 			}
 
 			int x = gap;
@@ -1473,7 +1491,7 @@ namespace gmx::editor
 		void Fit()
 		{
 			const auto& look = Look::Get();
-			setVisible(shown_ && panel_.width() >= width() * 3 / 2 && panel_.height() >= height() + ViewPanel::HeaderHeight() + look.Px(24 + 60));
+			setVisible(shown_ && panel_.width() - (panel_.state.sidebar ? look.Px(236) : 0) >= width() * 3 / 2 && panel_.height() >= height() + ViewPanel::HeaderHeight() + look.Px(24 + 60));
 		}
 
 	protected:
@@ -1536,6 +1554,14 @@ namespace gmx::editor
 			return;
 		if (what == Editor::What::Map)
 			state.camera = StartOf(app.editor, state.camera);
+		// a brush's settings are in the Tool tab
+		if (const auto now = app.editor.mode; std::exchange(mode_, now) != now && (now == Mode::Sculpt || sculptTab_))
+		{
+			if (now == Mode::Sculpt)
+				sculptTab_ = std::exchange(state.sidebarTab, 1);
+			else
+				state.sidebarTab = *std::exchange(sculptTab_, std::nullopt);
+		}
 		header_->Update();
 		canvas_->Go();
 	}

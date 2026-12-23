@@ -58,6 +58,8 @@ namespace gmx::editor
 	std::array<math::Vector3d, 2> AxesFor(const math::Vector3d& normal, Alignment alignment);
 	/// World when it's both
 	Alignment AlignmentOf(const hammermesh::MeshData& mesh, std::uint32_t face, const math::Matrix3x4d& matrix);
+	/// Whether its texture lies on the face, which one aligned to the world can too
+	bool FacesItself(const hammermesh::MeshData& mesh, std::uint32_t face, const math::Matrix3x4d& matrix);
 
 	/// Faces of a mesh in a map
 	struct MappedFaces

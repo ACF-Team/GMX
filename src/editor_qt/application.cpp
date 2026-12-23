@@ -249,6 +249,7 @@ namespace gmx::editor
 		};
 		window.say = [this](const std::string& text) { ShowMessage(Q(text)); };
 		window.toolbar = [this] { main_->ToggleTools(); };
+		window.hasToolbar = [this] { return store.Is("tools", true); };
 		window.rename = [this] {
 			if (auto* objects = Objects())
 				objects->Rename(editor.selection.Active());

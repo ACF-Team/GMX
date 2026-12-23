@@ -494,7 +494,14 @@ namespace gmx::editor
 			{
 				if (!pickable(*found[i].object))
 					continue;
-				const auto side = found[i].inside ? Side::In : Against(*found[i].object, region, index.Sizes());
+				auto side = found[i].inside ? Side::In : Against(*found[i].object, region, index.Sizes());
+				// only its edges are there
+				if (const auto* mesh = std::get_if<MeshPtr>(&found[i].object->shape); side == Side::Touches && mesh && *mesh && choice.lines && choice.lines(*found[i].object))
+				{
+					const Space space(found[i].object->placement);
+					if (TreeOf(**mesh)->Edges(region.Into(space.matrix, space.inverse), {.threads = Threads::One}).empty())
+						side = Side::Out;
+				}
 				picked[i] = whole ? side == Side::In : side != Side::Out;
 			}
 		});

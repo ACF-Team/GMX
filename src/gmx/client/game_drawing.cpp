@@ -3,6 +3,7 @@
 #include "gmx/client/draw_host.h"
 #include "gmx/client/game_drawing_sites.h"
 #include "gmx/client/level_renderer.h"
+#include "gmx/client/sun_shadows_patch.h"
 #include "gmx/client/world_effects_patch.h"
 #include "gmx/engine/client_view_patch.h"
 #include "gmx/engine/double_queries.h"
@@ -49,6 +50,8 @@ namespace gmx::client
 				platform::WatchTexturesMade(make, seen);
 			}
 			void LogDeviceMemory() override { platform::LogDeviceMemory(); }
+			std::optional<double> Time() override { return ClientTime(); }
+			std::optional<math::Vector3d> EnvSun() override { return EnvSunDirection(); }
 			void LitLevelDrawn() override
 			{
 				// the engine set it for the unlit stub, a world with light turns it off

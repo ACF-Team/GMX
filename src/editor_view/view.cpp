@@ -15,6 +15,7 @@
 #include <cmath>
 #include <filesystem>
 #include <format>
+#include <future>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -241,6 +242,7 @@ namespace gmx::editor_view
 					error_ = started.error();
 					return false;
 				}
+				workshop_ = std::async(std::launch::async, [game = std::string(game)] { AddWorkshopFiles(game); }).share();
 				return true;
 			}
 
@@ -257,6 +259,8 @@ namespace gmx::editor_view
 				}
 				loading_ = true;
 				std::thread([this, load, path = std::filesystem::path(file)]() mutable {
+					// what it's made of can be in one of them
+					workshop_.wait();
 					// the game's file system doesn't follow links, and what a map packs has its name in it
 					std::error_code error;
 					if (auto real = std::filesystem::canonical(path, error); !error)
@@ -382,6 +386,7 @@ namespace gmx::editor_view
 			Host host_;
 			Sky sky_;
 			std::map<void*, std::unique_ptr<client::LevelView>> views_;
+			std::shared_future<void> workshop_;
 			std::atomic<int> load_ = 0;
 			std::atomic<bool> loading_ = false;
 			std::mutex mutex_;

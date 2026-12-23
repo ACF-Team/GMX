@@ -91,36 +91,6 @@ namespace gmx::editor_view
 			AddFiles(folder);
 		}
 
-		/// The workshop's, but for those turned off in the game
-		void AddWorkshop(const std::string& game)
-		{
-			auto* addons = files->Addons();
-			if (!addons)
-				return;
-			addons->Load();
-			const auto workshop = game + "/../../workshop/content/4000/";
-			WIN32_FIND_DATAA found;
-			const auto search = FindFirstFileA((workshop + "*").c_str(), &found);
-			if (search == INVALID_HANDLE_VALUE)
-				return;
-			int count = 0;
-			do
-			{
-				const auto id = std::strtoull(found.cFileName, nullptr, 10);
-				if (!id || !addons->ShouldMount(id))
-					continue;
-				const auto folder = workshop + found.cFileName + "/";
-				WIN32_FIND_DATAA file;
-				const auto inside = FindFirstFileA((folder + "*.gma").c_str(), &file);
-				if (inside == INVALID_HANDLE_VALUE)
-					continue;
-				count += addons->MountFile(folder + file.cFileName, nullptr, id, id, 0);
-				FindClose(inside);
-			} while (FindNextFileA(search, &found));
-			FindClose(search);
-			WriteLog(std::to_string(count) + " workshop addons");
-		}
-
 		/// garrysmod's own first, then addons', then the engine's and the mounted games'
 		void AddGameFiles(const std::string& game)
 		{
@@ -167,7 +137,6 @@ namespace gmx::editor_view
 				}
 			}
 			mounted->deleteThis();
-			AddWorkshop(game);
 			// stands in for what no mounted game has
 			AddFiles(game + "/garrysmod/fallbacks.vpk");
 		}
@@ -400,6 +369,35 @@ namespace gmx::editor_view
 		colored[1] = MakeColored("__gmx_editor_lines", ColorPass::Lines);
 		colored[2] = MakeColored("__gmx_editor_over", ColorPass::Over);
 		return {};
+	}
+
+	void AddWorkshopFiles(const std::string& game)
+	{
+		auto* addons = files->Addons();
+		if (!addons)
+			return;
+		addons->Load();
+		const auto workshop = game + "/../../workshop/content/4000/";
+		WIN32_FIND_DATAA found;
+		const auto search = FindFirstFileA((workshop + "*").c_str(), &found);
+		if (search == INVALID_HANDLE_VALUE)
+			return;
+		int count = 0;
+		do
+		{
+			const auto id = std::strtoull(found.cFileName, nullptr, 10);
+			if (!id || !addons->ShouldMount(id))
+				continue;
+			const auto folder = workshop + found.cFileName + "/";
+			WIN32_FIND_DATAA file;
+			const auto inside = FindFirstFileA((folder + "*.gma").c_str(), &file);
+			if (inside == INVALID_HANDLE_VALUE)
+				continue;
+			count += addons->MountFile(folder + file.cFileName, nullptr, id, id, 0);
+			FindClose(inside);
+		} while (FindNextFileA(search, &found));
+		FindClose(search);
+		WriteLog(std::to_string(count) + " workshop addons");
 	}
 
 	void* MaterialSystem()

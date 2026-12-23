@@ -11,6 +11,8 @@ namespace gmx::editor_view
 	/// Empty, or why it couldn't
 	std::string StartMaterials(void* window, const std::string& game, const std::string& log);
 	void WriteLog(const std::string& line);
+	/// The workshop's addons, but for those turned off in the game. Takes seconds, any thread
+	void AddWorkshopFiles(const std::string& game);
 
 	void* MaterialSystem();
 	void* HardwareConfig();

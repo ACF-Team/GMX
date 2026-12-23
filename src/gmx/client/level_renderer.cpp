@@ -4454,7 +4454,10 @@ namespace gmx::client
 				}
 				auto [from, fresh] = eyes.try_emplace(mesh.place);
 				if (fresh)
-					from->second = math::VectorTransform(eye, math::MatrixInvert(place.matrix));
+				{
+					math::Matrix3x4d inverse;
+					from->second = math::InvertAffine(place.matrix, inverse) ? math::VectorTransform(eye, inverse) : mesh.corner;
+				}
 				const auto offset = (mesh.corner - from->second).ToFloat();
 				const GmxWorldDraw draw{mesh.mesh.block, mesh.mesh.vertexOffset, mesh.mesh.firstIndex, mesh.count, mesh.mesh.wide, mesh.mesh.bump, {offset.x, offset.y, offset.z}, 0, 0, 0};
 				if (depthOnly && !material.alphaTested && state.writeZ)

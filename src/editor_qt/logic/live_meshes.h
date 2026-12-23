@@ -111,6 +111,8 @@ namespace gmx::editor
 			/// In Sculpt Mode, with its mask over it and edges by piece
 			bool sculpted = false;
 			bool wired = false;
+			/// Its place turns it inside out
+			bool mirrored = false;
 		};
 		/// What Update makes on other threads
 		struct Made

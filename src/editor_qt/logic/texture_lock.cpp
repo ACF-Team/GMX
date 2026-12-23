@@ -146,7 +146,7 @@ namespace gmx::editor
 	{
 		Matrix3x4d from, inverse;
 		const auto before = MatrixOf(was), to = MatrixOf(object.placement);
-		if (was == object.placement || !HasBrushFaces(object) || !Invert(before, from) || !Invert(to, inverse))
+		if (was == object.placement || !HasBrushFaces(object) || !math::InvertAffine(before, from) || !math::InvertAffine(to, inverse))
 			return;
 		auto mesh = *std::get<MeshPtr>(object.shape);
 		std::vector<std::uint32_t> faces(mesh.FaceCount());
@@ -180,13 +180,13 @@ namespace gmx::editor
 			return;
 		if (lock)
 		{
-			if (Invert(moved, back))
+			if (math::InvertAffine(moved, back))
 				EachMapping(mesh, faces, [&](std::uint32_t, FaceMapping& mapping) { MapThrough(mapping, back); });
 			return;
 		}
 		auto turn = moved;
 		turn.SetOrigin({});
-		if (turn == Matrix3x4d::Identity() || !Invert(world, back))
+		if (turn == Matrix3x4d::Identity() || !math::InvertAffine(world, back))
 			return;
 		EachMapping(mesh, faces, [&](std::uint32_t face, FaceMapping& mapping) {
 			const auto from = NormalIn(before, face, back), to = NormalIn(mesh, face, back);

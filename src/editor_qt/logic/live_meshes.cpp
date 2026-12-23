@@ -303,7 +303,8 @@ namespace gmx::editor
 		const bool edited = editor_.mode != Mode::Object && editor_.Editing() == id;
 		const auto parts = edited ? editor_.Parts() : nullptr;
 		const bool sculpted = edited && editor_.mode == Mode::Sculpt, wired = sculpted && wires;
-		if (big.mesh == mesh && big.parts == parts && big.edited == edited && big.sculpted == sculpted && big.wired == wired)
+		const bool mirrored = Dot(Cross(matrix.Column(0), matrix.Column(1)), matrix.Column(2)) < 0.0;
+		if (big.mesh == mesh && big.parts == parts && big.edited == edited && big.sculpted == sculpted && big.wired == wired && big.mirrored == mirrored)
 			return;
 		const auto links = LinksOf(*mesh, big.links);
 		const bool same = links == big.links && !big.pieces.empty();
@@ -337,7 +338,7 @@ namespace gmx::editor
 		}
 		else
 		{
-			surfaces.assign(big.pieces.size(), 0);
+			surfaces.assign(big.pieces.size(), big.mirrored != mirrored ? 1 : 0);
 			if (big.mesh != mesh)
 			{
 				const auto faces = ChangedFaces(*big.mesh, *mesh, *links);
@@ -396,6 +397,7 @@ namespace gmx::editor
 		big.edited = edited;
 		big.sculpted = sculpted;
 		big.wired = wired;
+		big.mirrored = mirrored;
 		std::vector<std::uint32_t> both, only;
 		for (std::uint32_t i = 0; i < big.pieces.size(); ++i)
 		{
@@ -441,7 +443,14 @@ namespace gmx::editor
 			if (!piece.faces.empty())
 				work.corner = PointOf(mesh, mesh.cornerVerts[mesh.FaceStart(piece.faces.front())]);
 			if (surfaces && !loose)
+			{
 				work.parts = SurfaceOf(mesh, *big.links, piece.faces, work.corner, nullptr, big.normals);
+				for (auto& part : work.parts)
+				{
+					for (std::size_t k = 0; big.mirrored && k + 2 < part.indices.size(); k += 3)
+						std::swap(part.indices[k], part.indices[k + 2]);
+				}
+			}
 			const auto place = [&](std::uint32_t vertex) { return (PointOf(mesh, vertex) - work.corner).ToFloat(); };
 			std::vector<std::uint32_t> triangles;
 			if (big.sculpted)

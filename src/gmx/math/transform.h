@@ -31,6 +31,8 @@ namespace gmx::math
 
 	/// MatrixInvert. Only valid for orthonormal rotations, like the SDK's
 	Matrix3x4d MatrixInvert(const Matrix3x4d& matrix);
+	/// Of one that scales or skews too. False when it has none, it's flat
+	bool InvertAffine(const Matrix3x4d& matrix, Matrix3x4d& inverse);
 
 	constexpr Vector3d VectorRotate(const Vector3d& v, const Matrix3x4d& m)
 	{

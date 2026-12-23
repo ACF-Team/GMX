@@ -149,4 +149,21 @@ namespace gmx::math
 
 		return out;
 	}
+
+	bool InvertAffine(const Matrix3x4d& matrix, Matrix3x4d& inverse)
+	{
+		const auto x = matrix.Column(0), y = matrix.Column(1), z = matrix.Column(2);
+		const double volume = Dot(Cross(x, y), z);
+		if (std::abs(volume) <= 1e-12 * Length(x) * Length(y) * Length(z) || volume == 0.0)
+			return false;
+		const Vector3d rows[3] = {Cross(y, z) / volume, Cross(z, x) / volume, Cross(x, y) / volume};
+		const auto origin = matrix.Origin();
+		for (int row = 0; row < 3; ++row)
+		{
+			for (int column = 0; column < 3; ++column)
+				inverse.m[row][column] = rows[row][static_cast<std::size_t>(column)];
+			inverse.m[row][3] = -Dot(rows[row], origin);
+		}
+		return true;
+	}
 }

@@ -57,6 +57,4 @@ namespace gmx::editor
 
 	/// The same in a space whose matrix has inverse as its inverse
 	Affine Into(const Affine& motion, const math::Matrix3x4d& matrix, const math::Matrix3x4d& inverse);
-	/// Of any matrix that has one, scaled and skewed ones too. False when it's flat
-	bool Invert(const math::Matrix3x4d& matrix, math::Matrix3x4d& inverse);
 }

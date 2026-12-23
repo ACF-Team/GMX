@@ -114,6 +114,8 @@ namespace gmx::editor
 		std::optional<Areas::Edge> dragged_;
 		std::vector<double> before_;
 		int grabbed_ = 0;
+		/// Where the current panel was, when it's gone
+		std::optional<QPoint> lost_;
 		/// The area whose corner is dragged
 		int held_ = 0;
 		QPoint heldFrom_;

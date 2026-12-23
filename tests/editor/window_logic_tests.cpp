@@ -895,7 +895,7 @@ TEST(EditorStore, SettingsComeBack)
 		editor.SetGrid(32.0);
 		editor.SetSpeed(500.0);
 		SetFgd(editor, store, 1, false);
-		AddFgd(editor, store, "c:/my files/c.fgd");
+		AddFgd(editor, store, "/my files/c.fgd");
 		KeepSettings(editor, store);
 	}
 	store = Store::Parse(store.Text());
@@ -912,7 +912,7 @@ TEST(EditorStore, SettingsComeBack)
 	ASSERT_EQ(editor.fgds.size(), 3u);
 	EXPECT_TRUE(editor.fgds[0].on);
 	EXPECT_FALSE(editor.fgds[1].on);
-	EXPECT_EQ(editor.fgds[2].file, "c:/my files/c.fgd");
+	EXPECT_EQ(editor.fgds[2].file, "/my files/c.fgd");
 	// one that can't be used stays unpicked
 	store.Set("tool", "tool.knife");
 	TakeSettings(editor, store);

@@ -13,6 +13,7 @@
 #include <QKeyEvent>
 #include <QMouseEvent>
 #include <QPainter>
+#include <QScreen>
 #include <QScrollBar>
 #include <QVBoxLayout>
 
@@ -166,7 +167,7 @@ namespace gmx::editor
 			section_ = Sections::Names().front();
 		setAttribute(Qt::WA_DeleteOnClose);
 		setWindowTitle("Preferences");
-		resize(look.Px(860), look.Px(572));
+		resize(QSize(look.Px(860), look.Px(572)).boundedTo(screen()->availableSize() * 0.9));
 		auto* layout = new QHBoxLayout(this);
 		layout->setContentsMargins(0, 0, 0, 0);
 		layout->setSpacing(0);

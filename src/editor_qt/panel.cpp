@@ -124,9 +124,6 @@ namespace gmx::editor
 
 	void HeaderStrip::Add(QWidget* widget, int stretch)
 	{
-		// the fields give first
-		if (auto* button = dynamic_cast<Button*>(widget); button && !button->HasText())
-			button->setMinimumWidth(button->sizeHint().width());
 		static_cast<QHBoxLayout*>(layout())->addWidget(widget, stretch);
 	}
 

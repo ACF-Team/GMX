@@ -56,22 +56,6 @@ namespace gmx::editor
 			return QString("%1 %2 %3 %4%5").arg(at.x()).arg(at.y()).arg(at.width()).arg(at.height()).arg(window.isMaximized() ? " max" : "").toStdString();
 		}
 
-		/// Moved to where it can be reached, when the screen it was on is gone
-		QRect OnScreen(QRect at)
-		{
-			const auto all = QGuiApplication::screens();
-			// enough of its top to get hold of
-			const QRect top(at.x(), at.y(), at.width(), 24);
-			const auto reached = [&](const QScreen* screen) { const auto part = screen->availableGeometry().intersected(top); return part.width() >= std::min(40, at.width()) && part.height() >= 12; };
-			if (std::ranges::none_of(all, reached))
-			{
-				const auto screen = QGuiApplication::primaryScreen()->availableGeometry();
-				at.setSize(at.size().boundedTo(screen.size()));
-				at.moveCenter(screen.center());
-			}
-			return at;
-		}
-
 		void PutAt(QWidget& window, const std::string& place)
 		{
 			const auto parts = Q(place).split(' ');
@@ -82,6 +66,21 @@ namespace gmx::editor
 			if (parts.value(4) == "max")
 				window.setWindowState(Qt::WindowMaximized);
 		}
+	}
+
+	QRect OnScreen(QRect at)
+	{
+		const auto all = QGuiApplication::screens();
+		// enough of its top to get hold of
+		const QRect top(at.x(), at.y(), at.width(), 24);
+		const auto reached = [&](const QScreen* screen) { const auto part = screen->availableGeometry().intersected(top); return part.width() >= std::min(40, at.width()) && part.height() >= 12; };
+		if (std::ranges::none_of(all, reached))
+		{
+			const auto screen = QGuiApplication::primaryScreen()->availableGeometry();
+			at.setSize(at.size().boundedTo(screen.size()));
+			at.moveCenter(screen.center());
+		}
+		return at;
 	}
 
 	/// The names of the layouts, or only the current one with a list when there's no room
@@ -361,7 +360,6 @@ namespace gmx::editor
 		Tools(QWidget* parent, Application& app) : QWidget(parent), app_(app), home_(parent)
 		{
 			setObjectName("tools");
-			setFixedWidth(Look::Get().Px(40));
 			Make();
 		}
 
@@ -370,7 +368,7 @@ namespace gmx::editor
 		{
 			if (!isWindow())
 				return home_->layout()->indexOf(this) == 0 ? "left" : "right";
-			const auto at = pos() - home_->window()->pos();
+			const auto at = pos() - home_->window()->geometry().topLeft();
 			return std::to_string(at.x()) + " " + std::to_string(at.y());
 		}
 
@@ -383,7 +381,7 @@ namespace gmx::editor
 			if (parts.size() == 2)
 			{
 				PullOff();
-				move(OnScreen({home_->window()->pos() + QPoint(parts[0].toInt(), parts[1].toInt()), size()}).topLeft());
+				move(OnScreen({home_->window()->geometry().topLeft() + QPoint(parts[0].toInt(), parts[1].toInt()), size()}).topLeft());
 			}
 			else
 			{
@@ -415,41 +413,76 @@ namespace gmx::editor
 	protected:
 		void Make()
 		{
-			const auto& look = Look::Get();
-			if (body_)
+			for (auto* child : findChildren<QWidget*>(Qt::FindDirectChildrenOnly))
 			{
-				body_->hide();
-				body_->deleteLater();
-				delete layout();
+				child->hide();
+				child->deleteLater();
 			}
 			buttons_.clear();
+			groups_.clear();
+			dividers_.clear();
 			mode_ = app_.editor.mode;
-			auto* outer = new QVBoxLayout(this);
-			outer->setContentsMargins(0, 0, 0, 0);
-			body_ = new QWidget(this);
-			outer->addWidget(body_);
-			auto* layout = new QVBoxLayout(body_);
-			layout->setContentsMargins(look.Px(3), look.Px(18), look.Px(3), look.Px(3));
-			layout->setSpacing(0);
-			bool first = true;
 			for (const auto& group : gmx::editor::Tools(mode_))
 			{
-				if (!std::exchange(first, false))
-					layout->addWidget(new Divider(body_, true));
+				if (!groups_.empty())
+					dividers_.push_back(new Divider(this, true));
+				auto& made = groups_.emplace_back();
 				for (const auto& tool : group)
 				{
-					auto* button = CommandButton(body_, app_, tool, true);
+					auto* button = CommandButton(this, app_, tool, true);
 					button->SetIconSize(20);
 					SetTip(*button, Q(app_.editor.commands.Find(tool)->text), KeyTextOf(app_, tool), TipPlace::Beside);
-					layout->addWidget(button);
+					made.push_back(button);
 					buttons_.emplace_back(button, tool);
 				}
 			}
-			layout->addStretch(1);
-			body_->show();
+			for (auto* divider : dividers_)
+				divider->show();
 			for (const auto& [button, command] : buttons_)
+			{
 				button->SetOn(app_.editor.commands.IsOn(command));
+				button->show();
+			}
+			if (isWindow())
+				resize(width(), TallWith(1));
+			Arrange();
 		}
+
+		int TallWith(int columns) const
+		{
+			const auto& look = Look::Get();
+			int tall = look.Px(18 + 3);
+			for (const auto& group : groups_)
+				tall += (static_cast<int>(group.size()) + columns - 1) / columns * look.Px(34);
+			for (const auto* divider : dividers_)
+				tall += divider->height();
+			return tall;
+		}
+
+		/// As many beside each other as it takes for all to fit
+		void Arrange()
+		{
+			const auto& look = Look::Get();
+			int columns = 1;
+			while (columns < 4 && !isWindow() && TallWith(columns) > height())
+				++columns;
+			const int size = look.Px(34), edge = look.Px(3);
+			setFixedWidth(edge * 2 + size * columns);
+			int y = look.Px(18);
+			for (std::size_t i = 0; i < groups_.size(); ++i)
+			{
+				if (i > 0)
+				{
+					dividers_[i - 1]->setGeometry(edge, y, width() - edge * 2, dividers_[i - 1]->height());
+					y += dividers_[i - 1]->height();
+				}
+				for (int j = 0; j < static_cast<int>(groups_[i].size()); ++j)
+					groups_[i][static_cast<std::size_t>(j)]->setGeometry(edge + j % columns * size, y + j / columns * size, size, size);
+				y += (static_cast<int>(groups_[i].size()) + columns - 1) / columns * size;
+			}
+		}
+
+		void resizeEvent(QResizeEvent*) override { Arrange(); }
 
 		void paintEvent(QPaintEvent*) override
 		{
@@ -508,16 +541,17 @@ namespace gmx::editor
 
 		void PullOff()
 		{
-			const int tall = body_->sizeHint().height();
 			setParent(home_->window(), Qt::Tool | Qt::FramelessWindowHint);
 			setAttribute(Qt::WA_ShowWithoutActivating);
-			resize(width(), tall);
+			resize(width(), TallWith(1));
+			Arrange();
 		}
 
 	private:
 		Application& app_;
 		QWidget* home_;
-		QWidget* body_ = nullptr;
+		std::vector<std::vector<Button*>> groups_;
+		std::vector<Divider*> dividers_;
 		Mode mode_ = Mode::Object;
 		std::optional<QPoint> held_;
 		/// Where it was when it was taken hold of
@@ -721,6 +755,8 @@ namespace gmx::editor
 			if (auto areas = line != text.npos ? Areas::Parse(std::string_view(text).substr(line + 1)) : std::nullopt)
 				PutAt(*app_.OpenWindow(std::move(*areas), {}).window(), text.substr(0, line));
 		}
+		if (!app_.background && app_.Hosts().size() > 1)
+			activateWindow();
 	}
 
 	void MainWindow::showEvent(QShowEvent*)
@@ -822,6 +858,8 @@ namespace gmx::editor
 		const auto* kind = KindOf(areas.Find(areas.Place({0, 0, 1, 1}).front().id)->kind);
 		setWindowTitle(kind ? kind->name : "");
 		host_ = new AreaHost(this, app, std::move(areas), true);
+		// or its first field gets the keyboard
+		setFocus();
 	}
 
 	void PanelWindow::resizeEvent(QResizeEvent*)

@@ -61,6 +61,8 @@ namespace gmx::editor
 		std::function<void(QMenu&)> menu;
 
 		QSize sizeHint() const override;
+		/// Only its icon, or as much of its text as fits
+		QSize minimumSizeHint() const override;
 
 	protected:
 		void paintEvent(QPaintEvent*) override;

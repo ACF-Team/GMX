@@ -1,6 +1,7 @@
 #pragma once
 
 #include "editor_qt/logic/properties.h"
+#include "editor_qt/logic/theme.h"
 
 #include <QWidget>
 
@@ -8,6 +9,7 @@
 #include <string>
 #include <vector>
 
+class QBoxLayout;
 class QVBoxLayout;
 
 namespace gmx::editor
@@ -21,6 +23,7 @@ namespace gmx::editor
 		Label(QWidget* parent, QString text, Qt::Alignment align = Qt::AlignLeft, bool heading = false);
 
 		void SetText(const QString& text);
+		void SetAlign(Qt::Alignment align) { align_ = align; }
 		QSize sizeHint() const override;
 
 	protected:
@@ -30,6 +33,7 @@ namespace gmx::editor
 		QString text_;
 		Qt::Alignment align_;
 		bool heading_;
+		Color color_;
 	};
 
 	/// Draws described panels, whatever they're of
@@ -58,8 +62,8 @@ namespace gmx::editor
 		};
 
 		void Make();
-		/// Never more than half, the fields need the rest
-		int LabelWidth() const;
+		/// Labels get narrower, then go above their fields
+		void Fit();
 		void MakeRow(QVBoxLayout& layout, QWidget* parent, const PropertyRow& row, bool first, Row& made);
 		bool IsOpen(const PropertyPanel& panel) const;
 
@@ -70,7 +74,12 @@ namespace gmx::editor
 		std::map<std::string, bool> open_;
 		std::vector<std::vector<Row>> rows_;
 		std::vector<Heading*> headings_;
-		std::vector<Label*> labels_;
+		struct Line
+		{
+			QBoxLayout* layout = nullptr;
+			Label* label = nullptr;
+		};
+		std::vector<Line> lines_;
 		QWidget* body_ = nullptr;
 	};
 }

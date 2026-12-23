@@ -121,6 +121,7 @@ namespace gmx::editor
 				layout->setContentsMargins(0, 0, 0, 0);
 				line_ = new QLineEdit(this);
 				line_->setFixedHeight(Look::Get().Px(24));
+				line_->setMinimumWidth(1);
 				layout->addWidget(line_);
 				setFocusProxy(line_);
 				QObject::connect(line_, &QLineEdit::editingFinished, this, [this] {
@@ -495,6 +496,11 @@ namespace gmx::editor
 		return {width + look.Px(16) + (joined_ ? 1 : 2), look.Px(24)};
 	}
 
+	QSize Button::minimumSizeHint() const
+	{
+		return {std::min(sizeHint().width(), Look::Get().Px(26)), sizeHint().height()};
+	}
+
 	void Button::paintEvent(QPaintEvent*)
 	{
 		const auto& look = Look::Get();
@@ -511,7 +517,7 @@ namespace gmx::editor
 			painter.fillRect(rect(), look(Color::ButtonHover));
 
 		const int icon = look.Px(iconSize_);
-		if (text_.isEmpty() && !arrow_)
+		if (text_.isEmpty() && (!arrow_ || width() < look.Px(2 * (8 + iconSize_))))
 		{
 			look.Icon(painter, icon_, QRectF((width() - icon) / 2.0, (height() - icon) / 2.0, icon, icon), color);
 			return;
@@ -592,6 +598,7 @@ namespace gmx::editor
 		const auto& look = Look::Get();
 		setFixedHeight(look.Px(24));
 		setTextMargins(look.Px(20), 0, 0, 0);
+		setMinimumWidth(look.Px(34));
 	}
 
 	void SearchField::paintEvent(QPaintEvent* event)

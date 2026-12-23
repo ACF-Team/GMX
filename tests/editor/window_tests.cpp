@@ -482,6 +482,7 @@ namespace
 		Settle(app);
 		view = PanelOfKind<ViewPanel>(app);
 		CHECK(host.All().Groups("view")[0].size() == 1 && view->state.camera == camera);
+		CHECK(app.Current() == view && app.editor.view == &view->state);
 
 		// one shown alone stays so in its layout
 		app.SetCurrent(view);
@@ -626,6 +627,51 @@ namespace
 		Settle(app);
 	}
 
+	void PropertyTests(Application& app)
+	{
+		// nothing's cut off, whatever the width
+		app.UseLook("Light", 1.5);
+		for (int width : {1900, 1100, 960})
+		{
+			app.Main().resize(width, 900);
+			Settle(app);
+			auto* panel = PanelOfKind<PropertiesPanel>(app);
+			int fields = 0;
+			for (auto* field : InsideOf<Field>(*panel))
+			{
+				if (!field->isVisible() || dynamic_cast<NumberField*>(field) == nullptr)
+					continue;
+				++fields;
+				CHECK(field->width() >= Look::Get().Px(40));
+				CHECK(field->mapTo(panel, QPoint(field->width(), 0)).x() <= panel->width());
+			}
+			CHECK(fields > 0);
+		}
+		app.UseLook("Light", 1.0);
+		app.Main().resize(1920, 1052);
+		Settle(app);
+	}
+
+	void LowTests(Application& app)
+	{
+		// every tool can be reached in a low window
+		app.editor.commands.Run("mode.edit");
+		for (int height : {1052, 700, 500, 400})
+		{
+			app.Main().resize(1200, height);
+			Settle(app);
+			auto* tools = app.Main().findChild<QWidget*>("tools");
+			int bottom = 0;
+			for (auto* button : InsideOf<Button>(*tools))
+				bottom = std::max(bottom, button->geometry().bottom());
+			CHECK(bottom > 0 && bottom < tools->height());
+			CHECK((tools->width() == Look::Get().Px(40)) == (height > 700));
+		}
+		app.editor.commands.Run("mode.object");
+		app.Main().resize(1920, 1052);
+		Settle(app);
+	}
+
 	void MenuTests(Application& app)
 	{
 		// ticking several without opening it again
@@ -692,7 +738,8 @@ namespace
 			fn(app);
 			app.SavePreferences();
 		};
-		start([](Application& app) {
+		QPoint at;
+		start([&](Application& app) {
 			auto& host = app.Main().Host();
 			app.Main().setGeometry(40, 50, 1300, 800);
 			host.PullOut(PanelOfKind<ObjectPanel>(app)->area, app.Main().geometry().center(), false);
@@ -700,18 +747,23 @@ namespace
 			CHECK(host.All().Count() == 3);
 			auto* tools = app.Main().findChild<QWidget*>("tools");
 			Drag(*tools, {20, 6}, tools->mapFromGlobal(app.Main().mapToGlobal(QPoint(app.Main().width() - 5, 200))));
+			CHECK(tools->x() > 600);
+			Drag(*tools, {20, 6}, {-300, 300});
+			CHECK(tools->isWindow());
 			app.editor.SetSpeed(300.0);
 			Settle(app);
+			at = tools->pos();
 		});
 		for (int i = 0; i < 2; ++i)
 		{
-			start([](Application& app) {
+			start([&](Application& app) {
 				CHECK(app.Main().geometry() == QRect(40, 50, 1300, 800));
 				CHECK(app.Hosts().size() == 2);
 				CHECK(app.Hosts().back()->window()->geometry() == QRect(200, 210, 400, 500));
 				CHECK(app.Hosts().back()->Text().starts_with("objects{"));
 				CHECK(app.Main().Host().All().Count() == 3);
-				CHECK(app.Main().findChild<QWidget*>("tools")->x() > 600);
+				CHECK(app.Main().findChild<QWidget*>("tools")->isWindow() && app.Main().findChild<QWidget*>("tools")->pos() == at);
+				CHECK(app.Hosts().back()->window()->focusWidget() == app.Hosts().back()->window());
 				CHECK(app.editor.speed == 300.0);
 			});
 		}
@@ -999,6 +1051,8 @@ int main(int argc, char** argv)
 		LayoutTests(app);
 		SidebarTests(app);
 		NarrowTests(app);
+		PropertyTests(app);
+		LowTests(app);
 		MenuTests(app);
 		PictureTests(app);
 		ObjectListTests(app);

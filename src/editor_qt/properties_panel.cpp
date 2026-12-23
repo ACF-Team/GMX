@@ -186,6 +186,7 @@ namespace gmx::editor
 		auto shown = tab_;
 		if (std::ranges::find(tabs, shown, &TabInfo::tab) == tabs.end())
 			shown = Tab::Object;
+		tabs_->setVisible(!tabs.empty());
 		tabs_->Set(std::move(tabs), shown);
 		auto page = PageFor(app.editor, shown);
 		title_->Set(Q(page.icon), Q(page.title));

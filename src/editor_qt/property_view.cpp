@@ -13,7 +13,7 @@
 
 namespace gmx::editor
 {
-	Label::Label(QWidget* parent, QString text, Qt::Alignment align, bool heading) : QWidget(parent), text_(std::move(text)), align_(align), heading_(heading)
+	Label::Label(QWidget* parent, QString text, Qt::Alignment align, bool heading) : QWidget(parent), text_(std::move(text)), align_(align), heading_(heading), color_(align == Qt::AlignRight ? Color::Label : Color::Text)
 	{
 		setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
 	}
@@ -35,7 +35,7 @@ namespace gmx::editor
 	void Label::paintEvent(QPaintEvent*)
 	{
 		QPainter painter(this);
-		Look::Get().Text(painter, rect(), text_, Look::Get()(align_ == Qt::AlignRight ? Color::Label : Color::Text), align_, heading_);
+		Look::Get().Text(painter, rect(), text_, Look::Get()(color_), align_, heading_);
 	}
 
 	/// A panel's name with its arrow and plus
@@ -234,15 +234,24 @@ namespace gmx::editor
 		}
 	}
 
-	int PropertyView::LabelWidth() const
+	void PropertyView::Fit()
 	{
-		return std::min(Look::Get().Px(labelWidth_), width() / 2);
+		const auto& look = Look::Get();
+		const int gap = look.Px(8), room = std::max(0, width() - (boxed_ ? look.Px(8) * 2 : 0));
+		const int label = std::min(look.Px(labelWidth_), (room - gap) / 2);
+		const bool above = label < look.Px(labelWidth_) && room - gap - label < look.Px(60);
+		for (const auto& line : lines_)
+		{
+			line.layout->setDirection(above ? QBoxLayout::TopToBottom : QBoxLayout::LeftToRight);
+			line.layout->setSpacing(above ? 0 : gap);
+			line.label->SetAlign(above ? Qt::AlignLeft : Qt::AlignRight);
+			line.label->setFixedWidth(above ? room : std::max(0, label));
+		}
 	}
 
 	void PropertyView::resizeEvent(QResizeEvent*)
 	{
-		for (auto* label : labels_)
-			label->setFixedWidth(LabelWidth());
+		Fit();
 	}
 
 	void PropertyView::MakeRow(QVBoxLayout& layout, QWidget* parent, const PropertyRow& row, bool first, Row& made)
@@ -274,13 +283,12 @@ namespace gmx::editor
 			layout.addLayout(stack);
 			return;
 		}
-		auto* line = new QHBoxLayout;
+		auto* line = new QBoxLayout(QBoxLayout::LeftToRight);
 		line->setSpacing(look.Px(8));
 		if (row.form == PropertyRow::Form::Labelled)
 		{
 			auto* label = new Label(parent, Q(row.label), Qt::AlignRight);
-			label->setFixedWidth(LabelWidth());
-			labels_.push_back(label);
+			lines_.push_back({line, label});
 			line->addWidget(label);
 		}
 		auto* fields = new QHBoxLayout;
@@ -310,7 +318,7 @@ namespace gmx::editor
 		}
 		rows_.assign(shown_.size(), {});
 		headings_.assign(shown_.size(), nullptr);
-		labels_.clear();
+		lines_.clear();
 		body_ = new QWidget(this);
 		auto* all = new QVBoxLayout(body_);
 		all->setContentsMargins(0, 0, 0, 0);
@@ -348,6 +356,7 @@ namespace gmx::editor
 				all->addSpacing(look.Px(named ? 6 : 4));
 		}
 		all->addStretch(1);
+		Fit();
 		layout()->addWidget(body_);
 		if (isVisible())
 			body_->show();

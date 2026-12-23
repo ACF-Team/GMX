@@ -227,7 +227,7 @@ namespace gmx::editor
 		}
 		auto* window = new PreferencesWindow(*this, section);
 		preferences_ = window;
-		window->move(main_->pos() + QPoint((main_->width() - window->width()) / 2, (main_->height() - window->height()) / 2));
+		window->move(OnScreen({main_->pos() + QPoint((main_->width() - window->width()) / 2, (main_->height() - window->height()) / 2), window->size()}).topLeft());
 		Show(*window);
 	}
 
@@ -500,7 +500,7 @@ namespace gmx::editor
 			preferences_->deleteLater();
 			preferences_ = nullptr;
 			OpenPreferences(section);
-			preferences_->move(at);
+			preferences_->move(OnScreen({at, preferences_->size()}).topLeft());
 		}
 		main_->Tell(Editor::What::Map);
 		SavePreferences();

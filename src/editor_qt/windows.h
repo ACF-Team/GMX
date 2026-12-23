@@ -14,6 +14,9 @@ namespace gmx::editor
 	class Slider;
 	class NumberField;
 
+	/// Moved to where it can be reached, when it's off every screen
+	QRect OnScreen(QRect at);
+
 	/// The main window: menus, layouts, the bar, tools, areas and status
 	class MainWindow : public QWidget
 	{

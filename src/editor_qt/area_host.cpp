@@ -4,6 +4,7 @@
 #include "editor_qt/view_panel.h"
 #include "editor_qt/widgets.h"
 
+#include <QApplication>
 #include <QContextMenuEvent>
 #include <QMenu>
 #include <QMouseEvent>
@@ -93,7 +94,13 @@ namespace gmx::editor
 	void AreaHost::Drop(Panel& panel)
 	{
 		if (app_.Current() == &panel)
+		{
 			app_.SetCurrent(nullptr);
+			lost_ = panel.geometry().center();
+		}
+		// or the next field in line gets the keyboard
+		if (auto* focused = QApplication::focusWidget(); focused && panel.isAncestorOf(focused))
+			focused->clearFocus();
 		if (auto* view = dynamic_cast<ViewPanel*>(&panel); view && app_.editor.view == &view->state)
 			app_.editor.view = nullptr;
 		panel.hide();
@@ -204,6 +211,9 @@ namespace gmx::editor
 			panel->setGeometry(to);
 			panel->setVisible(shown);
 		}
+		// the mouse is over what's there in its place
+		if (lost_)
+			app_.SetCurrent(PanelAt(*std::exchange(lost_, std::nullopt)));
 		ArrangeSidebars();
 		update();
 	}

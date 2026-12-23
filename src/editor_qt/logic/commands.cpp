@@ -93,9 +93,10 @@ namespace gmx::editor
 		const auto* command = commands_.Find(id);
 		if (!command)
 			return found;
-		// never over the same panel, never in the same mode, or Sculpt Mode's come first
+		// never over the same panel, never in the same mode, or a brush's come first
 		constexpr std::pair<std::string_view, std::string_view> apart[] = {{"Outliner", "3D View"}, {"Outliner", "Mesh"}, {"Object Mode", "Mesh"}, {"Sculpt", "Outliner"},
-			{"Sculpt", "Object Mode"}, {"Sculpt", "Mesh"}, {"Sculpt", "3D View"}, {"Sculpt", "Window"}};
+			{"Sculpt", "Object Mode"}, {"Sculpt", "Mesh"}, {"Sculpt", "3D View"}, {"Sculpt", "Window"}, {"Terrain", "Outliner"}, {"Terrain", "Object Mode"}, {"Terrain", "Mesh"},
+			{"Terrain", "Sculpt"}, {"Terrain", "3D View"}, {"Terrain", "Window"}};
 		for (const auto& other : commands_.All())
 		{
 			const bool meet = std::ranges::none_of(apart, [&](const auto& pair) {

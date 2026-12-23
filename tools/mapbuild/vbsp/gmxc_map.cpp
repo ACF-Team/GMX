@@ -525,6 +525,9 @@ namespace gmxc
 			});
 			if (hidden)
 				warnings_.push_back(std::format("{} hidden objects left out", hidden));
+			// without meshes only the ground roads moved is wanted
+			if (!meshes && std::ranges::none_of(curves_, [&](const ObjectPtr& curve) { return ShapesGround(*curve) && !hiddenCurves_.contains(curve->id); }))
+				heightmaps_.clear();
 			std::erase_if(curves_, [&](const ObjectPtr& curve) { return hiddenCurves_.contains(curve->id) && !named.contains(curve->id); });
 			for (const auto& id : named)
 				named_[id] = 0;

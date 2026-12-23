@@ -126,7 +126,7 @@ namespace gmx::editor
 
 	PropertiesPanel::PropertiesPanel(Application& app, AreaHost& host, int area, const std::string& state) : Panel(app, host, area)
 	{
-		if (const auto tab = ParseNumber(state); tab && *tab >= 0.0 && *tab <= static_cast<double>(Tab::Material))
+		if (const auto tab = ParseNumber(state); tab && *tab >= 0.0 && *tab <= static_cast<double>(Tab::Terrain))
 			tab_ = static_cast<Tab>(static_cast<int>(*tab));
 		const auto& look = Look::Get();
 		auto* layout = new QVBoxLayout(this);

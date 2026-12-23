@@ -145,6 +145,41 @@ namespace gmx::editor
 		}
 		void FreeMarks(int marks) override { renderer_.FreeMarks(marks); }
 
+		int MakeGround(int place, const math::Vector3d& corner, const math::Vector3d& start, const std::vector<std::string>& materials, const std::vector<int>& numbers, const SurfacePart& part) override
+		{
+			double at[3], from[3];
+			Copy(corner, at);
+			Copy(start, from);
+			std::vector<const char*> names;
+			for (const auto& material : materials)
+				names.push_back(material.c_str());
+			return renderer_.MakeGround(place, at, from, names.data(), numbers.data(), static_cast<int>(names.size()), reinterpret_cast<const editor_view::MeshVertex*>(part.vertices.data()),
+				static_cast<int>(part.vertices.size()), part.indices.data(), static_cast<int>(part.indices.size()));
+		}
+		std::vector<std::uint8_t> LevelGround(const GroundPlace& ground) override
+		{
+			double start[3];
+			Copy(ground.start, start);
+			// a chunk is 32 cells or more
+			std::vector<std::uint8_t> chunks((static_cast<std::size_t>(ground.pointsX) / 32 + 1) * (static_cast<std::size_t>(ground.pointsY) / 32 + 1));
+			chunks.resize(static_cast<std::size_t>(renderer_.GroundChunks(start, ground.pointsX, ground.pointsY, chunks.data(), static_cast<int>(chunks.size()))));
+			return chunks;
+		}
+		std::vector<float> LevelHeights(const GroundPlace& ground, int chunk) override
+		{
+			double start[3];
+			Copy(ground.start, start);
+			std::vector<float> heights(257 * 257);
+			heights.resize(static_cast<std::size_t>(renderer_.GroundHeights(start, ground.pointsX, ground.pointsY, chunk, heights.data(), static_cast<int>(heights.size()))));
+			return heights;
+		}
+		void HideGround(const GroundPlace& ground, std::span<const std::uint8_t> shown) override
+		{
+			double start[3];
+			Copy(ground.start, start);
+			renderer_.ShowGroundChunks(start, ground.pointsX, ground.pointsY, shown.data(), static_cast<int>(shown.size()));
+		}
+
 	private:
 		static const double (&Rows(const math::Matrix3x4d& matrix))[12] { return *reinterpret_cast<const double(*)[12]>(matrix.m); }
 
@@ -225,6 +260,11 @@ namespace gmx::editor
 	std::unique_ptr<ViewPicture> GameViews::Make()
 	{
 		return std::make_unique<GamePicture>(renderer_);
+	}
+
+	int GameViews::LevelNumber() const
+	{
+		return renderer_.LevelNumber();
 	}
 
 	void GameViews::SetLevel(const std::filesystem::path& file, bool ours)

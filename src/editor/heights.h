@@ -9,6 +9,19 @@
 
 namespace gmx::editor
 {
+	/// How big a heightmap is in its own space, and how far apart its points are
+	struct GroundSize
+	{
+		double sizeX = 0.0;
+		double sizeY = 0.0;
+		double stepX = 1.0;
+		double stepY = 1.0;
+
+		bool operator==(const GroundSize&) const = default;
+	};
+	/// As its object's settings have it
+	GroundSize GroundSizeOf(const Object& object, const hammermesh::HeightGrid& grid);
+
 	/// A heightmap's ground in its object's own space, with its middle at 0. Two triangles a cell, cut from its first
 	/// point to its last. Only good while the heightmap is
 	class Heights
@@ -34,6 +47,8 @@ namespace gmx::editor
 		bool IsSize(double x, double y) const { return x == sizeX_ && y == sizeY_; }
 
 		math::Vector3d At(std::uint32_t x, std::uint32_t y) const;
+		/// The ground's height over any place, the edge's past it
+		double Over(double x, double y) const;
 		/// Whether the cell from a point on is one
 		bool Hole(std::uint32_t x, std::uint32_t y) const;
 

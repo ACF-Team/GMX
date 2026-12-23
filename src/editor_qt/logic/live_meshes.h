@@ -3,6 +3,7 @@
 #include "editor/mesh_surface.h"
 #include "editor/mesh_tree.h"
 #include "editor_qt/logic/editor.h"
+#include "editor_qt/logic/live_heights.h"
 #include "editor_qt/logic/view_shapes.h"
 
 #include <array>
@@ -52,6 +53,16 @@ namespace gmx::editor
 		virtual int MakeMarks(int place, const math::Vector3d& corner, MarkKind kind, MarkLayer layer, std::span<const MeshMark> marks) = 0;
 		virtual void FreeMarks(int marks) = 0;
 
+		/// A piece of a heightmap, let go of as a mesh. start is the heightmap's first point in the place, materials are four
+		/// at most, the first one under the others, numbers which of the heightmap's each is
+		virtual int MakeGround(int, const math::Vector3d& /*corner*/, const math::Vector3d& /*start*/, const std::vector<std::string>& /*materials*/, const std::vector<int>& /*numbers*/, const SurfacePart&) { return 0; }
+		/// The chunks of a heightmap the compiled map has ground in, row by row. Empty for one it hasn't
+		virtual std::vector<std::uint8_t> LevelGround(const GroundPlace&) { return {}; }
+		/// A chunk's heights in it, row by row with its last row and column. Empty for one without ground
+		virtual std::vector<float> LevelHeights(const GroundPlace&, int /*chunk*/) { return {}; }
+		/// The compiled map only draws these of them. None for an empty span
+		virtual void HideGround(const GroundPlace&, std::span<const std::uint8_t> /*shown*/) {}
+
 	protected:
 		~MeshTarget() = default;
 	};
@@ -67,9 +78,10 @@ namespace gmx::editor
 		void SetColors(const MarkColors& colors);
 		/// Takes what changed. Call it before the views are drawn. wires: a view shows meshes as only lines
 		void Update(bool wires);
+		LiveHeights& Heights() { return heights_; }
 
 		/// Whether it's drawn here, not as a box
-		bool Has(Id id) const { return where_.contains(id); }
+		bool Has(Id id) const { return where_.contains(id) || heights_.Has(id); }
 		/// Whether its edges show that it's selected
 		bool Outlined(Id id) const { return outlined_.contains(id); }
 
@@ -135,6 +147,7 @@ namespace gmx::editor
 
 		const Editor& editor_;
 		MeshTarget& target_;
+		LiveHeights heights_{editor_, target_};
 		MarkColors colors_;
 		int world_ = 0;
 		int carry_ = 0;

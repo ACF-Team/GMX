@@ -34,6 +34,8 @@ namespace gmx::editor
 		/// The open map changed, or it's another one. False for one that's too big
 		bool Want();
 		bool Working() const { return busy_; }
+		/// What the last compiled map was made from
+		const Table& Objects() const { return objects_; }
 
 	private:
 		LevelMaker(Editor& editor, const QString& game, const QString& program);
@@ -46,6 +48,7 @@ namespace gmx::editor
 		QString program_;
 		std::filesystem::path folder_;
 		std::unique_ptr<MapFile> copy_;
+		Table objects_;
 		std::future<void> saving_;
 		QTimer* wait_;
 		QProcess* process_;

@@ -18,6 +18,7 @@
 #include <bit>
 #include <filesystem>
 #include <fstream>
+#include <set>
 #include <unordered_map>
 
 namespace gmx::editor
@@ -1126,6 +1127,28 @@ namespace gmx::editor
 				});
 			}
 
+			/// What strokes left is what its layers give, once it's known to be
+			void CheckGround(const Object& object)
+			{
+				const auto& heightmap = std::get<HeightmapPtr>(object.shape);
+				Expect(HasPoints(heightmap), "ground: no points");
+				std::set<std::pair<int, std::uint32_t>> places;
+				for (const auto& tile : heightmap->result)
+					Expect(tile && tile->Size() && places.emplace(tile->channel, tile->y * 65536 + tile->x).second, "ground: a tile twice");
+				if (editor.Running() || !KnownWhole(heightmap) || heightmap == ground_)
+					return;
+				ground_ = heightmap;
+				auto whole = object;
+				auto empty = *heightmap;
+				empty.result.clear();
+				whole.shape = std::make_shared<const Heightmap>(std::move(empty));
+				PutTogether(whole);
+				const auto& again = std::get<HeightmapPtr>(whole.shape)->result;
+				Expect(again.size() == heightmap->result.size(), "ground: other tiles than its layers give");
+				for (const auto& tile : heightmap->result)
+					Expect(std::ranges::any_of(again, [&](const HeightTilePtr& other) { return *other == *tile; }), "ground: a tile isn't what its layers give");
+			}
+
 			void CheckSelection()
 			{
 				const auto& objects = editor.Map().Objects();
@@ -1139,6 +1162,12 @@ namespace gmx::editor
 				if (editor.mode == Mode::Object)
 					return Expect(!editor.Parts(), "selection: parts in Object Mode");
 				Expect(editor.Shown(editor.Editing()) && editor.selection.Active() == editor.Editing(), "mode: another object is active");
+				if (const auto ground = SculptedGround(editor))
+				{
+					Expect(!editor.Parts(), "selection: parts of a heightmap");
+					CheckGround(*ground);
+					return;
+				}
 				const auto mesh = editor.EditedMesh();
 				Expect(mesh != nullptr, "mode: what's edited has no mesh");
 				const auto parts = editor.Parts();
@@ -1254,6 +1283,8 @@ namespace gmx::editor
 			std::unordered_map<ObjectPtr, std::uint64_t> prints_;
 			/// Whether each mesh that was looked at is closed
 			std::unordered_map<MeshPtr, bool> checked_;
+			/// The last one checked
+			HeightmapPtr ground_;
 		};
 
 		/// All of them, or with dice as many more as count

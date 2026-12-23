@@ -868,6 +868,15 @@ namespace gmxmap
 		}
 	}
 
+	std::uint32_t ChunkCellsFor(double spacing, double tileSize)
+	{
+		const double want = tileSize / std::max(spacing, 1e-6);
+		std::uint32_t cells = 32;
+		while (cells < 128 && cells * 1.5 < want)
+			cells *= 2;
+		return cells;
+	}
+
 	std::string BlendMaterialName(std::string_view map, std::uint32_t heightmap, const int* slots, int count)
 	{
 		std::string name = "maps/" + std::string(map) + "/heightmap" + std::to_string(heightmap);

@@ -36,6 +36,8 @@ namespace gmx::editor
 		std::pair<int, int> MaterialSize(const std::string& material);
 		/// The compiled map the views draw, empty for none. ours: it's removed once there's another
 		void SetLevel(const std::filesystem::path& file, bool ours = false);
+		/// Different once the views have another one
+		int LevelNumber() const;
 
 	private:
 		explicit GameViews(editor_view::Renderer& renderer);

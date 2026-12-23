@@ -155,6 +155,13 @@ namespace gmx::editor
 		return bytes;
 	}
 
+	bool ShapesGround(const Object& object)
+	{
+		return std::holds_alternative<CurvePtr>(object.shape) && object.settings && std::ranges::any_of(*object.settings, [](const auto& setting) {
+			return setting.first == "shapeground" && setting.second != "0";
+		});
+	}
+
 	bool IsPlainMesh(const Object& object)
 	{
 		const auto* mesh = std::get_if<MeshPtr>(&object.shape);

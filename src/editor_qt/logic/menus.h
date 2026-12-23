@@ -7,10 +7,11 @@ namespace gmx::editor
 {
 	/// Each with a name and its items
 	Menu WindowMenus(const Editor& editor);
-	Menu ViewMenus(Mode mode);
+	/// terrain: a heightmap is in Sculpt Mode, not a mesh
+	Menu ViewMenus(Mode mode, bool terrain = false);
 	/// For the right mouse button
 	Menu AreaMenu();
-	Menu ObjectMenu(Mode mode);
+	Menu ObjectMenu(Mode mode, bool terrain = false);
 	/// Those with a key of their own
 	Menu AddMenu(Mode mode);
 	Menu ApplyMenu();
@@ -18,7 +19,7 @@ namespace gmx::editor
 	Menu ModeMenu();
 
 	/// Commands of the tool panel, in groups
-	std::vector<std::vector<std::string>> Tools(Mode mode);
+	std::vector<std::vector<std::string>> Tools(Mode mode, bool terrain = false);
 	/// Commands of the bar at the top, in groups
 	std::vector<std::vector<std::string>> TopBar();
 }

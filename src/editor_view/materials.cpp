@@ -418,6 +418,40 @@ namespace gmx::editor_view
 		return create ? create("GmxShaderApi001", nullptr) : nullptr;
 	}
 
+	void* BlendMaterial(const std::vector<std::string>& names)
+	{
+		static std::map<std::vector<std::string>, IMaterial*> made;
+		auto [place, fresh] = made.try_emplace(names, nullptr);
+		if (!fresh)
+			return place->second;
+		auto* values = new KeyValues("Lightmapped_4WayBlend");
+		int firstWidth = 1, firstHeight = 1;
+		for (std::size_t i = 0; i < names.size(); ++i)
+		{
+			const auto number = i ? std::to_string(i + 1) : std::string();
+			auto* material = materials->FindMaterial(names[i].c_str(), TEXTURE_GROUP_WORLD, false);
+			// loads it
+			const int width = std::max(material->GetMappingWidth(), 1), height = std::max(material->GetMappingHeight(), 1);
+			bool found = false;
+			auto* base = material->FindVar("$basetexture", &found, false);
+			const char* texture = !found ? "" : base->GetType() == MATERIAL_VAR_TYPE_TEXTURE ? base->GetTextureValue()->GetName() : base->GetStringValue();
+			values->SetString(("$basetexture" + number).c_str(), texture);
+			if (!i)
+			{
+				firstWidth = width;
+				firstHeight = height;
+				continue;
+			}
+			// the vertices have the first one's texels
+			values->SetString(("$texture" + number + "_uvscale").c_str(), ("[" + std::to_string(static_cast<double>(firstWidth) / width) + " " + std::to_string(static_cast<double>(firstHeight) / height) + "]").c_str());
+			values->SetString(("$texture" + number + "_blendstart").c_str(), "0");
+			values->SetString(("$texture" + number + "_blendend").c_str(), "1");
+		}
+		auto* blend = materials->CreateMaterial(("__gmx_editor_ground" + std::to_string(made.size())).c_str(), values);
+		blend->IncrementReferenceCount();
+		return place->second = blend;
+	}
+
 	bool ReadGameFile(const std::string& name, std::vector<std::uint8_t>& out)
 	{
 		const auto file = files->Open(name.c_str(), "rb", "GAME");

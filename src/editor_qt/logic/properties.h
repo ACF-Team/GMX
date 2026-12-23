@@ -88,6 +88,11 @@ namespace gmx::editor
 		std::vector<std::string> icons;
 		int picked = -1;
 		std::function<void(int line)> pick;
+		/// An eye at each line's right end, open or not. Empty for none
+		std::vector<bool> eyes;
+		std::function<void(int line)> look;
+		/// A line dragged to another's place. Null for ones that stay
+		std::function<void(int line, int to)> move;
 		/// For lines with a picture before them
 		bool pictures = false;
 	};
@@ -101,6 +106,8 @@ namespace gmx::editor
 		std::function<void()> add;
 		/// Makes the rows when it's open, for ones that take a while. Null for none
 		std::function<std::vector<PropertyRow>()> fill;
+		/// For one with a minus beside its plus
+		std::function<void()> remove = {};
 	};
 	using PropertyPanels = std::vector<PropertyPanel>;
 

@@ -124,6 +124,8 @@ add_executable(gmx_editor_tests
 	editor/spatial_index_tests.cpp
 	editor/spatial_speed_tests.cpp
 	editor/subdivide_tests.cpp
+	editor/terrain_mode_tests.cpp
+	editor/terrain_tests.cpp
 	editor/text_tests.cpp
 	editor/transform_tests.cpp
 	editor/window_logic_tests.cpp

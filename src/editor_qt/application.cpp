@@ -156,6 +156,7 @@ namespace gmx::editor
 		if (levels_)
 		{
 			levels_->made = [this](const std::filesystem::path& file) {
+				levelObjects_ = levels_->Objects();
 				game_->SetLevel(file, true);
 				ShowViews();
 			};
@@ -166,12 +167,19 @@ namespace gmx::editor
 		main_->Tell(Editor::What::Map);
 	}
 
-	const LiveMeshes* Application::Meshes(bool wires)
+	const LiveMeshes* Application::Meshes(bool wires, const ViewState* view, const Camera* camera)
 	{
 		editor.UpdateStage();
 		if (!meshes_)
 			return nullptr;
 		meshes_->SetColors(MarkColorsOf(Look::Get()));
+		if (const int number = game_->LevelNumber(); number != level_)
+		{
+			level_ = number;
+			meshes_->Heights().SetLevel(levelObjects_);
+		}
+		if (view)
+			meshes_->Heights().See(*view, *camera);
 		meshes_->Update(wires);
 		return meshes_.get();
 	}
@@ -187,6 +195,7 @@ namespace gmx::editor
 		std::error_code error;
 		if (!file.empty() && !std::filesystem::exists(file.replace_extension(".bsp"), error))
 			file.clear();
+		levelObjects_ = editor.Map().Objects();
 		game_->SetLevel(file);
 	}
 
@@ -219,12 +228,13 @@ namespace gmx::editor
 				view->Canvas().StartFlying();
 		};
 		window.popup = [this](const Menu& items) {
-			auto* view = dynamic_cast<ViewPanel*>(Current());
-			if (!view)
+			auto* panel = Current();
+			if (!panel)
 				return;
-			auto& canvas = view->Canvas();
+			auto* view = dynamic_cast<ViewPanel*>(panel);
+			auto& canvas = view ? static_cast<QWidget&>(view->Canvas()) : *panel;
 			const QPoint at(static_cast<int>(editor.pointer.x) + canvas.width() / 2, static_cast<int>(editor.pointer.y) + canvas.height() / 2);
-			const auto place = canvas.mapToGlobal(canvas.rect().contains(at) ? at : canvas.rect().center());
+			const auto place = !view ? QCursor::pos() : canvas.mapToGlobal(canvas.rect().contains(at) ? at : canvas.rect().center());
 			// not from inside a key press
 			QMetaObject::invokeMethod(&canvas, [this, &canvas, items, place] {
 				QMenu menu(&canvas);
@@ -233,6 +243,11 @@ namespace gmx::editor
 			}, Qt::QueuedConnection);
 		};
 		window.resetLayout = [this] { main_->ResetLayout(); };
+		window.pickFile = [this](const std::string& title, const std::string& filter) {
+			const auto file = QFileDialog::getOpenFileName(main_.get(), Q(title), DefaultFolder(), Q(filter));
+			return file.isEmpty() ? std::filesystem::path() : PathOf(file);
+		};
+		window.say = [this](const std::string& text) { ShowMessage(Q(text)); };
 		window.toolbar = [this] { main_->ToggleTools(); };
 		window.rename = [this] {
 			if (auto* objects = Objects())

@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <optional>
+#include <utility>
 
 namespace gmx::editor
 {
@@ -58,24 +59,30 @@ namespace gmx::editor
 
 		std::function<void()> toggle;
 		std::function<void()> add;
+		std::function<void()> remove;
 
 	protected:
 		void paintEvent(QPaintEvent*) override
 		{
 			const auto& look = Look::Get();
 			QPainter painter(this);
-			const int icon = look.Px(16), top = (height() - icon) / 2;
+			const int icon = look.Px(16), top = (height() - icon) / 2, minus = remove ? look.Px(28) : 0;
 			look.Icon(painter, open_ ? "down" : "right", QRect(0, top, icon, icon), look(Color::Text));
-			look.Text(painter, rect().adjusted(icon + look.Px(6), 0, add ? -icon : 0, 0), name_, look(Color::Text), Qt::AlignLeft, true);
+			look.Text(painter, rect().adjusted(icon + look.Px(6), 0, add ? -icon - minus : 0, 0), name_, look(Color::Text), Qt::AlignLeft, true);
 			if (add)
-				look.Icon(painter, "plus", QRect(width() - icon, top, icon, icon), look(Color::Text));
+				look.Icon(painter, "plus", QRect(width() - icon - minus, top, icon, icon), look(Color::Text));
+			if (remove)
+				look.Icon(painter, "minus", QRect(width() - icon, top, icon, icon), look(Color::Text));
 		}
 
 		void mousePressEvent(QMouseEvent* event) override
 		{
 			if (event->button() != Qt::LeftButton)
 				return;
-			auto run = add && event->position().x() > width() - Look::Get().Px(22) ? add : toggle;
+			const auto& look = Look::Get();
+			const double x = width() - event->position().x();
+			const int minus = remove ? look.Px(28) : 0;
+			auto run = remove && x < look.Px(22) ? remove : add && x < look.Px(22) + minus ? add : toggle;
 			run();
 		}
 
@@ -147,7 +154,7 @@ namespace gmx::editor
 			QPainter painter(this);
 			painter.fillRect(rect(), look(Color::Line));
 			const int count = static_cast<int>(row_.lines.size());
-			const auto columns = Columns(width() - 2 - look.Px(16));
+			const auto columns = Columns(Room());
 			for (int i = 0; i < count; ++i)
 			{
 				const bool on = i == row_.picked;
@@ -161,7 +168,7 @@ namespace gmx::editor
 				{
 					const int size = look.Px(26);
 					DrawSwatch(painter, {line.x() + look.Px(4), line.y() + (line.height() - size) / 2, size, size}, texts[0]);
-					look.Text(painter, line.adjusted(look.Px(36), 0, -look.Px(8), 0), Q(texts[0]), color);
+					look.Text(painter, line.adjusted(look.Px(36), 0, -look.Px(8), 0), Q(texts.back()), color);
 					continue;
 				}
 				line.adjust(look.Px(8), 0, -look.Px(8), 0);
@@ -176,7 +183,15 @@ namespace gmx::editor
 					const auto [from, room] = columns[column];
 					look.Text(painter, {line.x() + from, line.y(), room, line.height()}, Q(texts[column]), color, column > 0 && column + 1 == texts.size() ? Qt::AlignRight : Qt::AlignLeft);
 				}
+				if (static_cast<std::size_t>(i) < row_.eyes.size())
+				{
+					const int size = look.Px(16);
+					look.Icon(painter, row_.eyes[static_cast<std::size_t>(i)] ? "eye" : "hidden", QRect(width() - look.Px(8) - size, line.y() + (line.height() - size) / 2, size, size), color);
+				}
 			}
+			// where a dragged one would go
+			if (dragged_ >= 0 && to_ != dragged_)
+				painter.fillRect(0, (to_ + (to_ > dragged_ ? 1 : 0)) * LineHeight() - look.Px(1), width(), look.Px(2), look(Color::Selected));
 			if (!row_.pictures)
 				painter.fillRect(0, height() - 1, width(), 1, look(Color::Line));
 		}
@@ -184,23 +199,47 @@ namespace gmx::editor
 		void mousePressEvent(QMouseEvent* event) override
 		{
 			const int line = static_cast<int>(event->position().y()) / LineHeight();
-			if (event->button() == Qt::LeftButton && row_.pick && line < static_cast<int>(row_.lines.size()))
-			{
-				auto pick = row_.pick;
+			if (event->button() != Qt::LeftButton || line < 0 || line >= static_cast<int>(row_.lines.size()))
+				return;
+			auto look = row_.look;
+			if (look && static_cast<std::size_t>(line) < row_.eyes.size() && event->position().x() > width() - Look::Get().Px(28))
+				return look(line);
+			// one that can be dragged is only picked once it wasn't
+			if (row_.move)
+				held_ = to_ = line;
+			else if (auto pick = row_.pick)
 				pick(line);
-			}
+		}
+
+		void mouseReleaseEvent(QMouseEvent*) override
+		{
+			const int held = std::exchange(held_, -1), from = std::exchange(dragged_, -1);
+			update();
+			if (auto move = row_.move; move && from >= 0 && to_ != from)
+				move(from, to_);
+			else if (auto pick = row_.pick; pick && held >= 0 && from < 0)
+				pick(held);
 		}
 
 		void mouseMoveEvent(QMouseEvent* event) override
 		{
 			const int line = static_cast<int>(event->position().y()) / LineHeight();
+			if (held_ >= 0)
+			{
+				const int to = std::clamp(line, 0, static_cast<int>(row_.lines.size()) - 1);
+				if (dragged_ < 0 && to == held_)
+					return;
+				dragged_ = held_;
+				to_ = to;
+				return update();
+			}
 			if (line == tipped_ || line < 0 || line >= static_cast<int>(row_.lines.size()))
 				return;
 			tipped_ = line;
 			HideTip();
 			const auto& look = Look::Get();
 			const auto& texts = row_.lines[static_cast<std::size_t>(line)];
-			const auto columns = Columns(width() - 2 - look.Px(16));
+			const auto columns = Columns(Room());
 			bool cut = false;
 			QStringList all;
 			for (std::size_t i = 0; i < texts.size(); ++i)
@@ -219,7 +258,14 @@ namespace gmx::editor
 		}
 
 	private:
+		/// For the columns
+		int Room() const { return width() - 2 - Look::Get().Px(16 + (row_.icons.empty() ? 0 : 21) + (row_.eyes.empty() ? 0 : 26)); }
+
 		int tipped_ = -1;
+		/// The line the mouse is held on, the one it drags, and where to
+		int held_ = -1;
+		int dragged_ = -1;
+		int to_ = -1;
 		PropertyRow row_;
 	};
 
@@ -273,7 +319,10 @@ namespace gmx::editor
 		for (std::size_t i = 0; i < shown_.size(); ++i)
 		{
 			if (headings_[i])
+			{
 				headings_[i]->add = Adder(shown_[i]);
+				headings_[i]->remove = shown_[i].remove;
+			}
 			for (std::size_t row = 0; row < shown_[i].rows.size(); ++row)
 			{
 				const auto& from = shown_[i].rows[row];
@@ -490,6 +539,7 @@ namespace gmx::editor
 				auto* heading = new Heading(section, Q(panel.name), panel.open, look.Px(boxed_ ? 32 : 28));
 				heading->toggle = [this, name = panel.name, open = panel.open] { SetOpen(name, !open); };
 				heading->add = Adder(panel);
+				heading->remove = panel.remove;
 				headings_[i] = heading;
 				inside->addWidget(heading);
 			}

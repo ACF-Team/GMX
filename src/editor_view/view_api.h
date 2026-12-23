@@ -131,6 +131,8 @@ namespace gmx::editor_view
 		/// there
 		virtual void LoadLevel(const wchar_t* file, bool ours) = 0;
 		virtual bool HasLevel() = 0;
+		/// Different once another one's there
+		virtual int LevelNumber() = 0;
 		/// Whether LoadLevel is still at it
 		virtual bool Loading() = 0;
 
@@ -142,6 +144,19 @@ namespace gmx::editor_view
 		/// Clockwise from the front, 65536 vertices at most
 		virtual int MakeMesh(int place, const double (&corner)[3], const char* material, const MeshVertex* vertices, int vertexCount, const unsigned* indices, int indexCount) = 0;
 		virtual void FreeMesh(int mesh) = 0;
+		/// A piece of a heightmap, let go of as a mesh. start is the heightmap's first point in the place, where its materials
+		/// are laid from. Four of them at most, the first one under the others, and which of the heightmap's each is
+		virtual int MakeGround(int place, const double (&corner)[3], const double (&start)[3], const char* const* materials, const int* numbers, int count, const MeshVertex* vertices, int vertexCount,
+			const unsigned* indices, int indexCount) = 0;
+		/// The chunks a heightmap of the compiled map has ground in, a byte each, row by row, and how many there are. It's known by
+		/// its first point in the world and how many it has. 0 for none like it, or more than most
+		virtual int GroundChunks(const double (&start)[3], int pointsX, int pointsY, unsigned char* chunks, int most) = 0;
+		/// A chunk's heights there, row by row with its last row and column, and how many. 0 for one without ground, or more than
+		/// most
+		virtual int GroundHeights(const double (&start)[3], int pointsX, int pointsY, int chunk, float* heights, int most) = 0;
+		/// The compiled map draws only these until there's another one. None for a count of 0
+		virtual void ShowGroundChunks(const double (&start)[3], int pointsX, int pointsY, const unsigned char* chunks, int count) = 0;
+
 		/// layer is from 0 to 31
 		virtual int MakeMarks(int place, const double (&corner)[3], MarkKind kind, int layer, const Mark* marks, int count) = 0;
 		virtual void FreeMarks(int marks) = 0;
@@ -159,7 +174,7 @@ namespace gmx::editor_view
 	};
 
 	/// Another number with every change here
-	inline constexpr int Version = 5;
+	inline constexpr int Version = 6;
 	/// gmx_editor_view.dll's export. Null for another version
 	using GetRendererFn = Renderer* (*)(int version);
 	inline constexpr const char* GetRendererName = "GmxEditorRenderer";

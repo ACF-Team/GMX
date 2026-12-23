@@ -126,6 +126,8 @@ namespace gmx::editor
 	/// Whether a mesh is only its own faces, not places for copies of a model or a displacement. An editor draws these
 	/// itself, and leaves them out of what it compiles for its views
 	bool IsPlainMesh(const Object& object);
+	/// A road the compiler brings the ground to. Its chunks of a heightmap are in what's compiled for the views
+	bool ShapesGround(const Object& object);
 
 	/// Bytes an object takes that before doesn't have as well. Null before for all of them
 	std::size_t Cost(const Object& object, const Object* before);

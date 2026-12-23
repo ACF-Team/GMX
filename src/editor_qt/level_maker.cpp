@@ -87,8 +87,9 @@ namespace gmx::editor
 		again_ = false;
 		if (!copy_)
 			copy_ = std::make_unique<MapFile>(folder_ / "map.gmxmap");
+		objects_ = editor_.Map().Objects();
 		// only what changed is written
-		saving_ = std::async(std::launch::async, [this, objects = editor_.Map().Objects(), settings = editor_.File() ? editor_.File()->Settings() : Section()] {
+		saving_ = std::async(std::launch::async, [this, objects = objects_, settings = editor_.File() ? editor_.File()->Settings() : Section()] {
 			const auto saved = copy_->Save(objects, settings);
 			QMetaObject::invokeMethod(this, [this, error = saved ? QString() : QString::fromStdString(saved.error())] {
 				if (error.isEmpty())

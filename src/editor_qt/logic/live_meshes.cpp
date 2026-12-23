@@ -99,6 +99,7 @@ namespace gmx::editor
 
 	void LiveMeshes::Clear()
 	{
+		heights_.Clear();
 		for (auto& [key, cell] : cells_)
 		{
 			Free(cell.meshes);
@@ -172,6 +173,7 @@ namespace gmx::editor
 
 	void LiveMeshes::Touch(Id id)
 	{
+		heights_.Touch(id);
 		const auto& object = editor_.Shown(id);
 		const bool edited = editor_.mode != Mode::Object && editor_.Editing() == id;
 		if (object && IsPlainMesh(*object) && !editor_.IsHidden(*object) && (edited || !IsTrigger(*object)))
@@ -197,6 +199,11 @@ namespace gmx::editor
 			// shapes a big map has are in the one compiled beside it
 			if (editor_.ObjectCount() > Editor::MostLive)
 				changed_.clear();
+			// heightmaps too, but any part of one can change
+			editor_.Map().Objects().ForEach([&](const ObjectPtr& object) {
+				if (std::holds_alternative<HeightmapPtr>(object->shape))
+					changed_.insert(object->id);
+			});
 			for (const auto id : changes.touched)
 				changed_.insert(id);
 			// an operation's own aren't in the map yet
@@ -233,6 +240,7 @@ namespace gmx::editor
 		MakeCells(wires_);
 		for (auto& [id, big] : bigs_)
 			UpdateBig(id, big, editor_.Shown(id), wires_);
+		heights_.Update(wires_, colors_);
 		if (selection_)
 			MakeOutlines();
 		selection_ = false;

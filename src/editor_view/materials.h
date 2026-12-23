@@ -25,6 +25,9 @@ namespace gmx::editor_view
 	void AddFiles(const std::string& path);
 	void RemoveFiles(const std::string& path);
 
+	/// The IMaterial that lays up to four materials' textures over each other, as gmxbsp makes for a heightmap
+	void* BlendMaterial(const std::vector<std::string>& materials);
+
 	void AddWindow(void* window);
 	void RemoveWindow(void* window);
 

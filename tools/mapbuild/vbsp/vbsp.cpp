@@ -1492,7 +1492,7 @@ int RunVBSP( int argc, char **argv )
 				"  -gmxdump <file> : GMX: write the double internals (planes, vertexes, texinfo, bounds,\n"
 				"                    collision pieces) to a text file.\n"
 				"  -gmxfarpaths    : GMX: build with the code paths used past the stock world, for testing.\n"
-				"  -gmxnomeshes    : GMX: without a .gmxmap's plain meshes, for what draws them itself.\n"
+				"  -gmxnomeshes    : GMX: without a .gmxmap's plain meshes and the ground no curve moved, for what draws them itself.\n"
 				"  -gmxfast        : GMX: a map to try out: lightly packed, so bigger, and the game's roads aren't checked.\n"
 				"  -gmxbakecurves  : GMX: bake every curve's geometry into the map, none left for the game to make.\n"
 				"  -gmx            : GMX: write GMX BSP revision 1, from the doubles.\n"

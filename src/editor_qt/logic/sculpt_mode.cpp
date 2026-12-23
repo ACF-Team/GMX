@@ -20,35 +20,12 @@ namespace gmx::editor
 
 	namespace
 	{
-		/// Blender's red, by how much it shows
-		constexpr ShapeColor Red(double alpha)
-		{
-			return static_cast<ShapeColor>(alpha * 255.0) << 24 | 0xff6363;
-		}
-
-		/// Of the circles that show the strength, in pixels: the outer one, and the inner one when it's 1
-		constexpr double StrengthMost = 200.0, StrengthLeast = 35.0;
 		/// What subdividing goes up to
 		constexpr std::size_t MostCorners = 32'000'000;
 
-		FlatLine Round(double x, double y, double radius, ShapeColor color, float width)
-		{
-			FlatLine line;
-			line.closed = true;
-			line.color = color;
-			line.width = width;
-			const int count = std::clamp(static_cast<int>(radius), 24, 96);
-			for (int i = 0; i < count; ++i)
-			{
-				const double angle = 2.0 * std::numbers::pi * i / count;
-				line.points.push_back({x + std::cos(angle) * radius, y + std::sin(angle) * radius});
-			}
-			return line;
-		}
-
 		FlatLine Dot_(double x, double y, double radius, ShapeColor color)
 		{
-			auto dot = Round(x, y, radius, 0, 0.0f);
+			auto dot = BrushRound(x, y, radius, 0, 0.0f);
 			dot.fill = color;
 			return dot;
 		}
@@ -75,14 +52,14 @@ namespace gmx::editor
 				}
 				shapes.flat.push_back(std::move(line));
 			};
-			ring(radius, Red(0.9), 2.0f);
+			ring(radius, BrushRed(0.9), 2.0f);
 			if (strength > 0.0)
-				ring(radius * std::min(strength, 1.0), Red(0.45), 1.0f);
+				ring(radius * std::min(strength, 1.0), BrushRed(0.45), 1.0f);
 			const auto middle = seen(at), up = seen(at + normal * (radius * 0.2));
 			if (!camera.orthographic && (middle.depth < 1.0 || up.depth < 1.0))
 				return;
-			shapes.flat.push_back({{{middle.x, middle.y}, {up.x, up.y}}, Red(0.9), 2.0f});
-			shapes.flat.push_back(Dot_(middle.x, middle.y, 3.0, Red(0.9)));
+			shapes.flat.push_back({{{middle.x, middle.y}, {up.x, up.y}}, BrushRed(0.9), 2.0f});
+			shapes.flat.push_back(Dot_(middle.x, middle.y, 3.0, BrushRed(0.9)));
 		}
 
 		/// The ray in the mesh's space that goes through a place in a view
@@ -91,100 +68,31 @@ namespace gmx::editor
 			return sculpted.In(view.camera.RayAt(x, y, view.height));
 		}
 
-		Property Number(const char* name, double value, double least, double most, double slider, std::function<void(double)> set)
-		{
-			Property property;
-			property.kind = Property::Kind::Number;
-			property.name = name;
-			property.value = value;
-			property.min = least;
-			property.max = most;
-			property.slider = slider;
-			property.atRight = true;
-			property.decimals = 2;
-			property.set = [set = std::move(set)](const Value& to, bool) { set(std::get<double>(to)); };
-			return property;
-		}
-
-		Property Pen(Editor& editor, bool& on)
-		{
-			Property property;
-			property.kind = Property::Kind::Check;
-			property.icon = "pen";
-			property.name = "Pressure";
-			property.value = on;
-			property.set = [&editor, &on](const Value& to, bool) {
-				on = std::get<bool>(to);
-				editor.Tell(Editor::What::Tools);
-			};
-			return property;
-		}
-
-		Property Buttons(std::vector<Choice> choices, std::string now, std::function<void(const std::string&)> set)
-		{
-			Property property;
-			property.kind = Property::Kind::Buttons;
-			property.choices = std::move(choices);
-			property.value = std::move(now);
-			property.set = [set = std::move(set)](const Value& to, bool) { set(std::get<std::string>(to)); };
-			return property;
-		}
-
-		PropertyRow Wide(std::vector<Property> fields)
-		{
-			PropertyRow row;
-			row.form = PropertyRow::Form::Wide;
-			row.fields = std::move(fields);
-			return row;
-		}
-
-		constexpr std::pair<Falloff, const char*> Falloffs[] = {{Falloff::Smooth, "Smooth"}, {Falloff::Smoother, "Smoother"}, {Falloff::Sphere, "Sphere"}, {Falloff::Root, "Root"},
-			{Falloff::Sharp, "Sharp"}, {Falloff::Linear, "Linear"}, {Falloff::Sharper, "Sharper"}, {Falloff::InverseSquare, "Inverse Square"}, {Falloff::Constant, "Constant"}};
-
 		PropertyPanels Panels(Editor& editor)
 		{
 			auto& sculpt = editor.sculpt;
 			auto& brush = sculpt.Now();
 			const auto changed = [&editor] { editor.Tell(Editor::What::Tools); };
 			PropertyPanel settings{"Brush Settings", {}, true, nullptr, nullptr};
-			settings.rows.push_back(Wide({SculptRadius(editor), Pen(editor, brush.radiusPressure)}));
-			settings.rows.push_back(Wide({Buttons({{"view", "View"}, {"scene", "Scene"}}, sculpt.inUnits ? "scene" : "view", [&sculpt, changed](const std::string& to) {
+			settings.rows.push_back(BrushRow({SculptRadius(editor), BrushPen(editor, brush.radiusPressure)}));
+			settings.rows.push_back(BrushRow({BrushButtons({{"view", "View"}, {"scene", "Scene"}}, sculpt.inUnits ? "scene" : "view", [&sculpt, changed](const std::string& to) {
 				sculpt.inUnits = to == "scene";
 				changed();
 			})}));
-			settings.rows.push_back(Wide({SculptStrength(editor), Pen(editor, brush.strengthPressure)}));
-			settings.rows.push_back(Wide({Buttons({{"add", "Add"}, {"subtract", "Subtract"}}, brush.subtract ? "subtract" : "add", [&brush, changed](const std::string& to) {
+			settings.rows.push_back(BrushRow({SculptStrength(editor), BrushPen(editor, brush.strengthPressure)}));
+			settings.rows.push_back(BrushRow({BrushButtons({{"add", "Add"}, {"subtract", "Subtract"}}, brush.subtract ? "subtract" : "add", [&brush, changed](const std::string& to) {
 				brush.subtract = to == "subtract";
 				changed();
 			})}));
 			if (brush.kind != BrushKind::Smooth && brush.kind != BrushKind::Mask)
 			{
-				settings.rows.push_back(Wide({Number("Auto-Smooth", brush.autoSmooth, 0.0, 1.0, 1.0, [&brush, changed](double to) {
+				settings.rows.push_back(BrushRow({BrushNumber("Auto-Smooth", brush.autoSmooth, 0.0, 1.0, 1.0, [&brush, changed](double to) {
 					brush.autoSmooth = to;
 					changed();
 				})}));
 			}
 
-			PropertyPanel falloff{"Falloff", {}, true, nullptr, nullptr};
-			Property curve;
-			curve.kind = Property::Kind::Choice;
-			for (const auto& [which, name] : Falloffs)
-			{
-				curve.choices.push_back({name, name});
-				if (which == brush.falloff)
-					curve.value = std::string(name);
-			}
-			curve.set = [&brush, changed](const Value& to, bool) {
-				for (const auto& [which, name] : Falloffs)
-					brush.falloff = name == std::get<std::string>(to) ? which : brush.falloff;
-				changed();
-			};
-			falloff.rows.push_back(Wide({std::move(curve)}));
-			Property graph;
-			graph.kind = Property::Kind::Graph;
-			for (int i = 0; i <= 48; ++i)
-				graph.points.push_back(FalloffAt(brush.falloff, brush.falloff == Falloff::Constant ? 1.0 : 1.0 - i / 48.0));
-			falloff.rows.push_back(Wide({std::move(graph)}));
+			auto falloff = FalloffPanel(brush.falloff, changed);
 
 			PropertyPanel symmetry{"Symmetry", {}, false, nullptr, nullptr};
 			std::vector<Property> axes;
@@ -201,22 +109,22 @@ namespace gmx::editor
 				};
 				axes.push_back(std::move(each));
 			}
-			symmetry.rows.push_back(Wide(std::move(axes)));
+			symmetry.rows.push_back(BrushRow(std::move(axes)));
 
 			PropertyPanel subdivide{"Subdivide", {}, true, nullptr, nullptr};
-			auto cuts = Number("Number of Cuts", sculpt.cuts, 1.0, 10.0, 0.0, [&sculpt, changed](double to) {
+			auto cuts = BrushNumber("Number of Cuts", sculpt.cuts, 1.0, 10.0, 0.0, [&sculpt, changed](double to) {
 				sculpt.cuts = static_cast<int>(std::lround(to));
 				changed();
 			});
 			cuts.wholeSteps = true;
 			cuts.decimals = 0;
-			subdivide.rows.push_back(Wide({std::move(cuts)}));
+			subdivide.rows.push_back(BrushRow({std::move(cuts)}));
 			Property button;
 			button.kind = Property::Kind::Button;
 			button.name = "Subdivide";
 			if (editor.commands.CanRun("sculpt.subdivide"))
 				button.set = [&editor](const Value&, bool) { editor.commands.Run("sculpt.subdivide"); };
-			subdivide.rows.push_back(Wide({std::move(button)}));
+			subdivide.rows.push_back(BrushRow({std::move(button)}));
 			return {std::move(settings), std::move(falloff), std::move(symmetry), std::move(subdivide)};
 		}
 	}
@@ -224,7 +132,7 @@ namespace gmx::editor
 	Property SculptRadius(Editor& editor)
 	{
 		auto& sculpt = editor.sculpt;
-		auto radius = Number("Radius", sculpt.Radius(), sculpt.inUnits ? 0.01 : 1.0, sculpt.inUnits ? SculptSettings::MostUnits : SculptSettings::MostPixels, 3.0, [&editor](double to) {
+		auto radius = BrushNumber("Radius", sculpt.Radius(), sculpt.inUnits ? 0.01 : 1.0, sculpt.inUnits ? SculptSettings::MostUnits : SculptSettings::MostPixels, 3.0, [&editor](double to) {
 			editor.sculpt.SetRadius(to);
 			editor.Tell(Editor::What::Tools);
 		});
@@ -234,7 +142,7 @@ namespace gmx::editor
 
 	Property SculptStrength(Editor& editor)
 	{
-		return Number("Strength", editor.sculpt.Now().strength, 0.0, 1.0, 1.0, [&editor](double to) {
+		return BrushNumber("Strength", editor.sculpt.Now().strength, 0.0, 1.0, 1.0, [&editor](double to) {
 			editor.sculpt.Now().strength = to;
 			editor.Tell(Editor::What::Tools);
 		});
@@ -294,7 +202,7 @@ namespace gmx::editor
 		{
 			brush.strength = next(0.0, 1.0);
 			brush.autoSmooth = next(0.0, 1.0);
-			brush.falloff = static_cast<Falloff>(static_cast<int>(next(0.0, std::size(Falloffs) - 1.0)));
+			brush.falloff = static_cast<Falloff>(static_cast<int>(next(0.0, static_cast<double>(Falloff::Constant))));
 			for (bool* flag : {&brush.subtract, &brush.radiusPressure, &brush.strengthPressure, &brush.frontFaces})
 				*flag = next(0.0, 1.0) != 0.0;
 		}
@@ -400,8 +308,8 @@ namespace gmx::editor
 		{
 			// beside the mesh it's flat in the view
 			const double size = settings.inUnits ? settings.units / view.camera.UnitsPerPixel(view.height) : settings.pixels;
-			shapes.flat.push_back(Round(at.x, at.y, size, Red(0.7), 1.0f));
-			shapes.flat.push_back(Round(at.x, at.y, size * settings.Now().strength, Red(0.3), 1.0f));
+			shapes.flat.push_back(BrushRound(at.x, at.y, size, BrushRed(0.7), 1.0f));
+			shapes.flat.push_back(BrushRound(at.x, at.y, size * settings.Now().strength, BrushRed(0.3), 1.0f));
 			return;
 		}
 		const auto place = sculpted->Out(hit->point);
@@ -417,7 +325,7 @@ namespace gmx::editor
 			const auto& p = hit->point;
 			const auto seen = view.camera.See(sculpted->Out({which & 1 ? -p.x : p.x, which & 2 ? -p.y : p.y, which & 4 ? -p.z : p.z}), view.height);
 			if (view.camera.orthographic || seen.depth > 1.0)
-				shapes.flat.push_back(Dot_(seen.x, seen.y, 2.5, Red(0.9)));
+				shapes.flat.push_back(Dot_(seen.x, seen.y, 2.5, BrushRed(0.9)));
 		}
 	}
 
@@ -581,113 +489,27 @@ namespace gmx::editor
 		AddCircle(shapes, view, place, up ? sculpted_.Turned(*up) : sculpted_.OutNormal(hit->normal), radius, brush_.strength);
 	}
 
-	BrushSizeOperation::BrushSizeOperation(SculptSettings& settings, bool strength) : settings_(settings), strength_(strength), was_(Value()) {}
-
-	BrushSizeOperation::~BrushSizeOperation()
+	namespace
 	{
-		if (!done_)
-			Set(was_);
-	}
-
-	void BrushSizeOperation::Set(double value)
-	{
-		if (strength_)
-			settings_.Now().strength = std::clamp(value, 0.0, 1.0);
-		else
-			settings_.SetRadius(value);
-	}
-
-	double BrushSizeOperation::PixelsOf(double value) const
-	{
-		return strength_ ? StrengthMost - value * (StrengthMost - StrengthLeast) : value / unitsPerPixel_;
-	}
-
-	bool BrushSizeOperation::Begin(const Editor& editor, const Pointer& at, bool)
-	{
-		if (!at.view)
-			return false;
-		view_ = at.view;
-		last_ = at;
-		if (settings_.inUnits && !strength_)
+		/// Where the mouse is on the mesh
+		double UnitsPerPixel(const Editor& editor, const Pointer& at)
 		{
-			// as big as it is where the mouse is on the mesh
-			const auto& camera = view_->camera;
-			unitsPerPixel_ = camera.UnitsPerPixel(view_->height);
+			const auto& camera = at.view->camera;
+			const double units = camera.UnitsPerPixel(at.view->height);
 			const auto& object = editor.Shown(editor.Editing());
 			const auto mesh = editor.EditedMesh();
-			if (object && mesh && !camera.orthographic)
-			{
-				const Sculpted sculpted{nullptr, object->placement};
-				if (const auto hit = TreeOf(*mesh)->Cast(RayOf(sculpted, *view_, at.x, at.y), {mesh.get(), true}))
-					unitsPerPixel_ *= Dot(sculpted.Out(hit->point) - camera.Position(), camera.Forward()) / camera.distance;
-			}
+			if (!object || !mesh || camera.orthographic)
+				return units;
+			const Sculpted sculpted{nullptr, object->placement};
+			const auto hit = TreeOf(*mesh)->Cast(RayOf(sculpted, *at.view, at.x, at.y), {mesh.get(), true});
+			return hit ? units * Dot(sculpted.Out(hit->point) - camera.Position(), camera.Forward()) / camera.distance : units;
 		}
-		// its edge is where the mouse is
-		distance_ = PixelsOf(Value());
-		x_ = at.x - distance_;
-		y_ = at.y;
-		return true;
-	}
-
-	Operation::Step BrushSizeOperation::On(const Editor&, const OperationInput& input)
-	{
-		using Kind = OperationInput::Kind;
-		using Button = OperationInput::Button;
-		switch (input.kind)
-		{
-		case Kind::Press:
-			return input.button == Button::Right ? Step::Cancelled : input.button == Button::Left ? Step::Done : Step::Pass;
-		case Kind::Key:
-			if (input.key.name == "Esc")
-				return Step::Cancelled;
-			if (input.key.name == "Enter" || input.key.name == "Numpad Enter")
-				return Step::Done;
-			if (!typed_.Take(input.key))
-				return Step::Same;
-			break;
-		case Kind::Move:
-			distance_ += (std::hypot(input.at.x - x_, input.at.y - y_) - std::hypot(last_.x - x_, last_.y - y_)) * (input.at.shift ? 0.1 : 1.0);
-			last_ = input.at;
-			break;
-		default:
-			return Step::Same;
-		}
-		if (const auto typed = typed_[0])
-			Set(*typed);
-		else
-		{
-			double value = strength_ ? (StrengthMost - distance_) / (StrengthMost - StrengthLeast) : distance_ * unitsPerPixel_;
-			if (input.at.ctrl)
-			{
-				const double by = strength_ ? 0.1 : 5.0;
-				value = std::round(value / by) * by;
-			}
-			Set(value);
-		}
-		return Step::Goes;
-	}
-
-	std::string BrushSizeOperation::Status(const Editor&) const
-	{
-		const auto typed = typed_.Text(0);
-		return Name() + ": " + (typed.empty() ? NumberText(Value(), strength_ || settings_.inUnits ? 2 : 0) : typed);
-	}
-
-	void BrushSizeOperation::Draw(const Editor&, const ViewState& view, const MarkColors&, ViewShapes& shapes) const
-	{
-		if (&view != view_)
-			return;
-		auto disc = Round(x_, y_, PixelsOf(Value()), Red(0.9), 2.0f);
-		disc.fill = Red(0.15);
-		shapes.flat.push_back(std::move(disc));
-		shapes.flat.push_back(Round(x_, y_, strength_ ? StrengthMost : PixelsOf(was_), Red(0.45), 1.0f));
-		shapes.texts.push_back({x_, y_, NumberText(Value(), strength_ || settings_.inUnits ? 2 : 0), true});
 	}
 
 	void AddSculpting(Editor& editor)
 	{
 		constexpr auto* place = "Sculpt";
-		const auto sculpting = [&editor] { return editor.mode == Mode::Sculpt; };
+		const auto sculpting = [&editor] { return editor.mode == Mode::Sculpt && editor.EditedMesh(); };
 		const auto pick = [&editor](BrushKind kind) {
 			auto& sculpt = editor.sculpt;
 			// again for the one before
@@ -710,8 +532,18 @@ namespace gmx::editor
 		editor.commands.Add({"mode.menu", "Mode", "3D View", ParseKeys("Ctrl Tab"), {}, [&editor] { editor.window.popup(ModeMenu()); }, [&editor] { return editor.window.popup != nullptr; }});
 		// its own Tab, the other one is Object Mode's
 		editor.commands.Add({"sculpt.edit_mode", "Edit Mode", place, ParseKeys("Tab"), "mesh", [&editor] { editor.SetMode(Mode::Edit); }, sculpting});
-		const auto size = [&editor](bool strength) { return [&editor, strength] { editor.Start(std::make_unique<BrushSizeOperation>(editor.sculpt, strength)); }; };
-		const auto inView = [&editor] { return editor.mode == Mode::Sculpt && editor.view && editor.pointer.view; };
+		const auto size = [&editor](bool strength) {
+			return [&editor, strength] {
+				auto& sculpt = editor.sculpt;
+				BrushDial dial;
+				if (strength)
+					dial = {[&sculpt] { return sculpt.Now().strength; }, [&sculpt](double to) { sculpt.Now().strength = std::clamp(to, 0.0, 1.0); }, nullptr};
+				else
+					dial = {[&sculpt] { return sculpt.Radius(); }, [&sculpt](double to) { sculpt.SetRadius(to); }, sculpt.inUnits ? UnitsPerPixel : nullptr};
+				editor.Start(std::make_unique<BrushSizeOperation>(std::move(dial), strength));
+			};
+		};
+		const auto inView = [&editor, sculpting] { return sculpting() && editor.view && editor.pointer.view; };
 		editor.commands.Add({"sculpt.radius", "Radius", place, ParseKeys("F"), {}, size(false), inView});
 		editor.commands.Add({"sculpt.strength", "Strength", place, ParseKeys("Shift F"), {}, size(true), inView});
 		const auto scale = [&editor](double by) {

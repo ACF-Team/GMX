@@ -10,6 +10,7 @@ add_library(gmx_editor STATIC
 	face_cuts.cpp
 	face_tools.cpp
 	files.cpp
+	height_picture.cpp
 	heights.cpp
 	id.cpp
 	import_brush.cpp
@@ -36,11 +37,13 @@ add_library(gmx_editor STATIC
 	spatial_index.cpp
 	subdivide.cpp
 	table.cpp
+	terrain.cpp
+	terrain_brush.cpp
 	text.cpp
 	unwrap.cpp
 )
 target_include_directories(gmx_editor PUBLIC ${PROJECT_SOURCE_DIR}/src)
 target_include_directories(gmx_editor SYSTEM PUBLIC ${PROJECT_SOURCE_DIR}/third_party/hammer-retooled/public ${GMX_ZSTD_DIR})
 # zstd is in it
-target_link_libraries(gmx_editor PUBLIC gmx_bsp)
+target_link_libraries(gmx_editor PUBLIC gmx_bsp PRIVATE miniz)
 gmx_configure_target(gmx_editor)

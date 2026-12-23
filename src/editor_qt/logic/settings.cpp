@@ -19,6 +19,7 @@ namespace gmx::editor
 		store.Set("grid", editor.grid);
 		store.Set("speed", editor.speed);
 		store.Set("sculpt", editor.sculpt.Text());
+		store.Set("ground", editor.ground.Text());
 	}
 
 	void TakeSettings(Editor& editor, const Store& store)
@@ -32,6 +33,7 @@ namespace gmx::editor
 		editor.SetGrid(store.Number("grid", editor.grid));
 		editor.SetSpeed(store.Number("speed", editor.speed));
 		editor.sculpt.Read(store.Get("sculpt"));
+		editor.ground.Read(store.Get("ground"));
 	}
 
 	void SetFgd(Editor& editor, Store& store, std::size_t which, bool on)

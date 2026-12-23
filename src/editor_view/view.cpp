@@ -287,6 +287,7 @@ namespace gmx::editor_view
 
 			bool Loading() override { return loading_; }
 			bool HasLevel() override { return hasLevel_; }
+			int LevelNumber() override { return number_; }
 
 			int MakePlace(const double (&matrix)[12]) override { return client::MakeLivePlace(MatrixOf(matrix)); }
 			void SetPlace(int place, const double (&matrix)[12]) override { client::SetLivePlace(place, MatrixOf(matrix)); }
@@ -300,6 +301,36 @@ namespace gmx::editor_view
 					{reinterpret_cast<const client::LiveVertex*>(vertices), static_cast<std::size_t>(vertexCount)}, {indices, static_cast<std::size_t>(indexCount)});
 			}
 			void FreeMesh(int mesh) override { client::FreeLiveMesh(mesh); }
+
+			int MakeGround(int place, const double (&corner)[3], const double (&start)[3], const char* const* materials, const int* slots, int count, const MeshVertex* vertices, int vertexCount,
+				const unsigned* indices, int indexCount) override
+			{
+				const std::vector<std::string> names(materials, materials + count);
+				client::LiveGround ground{{start[0], start[1], start[2]}, names, {slots, static_cast<std::size_t>(count)}, BlendMaterial(names)};
+				return client::MakeLiveGround(place, {corner[0], corner[1], corner[2]}, ground, {reinterpret_cast<const client::LiveVertex*>(vertices), static_cast<std::size_t>(vertexCount)},
+					{indices, static_cast<std::size_t>(indexCount)});
+			}
+
+			int GroundChunks(const double (&start)[3], int pointsX, int pointsY, unsigned char* chunks, int most) override
+			{
+				const auto has = client::LevelGroundChunks({{start[0], start[1], start[2]}, pointsX, pointsY});
+				if (has.size() > static_cast<std::size_t>(most))
+					return 0;
+				std::ranges::copy(has, chunks);
+				return static_cast<int>(has.size());
+			}
+			int GroundHeights(const double (&start)[3], int pointsX, int pointsY, int chunk, float* heights, int most) override
+			{
+				const auto has = client::LevelGroundHeights({{start[0], start[1], start[2]}, pointsX, pointsY}, chunk);
+				if (has.size() > static_cast<std::size_t>(most))
+					return 0;
+				std::ranges::copy(has, heights);
+				return static_cast<int>(has.size());
+			}
+			void ShowGroundChunks(const double (&start)[3], int pointsX, int pointsY, const unsigned char* chunks, int count) override
+			{
+				client::ShowLevelGround({{start[0], start[1], start[2]}, pointsX, pointsY}, {chunks, static_cast<std::size_t>(count)});
+			}
 
 			int MakeMarks(int place, const double (&corner)[3], MarkKind kind, int layer, const Mark* marks, int count) override
 			{
@@ -327,6 +358,7 @@ namespace gmx::editor_view
 			{
 				TakeLoaded();
 				client::UpdateLevelRenderer();
+				number_ = taken_;
 				BeginPicture(window, frame.width, frame.height, frame.back);
 				client::LevelCamera camera;
 				camera.eye = {frame.eye[0], frame.eye[1], frame.eye[2]};
@@ -433,6 +465,7 @@ namespace gmx::editor_view
 				sky_ = next.level ? SkyOf(next.level->entities) : Sky();
 				host_.sun = sky_.sun;
 				hasLevel_ = next.level != nullptr;
+				++taken_;
 				// meshes are drawn without one too
 				host_.level = next.level ? next.level : std::make_shared<const level::Level>();
 				std::scoped_lock lock(mutex_);
@@ -453,6 +486,9 @@ namespace gmx::editor_view
 			std::map<void*, std::unique_ptr<client::LevelView>> views_;
 			std::shared_future<void> workshop_;
 			bool hasLevel_ = false;
+			int number_ = 0;
+			/// One more with each level, and the one the pictures have
+			int taken_ = 0;
 			std::atomic<int> load_ = 0;
 			std::atomic<bool> loading_ = false;
 			std::mutex mutex_;

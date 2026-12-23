@@ -73,6 +73,7 @@ namespace gmx::editor
 		AddPolyBuild(*this);
 		AddMakeCommands();
 		AddSculpting(*this);
+		AddTerrainMode(*this);
 		AddTransforms(*this);
 		AddSelecting(*this);
 	}
@@ -219,8 +220,11 @@ namespace gmx::editor
 			shown_.ids.push_back(change.Of());
 			if (shown_.touched.size() < MostLive)
 				shown_.touched.push_back(change.Of());
-			compiledChanged_ = compiledChanged_ || std::ranges::any_of(std::initializer_list<const ObjectPtr*>{&change.before, &change.after}, [](const ObjectPtr* object) {
-				return *object && !IsPlainMesh(**object);
+			compiledChanged_ = compiledChanged_ || std::ranges::any_of(std::initializer_list<const ObjectPtr*>{&change.before, &change.after}, [&](const ObjectPtr* object) {
+				if (!*object || IsPlainMesh(**object))
+					return false;
+				// only the ground at roads is in it
+				return !std::holds_alternative<HeightmapPtr>((*object)->shape) || HasRoads();
 			});
 			// what's in it is hidden with it
 			const auto& folder = change.before ? change.before : change.after;
@@ -246,6 +250,16 @@ namespace gmx::editor
 		Tell(What::Objects);
 		if (selected)
 			Tell(What::Selection);
+	}
+
+	bool Editor::HasRoads() const
+	{
+		// a bigger map isn't compiled for the views
+		if (map_.objects > MostLive)
+			return false;
+		bool any = false;
+		Map().Objects().ForEach([&](const ObjectPtr& object) { any = any || ShapesGround(*object); });
+		return any;
 	}
 
 	void Editor::Tell(What what)
@@ -330,13 +344,13 @@ namespace gmx::editor
 			partsHistory_.Start(Map().State(), editing_, *parts_);
 		shown_.ids.push_back(editing_);
 		shown_.selection = true;
-		tool = to == Mode::Sculpt ? InfoOf(sculpt.kind).id : "tool.select_box";
+		tool = SculptedGround(*this) ? ground.tool : to == Mode::Sculpt ? InfoOf(sculpt.kind).id : "tool.select_box";
 		Tell(What::Tools);
 	}
 
 	bool Editor::LeavesEditMode()
 	{
-		if (mode == Mode::Object || (Active() && selection.Active() == editing_ && std::holds_alternative<MeshPtr>(Active()->shape)))
+		if (mode == Mode::Object || (Active() && selection.Active() == editing_ && (std::holds_alternative<MeshPtr>(Active()->shape) || SculptedGround(*this))))
 			return false;
 		mode = Mode::Object;
 		shown_.ids.push_back(editing_);

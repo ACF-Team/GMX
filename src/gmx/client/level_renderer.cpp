@@ -660,6 +660,12 @@ namespace gmx::client
 			/// Different when that is
 			std::uint64_t version = 0;
 		};
+		/// A heightmap's piece: where its materials are laid from, in its place, and its slots
+		struct LiveGroundPart
+		{
+			math::Vector3d start;
+			std::vector<std::pair<int, const GroundSlot*>> slots;
+		};
 		struct LiveMesh
 		{
 			int place = 0;
@@ -676,6 +682,7 @@ namespace gmx::client
 			/// In the world, as its place was at version
 			partition::Bounds world;
 			std::uint64_t version = 0;
+			std::optional<LiveGroundPart> ground;
 		};
 		struct LiveMarks
 		{
@@ -694,6 +701,10 @@ namespace gmx::client
 			std::unordered_map<int, LiveMarks> marks;
 			/// Held once they're used
 			std::map<std::string, SweepMaterial> materials;
+			/// By material
+			std::map<std::string, GroundSlot> grounds;
+			/// How many chunks of a heightmap of the level's are shown before each column and row, for those that aren't whole
+			std::unordered_map<std::uint32_t, std::vector<int>> shownChunks;
 			int last = 0;
 			std::uint64_t changes = 1;
 			bool shown = true;
@@ -2814,9 +2825,8 @@ namespace gmx::client
 		}
 
 		/// Referenced. Its carrier only when the shader API can draw world meshes with it
-		SweepMaterial HoldMaterial(State& state, void* context, const std::string& name)
+		SweepMaterial HoldMaterial(void* material)
 		{
-			auto* material = WorldMaterial(state, name);
 			if (!material)
 				return {};
 			Virtual<void (*)(void*)>(material, layout.materialAddRefSlot)(material);
@@ -2826,11 +2836,32 @@ namespace gmx::client
 			held.width = static_cast<float>(std::max(1, Virtual<int (*)(void*)>(material, layout.mappingWidthSlot)(material)));
 			held.height = static_cast<float>(std::max(1, Virtual<int (*)(void*)>(material, layout.mappingHeightSlot)(material)));
 			held.alphaTested = Virtual<bool (*)(void*)>(material, layout.isAlphaTestedSlot)(material);
+			return held;
+		}
+
+		SweepMaterial HoldMaterial(State& state, void* context, const std::string& name)
+		{
+			auto held = HoldMaterial(WorldMaterial(state, name));
+			if (!held.material)
+				return held;
 			// LightmappedGeneric's vertex shader takes a world mesh's place, others' don't
 			auto vmt = LoadVmt("materials/" + name + ".vmt");
 			if (vmt && vmt->shader == "lightmappedgeneric")
-				held.carrier = MakeMesh(context, material, std::vector<Vertex>(3), {0, 1, 2});
+				held.carrier = MakeMesh(context, held.material, std::vector<Vertex>(3), {0, 1, 2});
 			return held;
+		}
+
+		GroundSlot GroundSlotOf(State& state, const std::string& name)
+		{
+			GroundSlot slot;
+			if (auto vmt = LoadVmt("materials/" + Normalized(name) + ".vmt"))
+				slot.look = world::ReadGroundLook(*vmt);
+			if (auto* material = WorldMaterial(state, name))
+			{
+				slot.width = std::max(1, Virtual<int (*)(void*)>(material, layout.mappingWidthSlot)(material));
+				slot.height = std::max(1, Virtual<int (*)(void*)>(material, layout.mappingHeightSlot)(material));
+			}
+			return slot;
 		}
 
 		void Build(State& state, const level::Level& level)
@@ -3038,17 +3069,7 @@ namespace gmx::client
 			{
 				auto& slots = graphics->ground.slots.emplace_back();
 				for (auto name : heightmap.slots)
-				{
-					GroundSlot slot;
-					if (auto vmt = LoadVmt("materials/" + Normalized(level.MaterialName(name)) + ".vmt"))
-						slot.look = world::ReadGroundLook(*vmt);
-					if (auto* material = WorldMaterial(state, level.MaterialName(name)))
-					{
-						slot.width = std::max(1, Virtual<int (*)(void*)>(material, layout.mappingWidthSlot)(material));
-						slot.height = std::max(1, Virtual<int (*)(void*)>(material, layout.mappingHeightSlot)(material));
-					}
-					slots.push_back(slot);
-				}
+					slots.push_back(GroundSlotOf(state, level.MaterialName(name)));
 			}
 			BuildGround(level, packed, graphics->ground);
 			// the chunks are the leaves
@@ -3265,26 +3286,31 @@ namespace gmx::client
 			return true;
 		}
 
-		/// What the shader draws a node's ground with, in the frame
-		GmxGroundConstants GroundConstants(const State& state, const GroundNode& node, const math::Vector3d& frame)
+		/// A material of a piece of ground, its number in the heightmap and what grows on it
+		struct LaidSlot
 		{
-			const auto& heightmap = state.level->heightmaps[node.heightmap];
-			const auto& slots = state.graphics->ground.slots[node.heightmap];
+			const GroundSlot* slot = nullptr;
+			int number = 0;
+			std::optional<Growth> growth;
+		};
+
+		/// What the shader draws ground with, in the frame. corner is the heightmap's first point at height 0, the axes its x
+		/// and y
+		GmxGroundConstants GroundConstants(const math::Vector3d& axisX, const math::Vector3d& axisY, const math::Vector3d& corner, std::span<const LaidSlot> slots, const math::Vector3d& frame)
+		{
 			GmxGroundConstants out{};
-			const auto x = heightmap.axes[0].ToFloat(), y = heightmap.axes[1].ToFloat();
+			const auto x = axisX.ToFloat(), y = axisY.ToFloat();
 			const float rows[2][3] = {{x.x, x.y, x.z}, {y.x, y.y, y.z}};
 			std::copy_n(rows[0], 3, out.axisX);
 			std::copy_n(rows[1], 3, out.axisY);
 			out.axisX[3] = 1.0f;
-			out.axisY[3] = static_cast<float>(node.slotCount);
+			out.axisY[3] = static_cast<float>(slots.size());
 			// the frame's place from the heightmap's corner, along its axes
-			const auto corner = heightmap.Point(0.0, 0.0, 0.0);
-			const double fx = math::Dot(frame, heightmap.axes[0]) - math::Dot(corner, heightmap.axes[0]);
-			const double fy = math::Dot(frame, heightmap.axes[1]) - math::Dot(corner, heightmap.axes[1]);
-			for (int k = 0; k < node.slotCount; ++k)
+			const double fx = math::Dot(frame, axisX) - math::Dot(corner, axisX);
+			const double fy = math::Dot(frame, axisY) - math::Dot(corner, axisY);
+			for (std::size_t k = 0; k < slots.size(); ++k)
 			{
-				const auto s = static_cast<std::size_t>(node.slots[static_cast<std::size_t>(k)]);
-				const auto& slot = slots[s];
+				const auto& slot = *slots[k].slot;
 				const auto& look = slot.look;
 				const double wide = slot.width * look.scale, high = -slot.height * look.scale;
 				auto put = [](float(&to)[4], double a, double b, double c, double d) {
@@ -3302,14 +3328,55 @@ namespace gmx::client
 				}
 				put(out.patches[k], 1.0 / look.patchSize, look.patches, world::GroundNoisePlace(fx, look.patchSize), world::GroundNoisePlace(fy, look.patchSize));
 				put(out.tints[k], 1.0 / look.tintSize, look.relief, world::GroundNoisePlace(fx, look.tintSize), world::GroundNoisePlace(fy, look.tintSize));
-				put(out.tint1[k], look.tints[0][0], look.tints[0][1], look.tints[0][2], static_cast<double>(s));
+				put(out.tint1[k], look.tints[0][0], look.tints[0][1], look.tints[0][2], static_cast<double>(slots[k].number));
 				put(out.tint2[k], look.tints[1][0], look.tints[1][1], look.tints[1][2], 0.0);
-				if (auto growth = DetailGrowth(heightmap.slots[s]))
+				if (const auto& growth = slots[k].growth)
 					put(out.growth[k], growth->colour[0], growth->colour[1], growth->colour[2], growth->cover);
 			}
 			out.growthFade[0] = static_cast<float>(DetailFullDensity * 0.25);
 			out.growthFade[1] = static_cast<float>(DetailFullDensity * 3.0);
 			return out;
+		}
+
+		GmxGroundConstants GroundConstants(const State& state, const GroundNode& node, const math::Vector3d& frame)
+		{
+			const auto& heightmap = state.level->heightmaps[node.heightmap];
+			std::array<LaidSlot, gmxmap::BlendSlots> slots;
+			for (std::size_t k = 0; k < static_cast<std::size_t>(node.slotCount); ++k)
+			{
+				const auto s = static_cast<std::size_t>(node.slots[k]);
+				slots[k] = {&state.graphics->ground.slots[node.heightmap][s], node.slots[k], DetailGrowth(heightmap.slots[s])};
+			}
+			return GroundConstants(heightmap.axes[0], heightmap.axes[1], heightmap.Point(0.0, 0.0, 0.0), std::span(slots).first(static_cast<std::size_t>(node.slotCount)), frame);
+		}
+
+		GmxGroundConstants GroundConstants(const LiveGroundPart& ground, const math::Matrix3x4d& matrix, const math::Vector3d& frame)
+		{
+			std::vector<LaidSlot> slots;
+			for (const auto& [number, slot] : ground.slots)
+				slots.push_back({slot, number, std::nullopt});
+			return GroundConstants(math::Normalized(matrix.Column(0)), math::Normalized(matrix.Column(1)), math::VectorTransform(ground.start, matrix), slots, frame);
+		}
+
+		enum class ChunksShown
+		{
+			None,
+			Some,
+			All,
+		};
+		/// Whether an editor draws some of a node's chunks itself
+		ChunksShown ShownOf(const State& state, const GroundNode& node)
+		{
+			const auto found = state.live.shownChunks.find(node.heightmap);
+			if (found == state.live.shownChunks.end())
+				return ChunksShown::All;
+			const auto& r = state.level->heightmaps[node.heightmap].record;
+			const auto across = static_cast<int>(r.chunksX), down = static_cast<int>(r.chunksY);
+			const int x0 = std::min(node.x << node.level, across), y0 = std::min(node.y << node.level, down);
+			const int x1 = std::min((node.x + 1) << node.level, across), y1 = std::min((node.y + 1) << node.level, down);
+			auto before = [&](int x, int y) { return found->second[static_cast<std::size_t>(y * (across + 1) + x)]; };
+			const int count = before(x1, y1) - before(x0, y1) - before(x1, y0) + before(x0, y0);
+			return count == 0 ? ChunksShown::None : count == (x1 - x0) * (y1 - y0) ? ChunksShown::All : ChunksShown::Some;
 		}
 
 		/// The nodes to draw from the eye: a node near enough gives way to its children once they all have meshes. Those
@@ -3344,6 +3411,13 @@ namespace gmx::client
 				math::Vector3d nearest{std::clamp(eye.x, node.bounds.min.x, node.bounds.max.x), std::clamp(eye.y, node.bounds.min.y, node.bounds.max.y),
 					std::clamp(eye.z, node.bounds.min.z, node.bounds.max.z)};
 				bool split = node.level > 0 && math::Length(nearest - eye) < splitAt * node.size;
+				if (!state.live.shownChunks.empty())
+				{
+					const auto shown = ShownOf(state, node);
+					if (shown == ChunksShown::None)
+						continue;
+					split = split || shown == ChunksShown::Some;
+				}
 				if (split)
 				{
 					bool ready = true;
@@ -4508,12 +4582,17 @@ namespace gmx::client
 				if (drawn == material.material)
 					BindLight(state, c, drawn, NoPage);
 				auto matrix = live.places.at(mesh->place).matrix;
+				auto* api = mesh->ground && !depthOnly ? HostNow().ShaderApi() : nullptr;
+				if (api)
+					QueueOnRenderThread([api, constants = GroundConstants(*mesh->ground, matrix, frame)] { api->SetGround(&constants); });
 				matrix.SetOrigin(math::VectorTransform(mesh->corner, matrix) - frame);
 				const auto rows = Rows(matrix);
 				Virtual<void (*)(void*)>(c, layout.pushMatrixSlot)(c);
 				Virtual<void (*)(void*, const ViewMatrix*)>(c, layout.loadMatrixSlot)(c, &rows);
 				Virtual<void (*)(void*, int, int)>(mesh->own, DrawSlot)(mesh->own, -1, 0);
 				Virtual<void (*)(void*)>(c, layout.popMatrixSlot)(c);
+				if (api)
+					QueueOnRenderThread([api] { api->SetGround(nullptr); });
 			}
 		}
 
@@ -4939,6 +5018,7 @@ namespace gmx::client
 		state.view.reset();
 		state.seaSight.reset();
 		state.level = level;
+		state.live.shownChunks.clear();
 		if (level)
 			Build(state, *level);
 		state.firstDraw = state.graphics && level->light.Lit();
@@ -5055,99 +5135,126 @@ namespace gmx::client
 		Current().live.places.erase(place);
 	}
 
-	int MakeLiveMesh(int place, const math::Vector3d& corner, const std::string& material, std::span<const LiveVertex> vertices, std::span<const std::uint32_t> indices)
+	namespace
 	{
-		auto& state = Current();
-		auto& live = state.live;
-		TakeMaterials(state);
-		if (!state.materials || vertices.empty() || indices.empty() || vertices.size() > 65536 || !live.places.contains(place))
-			return 0;
-		RenderContext context(state.materials);
-		if (!context)
-			return 0;
-		auto held = live.materials.find(material);
-		if (held == live.materials.end())
+		int MakeLive(int place, const math::Vector3d& corner, const std::string& material, const LiveGround* ground, std::span<const LiveVertex> vertices, std::span<const std::uint32_t> indices)
 		{
-			held = live.materials.emplace(material, HoldMaterial(state, *context, material)).first;
-			if (!HostNow().ShaderApi() && held->second.carrier)
+			auto& state = Current();
+			auto& live = state.live;
+			TakeMaterials(state);
+			if (!state.materials || vertices.empty() || indices.empty() || vertices.size() > 65536 || !live.places.contains(place))
+				return 0;
+			RenderContext context(state.materials);
+			if (!context)
+				return 0;
+			auto held = live.materials.find(material);
+			if (held == live.materials.end())
 			{
-				Virtual<void (*)(void*, void*)>(*context, layout.destroyStaticMeshSlot)(*context, held->second.carrier);
-				held->second.carrier = nullptr;
-			}
-		}
-		const auto& look = held->second;
-		if (!look.material)
-			return 0;
-		LiveMesh made{place, corner, &held->first};
-		made.count = static_cast<std::uint32_t>(indices.size());
-		made.bounds = Empty;
-		std::vector<Vertex> whole;
-		if (!look.carrier || look.tangents)
-		{
-			whole.resize(vertices.size());
-			for (std::size_t v = 0; v < whole.size(); ++v)
-			{
-				const auto& in = vertices[v];
-				whole[v].position = in.position;
-				whole[v].normal = in.normal;
-				whole[v].base[0] = in.texel[0];
-				whole[v].base[1] = in.texel[1];
-				whole[v].color = in.color;
-				whole[v].specular = in.blend;
-			}
-			if (look.tangents)
-				Tangents(whole, std::vector<std::uint32_t>(indices.begin(), indices.end()));
-		}
-		for (const auto& vertex : vertices)
-			Grow(made.bounds, {vertex.position.x, vertex.position.y, vertex.position.z});
-		if (look.carrier)
-		{
-			auto bytes = [](signed char (&out)[4], const math::Vector3f& from) {
-				const float parts[] = {from.x, from.y, from.z};
-				for (int k = 0; k < 3; ++k)
-					out[k] = static_cast<signed char>(std::lround(std::clamp(parts[k], -1.0f, 1.0f) * 127.0f));
-				out[3] = 0;
-			};
-			auto put = [&](GmxWorldVertex& out, const LiveVertex& in) {
-				out.position[0] = in.position.x;
-				out.position[1] = in.position.y;
-				out.position[2] = in.position.z;
-				bytes(out.normal, in.normal);
-				out.uv[0] = in.texel[0] / look.width;
-				out.uv[1] = in.texel[1] / look.height;
-				out.color = in.color;
-			};
-			std::vector<GmxWorldVertex> plain;
-			std::vector<GmxWorldBumpVertex> bumped;
-			if (look.tangents)
-			{
-				bumped.resize(vertices.size());
-				for (std::size_t v = 0; v < vertices.size(); ++v)
+				held = live.materials.emplace(material, ground ? HoldMaterial(ground->blend) : HoldMaterial(state, *context, material)).first;
+				if (!HostNow().ShaderApi() && held->second.carrier)
 				{
-					put(bumped[v].vertex, vertices[v]);
-					bytes(bumped[v].tangentS, whole[v].tangentS);
-					bytes(bumped[v].tangentT, whole[v].tangentT);
+					Virtual<void (*)(void*, void*)>(*context, layout.destroyStaticMeshSlot)(*context, held->second.carrier);
+					held->second.carrier = nullptr;
 				}
+			}
+			const auto& look = held->second;
+			if (!look.material)
+				return 0;
+			LiveMesh made{place, corner, &held->first};
+			made.count = static_cast<std::uint32_t>(indices.size());
+			made.bounds = Empty;
+			std::vector<Vertex> whole;
+			if (!look.carrier || look.tangents)
+			{
+				whole.resize(vertices.size());
+				for (std::size_t v = 0; v < whole.size(); ++v)
+				{
+					const auto& in = vertices[v];
+					whole[v].position = in.position;
+					whole[v].normal = in.normal;
+					whole[v].base[0] = in.texel[0];
+					whole[v].base[1] = in.texel[1];
+					whole[v].color = in.color;
+					whole[v].specular = in.blend;
+				}
+				if (look.tangents)
+					Tangents(whole, std::vector<std::uint32_t>(indices.begin(), indices.end()));
+			}
+			for (const auto& vertex : vertices)
+				Grow(made.bounds, {vertex.position.x, vertex.position.y, vertex.position.z});
+			if (look.carrier)
+			{
+				auto bytes = [](signed char (&out)[4], const math::Vector3f& from) {
+					const float parts[] = {from.x, from.y, from.z};
+					for (int k = 0; k < 3; ++k)
+						out[k] = static_cast<signed char>(std::lround(std::clamp(parts[k], -1.0f, 1.0f) * 127.0f));
+					out[3] = 0;
+				};
+				auto put = [&](GmxWorldVertex& out, const LiveVertex& in) {
+					out.position[0] = in.position.x;
+					out.position[1] = in.position.y;
+					out.position[2] = in.position.z;
+					bytes(out.normal, in.normal);
+					out.uv[0] = in.texel[0] / look.width;
+					out.uv[1] = in.texel[1] / look.height;
+					out.color = in.color;
+				};
+				std::vector<GmxWorldVertex> plain;
+				std::vector<GmxWorldBumpVertex> bumped;
+				if (look.tangents)
+				{
+					bumped.resize(vertices.size());
+					for (std::size_t v = 0; v < vertices.size(); ++v)
+					{
+						put(bumped[v].vertex, vertices[v]);
+						bytes(bumped[v].tangentS, whole[v].tangentS);
+						bytes(bumped[v].tangentT, whole[v].tangentT);
+					}
+				}
+				else
+				{
+					plain.resize(vertices.size());
+					for (std::size_t v = 0; v < vertices.size(); ++v)
+						put(plain[v], vertices[v]);
+				}
+				if (!HostNow().ShaderApi()->MakeWorldMesh(look.tangents ? static_cast<const void*>(bumped.data()) : plain.data(), static_cast<int>(vertices.size()), look.tangents, indices.data(),
+						static_cast<int>(indices.size()), nullptr, 0, made.mesh))
+					return 0;
 			}
 			else
 			{
-				plain.resize(vertices.size());
-				for (std::size_t v = 0; v < vertices.size(); ++v)
-					put(plain[v], vertices[v]);
+				made.own = MakeMesh(*context, look.material, whole, std::vector<std::uint16_t>(indices.begin(), indices.end()));
+				if (!made.own)
+					return 0;
 			}
-			if (!HostNow().ShaderApi()->MakeWorldMesh(look.tangents ? static_cast<const void*>(bumped.data()) : plain.data(), static_cast<int>(vertices.size()), look.tangents, indices.data(),
-					static_cast<int>(indices.size()), nullptr, 0, made.mesh))
-				return 0;
+			if (ground)
+			{
+				auto& part = made.ground.emplace();
+				part.start = ground->start;
+				for (std::size_t k = 0; k < ground->materials.size(); ++k)
+				{
+					auto slot = live.grounds.find(ground->materials[k]);
+					if (slot == live.grounds.end())
+						slot = live.grounds.emplace(ground->materials[k], GroundSlotOf(state, ground->materials[k])).first;
+					part.slots.emplace_back(ground->slots[k], &slot->second);
+				}
+			}
+			++live.changes;
+			live.meshes.emplace(++live.last, std::move(made));
+			return live.last;
 		}
-		else
-		{
-			made.own = MakeMesh(*context, look.material, whole, std::vector<std::uint16_t>(indices.begin(), indices.end()));
-			if (!made.own)
-				return 0;
-		}
-		++live.changes;
-		live.meshes.emplace(++live.last, std::move(made));
-		return live.last;
+	}
+
+	int MakeLiveMesh(int place, const math::Vector3d& corner, const std::string& material, std::span<const LiveVertex> vertices, std::span<const std::uint32_t> indices)
+	{
+		return MakeLive(place, corner, material, nullptr, vertices, indices);
+	}
+
+	int MakeLiveGround(int place, const math::Vector3d& corner, const LiveGround& ground, std::span<const LiveVertex> vertices, std::span<const std::uint32_t> indices)
+	{
+		if (!ground.blend || ground.materials.empty() || ground.materials.size() > gmxmap::BlendSlots || ground.slots.size() != ground.materials.size())
+			return 0;
+		return MakeLive(place, corner, std::format("ground {}", ground.blend), &ground, vertices, indices);
 	}
 
 	void FreeLiveMesh(int mesh)
@@ -5169,6 +5276,74 @@ namespace gmx::client
 				free();
 		}
 		state.live.meshes.erase(found);
+		++state.live.changes;
+	}
+
+	namespace
+	{
+		std::optional<std::uint32_t> HeightmapAt(const State& state, const LevelGround& ground)
+		{
+			for (std::uint32_t h = 0; state.level && h < state.level->heightmaps.size(); ++h)
+			{
+				const auto& heightmap = state.level->heightmaps[h];
+				if (static_cast<int>(heightmap.record.pointsX) == ground.pointsX && static_cast<int>(heightmap.record.pointsY) == ground.pointsY &&
+					math::Distance(heightmap.origin, ground.start) < 1.0 / 64.0)
+					return h;
+			}
+			return std::nullopt;
+		}
+	}
+
+	std::vector<std::uint8_t> LevelGroundChunks(const LevelGround& ground)
+	{
+		const auto& state = Current();
+		const auto h = HeightmapAt(state, ground);
+		if (!h)
+			return {};
+		const auto& r = state.level->heightmaps[*h].record;
+		std::vector<std::uint8_t> has(static_cast<std::size_t>(r.chunksX) * r.chunksY);
+		for (std::size_t c = 0; c < has.size(); ++c)
+			has[c] = !(state.level->chunks[r.chunkFirst + c].record.flags & gmxmap::ChunkEmpty);
+		return has;
+	}
+
+	std::vector<float> LevelGroundHeights(const LevelGround& ground, int chunk)
+	{
+		const auto& state = Current();
+		const auto h = HeightmapAt(state, ground);
+		if (!h)
+			return {};
+		const auto& r = state.level->heightmaps[*h].record;
+		if (chunk < 0 || static_cast<std::uint64_t>(chunk) >= static_cast<std::uint64_t>(r.chunksX) * r.chunksY)
+			return {};
+		const auto& from = state.level->chunks[r.chunkFirst + static_cast<std::size_t>(chunk)];
+		if (from.record.flags & gmxmap::ChunkEmpty)
+			return {};
+		std::vector<float> heights;
+		heights.reserve((static_cast<std::size_t>(r.chunkCells) + 1) * (r.chunkCells + 1));
+		for (std::uint32_t j = 0; j <= r.chunkCells; ++j)
+		{
+			for (std::uint32_t i = 0; i <= r.chunkCells; ++i)
+				heights.push_back(static_cast<float>(HeightAt(*state.level, {&from, i, j}, 0)));
+		}
+		return heights;
+	}
+
+	void ShowLevelGround(const LevelGround& ground, std::span<const std::uint8_t> chunks)
+	{
+		auto& state = Current();
+		const auto h = HeightmapAt(state, ground);
+		if (!h)
+			return;
+		const auto& r = state.level->heightmaps[*h].record;
+		const std::size_t across = r.chunksX, down = r.chunksY;
+		auto& counts = state.live.shownChunks[*h];
+		counts.assign((across + 1) * (down + 1), 0);
+		for (std::size_t y = 0; y < down && chunks.size() == across * down; ++y)
+		{
+			for (std::size_t x = 0; x < across; ++x)
+				counts[(y + 1) * (across + 1) + x + 1] = counts[y * (across + 1) + x + 1] + counts[(y + 1) * (across + 1) + x] - counts[y * (across + 1) + x] + (chunks[y * across + x] != 0);
+		}
 		++state.live.changes;
 	}
 

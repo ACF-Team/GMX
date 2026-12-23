@@ -51,7 +51,8 @@ namespace gmx::editor
 		/// Makes what draws the views. Null for lines
 		std::function<std::unique_ptr<ViewPicture>()> makePicture;
 		/// The meshes the editor draws itself, with what changed. Null for none. wires: as only lines
-		const LiveMeshes* Meshes(bool wires);
+		/// view and where it's seen from, null for one that doesn't show them
+		const LiveMeshes* Meshes(bool wires, const ViewState* view = nullptr, const Camera* camera = nullptr);
 		/// Draws the views with Garry's Mod's renderer, if it's there
 		void UseGame();
 		/// Windows open behind others and never take the keyboard
@@ -156,6 +157,9 @@ namespace gmx::editor
 		std::unique_ptr<GameViews> game_;
 		std::unique_ptr<LevelMaker> levels_;
 		std::unique_ptr<LiveMeshes> meshes_;
+		/// The compiled map the views have, and what the last one was made from
+		int level_ = 0;
+		Table levelObjects_;
 		std::unique_ptr<MainWindow> main_;
 		std::vector<AreaHost*> hosts_;
 		QPointer<QWidget> preferences_;

@@ -416,16 +416,6 @@ namespace
 		}
 	}
 
-	std::uint32_t ChunkCellsFor( double spacing, double tileSize )
-	{
-		// about a world tile, 32 to 256 cells
-		const double want = tileSize / std::max( spacing, 1e-6 );
-		std::uint32_t cells = 32;
-		while ( cells < 256 && cells * 1.5 < want )
-			cells *= 2;
-		return cells;
-	}
-
 	struct Encoded
 	{
 		gmxmap::HeightmapChunk record{};
@@ -444,6 +434,35 @@ namespace
 		auto pi = [&]( std::uint32_t i ) { return std::min( i0 + i, f.pointsX - 1 ); };
 		auto pj = [&]( std::uint32_t j ) { return std::min( j0 + j, f.pointsY - 1 ); };
 		const std::uint32_t side = cells + 1;
+		if ( g_bGMXNoMeshes )
+		{
+			// ground no curve moved is drawn by what asked for this
+			bool bMoved = false;
+			for ( std::uint32_t j = 0; j < side && !bMoved; j++ )
+			{
+				for ( std::uint32_t i = 0; i < side && !bMoved; i++ )
+				{
+					const std::size_t p = (std::size_t)pj( j ) * f.pointsX + pi( i );
+					bMoved = f.heights[p] != f.unmoved[p];
+				}
+			}
+			if ( !bMoved )
+			{
+				r.slotCount = 1;
+				r.flags = gmxmap::ChunkHoles | gmxmap::ChunkEmpty;
+				std::vector<gmxmap::ChunkLevel> levels;
+				for ( std::uint32_t l = 0; l <= out.lodCount; l++ )
+				{
+					gmxmap::ChunkLevel level;
+					level.side = ( cells >> l ) + 1;
+					level.steps.assign( (std::size_t)level.side * level.side, 0 );
+					level.holes.assign( (std::size_t)( level.side - 1 ) * ( level.side - 1 ), 1 );
+					levels.push_back( std::move( level ) );
+				}
+				e.data = gmxmap::EncodeChunk( { 0 }, 0, levels );
+				return e;
+			}
+		}
 
 		float low = 1e30f, high = -1e30f;
 		std::vector<double> totals( f.materials.size(), 0.0 );
@@ -1005,7 +1024,7 @@ void GmxcCompileHeightmaps( const char *pszSource, double tileSize, const std::f
 		h.texelSize = 0.25;
 		h.pointsX = f.pointsX;
 		h.pointsY = f.pointsY;
-		h.chunkCells = ChunkCellsFor( std::max( f.stepX, f.stepY ), tileSize );
+		h.chunkCells = gmxmap::ChunkCellsFor( std::max( f.stepX, f.stepY ), tileSize );
 		h.chunksX = ( f.pointsX - 2 ) / h.chunkCells + 1;
 		h.chunksY = ( f.pointsY - 2 ) / h.chunkCells + 1;
 		h.chunkFirst = (std::uint32_t)out.chunks.size();

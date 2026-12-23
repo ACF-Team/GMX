@@ -16,6 +16,7 @@ namespace gmx::editor
 		Entity,
 		Connections,
 		Material,
+		Terrain,
 	};
 
 	struct TabInfo

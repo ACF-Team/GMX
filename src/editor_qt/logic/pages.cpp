@@ -434,6 +434,8 @@ namespace gmx::editor
 		}
 		if (const auto* mesh = std::get_if<MeshPtr>(&object->shape); mesh && *mesh)
 			tabs.push_back({Tab::Material, "material", "Material"});
+		if (HasGround(editor))
+			tabs.push_back({Tab::Terrain, "terrain", "Terrain"});
 		return tabs;
 	}
 
@@ -472,6 +474,9 @@ namespace gmx::editor
 			break;
 		case Tab::Material:
 			return MaterialPage(editor, *object, std::move(page));
+		case Tab::Terrain:
+			page.panels = GroundPanels(editor);
+			break;
 		default:
 			break;
 		}
@@ -571,6 +576,11 @@ namespace gmx::editor
 				if (parts && parts->Picks(kind))
 					texts.push_back(std::string(names[static_cast<std::size_t>(kind)]) + " " + NumberText(static_cast<double>(parts->Count(kind))) + "/" + NumberText(static_cast<double>(parts->All(kind).size())));
 			}
+		}
+		else if (const auto ground = SculptedGround(editor))
+		{
+			const auto& grid = std::get<HeightmapPtr>(ground->shape)->grid;
+			texts.push_back("Points " + NumberText(grid.pointsX) + " x " + NumberText(grid.pointsY));
 		}
 		else if (editor.mode == Mode::Sculpt && active)
 		{

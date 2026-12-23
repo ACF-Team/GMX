@@ -1,6 +1,7 @@
 # The editor's window. logic/ has no Qt in it and is always built, for the tests
 set(logicSources
 	logic/areas.cpp
+	logic/brush_fields.cpp
 	logic/camera.cpp
 	logic/commands.cpp
 	logic/edge_operations.cpp
@@ -40,9 +41,11 @@ set(logicSources
 	logic/editor_commands.cpp
 	logic/editor_operations.cpp
 	logic/knife_operations.cpp
+	logic/live_heights.cpp
 	logic/live_meshes.cpp
 	logic/settings.cpp
 	logic/store.cpp
+	logic/terrain_mode.cpp
 	logic/texture_lock.cpp
 	logic/theme.cpp
 	logic/transform.cpp
@@ -103,6 +106,7 @@ if(WIN32)
 		endforeach()
 		set_target_properties(${target}_dll PROPERTIES MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>DLL" INTERPROCEDURAL_OPTIMIZATION_RELWITHDEBINFO OFF)
 	endfunction()
+	gmx_add_runtime_dll_copy(miniz)
 	gmx_add_runtime_dll_copy(gmx_bsp)
 	gmx_add_runtime_dll_copy(gmx_editor)
 	gmx_add_runtime_dll_copy(gmx_editor_logic)

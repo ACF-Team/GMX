@@ -28,7 +28,7 @@ namespace gmx::editor
 	bool SameFields(const PropertyPanels& a, const PropertyPanels& b)
 	{
 		return std::ranges::equal(a, b, [](const PropertyPanel& x, const PropertyPanel& y) {
-			return x.name == y.name && !x.add == !y.add && std::ranges::equal(x.rows, y.rows, Same);
+			return x.name == y.name && !x.add == !y.add && !x.remove == !y.remove && std::ranges::equal(x.rows, y.rows, Same);
 		});
 	}
 

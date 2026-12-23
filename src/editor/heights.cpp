@@ -60,26 +60,35 @@ namespace gmx::editor
 		}
 	}
 
-	std::shared_ptr<const Heights> HeightsOf(const Object& object, const HeightmapPtr& heightmap)
+	GroundSize GroundSizeOf(const Object& object, const hammermesh::HeightGrid& grid)
 	{
-		const auto& grid = heightmap->grid;
-		double sizeX = 0.0, sizeY = 0.0, spacing = 64.0;
+		const double cellsX = std::max(grid.pointsX, 2u) - 1, cellsY = std::max(grid.pointsY, 2u) - 1;
+		GroundSize size;
+		double spacing = 64.0;
 		if (auto* text = Find(object, "spacing"))
 			spacing = std::max(std::strtod(text->c_str(), nullptr), 1e-6);
 		if (auto* text = Find(object, "size"))
 		{
 			char* end;
-			sizeX = std::strtod(text->c_str(), &end);
-			sizeY = std::strtod(end, nullptr);
+			size.sizeX = std::strtod(text->c_str(), &end);
+			size.sizeY = std::strtod(end, nullptr);
 		}
 		else
 		{
-			sizeX = spacing * (std::max(grid.pointsX, 1u) - 1);
-			sizeY = spacing * (std::max(grid.pointsY, 1u) - 1);
+			size.sizeX = spacing * cellsX;
+			size.sizeY = spacing * cellsY;
 		}
+		size.stepX = size.sizeX / cellsX;
+		size.stepY = size.sizeY / cellsY;
+		return size;
+	}
+
+	std::shared_ptr<const Heights> HeightsOf(const Object& object, const HeightmapPtr& heightmap)
+	{
+		const auto size = GroundSizeOf(object, heightmap->grid);
 		static Kept<Heightmap, Heights> made;
 		auto heights = made.Find(heightmap);
-		return heights && heights->IsSize(sizeX, sizeY) ? heights : made.Put(heightmap, Heights(*heightmap, sizeX, sizeY));
+		return heights && heights->IsSize(size.sizeX, size.sizeY) ? heights : made.Put(heightmap, Heights(*heightmap, size.sizeX, size.sizeY));
 	}
 
 	Heights::Heights(const Heightmap& heightmap, double sizeX, double sizeY) : grid_(heightmap.grid), sizeX_(sizeX), sizeY_(sizeY)
@@ -134,6 +143,22 @@ namespace gmx::editor
 	Vector3d Heights::At(std::uint32_t x, std::uint32_t y) const
 	{
 		return {x * stepX_ - sizeX_ * 0.5, y * stepY_ - sizeY_ * 0.5, HeightAt(x, y)};
+	}
+
+	double Heights::Over(double x, double y) const
+	{
+		if (!across_ || !(stepX_ > 0.0) || !(stepY_ > 0.0))
+			return 0.0;
+		const double u = std::clamp((x + sizeX_ * 0.5) / stepX_, 0.0, grid_.pointsX - 1.0), v = std::clamp((y + sizeY_ * 0.5) / stepY_, 0.0, grid_.pointsY - 1.0);
+		const auto i = std::min(static_cast<std::uint32_t>(u), grid_.pointsX - 2), j = std::min(static_cast<std::uint32_t>(v), grid_.pointsY - 2);
+		const double fu = u - i, fv = v - j, low = HeightAt(i, j), high = HeightAt(i + 1, j + 1);
+		if (fu >= fv)
+		{
+			const double beside = HeightAt(i + 1, j);
+			return low + (beside - low) * fu + (high - beside) * fv;
+		}
+		const double beside = HeightAt(i, j + 1);
+		return low + (beside - low) * fv + (high - beside) * fu;
 	}
 
 	bool Heights::Hole(std::uint32_t x, std::uint32_t y) const

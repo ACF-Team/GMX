@@ -308,7 +308,7 @@ namespace gmx::editor
 		const bool wires = panel_.state.shading == Shading::Wireframe;
 		// their edges show through everything
 		const bool lines = wires || (editor.xray && editor.mode == Mode::Object);
-		const auto* meshes = panel_.app.Meshes(lines);
+		const auto* meshes = panel_.app.Meshes(lines, &panel_.state, &shown_);
 		ViewShapes shapes;
 		if (meshes)
 		{
@@ -884,7 +884,7 @@ namespace gmx::editor
 				return FollowRunning();
 			editor.ClickForMenu(panel_.state, shown_, from.x(), from.y());
 			QMenu menu(this);
-			FillMenu(menu, panel_.app, ObjectMenu(editor.mode));
+			FillMenu(menu, panel_.app, ObjectMenu(editor.mode, SculptedGround(editor) != nullptr));
 			menu.exec(event->globalPosition().toPoint());
 			return;
 		}
@@ -1003,8 +1003,12 @@ namespace gmx::editor
 			if (mode_ != panel_.app.editor.mode)
 				return Make();
 			ShowState();
-			if (brush_ && brushShown_ != panel_.app.editor.sculpt.kind)
+			if (brush_ && SculptedGround(panel_.app.editor) && FieldsOf(brushShown_) != FieldsOf(panel_.app.editor.tool))
+				return Make();
+			if (brush_ && brushShown_ != panel_.app.editor.tool)
 				Place();
+			if (material_)
+				material_->SetText(MaterialName());
 			for (const auto& [field, make] : fields_)
 				field->Set(make(panel_.app.editor));
 			if (placed_ != panel_.app.editor.orientation)
@@ -1128,7 +1132,7 @@ namespace gmx::editor
 			}
 			commands_.clear();
 			fields_.clear();
-			brush_ = nullptr;
+			brush_ = material_ = nullptr;
 			auto& editor = panel_.app.editor;
 			mode_ = editor.mode;
 			const bool edit = mode_ == Mode::Edit;
@@ -1138,7 +1142,7 @@ namespace gmx::editor
 			SetTip(*mode, "Mode", [&app = panel_.app] { return KeyTextOf(app, "mode.menu"); });
 			if (edit)
 				left_.push_back(Joined({"mesh.vertices", "mesh.edges", "mesh.faces"}));
-			for (const auto& item : ViewMenus(mode_))
+			for (const auto& item : ViewMenus(mode_, SculptedGround(panel_.app.editor) != nullptr))
 			{
 				auto* button = Add(menus_, new Button(this, {}, Q(item.text), false, Button::Style::Menu));
 				button->menu = [this, items = item.items, isView = item.text == "View"](QMenu& menu) {
@@ -1151,7 +1155,7 @@ namespace gmx::editor
 			hamburger_ = new Button(this, "menu");
 			hamburger_->menu = [this](QMenu& menu) {
 				panel_.app.SetCurrent(&panel_);
-				FillMenu(menu, panel_.app, ViewMenus(mode_));
+				FillMenu(menu, panel_.app, ViewMenus(mode_, SculptedGround(panel_.app.editor) != nullptr));
 				AddHidden(*menu.actions().front()->menu());
 			};
 			menus_.push_back(hamburger_);
@@ -1191,27 +1195,69 @@ namespace gmx::editor
 			}
 			middle_.clear();
 			auto& editor = panel_.app.editor;
-			const auto& info = InfoOf(editor.sculpt.kind);
-			brush_ = Add(middle_, new Button(this, info.icon, info.name, true));
+			const bool terrain = SculptedGround(editor) != nullptr;
+			brush_ = Add(middle_, new Button(this, "sculpt", " ", true));
 			SetTip(*brush_, "Brush");
-			brush_->menu = [this](QMenu& menu) {
+			brush_->menu = [this, terrain](QMenu& menu) {
 				Menu items;
-				for (const auto& each : BrushInfos())
-					items.push_back({each.id, {}, {}});
+				for (const auto& group : gmx::editor::Tools(Mode::Sculpt, terrain))
+				{
+					for (const auto& tool : group)
+						items.push_back({tool, {}, {}});
+				}
 				FillMenu(menu, panel_.app, items);
 			};
-			for (const auto& [make, command] : {std::pair(&SculptRadius, "sculpt.radius"), std::pair(&SculptStrength, "sculpt.strength")})
+			if (terrain && editor.tool == "tool.ground_paint")
 			{
+				material_ = Add(middle_, new Button(this, "material", MaterialName(), true));
+				SetTip(*material_, "Material");
+				material_->menu = [this](QMenu& menu) { Materials(menu); };
+			}
+			using Make_ = Property (*)(Editor&);
+			for (const auto& [make, command] : {std::pair<Make_, const char*>(terrain ? &GroundRadius : &SculptRadius, terrain ? "ground.radius" : "sculpt.radius"),
+					 std::pair<Make_, const char*>(terrain ? &GroundStrength : &SculptStrength, terrain ? "ground.strength" : "sculpt.strength")})
+			{
+				if (editor.tool == "tool.ground_holes" && make == &GroundStrength)
+					continue;
 				auto* field = new HeaderNumber(this, make(editor));
 				field->show();
 				SetTip(*field, Q(editor.commands.Find(command)->text), [&app = panel_.app, command] { return KeyTextOf(app, command); });
 				middle_.push_back(field);
 				fields_.emplace_back(field, make);
 			}
+			if (terrain)
+				return;
 			middle_.push_back(Joined({"sculpt.add", "sculpt.subtract"}));
 			right_.push_back(new MirrorIcon(this));
 			right_.back()->show();
 			right_.push_back(Joined({"sculpt.mirror_x", "sculpt.mirror_y", "sculpt.mirror_z"}));
+		}
+
+		/// A different number for a heightmap's brush with other fields
+		static int FieldsOf(const std::string& tool) { return tool == "tool.ground_paint" ? 1 : tool == "tool.ground_holes" ? 2 : 0; }
+
+		/// What the brush paints
+		QString MaterialName() const
+		{
+			const auto ground = SculptedGround(panel_.app.editor);
+			const auto materials = ground ? GroundMaterials(*ground) : std::vector<std::string>();
+			const auto slot = static_cast<std::size_t>(std::max(panel_.app.editor.ground.slot, 0));
+			return slot < materials.size() ? Q(materials[slot]).section('/', -1) : QString();
+		}
+
+		void Materials(QMenu& menu)
+		{
+			auto& editor = panel_.app.editor;
+			const auto ground = SculptedGround(editor);
+			const auto materials = ground ? GroundMaterials(*ground) : std::vector<std::string>();
+			for (int slot = 0; slot < static_cast<int>(materials.size()); ++slot)
+			{
+				auto* action = AddCheck(menu, Q(materials[static_cast<std::size_t>(slot)]).section('/', -1), slot == editor.ground.slot);
+				QObject::connect(action, &QAction::triggered, this, [&editor, slot] {
+					editor.ground.slot = slot;
+					editor.Tell(Editor::What::Tools);
+				});
+			}
 		}
 
 		void Choices(QMenu& menu, const QStringList& names, std::string& now)
@@ -1243,9 +1289,9 @@ namespace gmx::editor
 			placed_ = editor.orientation;
 			if (brush_)
 			{
-				const auto& info = InfoOf(brushShown_ = editor.sculpt.kind);
-				brush_->SetIcon(info.icon);
-				brush_->SetText(info.name);
+				const auto* tool = editor.commands.Find(brushShown_ = editor.tool);
+				brush_->SetIcon(Q(tool->icon));
+				brush_->SetText(Q(tool->text));
 			}
 			else
 				orientation_->SetText(Q(placed_));
@@ -1371,7 +1417,9 @@ namespace gmx::editor
 		Button* pivot_ = nullptr;
 		/// Null outside Sculpt Mode, and the two before it are gone in it
 		Button* brush_ = nullptr;
-		BrushKind brushShown_ = BrushKind::Draw;
+		/// Null but for painting ground
+		Button* material_ = nullptr;
+		std::string brushShown_;
 		std::vector<std::pair<Field*, Property (*)(Editor&)>> fields_;
 		Button* walk_ = nullptr;
 		Button* overlays_ = nullptr;
@@ -1499,6 +1547,8 @@ namespace gmx::editor
 
 	std::vector<std::string_view> ViewPanel::Places() const
 	{
+		if (HasGround(app.editor))
+			return {"Terrain", "3D View", app.editor.mode == Mode::Sculpt ? "Sculpt" : "Object Mode", "Window"};
 		if (app.editor.mode == Mode::Sculpt)
 			return {"Sculpt", "3D View", "Window"};
 		return {"3D View", app.editor.mode == Mode::Edit ? "Mesh" : "Object Mode", "Window"};

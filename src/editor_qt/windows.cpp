@@ -416,7 +416,7 @@ namespace gmx::editor
 			groups_.clear();
 			dividers_.clear();
 			mode_ = app_.editor.mode;
-			for (const auto& group : gmx::editor::Tools(mode_))
+			for (const auto& group : gmx::editor::Tools(mode_, SculptedGround(app_.editor) != nullptr))
 			{
 				if (!groups_.empty())
 					dividers_.push_back(new Divider(this, true));
@@ -637,6 +637,13 @@ namespace gmx::editor
 			std::vector<std::pair<const char*, const char*>> does{{"mouse_left", "Select"}, {"mouse_middle", "Rotate View"}, {"mouse_right", edit ? menus[app_.editor.selectMode] : "Object Menu"}};
 			if (app_.editor.mode == Mode::Sculpt)
 				does = {{"mouse_left", "Sculpt"}, {"mouse_middle", "Rotate View"}, {"Ctrl", "Subtract"}, {"Shift", "Smooth"}};
+			if (const auto tool = SculptedGround(app_.editor) ? GroundToolOf(app_.editor.tool) : std::nullopt)
+			{
+				does[0].second = tool == GroundTool::Paint ? "Paint" : "Sculpt";
+				does[2].second = tool == GroundTool::Paint || tool == GroundTool::Holes ? "Erase" : "Subtract";
+				if (tool == GroundTool::Holes)
+					does.pop_back();
+			}
 			for (const auto& [icon, text] : does)
 			{
 				if (drawn && icon != std::string_view("mouse_middle"))

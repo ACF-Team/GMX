@@ -1,9 +1,9 @@
 #pragma once
 
 #include "editor/sculpt.h"
+#include "editor_qt/logic/brush_fields.h"
 #include "editor_qt/logic/operation.h"
 #include "editor_qt/logic/sculpt_settings.h"
-#include "editor_qt/logic/typed_numbers.h"
 
 #include "gmx/math/vector.h"
 
@@ -92,38 +92,6 @@ namespace gmx::editor
 		double pixels_ = 0.0;
 		math::Vector3d start_, startNormal_, lastPlane_;
 		Pointer pointer_;
-	};
-
-	/// The radius or strength from how far the mouse is from the circle's middle
-	class BrushSizeOperation : public Operation
-	{
-	public:
-		BrushSizeOperation(SculptSettings& settings, bool strength);
-		~BrushSizeOperation() override;
-
-		std::string Name() const override { return strength_ ? "Strength" : "Radius"; }
-		void Do(Stage&, bool last) override { done_ = done_ || last; }
-		bool Begin(const Editor& editor, const Pointer& at, bool drag) override;
-		Step On(const Editor& editor, const OperationInput& input) override;
-		std::string Status(const Editor& editor) const override;
-		void Draw(const Editor& editor, const ViewState& view, const MarkColors& colors, ViewShapes& shapes) const override;
-
-	private:
-		double Value() const { return strength_ ? settings_.Now().strength : settings_.Radius(); }
-		void Set(double value);
-		double PixelsOf(double value) const;
-
-		SculptSettings& settings_;
-		bool strength_;
-		double was_;
-		bool done_ = false;
-		const ViewState* view_ = nullptr;
-		double x_ = 0.0, y_ = 0.0;
-		/// Slower with Shift, so not always where the mouse is
-		double distance_ = 0.0;
-		Pointer last_;
-		double unitsPerPixel_ = 1.0;
-		TypedNumbers typed_{1};
 	};
 
 	/// As the header and the Tool tab have them

@@ -56,7 +56,7 @@ namespace gmx::editor
 		const Menu shapes{Run("add.plane"), Run("add.box"), Run("add.wedge"), Run("add.cylinder"), Run("add.spike"), Run("add.sphere"), Run("add.arch"), Run("add.torus"), Run("add.stairs")};
 		if (mode != Mode::Object)
 			return shapes;
-		return {Sub("Mesh", shapes), Run("add.curve"), Run("add.entity")};
+		return {Sub("Mesh", shapes), Run("add.curve"), Run("add.heightmap"), Run("add.heightmap_image"), Run("add.entity")};
 	}
 
 	Menu ApplyMenu()
@@ -83,7 +83,7 @@ namespace gmx::editor
 		};
 	}
 
-	Menu ViewMenus(Mode mode)
+	Menu ViewMenus(Mode mode, bool terrain)
 	{
 		const auto view = Sub("View", {Run("view.toolbar"), Run("view.sidebar"), Line, Run("view.frame_selected"), Run("view.frame_all"), Run("view.perspective"), Line,
 			Sub("Viewpoint", Viewpoints()), Sub("Navigation", Navigation()), Line, Run("view.quad"), Sub("Area", AreaMenu())});
@@ -97,6 +97,8 @@ namespace gmx::editor
 				Sub("Entity", {Run("entity.tie"), Run("entity.to_world")}),
 			};
 		}
+		if (terrain)
+			return {view, Sub("Sculpt", ObjectMenu(mode, terrain))};
 		if (mode == Mode::Sculpt)
 			return {view, Sub("Sculpt", ObjectMenu(mode)), Sub("Mask", {Run("sculpt.mask_invert"), Run("sculpt.mask_clear")})};
 		return {
@@ -116,8 +118,13 @@ namespace gmx::editor
 		};
 	}
 
-	Menu ObjectMenu(Mode mode)
+	Menu ObjectMenu(Mode mode, bool terrain)
 	{
+		if (terrain)
+		{
+			return {Run("tool.ground_raise"), Run("tool.ground_smooth"), Run("tool.ground_flatten"), Run("tool.ground_ramp"), Run("tool.ground_erode"), Line, Run("tool.ground_paint"), Run("tool.ground_holes"), Line,
+				Run("ground.radius"), Run("ground.strength")};
+		}
 		if (mode == Mode::Edit)
 		{
 			return {Run("mesh.extrude"), Run("mesh.extrude_normals"), Run("mesh.extrude_individual"), Line, Run("mesh.inset"), Run("mesh.poke"), Run("mesh.triangulate"), Run("mesh.to_quads"),
@@ -130,13 +137,15 @@ namespace gmx::editor
 			Sub("Show/Hide", {Run("object.show_hidden"), Run("object.hide"), Run("object.hide_unselected")}), Line, Run("object.delete")};
 	}
 
-	std::vector<std::vector<std::string>> Tools(Mode mode)
+	std::vector<std::vector<std::string>> Tools(Mode mode, bool terrain)
 	{
 		if (mode == Mode::Object)
 		{
 			return {{"tool.select_box", "tool.tweak"}, {"tool.move", "tool.rotate", "tool.scale"}, {"tool.block", "tool.clip", "tool.curve", "tool.entity"},
 				{"tool.material", "tool.measure"}};
 		}
+		if (terrain)
+			return {{"tool.ground_raise", "tool.ground_smooth", "tool.ground_flatten", "tool.ground_ramp", "tool.ground_erode"}, {"tool.ground_paint", "tool.ground_holes"}};
 		if (mode == Mode::Sculpt)
 		{
 			return {{"tool.brush_draw", "tool.brush_clay_strips", "tool.brush_inflate", "tool.brush_crease"}, {"tool.brush_smooth", "tool.brush_flatten"}, {"tool.brush_grab"},

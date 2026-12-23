@@ -168,6 +168,9 @@ namespace gmxmap
 	/// The fewest bits that hold steps from 0 to highest
 	int BitsFor(std::uint32_t highest);
 
+	/// How many cells a side a heightmap's chunks have: about a tile of the map, 32 to 128. A mesh holds no more
+	std::uint32_t ChunkCellsFor(double spacing, double tileSize);
+
 	/// How many slots a heightmap draws blended at once, as Lightmapped_4WayBlend has textures
 	inline constexpr int BlendSlots = 4;
 	/// The Lightmapped_4WayBlend material the compiler makes for drawing some of a heightmap's slots, each after the one

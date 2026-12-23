@@ -11,6 +11,7 @@
 #include "editor_qt/logic/sculpt_settings.h"
 #include "editor_qt/logic/select_history.h"
 #include "editor_qt/logic/selection.h"
+#include "editor_qt/logic/terrain_mode.h"
 
 #include <array>
 #include <expected>
@@ -163,6 +164,10 @@ namespace gmx::editor
 			std::function<void()> fly;
 			/// A menu at the mouse in the current view
 			std::function<void(const Menu&)> popup;
+			/// A file there is. Empty for none. filter is "*.png *.raw"
+			std::function<std::filesystem::path(const std::string& title, const std::string& filter)> pickFile;
+			/// Something went wrong
+			std::function<void(const std::string& text)> say;
 			/// How many texels a material's texture has across and down, 0 0 when it isn't there
 			std::function<std::pair<int, int>(const std::string& material)> textureSize;
 		};
@@ -342,6 +347,7 @@ namespace gmx::editor
 		/// Over the views, the last one on top
 		std::vector<std::unique_ptr<Handles>> handles;
 		std::string tool = "tool.select_box";
+		GroundBrushes ground;
 		/// In the active object's materials
 		int materialSlot = 0;
 		/// Whether faces' textures are justified to all of them together
@@ -368,6 +374,8 @@ namespace gmx::editor
 		void AddMakeCommands();
 		void AddUnusable(const char* place, std::initializer_list<std::array<const char*, 3>> commands);
 		void OnEdit(const Edit& edit);
+		/// Whether any curve moves the ground
+		bool HasRoads() const;
 		/// Edit Mode is only for the mesh it was started on
 		bool LeavesEditMode();
 		void Undo(bool again);

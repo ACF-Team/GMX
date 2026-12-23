@@ -1,0 +1,81 @@
+#pragma once
+
+#include "editor/region.h"
+
+#include <optional>
+#include <string>
+#include <string_view>
+
+namespace gmx::editor
+{
+	enum class Viewpoint
+	{
+		Front,
+		Back,
+		Right,
+		Left,
+		Top,
+		Bottom,
+	};
+
+	/// What a view is seen from. It turns around its target, as Blender's views do
+	struct Camera
+	{
+		math::Vector3d target;
+		/// From the target. Orthographic views keep the size things have at the target
+		double distance = 1024.0;
+		/// In degrees, as an entity's angles
+		double pitch = 25.0;
+		double yaw = 60.0;
+		bool orthographic = false;
+		/// Top to bottom, in degrees
+		double fov = 50.0;
+		/// Orthographic views leave out what's nearer than this far past the target. None for nothing left out
+		std::optional<double> cut;
+
+		math::Vector3d Forward() const;
+		math::Vector3d Right() const;
+		math::Vector3d Up() const;
+		math::Vector3d Position() const { return target - Forward() * distance; }
+		/// At the target's distance
+		double UnitsPerPixel(int height) const;
+
+		/// Right and down are positive, from the middle of the view. depth is along Forward
+		struct Seen
+		{
+			double x = 0.0;
+			double y = 0.0;
+			double depth = 0.0;
+		};
+		Seen See(const math::Vector3d& point, int height) const;
+		/// Of what's seen at a place, a unit long. x and y as in Seen
+		Ray RayAt(double x, double y, int height) const;
+
+		/// Everything in the picture
+		Region Sees(int width, int height) const;
+
+		/// By a mouse's movement in pixels
+		void Turn(double x, double y);
+		void Pan(double x, double y, int height);
+		/// What's under x and y at the target's distance stays there. Smaller than 1 goes nearer
+		void Zoom(double factor, double x, double y, int height);
+		/// Orthographic views only. Stops leaving things out once it's back before the box
+		void MoveThrough(int steps, double step, const Box& all);
+		void Frame(const Box& box, int width, int height);
+		void LookFrom(Viewpoint side);
+		std::optional<Viewpoint> LooksFrom() const;
+
+		/// "Front Orthographic"
+		std::string Name() const;
+		/// "X -60" for a cut view from a side. Empty for any other
+		std::string CutName() const;
+
+		std::string Text() const;
+		static std::optional<Camera> Parse(std::string_view text);
+
+		bool operator==(const Camera&) const = default;
+	};
+
+	/// Part of the way from one to the other
+	Camera Between(const Camera& from, const Camera& to, double part);
+}

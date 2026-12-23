@@ -1,0 +1,19 @@
+#pragma once
+
+#include "editor_qt/logic/commands.h"
+#include "editor_qt/logic/editor.h"
+
+namespace gmx::editor
+{
+	/// Each with a name and its items
+	Menu WindowMenus();
+	Menu ViewMenus(Mode mode);
+	/// For the right mouse button
+	Menu AreaMenu();
+	Menu ObjectMenu(Mode mode);
+
+	/// Commands of the tool panel, in groups
+	std::vector<std::vector<std::string>> Tools(Mode mode);
+	/// Commands of the bar at the top, in groups
+	std::vector<std::vector<std::string>> TopBar();
+}

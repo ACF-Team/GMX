@@ -1,0 +1,103 @@
+#include "editor_qt/logic/menus.h"
+
+namespace gmx::editor
+{
+	namespace
+	{
+		MenuItem Run(const char* command)
+		{
+			return {command, {}, {}};
+		}
+
+		MenuItem Sub(const char* text, Menu items)
+		{
+			return {{}, text, std::move(items)};
+		}
+
+		const MenuItem Line{};
+
+		Menu Viewpoints()
+		{
+			return {Run("view.front"), Run("view.back"), Line, Run("view.right"), Run("view.left"), Line, Run("view.top"), Run("view.bottom")};
+		}
+
+		Menu Navigation()
+		{
+			return {Run("view.orbit_left"), Run("view.orbit_right"), Run("view.orbit_up"), Run("view.orbit_down"), Run("view.orbit_opposite"), Line,
+				Run("view.pan_left"), Run("view.pan_right"), Run("view.pan_up"), Run("view.pan_down"), Line, Run("view.zoom_in"), Run("view.zoom_out"), Line,
+				Run("view.walk")};
+		}
+	}
+
+	Menu AreaMenu()
+	{
+		return {Run("area.split_horizontal"), Run("area.split_vertical"), Line, Run("area.to_window"), Run("area.maximize"), Run("area.close")};
+	}
+
+	Menu WindowMenus()
+	{
+		return {
+			Sub("File", {Run("file.new"), Run("file.open"), Line, Run("file.save"), Run("file.save_as"), Line, Run("file.quit")}),
+			Sub("Edit", {Run("edit.undo"), Run("edit.redo"), Line, Run("edit.cut"), Run("edit.copy"), Run("edit.paste"), Line, Run("object.duplicate"), Run("object.delete"), Line,
+						 Run("object.group"), Run("object.ungroup"), Line, Run("edit.preferences")}),
+			Sub("Map", {Run("snap.toggle"), Run("grid.smaller"), Run("grid.bigger"), Run("texture.lock"), Line, Run("map.entity_report"), Run("map.check"), Run("map.information"),
+						Run("map.go_to"), Line, Run("map.properties"), Line, Run("map.play")}),
+			Sub("View", {Run("view.toolbar"), Run("view.sidebar"), Line, Run("view.frame_selected"), Run("view.frame_all"), Line, Run("view.quad")}),
+			Sub("Window", {Run("window.new"), Run("window.fullscreen"), Line, Run("window.next_layout"), Run("window.previous_layout")}),
+			Sub("Help", {Run("help.about_qt")}),
+		};
+	}
+
+	Menu ViewMenus(Mode mode)
+	{
+		const auto view = Sub("View", {Run("view.toolbar"), Run("view.sidebar"), Line, Run("view.frame_selected"), Run("view.frame_all"), Run("view.perspective"), Line,
+			Sub("Viewpoint", Viewpoints()), Sub("Navigation", Navigation()), Line, Run("view.quad"), Sub("Area", AreaMenu())});
+		if (mode == Mode::Object)
+		{
+			return {
+				view,
+				Sub("Select", {Run("select.all"), Run("select.none"), Run("select.invert")}),
+				Sub("Add", {Sub("Mesh", {Run("add.plane"), Run("add.cube"), Run("add.cylinder")}), Run("add.curve"), Run("add.entity")}),
+				Sub("Object", ObjectMenu(mode)),
+				Sub("Entity", {Run("entity.tie"), Run("entity.to_world")}),
+			};
+		}
+		return {
+			view,
+			Sub("Select", {Run("mesh.select_all"), Run("mesh.select_none"), Run("mesh.select_invert"), Line, Run("mesh.select_more"), Run("mesh.select_less"), Line, Run("mesh.select_linked")}),
+			Sub("Add", {Run("add.plane"), Run("add.cube"), Run("add.cylinder")}),
+			Sub("Mesh", {Run("mesh.duplicate"), Run("mesh.extrude"), Line, Run("mesh.merge"), Run("mesh.split"), Run("mesh.separate"), Run("mesh.knife"), Line, Run("mesh.reveal"),
+						 Run("mesh.hide"), Run("mesh.hide_unselected"), Line, Run("mesh.delete")}),
+			Sub("Vertex", {Run("mesh.extrude_vertices"), Run("mesh.bevel_vertices"), Line, Run("mesh.connect"), Run("mesh.vertex_slide")}),
+			Sub("Edge", {Run("mesh.extrude_edges"), Run("mesh.bevel_edges"), Line, Run("mesh.loop_cut"), Run("mesh.edge_slide")}),
+			Sub("Face", ObjectMenu(mode)),
+			Sub("UV", {Run("uv.unwrap"), Line, Run("uv.cube"), Run("uv.from_view"), Line, Run("uv.reset")}),
+		};
+	}
+
+	Menu ObjectMenu(Mode mode)
+	{
+		if (mode == Mode::Edit)
+			return {Run("mesh.extrude"), Run("mesh.inset"), Line, Run("mesh.fill"), Line, Run("mesh.triangulate"), Run("mesh.to_quads"), Line, Run("mesh.flip")};
+		return {Sub("Transform", {Run("object.move"), Run("object.rotate"), Run("object.scale")}), Run("object.apply"), Line, Run("object.duplicate"), Run("object.join"), Line,
+			Run("edit.copy"), Run("edit.paste"), Line, Run("object.group"), Run("object.ungroup"), Line,
+			Sub("Show/Hide", {Run("object.show_hidden"), Run("object.hide"), Run("object.hide_unselected")}), Line, Run("object.delete")};
+	}
+
+	std::vector<std::vector<std::string>> Tools(Mode mode)
+	{
+		if (mode == Mode::Object)
+		{
+			return {{"tool.select_box", "tool.tweak"}, {"tool.move", "tool.rotate", "tool.scale"}, {"tool.block", "tool.clip", "tool.curve", "tool.entity"},
+				{"tool.material", "tool.measure"}};
+		}
+		return {{"tool.select_box", "tool.tweak"}, {"tool.move", "tool.rotate", "tool.scale"}, {"tool.block", "tool.clip"},
+			{"tool.extrude", "tool.inset", "tool.bevel", "tool.loop_cut", "tool.knife", "tool.poly_build", "tool.edge_slide"}, {"tool.material", "tool.measure"}};
+	}
+
+	std::vector<std::vector<std::string>> TopBar()
+	{
+		return {{"file.open", "file.save"}, {"edit.undo", "edit.redo"}, {"edit.cut", "edit.copy", "edit.paste"}, {"object.group", "object.ungroup"},
+			{"object.hide", "object.hide_unselected", "object.show_hidden"}, {"snap.toggle", "grid.smaller", "grid.bigger"}, {"texture.lock"}};
+	}
+}

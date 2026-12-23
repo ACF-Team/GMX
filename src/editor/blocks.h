@@ -14,6 +14,11 @@
 
 namespace gmx::editor
 {
+	/// Bytes packed into letters, for a word of text. plane is the size of the numbers in them, which they pack better by
+	std::string PackText(std::span<const std::byte> bytes, std::size_t plane);
+	/// Fills bytes from it. False when it isn't of so many
+	bool UnpackText(std::string_view text, std::span<std::byte> bytes);
+
 	class Blocks
 	{
 	public:

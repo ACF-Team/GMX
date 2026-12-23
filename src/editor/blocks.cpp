@@ -8,9 +8,11 @@
 extern "C" unsigned long long ZSTD_XXH64(const void* input, std::size_t length, unsigned long long seed);
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cstring>
 #include <format>
+#include <memory>
 #include <stdexcept>
 
 namespace gmx::editor
@@ -26,6 +28,17 @@ namespace gmx::editor
 			std::uint64_t size = 0;
 		};
 		static_assert(sizeof(Header) == 24);
+
+		constexpr char Letters[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+		struct FreePacker
+		{
+			void operator()(ZSTD_CCtx* packer) const { ZSTD_freeCCtx(packer); }
+		};
+		struct FreeUnpacker
+		{
+			void operator()(ZSTD_DCtx* unpacker) const { ZSTD_freeDCtx(unpacker); }
+		};
 
 		std::uint64_t Hash(std::span<const std::byte> bytes, std::uint64_t seed)
 		{
@@ -48,6 +61,94 @@ namespace gmx::editor
 				throw std::runtime_error(std::format("data {} is from a newer GMX", name));
 			return header;
 		}
+	}
+
+	std::string PackText(std::span<const std::byte> bytes, std::size_t plane)
+	{
+		thread_local std::vector<std::uint8_t> planes, packed;
+		thread_local std::unique_ptr<ZSTD_CCtx, FreePacker> packer(ZSTD_createCCtx());
+		auto raw = Unsigned(bytes);
+		if (plane > 1)
+		{
+			planes.resize(raw.size());
+			hammermesh::detail::SplitPlanes(raw.data(), planes.data(), raw.size(), plane);
+			raw = planes;
+		}
+		// the first byte is the plane's
+		packed.resize(1 + ZSTD_compressBound(raw.size()));
+		packed[0] = static_cast<std::uint8_t>(plane);
+		const auto size = ZSTD_compressCCtx(packer.get(), packed.data() + 1, packed.size() - 1, raw.data(), raw.size(), 1);
+		if (ZSTD_isError(size))
+			throw std::runtime_error("data can't be packed");
+		packed.resize(1 + size);
+
+		std::string text((packed.size() + 2) / 3 * 4, '=');
+		packed.resize((packed.size() + 2) / 3 * 3);
+		std::fill(packed.begin() + 1 + static_cast<std::ptrdiff_t>(size), packed.end(), std::uint8_t(0));
+		std::size_t out = 0;
+		for (std::size_t i = 0; i < packed.size(); i += 3)
+		{
+			const auto three = static_cast<unsigned>(packed[i] << 16 | packed[i + 1] << 8 | packed[i + 2]);
+			for (int shift : {18, 12, 6, 0})
+				text[out++] = Letters[three >> shift & 63];
+		}
+		// what only fills up the last three
+		text.resize((1 + size) / 3 * 4 + ((1 + size) % 3 ? (1 + size) % 3 + 1 : 0));
+		return text;
+	}
+
+	bool UnpackText(std::string_view text, std::span<std::byte> bytes)
+	{
+		thread_local std::vector<std::uint8_t> planes, packed;
+		thread_local std::unique_ptr<ZSTD_DCtx, FreeUnpacker> unpacker(ZSTD_createDCtx());
+		static constexpr auto Values = [] {
+			std::array<std::uint8_t, 256> values{};
+			values.fill(255);
+			for (std::uint8_t i = 0; i < 64; ++i)
+				values[static_cast<unsigned char>(Letters[i])] = i;
+			return values;
+		}();
+		if (text.size() % 4 == 1)
+			return false;
+		packed.resize(text.size() / 4 * 3 + 3);
+		std::size_t size = 0, i = 0;
+		unsigned bad = 0;
+		auto value = [&](std::size_t at) -> unsigned {
+			const auto letter = Values[static_cast<unsigned char>(text[at])];
+			bad |= letter;
+			return letter;
+		};
+		for (; i + 4 <= text.size(); i += 4)
+		{
+			const auto three = value(i) << 18 | value(i + 1) << 12 | value(i + 2) << 6 | value(i + 3);
+			packed[size++] = static_cast<std::uint8_t>(three >> 16);
+			packed[size++] = static_cast<std::uint8_t>(three >> 8);
+			packed[size++] = static_cast<std::uint8_t>(three);
+		}
+		if (i < text.size())
+		{
+			const auto left = text.size() - i;
+			const auto three = value(i) << 18 | value(i + 1) << 12 | (left > 2 ? value(i + 2) << 6 : 0);
+			packed[size++] = static_cast<std::uint8_t>(three >> 16);
+			if (left > 2)
+				packed[size++] = static_cast<std::uint8_t>(three >> 8);
+		}
+		if (bad > 63 || size < 2)
+			return false;
+		const std::size_t plane = packed[0];
+		if (plane == 0 || bytes.size() % plane)
+			return false;
+		auto* out = reinterpret_cast<std::uint8_t*>(bytes.data());
+		if (plane > 1)
+		{
+			planes.resize(bytes.size());
+			out = planes.data();
+		}
+		if (ZSTD_decompressDCtx(unpacker.get(), out, bytes.size(), packed.data() + 1, size - 1) != bytes.size())
+			return false;
+		if (plane > 1)
+			hammermesh::detail::JoinPlanes(planes.data(), reinterpret_cast<std::uint8_t*>(bytes.data()), bytes.size(), plane);
+		return true;
 	}
 
 	std::string Blocks::NameOf(std::span<const std::byte> bytes)

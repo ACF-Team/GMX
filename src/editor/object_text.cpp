@@ -90,6 +90,13 @@ namespace gmx::editor
 				return 4;
 		}
 
+		// what one counts as to be read by people: most points are only their place
+		template <class T>
+		constexpr std::size_t SizeOf()
+		{
+			return std::same_as<T, CurvePoint> ? 24 : sizeof(T);
+		}
+
 		constexpr std::size_t PageSize = Array<float>::PageSize;
 		// whole pages, so a change in one leaves the blocks of the rest as they are
 		template <class T>
@@ -103,7 +110,8 @@ namespace gmx::editor
 		public:
 			Writer(TextWriter& text, const Blocks& blocks, std::vector<std::string>& names) : text_(text), blocks_(blocks), names_(names) {}
 
-			// An array's line, "blocks" after it for a big one, and its elements or blocks a line each
+			// An array's line. A small one's elements follow it, a line each. After "packed" they're all in one word, and
+			// after "blocks" it's their names that follow
 			template <class List>
 			void Put(std::string_view name, const List& list)
 			{
@@ -117,6 +125,11 @@ namespace gmx::editor
 				if (count * sizeof(T) > TextArrayBytes)
 				{
 					PutBlocks(list);
+					return;
+				}
+				if (count * SizeOf<T>() > LineArrayBytes)
+				{
+					text_.Word("packed").Word(Pack(list));
 					return;
 				}
 				text_.In();
@@ -199,6 +212,19 @@ namespace gmx::editor
 			TextWriter& Text() { return text_; }
 
 		private:
+			template <class List>
+			static std::string Pack(const List& list)
+			{
+				using T = ElementOf<List>;
+				if constexpr (requires { list.data(); })
+					return PackText(std::as_bytes(std::span(list)), PlaneOf<T>());
+				else
+				{
+					auto flat = list.ToVector();
+					return PackText(std::as_bytes(std::span<const T>(flat)), PlaneOf<T>());
+				}
+			}
+
 			// its place alone when the rest is as most have it, and its handles only when they aren't on it
 			void PutPoint(const CurvePoint& point)
 			{
@@ -244,9 +270,16 @@ namespace gmx::editor
 				const auto count = text_.Number<std::size_t>();
 				if (text_.More())
 				{
-					if (text_.Word() != "blocks")
+					auto how = text_.Word();
+					if (how == "blocks")
+						return GetBlocks<T>(count, depth);
+					if (how != "packed" || count > TextArrayBytes / sizeof(T))
 						text_.Fail("too much on the line");
-					return GetBlocks<T>(count, depth);
+					std::vector<T> list(count);
+					if (!UnpackText(text_.Word(), std::as_writable_bytes(std::span(list))))
+						text_.Fail("what's packed here is broken");
+					text_.Next();
+					return list;
 				}
 				// a broken count doesn't get to take the memory
 				if (count * sizeof(T) > (std::size_t(1) << 30))
@@ -386,8 +419,8 @@ namespace gmx::editor
 			if (!Same(data.defaultMapping, MeshData{}.defaultMapping))
 				PutMapping(text, data.defaultMapping);
 			out.Put("vertices", data.positions);
-			// small: a line of vertices a face, its edges made again from them
-			if (data.CornerCount() * sizeof(std::uint32_t) <= TextArrayBytes && data.FaceCount() * sizeof(std::uint32_t) <= TextArrayBytes)
+			// small: a line of vertices a face. The edges are made again from the corners but where that takes a while
+			if (data.CornerCount() * sizeof(std::uint32_t) <= LineArrayBytes && data.FaceCount() * sizeof(std::uint32_t) <= LineArrayBytes)
 			{
 				if (data.FaceCount())
 				{
@@ -415,8 +448,11 @@ namespace gmx::editor
 			{
 				out.Put("facesizes", data.faceSize);
 				out.Put("corners", data.cornerVerts);
-				out.Put("edges", data.edges);
-				out.Put("corneredges", data.cornerEdges);
+				if (data.CornerCount() * sizeof(std::uint32_t) > TextArrayBytes)
+				{
+					out.Put("edges", data.edges);
+					out.Put("corneredges", data.cornerEdges);
+				}
 			}
 			out.Put("colors", data.colours);
 			out.Put("blends", data.blends);

@@ -692,8 +692,9 @@ namespace gmx::editor
 		auto& editor = bench.editor;
 		bench.view.camera.orthographic = false;
 		bench.view.camera.distance = 500.0;
-		EXPECT_FALSE(editor.rightClicks.front()({&bench.view, 0, 0}));
-		EXPECT_TRUE(editor.rightClicks.front()({&bench.view, 0, 0, false, true}));
+		const auto click = [&](const Pointer& at) { return std::ranges::any_of(editor.rightClicks, [&](const auto& clicked) { return clicked(at); }); };
+		EXPECT_FALSE(click({&bench.view, 0, 0}));
+		EXPECT_TRUE(click({&bench.view, 0, 0, false, true}));
 		ExpectNear(editor.cursor, {0, -32, 0});
 		// as deep as it is where there's nothing
 		PlaceCursor(editor, {&bench.view, 400, 0});

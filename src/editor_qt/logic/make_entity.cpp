@@ -110,9 +110,7 @@ namespace gmx::editor
 	{
 		if (!editor.view || IsSolidClass(EntityClass(editor)))
 			return nullptr;
-		Pointer middle;
-		middle.view = editor.view;
-		return std::make_unique<PlaceEntityOperation>(EntityClass(editor), SpotAt(editor, middle), !SideAxesOf(editor.view->camera));
+		return std::make_unique<PlaceEntityOperation>(EntityClass(editor), SpotToAdd(editor), !SideAxesOf(editor.view->camera));
 	}
 
 	EntityTool::EntityTool(Editor& editor) : editor_(editor)

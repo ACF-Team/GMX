@@ -43,6 +43,8 @@ namespace gmx::editor
 	/// On the surface under the mouse, or the ground, and on the grid along it. In a view from a side only across and up
 	/// are the mouse's, and the rest is depth's
 	Spot SpotAt(const Editor& editor, const Pointer& at, const math::Vector3d& depth = {});
+	/// Where the Add menu puts things: at the 3D cursor when it was put somewhere in view, else what's in its middle
+	Spot SpotToAdd(const Editor& editor);
 	/// A place on a surface moved along it onto the grid
 	math::Vector3d SnappedOn(const math::Vector3d& point, const math::Vector3d& normal, double grid);
 	/// Where the mouse is on a plane. None when it's beside it or too far

@@ -162,9 +162,7 @@ namespace gmx::editor
 			size = {128.0, 128.0, 32.0};
 		else if (kind == ShapeKind::Stairs)
 			size = {128.0, 64.0, 64.0};
-		Pointer middle;
-		middle.view = editor.view;
-		const auto spot = SpotAt(editor, middle);
+		const auto spot = SpotToAdd(editor);
 		const auto through = MainAxis(spot.normal);
 		Box box;
 		const bool snaps = editor.snap;

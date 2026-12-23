@@ -730,4 +730,20 @@ namespace gmx::editor
 		EXPECT_TRUE(bench.editor.commands.Run("tool.cancel"));
 		EXPECT_FALSE(tool.Measured());
 	}
+
+	TEST(EditorMake, AddGoesToTheCursorInView)
+	{
+		Editor editor;
+		ViewState view;
+		view.width = view.height = 1000;
+		editor.view = &view;
+		const auto middle = SpotToAdd(editor).point;
+		editor.cursor = view.camera.target + Vector3d{16.0, 8.0, 0.0};
+		EXPECT_EQ(SpotToAdd(editor).point, editor.cursor);
+		// behind the eye, and far to the side
+		editor.cursor = view.camera.Position() - view.camera.Forward() * 100.0;
+		EXPECT_EQ(SpotToAdd(editor).point, middle);
+		editor.cursor = view.camera.target + view.camera.Right() * 100000.0;
+		EXPECT_EQ(SpotToAdd(editor).point, middle);
+	}
 }

@@ -68,6 +68,18 @@ namespace gmx::editor
 		return std::max({std::abs(on.x), std::abs(on.y), std::abs(on.z)}) <= FarthestPlace ? std::optional(on) : std::nullopt;
 	}
 
+	Spot SpotToAdd(const Editor& editor)
+	{
+		const auto& view = *editor.view;
+		const auto seen = view.camera.See(editor.cursor, view.height);
+		const bool ahead = view.camera.orthographic || seen.depth > 1.0;
+		if (editor.cursor != Vector3d{} && ahead && std::abs(seen.x) <= view.width * 0.5 && std::abs(seen.y) <= view.height * 0.5)
+			return {editor.cursor};
+		Pointer middle;
+		middle.view = editor.view;
+		return SpotAt(editor, middle);
+	}
+
 	Vector3d SnappedOn(const Vector3d& point, const Vector3d& normal, double grid)
 	{
 		const auto through = MainAxis(normal);

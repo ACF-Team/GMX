@@ -5,6 +5,7 @@ add_library(gmx_editor STATIC
 	box_tree.cpp
 	curve.cpp
 	document.cpp
+	edit_mesh.cpp
 	files.cpp
 	heights.cpp
 	id.cpp

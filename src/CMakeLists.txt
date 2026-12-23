@@ -7,6 +7,57 @@ else()
 endif()
 configure_file(gmx/version.h.in ${CMAKE_CURRENT_BINARY_DIR}/generated/gmx/version.h @ONLY)
 
+# Levels and what reads them, and finding things in modules. Nothing of the game's is in it
+add_library(gmx_level STATIC
+	gmx/level/level.cpp
+	gmx/level/level_trace.cpp
+	gmx/level/recipes.cpp
+	gmx/level/surface_patches.cpp
+	gmx/level/sweeps.cpp
+	gmx/log.cpp
+	gmx/math/transform.cpp
+	gmx/memory/signature.cpp
+	gmx/partition/spatial_grid.cpp
+	gmx/patching/site.cpp
+	gmx/patching/target.cpp
+	gmx/world/ground_look.cpp
+	gmx/world/keyvalue_text.cpp
+	gmx/world/mesh_trace.cpp
+	gmx/world/model_lighting.cpp
+	gmx/world/pakfile.cpp
+	gmx/world/studio_model.cpp
+	gmx/world/triangle_mesh.cpp
+	gmx/world/vmt.cpp
+	gmx/world/vtf.cpp
+)
+if(WIN32)
+	target_sources(gmx_level PRIVATE
+		gmx/platform/windows/code_address.cpp
+		gmx/platform/windows/module.cpp
+		gmx/platform/windows/pe_image.cpp
+		gmx/platform/windows/process.cpp
+		gmx/platform/windows/rtti.cpp
+	)
+else()
+	target_sources(gmx_level PRIVATE
+		gmx/platform/linux/code_address.cpp
+		gmx/platform/linux/elf_image.cpp
+		gmx/platform/linux/module.cpp
+		gmx/platform/linux/process.cpp
+		gmx/platform/linux/rtti.cpp
+	)
+endif()
+target_include_directories(gmx_level PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+target_link_libraries(gmx_level PUBLIC gmx_bsp gmx_recipe_build)
+if(NOT WIN32)
+	target_link_libraries(gmx_level PRIVATE dl pthread)
+endif()
+gmx_configure_target(gmx_level)
+if(GMX_AVX2)
+	gmx_enable_avx2(gmx_level)
+	target_compile_definitions(gmx_level PUBLIC GMX_REQUIRES_AVX2)
+endif()
+
 add_library(gmx STATIC
 	gmx/activation.cpp
 	gmx/boot.cpp
@@ -21,12 +72,6 @@ add_library(gmx STATIC
 	gmx/engine/pvs_patch.cpp
 	gmx/engine/trace_patch.cpp
 	gmx/fatal.cpp
-	gmx/log.cpp
-	gmx/level/level.cpp
-	gmx/level/level_trace.cpp
-	gmx/level/recipes.cpp
-	gmx/level/surface_patches.cpp
-	gmx/level/sweeps.cpp
 	gmx/lua/lua_api.cpp
 	gmx/lua/anchored_functions.cpp
 	gmx/lua/addon_fixes.cpp
@@ -44,18 +89,13 @@ add_library(gmx STATIC
 	gmx/lua/userdata_patch.cpp
 	gmx/lua/vector_library.cpp
 	gmx/hooking/detour.cpp
-	gmx/math/transform.cpp
-	gmx/memory/signature.cpp
 	gmx/mirror/divergence_monitor.cpp
 	gmx/mirror/divergence_report.cpp
 	gmx/mirror/shadow_table.cpp
-	gmx/partition/spatial_grid.cpp
 	gmx/patches.cpp
 	gmx/update/self_update.cpp
 	gmx/patching/patch_registry.cpp
 	gmx/client/game_files.cpp
-	gmx/patching/site.cpp
-	gmx/patching/target.cpp
 	gmx/server/constraint_sources_patch.cpp
 	gmx/server/coord_limit_patch.cpp
 	gmx/server/server_scopes_patch.cpp
@@ -102,15 +142,6 @@ add_library(gmx STATIC
 	gmx/vphysics/vehicle_patch.cpp
 	gmx/vphysics/vphysics_binary.cpp
 	gmx/vphysics/vphysics_patch.cpp
-	gmx/world/mesh_trace.cpp
-	gmx/world/ground_look.cpp
-	gmx/world/keyvalue_text.cpp
-	gmx/world/model_lighting.cpp
-	gmx/world/pakfile.cpp
-	gmx/world/studio_model.cpp
-	gmx/world/triangle_mesh.cpp
-	gmx/world/vmt.cpp
-	gmx/world/vtf.cpp
 )
 
 # The game client is Windows only: its half of GMX and the platform layer it needs
@@ -142,15 +173,10 @@ if(WIN32)
 		gmx/client/plants.cpp
 	)
 	target_sources(gmx PRIVATE
-		gmx/platform/windows/code_address.cpp
-		gmx/platform/windows/module.cpp
 		gmx/platform/windows/module_watcher.cpp
-		gmx/platform/windows/pe_image.cpp
-		gmx/platform/windows/process.cpp
 		gmx/platform/windows/background_window.cpp
 		gmx/platform/windows/d3d9_device_patch.cpp
 		gmx/platform/windows/shader_api_patch.cpp
-		gmx/platform/windows/rtti.cpp
 		gmx/platform/windows/sockets.cpp
 		gmx/platform/windows/watchpoints.cpp
 	)
@@ -158,12 +184,7 @@ endif()
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
 	target_sources(gmx PRIVATE
 		gmx/platform/linux/background_window.cpp
-		gmx/platform/linux/code_address.cpp
-		gmx/platform/linux/elf_image.cpp
-		gmx/platform/linux/module.cpp
 		gmx/platform/linux/module_watcher.cpp
-		gmx/platform/linux/process.cpp
-		gmx/platform/linux/rtti.cpp
 		gmx/platform/linux/sockets.cpp
 		gmx/platform/linux/watchpoints.cpp
 	)
@@ -231,7 +252,7 @@ target_include_directories(gmx_updater PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${CMA
 target_link_libraries(gmx_updater PRIVATE gmx_update milsko)
 gmx_configure_target(gmx_updater)
 
-target_link_libraries(gmx PRIVATE minhook gmx_update_files PUBLIC gmx_bsp gmx_recipe_build)
+target_link_libraries(gmx PRIVATE minhook gmx_update_files PUBLIC gmx_level)
 if(WIN32)
 	target_link_libraries(gmx PRIVATE ws2_32)
 else()
@@ -240,7 +261,6 @@ endif()
 gmx_configure_target(gmx)
 if(GMX_AVX2)
 	gmx_enable_avx2(gmx)
-	target_compile_definitions(gmx PUBLIC GMX_REQUIRES_AVX2)
 endif()
 
 # One entry built twice: ghostinj.dll for the dedicated server (SWDS) and gmx.dll for the game client

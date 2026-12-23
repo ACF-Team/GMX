@@ -154,4 +154,17 @@ namespace gmx::editor
 			bytes += CostOf(*object.settings);
 		return bytes;
 	}
+
+	bool IsPlainMesh(const Object& object)
+	{
+		const auto* mesh = std::get_if<MeshPtr>(&object.shape);
+		if (!mesh || !*mesh)
+			return false;
+		if (!object.settings)
+			return true;
+		return std::ranges::none_of(*object.settings, [](const auto& setting) {
+			const auto& key = setting.first.Str();
+			return key == "instancing" || (key.starts_with("side") && key.find("/dispinfo") != key.npos);
+		});
+	}
 }

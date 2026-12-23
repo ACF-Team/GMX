@@ -13,6 +13,8 @@ add_library(gmx_editor STATIC
 	import_shape.cpp
 	import_text.cpp
 	map_file.cpp
+	mesh_parts.cpp
+	mesh_surface.cpp
 	mesh_tree.cpp
 	object.cpp
 	object_text.cpp

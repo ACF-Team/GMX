@@ -43,6 +43,8 @@ namespace gmx::editor
 			const ObjectPtr& Find(Id id) const;
 			void Put(Object object);
 			void Remove(Id id);
+			/// What it did so far, each object once
+			const std::vector<Change>& Changes() const { return changes_; }
 
 		private:
 			friend class Document;

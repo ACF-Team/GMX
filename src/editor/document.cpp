@@ -50,23 +50,9 @@ namespace gmx::editor
 			changes_[PlaceOf(id)].after = nullptr;
 	}
 
-	bool Document::Finish(Draft& draft, Edit& edit)
-	{
-		// made and removed again, never touched or put back as it was
-		std::erase_if(draft.changes_, [](const Change& change) { return SameObject(change.before, change.after); });
-		edit.changes = std::move(draft.changes_);
-		return !edit.changes.empty();
-	}
-
 	void Document::Apply(const Edit& edit)
 	{
-		for (const auto& change : edit.changes)
-		{
-			if (change.after)
-				objects_.Put(change.after);
-			else
-				objects_.Take(change.before->id);
-		}
+		objects_.Change(edit.changes.size(), [&](std::size_t i) { return edit.changes[i].Of(); }, [&](std::size_t i) -> const ObjectPtr& { return edit.changes[i].after; });
 		for (const auto& watcher : watchers_)
 			watcher(edit);
 	}
@@ -84,9 +70,18 @@ namespace gmx::editor
 	{
 		Draft draft(objects_);
 		fn(draft);
-		Step step{{std::string(name), {}}};
-		if (!Finish(draft, step.edit))
+		// or put back as it was
+		std::erase_if(draft.changes_, [](const Change& change) { return SameObject(change.before, change.after); });
+		return Do(name, std::move(draft.changes_));
+	}
+
+	bool Document::Do(std::string_view name, std::vector<Change> changes)
+	{
+		// made and removed again, or never touched
+		std::erase_if(changes, [](const Change& change) { return change.before == change.after; });
+		if (changes.empty())
 			return false;
+		Step step{{std::string(name), std::move(changes)}};
 		for (const auto& change : step.edit.changes)
 		{
 			// what undo alone keeps alive

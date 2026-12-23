@@ -1,9 +1,12 @@
 #pragma once
 
 #include "editor/object.h"
+#include "editor/runs.h"
 
 #include <array>
+#include <atomic>
 #include <cstddef>
+#include <cstdint>
 #include <memory>
 #include <vector>
 
@@ -31,6 +34,31 @@ namespace gmx::editor
 		/// In place of the one with its id. Gives back that one, or null
 		ObjectPtr Put(ObjectPtr object);
 		ObjectPtr Take(Id id);
+		/// Many at once, on every core: object(i) in place of the one with id(i), or null for none. Each id once
+		template <class IdOf, class ObjectOf>
+		void Change(std::size_t count, IdOf&& id, ObjectOf&& object)
+		{
+			std::vector<std::uint32_t> starts(BucketCount + 1), order(count);
+			for (std::size_t i = 0; i < count; ++i)
+				++starts[BucketOf(id(i)) + 1];
+			for (std::size_t b = 0; b < BucketCount; ++b)
+				starts[b + 1] += starts[b];
+			auto next = starts;
+			for (std::size_t i = 0; i < count; ++i)
+				order[next[BucketOf(id(i))]++] = static_cast<std::uint32_t>(i);
+			std::atomic<std::ptrdiff_t> more = 0;
+			gmx::editor::ForEach(BucketCount, 64, count < 4096 ? Threads::One : Threads::All, [&](std::size_t b) {
+				std::ptrdiff_t own = 0;
+				for (auto i = starts[b]; i < starts[b + 1]; ++i)
+				{
+					const ObjectPtr& to = object(order[i]);
+					const bool was = to ? Swap(to) != nullptr : Drop(id(order[i])) != nullptr;
+					own += static_cast<int>(to != nullptr) - static_cast<int>(was);
+				}
+				more += own;
+			});
+			size_ += static_cast<std::size_t>(more.load());
+		}
 
 		std::size_t Size() const { return size_; }
 		const Bucket& At(std::size_t bucket) const;
@@ -51,6 +79,9 @@ namespace gmx::editor
 
 	private:
 		Bucket& Own(std::size_t bucket);
+		// without counting
+		ObjectPtr Swap(ObjectPtr object);
+		ObjectPtr Drop(Id id);
 
 		std::array<std::shared_ptr<Bucket>, BucketCount> buckets_;
 		std::size_t size_ = 0;

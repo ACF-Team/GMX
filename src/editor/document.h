@@ -63,6 +63,8 @@ namespace gmx::editor
 
 		/// False when it changed nothing. When fn throws the map stays as it was
 		bool Do(std::string_view name, const Fn& fn);
+		/// The same with the changes made already, each object once
+		bool Do(std::string_view name, std::vector<Change> changes);
 		/// The last edit undone and fn done in its place, as when its settings are changed
 		bool Again(const Fn& fn);
 
@@ -93,7 +95,6 @@ namespace gmx::editor
 		void Apply(const Edit& edit);
 		void Forget();
 		static Edit Backwards(const Edit& edit);
-		static bool Finish(Draft& draft, Edit& edit);
 
 		Table objects_;
 		std::deque<Step> done_;

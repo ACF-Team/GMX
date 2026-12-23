@@ -123,6 +123,53 @@ TEST(EditorDocument, AgainStartsFromBefore)
 	EXPECT_EQ(document.Objects().Find(id)->name, "a");
 }
 
+TEST(EditorDocument, ManyAtOnceAsOneByOne)
+{
+	Document document;
+	Table each;
+	std::vector<Id> ids;
+	document.Do("Add", [&](auto& draft) {
+		for (int i = 0; i < 20000; ++i)
+		{
+			ids.push_back(Id::New());
+			draft.Put(Named("box", ids.back()));
+		}
+	});
+	document.Objects().ForEach([&](const ObjectPtr& object) { each.Put(object); });
+	const auto before = document.Objects();
+	std::vector<Change> changes;
+	for (std::size_t i = 0; i < 15000; ++i)
+	{
+		const auto& was = before.Find(ids[i]);
+		changes.push_back({was, i % 3 == 0 ? nullptr : std::make_shared<const Object>(Named("crate", ids[i]))});
+		if (i % 5 == 0)
+			changes.push_back({nullptr, std::make_shared<const Object>(Named("new", Id::New()))});
+	}
+	for (const auto& change : changes)
+	{
+		if (change.after)
+			each.Put(change.after);
+		else
+			each.Take(change.before->id);
+	}
+	EXPECT_TRUE(document.Do("Change", changes));
+	auto same = [](const Table& a, const Table& b) {
+		if (a.Size() != b.Size())
+			return false;
+		for (std::size_t bucket = 0; bucket < Table::BucketCount; ++bucket)
+		{
+			if (a.At(bucket) != b.At(bucket))
+				return false;
+		}
+		return true;
+	};
+	EXPECT_TRUE(same(document.Objects(), each));
+	EXPECT_EQ(before.Size(), 20000u);
+	document.Undo();
+	EXPECT_TRUE(same(document.Objects(), before));
+	EXPECT_FALSE(document.Do("Nothing", std::vector<Change>{{before.Find(ids[0]), before.Find(ids[0])}}));
+}
+
 TEST(EditorDocument, BackAsItWasIsNoEdit)
 {
 	Document document;

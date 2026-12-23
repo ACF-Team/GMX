@@ -52,7 +52,7 @@ namespace gmx::editor
 		return place != bucket.end() && (*place)->id == id ? *place : none;
 	}
 
-	ObjectPtr Table::Put(ObjectPtr object)
+	ObjectPtr Table::Swap(ObjectPtr object)
 	{
 		auto& bucket = Own(BucketOf(object->id));
 		auto place = PlaceOf(bucket, object->id);
@@ -62,11 +62,10 @@ namespace gmx::editor
 			return object;
 		}
 		bucket.insert(place, std::move(object));
-		++size_;
 		return nullptr;
 	}
 
-	ObjectPtr Table::Take(Id id)
+	ObjectPtr Table::Drop(Id id)
 	{
 		if (!Find(id))
 			return nullptr;
@@ -74,7 +73,20 @@ namespace gmx::editor
 		auto place = PlaceOf(bucket, id);
 		auto object = std::move(*place);
 		bucket.erase(place);
-		--size_;
 		return object;
+	}
+
+	ObjectPtr Table::Put(ObjectPtr object)
+	{
+		auto was = Swap(std::move(object));
+		size_ += !was;
+		return was;
+	}
+
+	ObjectPtr Table::Take(Id id)
+	{
+		auto was = Drop(id);
+		size_ -= was != nullptr;
+		return was;
 	}
 }

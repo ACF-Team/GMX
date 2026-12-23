@@ -1,0 +1,143 @@
+#pragma once
+
+#include "gmx/math/matrix.h"
+#include "gmx/math/vector.h"
+
+#include <optional>
+#include <vector>
+
+// Atmospheres as the gmx_atmosphere entities and those that go with them describe them. What draws them, what slows
+// things down in them and what Lua asks all go by this. Lengths are in units, and heights are from sea level
+
+namespace gmx::world
+{
+	enum class AirShape
+	{
+		/// Everywhere, up from sea level
+		Flat,
+		/// Within a box around it
+		Box,
+		/// Within a sphere around it, over a flat world
+		Island,
+		/// Around a sphere, up is away from its middle
+		Planet,
+	};
+
+	/// What's in the air, at sea level. Shares of light for each unit it goes, red, green and blue
+	struct AirMakeup
+	{
+		/// Scattered by the gas itself, all ways
+		math::Vector3d gas;
+		/// Scattered by haze, mostly on ahead
+		math::Vector3d haze;
+		/// Swallowed by haze
+		math::Vector3d hazeTaken;
+		/// Swallowed by gas that's only up high, as ozone, at its thickest
+		math::Vector3d taken;
+		/// How far on ahead haze scatters, -1 to 1
+		double hazeForward = 0.8;
+	};
+
+	/// One change to the air between two heights
+	struct AirLayer
+	{
+		double low = 0.0;
+		double high = 0.0;
+		/// How far it fades in and out at both, half of it to each side
+		double blend = 0.0;
+		/// The air's share of what it is at sea level, at low. The curve goes through those of all layers. None to leave it
+		std::optional<double> share;
+		/// Air on top of that, as a share of sea level's
+		double added = 0.0;
+		/// On top of the atmosphere's own
+		AirMakeup makeup;
+	};
+
+	struct Atmosphere
+	{
+		/// The entity's, 0 for none
+		int id = 0;
+		/// From its own space to the world, where it is now
+		math::Matrix3x4d place = math::Matrix3x4d::Identity();
+		/// How it moves, and how it turns around its middle in radians a second
+		math::Vector3d velocity;
+		math::Vector3d spin;
+
+		AirShape shape = AirShape::Flat;
+		/// Half a box's size, or an island's radius in x
+		math::Vector3d extents;
+		/// How far inside its sides a box or an island fades out
+		double sideFade = 0.0;
+		/// From its middle to the sea, a planet's radius
+		double seaLevel = 0.0;
+		/// Where the air ends
+		double top = 0.0;
+
+		/// At sea level, as physenv.GetAirDensity counts it
+		double density = 2.0;
+		/// How much higher it's down to 1 / e, where no layer says it
+		double falloff = 0.0;
+		AirMakeup makeup;
+		/// The same for haze
+		double hazeFalloff = 0.0;
+		std::vector<AirLayer> layers;
+
+		bool visual = true;
+		/// Whether it slows things down
+		bool physical = false;
+		/// Lit as if the ground curved, by lightRadius
+		bool lightSpherical = true;
+		double lightRadius = 0.0;
+	};
+
+	/// Where light comes from
+	struct Star
+	{
+		int id = 0;
+		/// Toward it, for one that's as good as endlessly far. Else it's at position
+		math::Vector3d direction{0.0, 0.0, 1.0};
+		std::optional<math::Vector3d> position;
+		/// Linear, outside of any air
+		math::Vector3d light;
+		/// Half of what it takes up of the sky, in radians
+		double size = 0.00465;
+	};
+
+	/// What's behind all the air
+	struct Space
+	{
+		/// 0 for none
+		double stars = 1.0;
+		/// Turns the stars
+		math::Matrix3x4d place = math::Matrix3x4d::Identity();
+		math::Vector3d color;
+	};
+
+	/// All there is at one moment
+	struct Heavens
+	{
+		std::vector<Atmosphere> atmospheres;
+		std::vector<Star> stars;
+		std::optional<Space> space;
+		/// The map's multiplier on physenv's air density, outside of every atmosphere
+		double outside = 1.0;
+	};
+
+	/// Up from an atmosphere's sea level
+	double HeightIn(const Atmosphere& air, const math::Vector3d& position);
+	/// The air's share of what it is at sea level, 0 to 1 with no layer adding any, without what its sides take
+	double AirShareAt(const Atmosphere& air, double height);
+	/// With its sides
+	double AirShareAt(const Atmosphere& air, const math::Vector3d& position);
+
+	/// What slows things down at a place. physenv: physenv.GetAirDensity's
+	double AirDensityAt(const Heavens& heavens, const math::Vector3d& position, double physenv);
+	/// How the air moves there, that of the atmosphere whose density counts. Still outside of them
+	math::Vector3d AirVelocityAt(const Heavens& heavens, const math::Vector3d& position);
+
+	/// Garry's Mod's own density
+	inline constexpr double UsualAirDensity = 2.0;
+
+	/// Earth, with the layers of the US Standard Atmosphere, 1976. unitsPerMetre is the map's scale
+	Atmosphere EarthAtmosphere(double unitsPerMetre);
+}

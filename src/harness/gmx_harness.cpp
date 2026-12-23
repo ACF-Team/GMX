@@ -1,6 +1,7 @@
 // C entry points for driving GMX from outside the game.
 // Load this after vphysics.dll is in the process, then call gmx_harness_apply
 
+#include "gmx/air/heavens_now.h"
 #include "gmx/patches.h"
 #include "gmx/platform/module.h"
 #include "gmx/vphysics/vphysics_patch.h"
@@ -96,4 +97,22 @@ GMX_HARNESS_API int gmx_set_position(void* object, const double* position, const
 
 	objects->SetPosition(Object(object), {position[0], position[1], position[2]}, {angles[0], angles[1], angles[2]}, teleport != 0);
 	return 1;
+}
+
+/// Puts the server's air as a map's entities have it: gmx_atmosphere, its layers and worldspawn's airdensity. One that was
+/// there before, by its place in the text, moved. Followed by a server frame's beginning
+GMX_HARNESS_API void gmx_set_air(const char* entities, double tickInterval)
+{
+	using gmx::air::Realm;
+	auto blocks = gmx::world::ParseKeyValueBlocks(entities);
+	for (const auto& part : gmx::world::PartsOfMap(blocks))
+		gmx::air::SetPart(Realm::Server, part, 0.0);
+	gmx::air::SetOutsideAir(Realm::Server, gmx::world::OutsideAirOfMap(blocks));
+	gmx::air::SetTickInterval(tickInterval);
+	gmx::air::BeginServerFrame();
+}
+
+GMX_HARNESS_API void gmx_forget_air()
+{
+	gmx::air::ForgetHeavens(gmx::air::Realm::Server);
 }

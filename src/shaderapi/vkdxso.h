@@ -40,6 +40,7 @@ struct DxsoVariant_t
 	uint32_t depthSamplers = 0;			// bound textures that are depth formats, d3d9 does pcf on those
 	uint32_t vsOutputs = 0;				// ps: what the vertex shader writes, the rest reads as zero
 	uint32_t psReads = 0;				// vs: what a native ps reads that the vs doesn't write, written as zero
+	uint32_t air = 0;					// ps: 1 with an atmosphere's haze
 };
 
 // Bindings and locations the translator and the pipeline code agree on
@@ -53,10 +54,27 @@ enum
 	DXSO_BINDING_GMX_SUN = 23,			// GmxSun_t
 	DXSO_BINDING_GMX_SUN_CASCADES = 24,	// GMX_SUN_CASCADES of them, depth compared
 	DXSO_BINDING_GMX_GROUND = 28,		// GmxGroundConstants
-	DXSO_BINDING_COUNT = 29,
+	DXSO_BINDING_GMX_AIR = 29,			// the light of the air in front of a place in the view, and what it leaves of what's behind
+	DXSO_BINDING_GMX_SKY = 31,			// the sky around the eye
+	DXSO_BINDING_COUNT = 32,
 };
 
 #define GMX_SUN_CASCADES 4
+
+// Specialization constant of a native ps that's 1 with an atmosphere's haze
+#define DXSO_CONSTANT_AIR 100
+
+// How haze goes on what a draw writes, by how it's blended
+enum
+{
+	GMX_AIR_ITS_OWN,			// not at all, it does that itself
+	GMX_AIR_WHOLE,
+	GMX_AIR_ADDED,				// to what's hazed already
+	GMX_AIR_BY_ALPHA,			// its colour has its alpha in it
+	GMX_AIR_MULTIPLIES,			// what's there
+	GMX_AIR_MULTIPLIES_TWICE,
+	GMX_AIR_TAKES,				// its colour away
+};
 
 // GMX's sun, which every draw gets, std140. Native shaders read it through gmx_sun.slang
 struct GmxSun_t
@@ -91,4 +109,11 @@ struct DxsoState_t
 	float clipPlanes[8][4];
 	float depth[4];			// x: 1 where depth is reversed, y: 1 with depthRow, z: share nearer, w: depth nearer
 	float depthRow[4];		// the projection's z from w: a, b, and reversed: 1 - a, -b
+	float air[4];			// how haze goes on it, what its light is multiplied by, 1 for a linear target, how far it's dithered
+	float airPixel[4];		// from a pixel to the way there, one unit ahead: scale, then what's added
+	float airRay[4];		// from that to where it is across the volume
+	float airVolume[4];		// where the volume starts, 1 / how far it goes, its steps, how far land fades out at its edges
+	float airLand[2][4];	// from the way there times how far ahead it is to a place on the map's land, -1 to 1
+	float airSky[3][4];		// from the way there to around and up in the sky, w 1 / how far ahead the view ends, the horizon's dip, 1 for air like Earth's
+	float airWorld[3][4];	// the same from a way in the world, w 1 for an eye that's in the air
 };

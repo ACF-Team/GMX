@@ -85,6 +85,8 @@ DX9_SAMPLER( 6 ) Sampler2D FlowNoiseSampler;
 #define g_flColorFlowUvScrollDistance		( g_vColorFlowParams1.z )
 #define g_flColorFlowLerpExp				( g_vColorFlowParams1.w )
 
+#include "gmx_sun.slang"
+
 struct PS_INPUT
 {
 	float4 fragCoord				: SV_Position;
@@ -327,6 +329,8 @@ float4 main( PS_INPUT i ) : SV_Target
 	}
 
 	float4 vLightmappedWaterFogColor = g_WaterFogColor;
+	if ( DX9_AIR != 0 )
+		vLightmappedWaterFogColor.rgb *= GmxWaterLight();
 	float3 vLightmapColor = float3( 1.0f, 1.0f, 1.0f );
 	if ( bLightmapWaterFog )
 	{

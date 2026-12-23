@@ -41,7 +41,10 @@ add_executable(gmx_tests
 	vphysics/constraint_frames_tests.cpp
 	vphysics/fast_impact_tests.cpp
 	vphysics/placement_cells_tests.cpp
+	world/air_light_tests.cpp
+	world/atmosphere_tests.cpp
 	world/ground_look_tests.cpp
+	world/heavens_tests.cpp
 	world/keyvalue_text_tests.cpp
 	world/mesh_simplify_tests.cpp
 	world/model_lighting_tests.cpp
@@ -62,6 +65,7 @@ if(WIN32)
 		platform/windows/watchpoint_tests.cpp
 		client/client_binary_tests.cpp
 		engine/partition_binary_tests.cpp
+		lua/air_library_tests.cpp
 		lua/userdata_binary_tests.cpp
 		lua/vector_library_tests.cpp
 		server/server_binary_tests.cpp
@@ -72,6 +76,7 @@ endif()
 # Tests that read the game's binaries skip themselves when they aren't there
 set(GMX_GAME_BIN_DIR "${GMX_DEDICATED_DIR}/bin/win64" CACHE PATH "Game bin folder the binary tests read")
 target_compile_definitions(gmx_tests PRIVATE GMX_GAME_BIN_DIR="${GMX_GAME_BIN_DIR}")
+target_compile_definitions(gmx_tests PRIVATE GMX_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
 set(GMX_CLIENT_GAME_BIN_DIR "${GMX_CLIENT_DIR}/garrysmod/bin/win64" CACHE PATH "Client game bin folder the binary tests read")
 target_compile_definitions(gmx_tests PRIVATE GMX_CLIENT_GAME_BIN_DIR="${GMX_CLIENT_GAME_BIN_DIR}")
 
@@ -100,6 +105,9 @@ gtest_discover_tests(gmx_tests)
 # The editor, without the rest of GMX
 add_executable(gmx_editor_tests
 	${PROJECT_SOURCE_DIR}/src/gmx/math/transform.cpp
+	${PROJECT_SOURCE_DIR}/src/gmx/world/atmosphere.cpp
+	${PROJECT_SOURCE_DIR}/src/gmx/world/heavens.cpp
+	${PROJECT_SOURCE_DIR}/src/gmx/world/keyvalue_text.cpp
 	editor/document_tests.cpp
 	editor/edge_operations_tests.cpp
 	editor/edge_tools_tests.cpp
@@ -121,6 +129,7 @@ add_executable(gmx_editor_tests
 	editor/select_tests.cpp
 	editor/session_tests.cpp
 	editor/shared_text_tests.cpp
+	editor/sky_text_tests.cpp
 	editor/spatial_index_tests.cpp
 	editor/spatial_speed_tests.cpp
 	editor/subdivide_tests.cpp

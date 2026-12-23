@@ -1,5 +1,6 @@
 #include "gmx/server/entities_patch.h"
 
+#include "gmx/air/heavens_now.h"
 #include "gmx/engine/origin_encoding_patch.h"
 
 #include "gmx/hooking/detour.h"
@@ -376,6 +377,7 @@ namespace gmx::server
 		void GameFrameHook(void* gameDll, bool simulating)
 		{
 			auto& state = Current();
+			air::BeginServerFrame();
 			state.originalGameFrame(gameDll, simulating);
 			std::vector<math::Vector3d> players;
 			if (state.entities)

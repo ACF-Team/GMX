@@ -580,6 +580,9 @@ bool CVkDevice::PrepareDraw( D3DPRIMITIVETYPE type )
 		if ( !bRaw )
 			psVar.depthSamplers |= 1 << i;
 	}
+	DxsoState_t shaderState;
+	memset( &shaderState, 0, sizeof( shaderState ) );
+	psVar.air = bColor && !bPlain && AirForDraw( shaderState );
 	VkShaderModule vs = m_pVertexShader->Module( vsVar );
 	VkShaderModule ps = bDepthOnly ? VK_NULL_HANDLE : m_pPixelShader->Module( psVar );
 	if ( !vs || ( !ps && !bDepthOnly ) )
@@ -762,11 +765,11 @@ bool CVkDevice::PrepareDraw( D3DPRIMITIVETYPE type )
 		stages[1].module = ps;
 		stages[1].pName = "main";
 		CVkShader::SpecData_t vsSpec, psSpec;
-		stages[0].pSpecializationInfo = m_pVertexShader->SpecInfo( vsSpec );
+		stages[0].pSpecializationInfo = m_pVertexShader->SpecInfo( vsSpec, false );
 		if ( bPlain )
 			stages[1].module = m_PlainModule;
 		else if ( !bDepthOnly )
-			stages[1].pSpecializationInfo = m_pPixelShader->SpecInfo( psSpec );
+			stages[1].pSpecializationInfo = m_pPixelShader->SpecInfo( psSpec, psVar.air != 0 );
 
 		VkVertexInputBindingDescription bindings[16];
 		uint32_t nBindings = 0;
@@ -1033,9 +1036,7 @@ bool CVkDevice::PrepareDraw( D3DPRIMITIVETYPE type )
 		m_nPSConstSubmission = m_nSubmission;
 	}
 
-	DxsoState_t shaderState;
 	DxsoState_t *state = &shaderState;
-	memset( state, 0, sizeof( *state ) );
 	state->halfPixel[0] = 1.0f / MAX( 1u, m_Viewport.Width );
 	state->halfPixel[1] = -1.0f / MAX( 1u, m_Viewport.Height );
 	if ( rs[D3DRS_FOGENABLE] )
@@ -1080,7 +1081,7 @@ bool CVkDevice::PrepareDraw( D3DPRIMITIVETYPE type )
 		{ m_PSConstSlice.buffer, m_PSConstSlice.offset, sizeof( PsConstBlock_t ) },
 		{ st.buffer, st.offset, sizeof( DxsoState_t ) },
 	};
-	VkDescriptorImageInfo imgs[20], cascadeImgs[GMX_SUN_CASCADES];
+	VkDescriptorImageInfo imgs[20], cascadeImgs[GMX_SUN_CASCADES], airImgs[2];
 	VkWriteDescriptorSet writes[DXSO_BINDING_COUNT];
 	uint32_t nWrites = 0;
 	auto write = [&]( uint32_t binding, VkDescriptorType descriptorType ) -> VkWriteDescriptorSet & {
@@ -1140,6 +1141,21 @@ bool CVkDevice::PrepareDraw( D3DPRIMITIVETYPE type )
 		cascadeImgs[i] = { m_GmxCompareSampler, pCascades[i]->View( false ), VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
 		image( DXSO_BINDING_GMX_SUN_CASCADES + i, cascadeImgs[i] );
 	}
+	for ( int i = 0; i < 2; i++ )
+	{
+		VkDescriptorImageInfo &air = airImgs[i];
+		if ( psVar.air )
+			air = { m_AirSampler, i ? m_AirLefts.view : m_AirLights.view, VK_IMAGE_LAYOUT_GENERAL };
+		else if ( !( cache.bindings & ( 1u << ( DXSO_BINDING_GMX_AIR + i ) ) ) )
+			air = { m_GmxCompareSampler, DummyTexture( DXSO_SAMPLER_VOLUME )->View( false ), VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
+		else
+			continue;
+		image( DXSO_BINDING_GMX_AIR + i, air );
+	}
+	if ( psVar.air )
+		image( DXSO_BINDING_GMX_SKY, { m_AirSkySampler, m_AirSky.view, VK_IMAGE_LAYOUT_GENERAL } );
+	else if ( !( cache.bindings & ( 1u << DXSO_BINDING_GMX_SKY ) ) )
+		image( DXSO_BINDING_GMX_SKY, { m_GmxCompareSampler, DummyTexture( DXSO_SAMPLER_2D )->View( false ), VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL } );
 	if ( nWrites )
 		m_pfnPushDescriptorSet( cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_PipelineLayout, 0, nWrites, writes );
 
@@ -1272,6 +1288,11 @@ void CVkDevice::SetDepthProjection( const float *pMatrix )
 	VK_LOCK();
 	// a perspective gives a point z = a * w + b, so reversed it's w - z = ( 1 - a ) * w - b, from w alone
 	const float *z = pMatrix + 8, *w = pMatrix + 12;
+	m_Projection[0] = pMatrix[0];
+	m_Projection[1] = pMatrix[5];
+	m_Projection[2] = -pMatrix[2] * w[2];
+	m_Projection[3] = -pMatrix[6] * w[2];
+	m_flViewAhead = w[2];
 	m_bDepthRow = z[0] == 0.0f && z[1] == 0.0f && w[0] == 0.0f && w[1] == 0.0f && fabsf( w[2] ) == 1.0f && w[3] == 0.0f && z[3] < 0.0f;
 	if ( !m_bDepthRow )
 		return;
@@ -1280,6 +1301,15 @@ void CVkDevice::SetDepthProjection( const float *pMatrix )
 	m_DepthRow[1] = z[3];
 	m_DepthRow[2] = 1.0f - a;
 	m_DepthRow[3] = -z[3];
+}
+
+void CVkDevice::SetAirView( const float *pMatrix )
+{
+	VK_LOCK();
+	memcpy( m_ViewRow, pMatrix, sizeof( m_ViewRow ) );
+	// a screen's own coordinates aren't in the world
+	static const float none[12] = { 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0 };
+	m_bViewRow = memcmp( m_ViewRow, none, sizeof( none ) ) != 0;
 }
 
 void CVkDevice::SetGmxSunOnModel( bool bOn )

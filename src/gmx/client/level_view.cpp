@@ -1,5 +1,6 @@
 #include "gmx/client/level_view.h"
 
+#include "gmx/client/air.h"
 #include "gmx/client/detail_objects.h"
 #include "gmx/client/level_renderer.h"
 #include "gmx/client/level_renderer_sites.h"
@@ -285,6 +286,7 @@ namespace gmx::client
 		{
 			Matrices matrices(context, space.view, space.projection);
 			TakeViewDetail(orthographic);
+			BeginAir(space.eye, space.frame);
 			SunView view{space.eye, space.frame, {static_cast<float>(camera.angles[0]), static_cast<float>(camera.angles[1]), static_cast<float>(camera.angles[2])},
 				1.0 / space.projection[0], 1.0 / space.projection[5]};
 			if (orthographic)
@@ -295,7 +297,10 @@ namespace gmx::client
 			}
 			RenderSunShadows(*kept_->sun, &view, [&](const SunCascade& cascade, void* target, void* depth) { DrawCascade(context, cascade, space.frame, target, depth); });
 			SetDetailView(kept_->sun->id);
+			if (!orthographic)
+				DrawAirSky();
 			DrawLevel(WaterSurfacePass, space.eye, space.frame, space.frustum, orthographic);
+			EndAir();
 			if (over)
 				over(space);
 		}

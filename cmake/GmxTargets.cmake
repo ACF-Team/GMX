@@ -1,6 +1,7 @@
 function(gmx_configure_target target)
 	if(MSVC)
-		target_compile_options(${target} PRIVATE /W4 /WX /permissive- /utf-8 /Zc:__cplusplus)
+		# 4324: a struct padded for an aligned member, as anything with a Matrix3x4d
+		target_compile_options(${target} PRIVATE /W4 /WX /wd4324 /permissive- /utf-8 /Zc:__cplusplus)
 		# the fuzz build may use an older toolset, the one with the sanitizers, whose warnings differ
 		if(GMX_FUZZ)
 			target_compile_options(${target} PRIVATE /WX-)

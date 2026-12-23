@@ -1,5 +1,6 @@
 #include "gmx/client/client_lua_patch.h"
 
+#include "gmx/air/air_library.h"
 #include "gmx/client/bone_setup_patch.h"
 #include "gmx/client/client_binary.h"
 #include "gmx/client/client_frame_patch.h"
@@ -736,6 +737,7 @@ namespace gmx::client
 			if (auto matrices = lua::InstallMatrixLibrary(*api, L); !matrices)
 				Log::Warning("client lua: VMatrix: {}", matrices.error());
 			lua::InstallGmxTable(*api, L);
+			air::InstallAirLibrary(*api, L, air::Realm::Client);
 			if (auto wrapped = wrapping::Wrap(*api, L, "Entity", "GetPos", &GetPosWrapper); !wrapped)
 				return wrapped;
 			int missing = 0;
@@ -865,6 +867,7 @@ namespace gmx::client
 			auto& state = Current();
 			state.original(luaInterface);
 			state.client = nullptr;
+			air::ForgetHeavens(air::Realm::Client);
 			if (!engine::WideOrigins())
 				return;
 			auto* L = lua::StateOf(ReadAt<void*>(state.binary.luaInterfaceGlobal));

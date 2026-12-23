@@ -267,6 +267,11 @@ namespace gmx::editor
 		return renderer_.LevelNumber();
 	}
 
+	void GameViews::SetEntities(const std::string& text)
+	{
+		renderer_.SetEntities(text.c_str());
+	}
+
 	void GameViews::SetLevel(const std::filesystem::path& file, bool ours)
 	{
 		renderer_.LoadLevel(file.empty() ? nullptr : file.wstring().c_str(), ours);

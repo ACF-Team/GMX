@@ -1,5 +1,6 @@
 #include "gmx/client/sun_shadows.h"
 
+#include "gmx/client/air.h"
 #include "gmx/client/draw_host.h"
 #include "gmx/client/frame_profile.h"
 #include "gmx/client/level_renderer.h"
@@ -78,8 +79,9 @@ namespace gmx::client
 			return keys;
 		}
 
-		/// This frame's sun: gmx_sundir.request's, else the day cycle's, else env_sun's, else the map's light_environment
-		void UpdateSun(SunShadows& state, const level::Level& level)
+		/// This frame's sun: gmx_sundir.request's, else the brightest star's in the air there is, else the day cycle's, env_sun's
+		/// or the map's light_environment
+		void MapSun(SunShadows& state, const level::Level& level)
 		{
 			if (state.keysLevel != &level)
 			{
@@ -96,6 +98,12 @@ namespace gmx::client
 				state.sunScale = world::SunBrightness(-state.sun->z);
 			if (state.sunOverride || !state.sun)
 				return;
+			if (const auto air = CurrentAirLight(); air && !HostNow().Heavens().stars.empty())
+			{
+				state.sun = -air->toStar;
+				state.sunScale = math::Dot(air->starlight, air->starlight) > 1e-12 ? 1.0 : 0.0;
+				return;
+			}
 			if (auto now = state.keys.dayCycle > 0.0 ? HostNow().Time() : std::nullopt)
 			{
 				double hour = state.keys.timeOfDay + *now / (state.keys.dayCycle * 60.0) * 24.0;
@@ -115,6 +123,20 @@ namespace gmx::client
 			}
 		}
 
+		void UpdateSun(SunShadows& state, const level::Level& level)
+		{
+			MapSun(state, level);
+			const auto& stars = HostNow().Heavens().stars;
+			if (state.sunOverride || !state.sun || CurrentAirLight() || stars.empty())
+				return;
+			// gmx_star's and gmx_day_cycle's. The map's own sun is among them too, and stays as it is
+			const auto toward = stars.front().position ? *stars.front().position - state.eye : stars.front().direction;
+			if (math::Length(toward) <= 0.0 || math::Dot(math::Normalized(toward), -*state.sun) > 1.0 - 1e-9)
+				return;
+			state.sun = -math::Normalized(toward);
+			state.sunScale = world::SunBrightness(-state.sun->z);
+		}
+
 		/// The light of the sun UpdateSun found and of the sky around it
 		void UpdateLight(SunShadows& state, const level::Level& level)
 		{
@@ -132,6 +154,13 @@ namespace gmx::client
 					state.sunlight = intensity * state.sunScale;
 				else if (light.type == SkyAmbient)
 					ambient += intensity;
+			}
+			if (const auto air = CurrentAirLight(); air && !state.sunOverride)
+			{
+				state.sunlight = air->starlight;
+				if (level.light.live)
+					state.sky = air->sky;
+				return;
 			}
 			if (level.light.live)
 				state.sky = world::SkyLightOf(ambient, -*mapSun, -*state.sun, state.sunlight);
@@ -341,6 +370,7 @@ namespace gmx::client
 			// a baked map's lightmaps have the sun: its cascades are only for the debug views
 			if (!level || !view || !HostNow().ShaderApi() || (level->world.lighting != gmxmap::Realtime && state.debugMode == 0.0f))
 				return Unbind(state);
+			state.eye = view->origin + view->frame;
 			UpdateSun(state, *level);
 			UpdateLight(state, *level);
 			auto sun = Sun(state);

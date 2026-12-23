@@ -1,5 +1,7 @@
 #include "gmx/client/game_drawing.h"
 
+#include "gmx/air/heavens_now.h"
+#include "gmx/client/air.h"
 #include "gmx/client/draw_host.h"
 #include "gmx/client/frame_requests.h"
 #include "gmx/client/game_drawing_sites.h"
@@ -53,6 +55,7 @@ namespace gmx::client
 			void LogDeviceMemory() override { platform::LogDeviceMemory(); }
 			std::optional<double> Time() override { return ClientTime(); }
 			std::optional<math::Vector3d> EnvSun() override { return EnvSunDirection(); }
+			const world::Heavens& Heavens() override { return air::HeavensNow(air::Realm::Client); }
 			void LitLevelDrawn() override
 			{
 				// the engine set it for the unlit stub, a world with light turns it off
@@ -146,6 +149,7 @@ namespace gmx::client
 			return started;
 		FindFullbright(host);
 		engine::OnWorldListsDrawn(&Draw);
+		engine::SetSkyDrawer(&DrawAirSky);
 		return {};
 	}
 

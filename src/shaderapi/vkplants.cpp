@@ -62,7 +62,7 @@ static const uint32_t CHUNK = 64, LEVELS = 4;
 
 bool CVkDevice::InitPlants()
 {
-	m_PlantPipeline = CullPipeline( g_PlantsCS, sizeof( g_PlantsCS ) );
+	m_PlantPipeline = ComputePipeline( g_PlantsCS, sizeof( g_PlantsCS ), m_CullLayout );
 	return m_PlantPipeline != VK_NULL_HANDLE;
 }
 

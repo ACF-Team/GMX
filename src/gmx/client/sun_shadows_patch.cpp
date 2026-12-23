@@ -1,5 +1,6 @@
 #include "gmx/client/sun_shadows_patch.h"
 
+#include "gmx/client/air.h"
 #include "gmx/client/render_thread.h"
 #include "gmx/client/sun_shadow_sites.h"
 #include "gmx/client/sun_shadows.h"
@@ -598,10 +599,15 @@ namespace gmx::client
 			TakeCheck(patch);
 			ReadDebugMode(state);
 			ReadSunOverride(state);
+			ViewSetupFields fields;
+			std::memcpy(&fields, view, sizeof(fields));
+			// for the views drawn in this one too: water's reflections, monitors and what Lua draws
+			BeginAir({fields.origin[0], fields.origin[1], fields.origin[2]}, engine::ClientFrame().value_or(math::Vector3d{}));
 			Render(patch, view);
 			RequestCheck(state);
 			TakeViewCheck(patch);
 			patch.original(self, view, clearFlags, whatToDraw);
+			EndAir();
 			RequestViewCheck(state, view);
 		}
 	}

@@ -70,6 +70,7 @@ namespace gmx::lua
 		Resolve(luaShared, "luaL_openlibs", api.openlibs, missing);
 		Resolve(luaShared, "luaL_loadstring", api.loadstring, missing);
 		Resolve(luaShared, "lua_pcall", api.pcall, missing);
+		Resolve(luaShared, "luaL_loadbufferx", api.loadbuffer, missing);
 		Resolve(luaShared, "lua_close", api.close, missing);
 
 		if (!missing.empty())

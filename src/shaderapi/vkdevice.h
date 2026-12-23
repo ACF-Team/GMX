@@ -307,14 +307,16 @@ public:
 	// combo values plus what's decided per draw, null for translated shaders
 	struct SpecData_t
 	{
-		VkSpecializationMapEntry entries[64];
-		int32_t values[64];
+		VkSpecializationMapEntry entries[65];
+		int32_t values[65];
 		VkSpecializationInfo info;
 	};
-	const VkSpecializationInfo *SpecInfo( SpecData_t &data ) const;
+	const VkSpecializationInfo *SpecInfo( SpecData_t &data, bool bAir ) const;
 	uint32_t NativeReads() const;
 	const struct NativeShaderVariant_t *NativeVariant( uint32_t depthSamplers ) const;
 	const char *NativeName() const;
+	// 1: it isn't hazed, what it reads already is or it isn't of the view's. 2: the same, but it goes by the air's light
+	int OwnAir() const;
 
 private:
 	friend class CVkDevice;
@@ -339,6 +341,7 @@ private:
 	const struct NativeShader_t *m_pNative = nullptr;
 	const struct NativeShaderVariant_t *m_pNativeVariant = nullptr;
 	CUtlVector<int32_t> m_SpecValues;
+	mutable int m_nOwnAir = -1;		// not known yet
 };
 
 class CVkVertexDecl : public CVkResource
@@ -547,6 +550,8 @@ public:
 
 	// the projection the vertex shader constants are from, transposed as they are
 	void SetDepthProjection( const float *pMatrix );
+	// the view they're from, the same way
+	void SetAirView( const float *pMatrix );
 	// draws the draws after it this share of their distance nearer
 	void SetDepthNearer( float share ) { m_flDepthNearer = share; }
 	void SetPlainLook( const GmxPlainLook *look );
@@ -628,6 +633,9 @@ public:
 	void CullPlants( const GmxPlantCell *pCells, int nCells, const GmxPlantView &view );
 	void SetPlantDraws( int nBatch );
 	void DrawPlants();
+	// atmospheres (vkair.cpp)
+	void SetAir( const GmxAir *pAir, int nQuality );
+	void DrawAirSky( const float *pView, const float *pProjection, float flScale );
 	void GenerateMips( CVkTexture *pTex );
 	void DestroyLater( VkImage image, VmaAllocation alloc );
 	void DestroyLater( VkBuffer buffer, VmaAllocation alloc );
@@ -748,7 +756,7 @@ private:
 	void DispatchCull( bool bAgain );
 	void DrawCulled( int first, int count );
 	bool GrowCullBuffer( CullBuffer_t &buf, VkDeviceSize size );
-	VkPipeline CullPipeline( const uint32_t *pCode, size_t size );
+	VkPipeline ComputePipeline( const uint32_t *pCode, size_t size, VkPipelineLayout layout );
 	// in m_CullOutput: a count for each group and pass, then each pass's commands
 	VkDeviceSize CullCommandsAt( bool bAgain ) const { return m_nCullCountsSize * 2 + ( bAgain ? m_nCullPieces * sizeof( VkDrawIndexedIndirectCommand ) : 0 ); }
 	bool m_bCullFeatures = false, m_bCullReady = false;
@@ -771,6 +779,63 @@ private:
 	CUtlVector<VkImageView> m_PyramidViews;		// a level each
 	VkExtent2D m_PyramidSize = {};
 	bool m_bPyramidKept = false;	// it's of the view being drawn
+	struct AirImage_t
+	{
+		VkImage image;
+		VmaAllocation alloc;
+		VkImageView view;
+	};
+	struct AirProjection_t
+	{
+		float half[2];			// of the picture, one unit ahead
+		float middle[2];		// where ahead is in it
+	};
+	enum AirPass_t
+	{
+		AIR_THROUGH,
+		AIR_AGAIN,
+		AIR_SKYLIGHT,
+		AIR_SKY,
+		AIR_VOLUME,
+		AIR_PASSES
+	};
+	bool InitAir();
+	void ShutdownAir();
+	bool MakeAirImage( AirImage_t &image, VkImageViewType type, VkFormat format, uint32_t w, uint32_t h, uint32_t d, uint32_t layers );
+	void FreeAirImage( AirImage_t &image );
+	void PushAir( VkPipelineBindPoint point, const VkDescriptorBufferInfo *pConstants, bool bTables, const AirImage_t *const *ppMade, const AirImage_t *pSky );
+	void MakeAirTables( int nLayer );
+	bool AirView();
+	bool AirForDraw( DxsoState_t &state );
+	VkPipeline SkyPipeline( VkFormat color, VkFormat depth, bool bStencil, uint32_t nSamples );
+	bool m_bAir = false, m_bAirTried = false;
+	GmxAir *m_pAir = nullptr;
+	int m_nAirQuality = 0, m_nAirSized = 0;			// what the view's images are made for
+	unsigned long long m_AirMade[GMX_AIRS] = {};	// what each layer of the tables is of
+	float m_AirMadeGround[3] = {};
+	AirImage_t m_AirHeights = {}, m_AirThroughs = {}, m_AirAgains = {}, m_AirSky = {}, m_AirLights = {}, m_AirLefts = {};
+	VkDescriptorSetLayout m_AirSetLayout = VK_NULL_HANDLE;
+	VkPipelineLayout m_AirLayout = VK_NULL_HANDLE;
+	VkSampler m_AirSampler = VK_NULL_HANDLE, m_AirSkySampler = VK_NULL_HANDLE;
+	VkPipeline m_AirPipelines[AIR_PASSES] = {};
+	struct SkyPipeline_t
+	{
+		VkFormat color, depth;
+		uint32_t samples;
+		VkPipeline pipeline;
+	};
+	CUtlVector<SkyPipeline_t> m_SkyPipelines;
+	// the view the sky and the volume are of
+	bool m_bAirViewMade = false;
+	float m_AirViewRow[12] = {};
+	AirProjection_t m_AirProjection = {};
+	float m_AirVolume[4] = {}, m_AirLand[2][4] = {}, m_AirSkyAxes[3][4] = {}, m_AirWorldAxes[3][4] = {};	// DxsoState_t's
+	int m_nAirSeen = 0;
+	struct AirConstants_t *m_pAirConstants = nullptr;
+	bool m_bViewRow = false;
+	float m_ViewRow[12] = {};		// the view matrix, its rows
+	float m_Projection[4] = {};		// across, up, and where ahead is
+	float m_flViewAhead = -1.0f;	// 1 when it looks down its z
 	bool InitPlants();
 	void DrawPlantBatch();
 	CVkShader *m_pPlantAlphaShader = nullptr;
@@ -1040,6 +1105,7 @@ void GmxDeviceMade( CVkDevice *pDevice );
 void GmxDeviceGone( CVkDevice *pDevice );
 void GmxBeforePresent( CVkDevice *pDevice );
 void GmxDeviceReset();
+void GmxCommitViewport();
 void GmxTextureMade( CVkTexture *pTexture );
 
 // logs the first time each unimplemented call gets hit

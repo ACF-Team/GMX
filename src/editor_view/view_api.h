@@ -161,6 +161,10 @@ namespace gmx::editor_view
 		virtual int MakeMarks(int place, const double (&corner)[3], MarkKind kind, int layer, const Mark* marks, int count) = 0;
 		virtual void FreeMarks(int marks) = 0;
 
+		/// The map's entities as they're now, for its sky and sun and what's in it, before there's a compiled one too. Null for
+		/// the compiled map's own
+		virtual void SetEntities(const char* text) = 0;
+
 		virtual void AddView(void* window) = 0;
 		virtual void RemoveView(void* window) = 0;
 		/// Into the window, on the thread that has it
@@ -174,7 +178,7 @@ namespace gmx::editor_view
 	};
 
 	/// Another number with every change here
-	inline constexpr int Version = 6;
+	inline constexpr int Version = 7;
 	/// gmx_editor_view.dll's export. Null for another version
 	using GetRendererFn = Renderer* (*)(int version);
 	inline constexpr const char* GetRendererName = "GmxEditorRenderer";

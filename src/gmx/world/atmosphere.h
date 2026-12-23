@@ -47,6 +47,8 @@ namespace gmx::world
 		double blend = 0.0;
 		/// The air's share of what it is at sea level, at low. The curve goes through those of all layers. None to leave it
 		std::optional<double> share;
+		/// How much higher it's down to 1 / e there, which way the curve goes through share. None for a smooth way through
+		std::optional<double> falloff;
 		/// Air on top of that, as a share of sea level's
 		double added = 0.0;
 		/// On top of the atmosphere's own
@@ -66,7 +68,7 @@ namespace gmx::world
 		AirShape shape = AirShape::Flat;
 		/// Half a box's size, or an island's radius in x
 		math::Vector3d extents;
-		/// How far inside its sides a box or an island fades out
+		/// How far inside its sides a box or an island fades out. 0 for a wall
 		double sideFade = 0.0;
 		/// From its middle to the sea, a planet's radius
 		double seaLevel = 0.0;
@@ -125,18 +127,36 @@ namespace gmx::world
 
 	/// Up from an atmosphere's sea level
 	double HeightIn(const Atmosphere& air, const math::Vector3d& position);
+	/// How much of a layer there is at a height, 0 to 1: its added air and makeup go by it
+	double LayerPartAt(const AirLayer& layer, double height);
+	/// How far inside an atmosphere a place is: 1 but where it fades out at its sides and in the last 20th under its top
+	double AirCoverAt(const Atmosphere& air, const math::Vector3d& position);
 	/// The air's share of what it is at sea level, 0 to 1 with no layer adding any, without what its sides take
 	double AirShareAt(const Atmosphere& air, double height);
 	/// With its sides
 	double AirShareAt(const Atmosphere& air, const math::Vector3d& position);
 
-	/// What slows things down at a place. physenv: physenv.GetAirDensity's
+	/// What slows things down at a place: the thickest air's, by physenv.GetAirDensity's physenv over the usual one. What's
+	/// outside comes back as it fades out
 	double AirDensityAt(const Heavens& heavens, const math::Vector3d& position, double physenv);
+	/// All a thing in the air needs of it
+	struct Air
+	{
+		double density = 0.0;
+		math::Vector3d velocity;
+		/// How the atmosphere turns, in radians a second
+		math::Vector3d spin;
+	};
+	Air AirAt(const Heavens& heavens, const math::Vector3d& position, double physenv);
+
 	/// How the air moves there, that of the atmosphere whose density counts. Still outside of them
 	math::Vector3d AirVelocityAt(const Heavens& heavens, const math::Vector3d& position);
 
 	/// Garry's Mod's own density
 	inline constexpr double UsualAirDensity = 2.0;
+
+	/// EarthAtmosphere has its ozone over the whole stratosphere, 38 km: this much of its peak for as much in all
+	inline constexpr double EarthOzoneShare = 15.0 / 38.0;
 
 	/// Earth, with the layers of the US Standard Atmosphere, 1976. unitsPerMetre is the map's scale
 	Atmosphere EarthAtmosphere(double unitsPerMetre);

@@ -555,6 +555,24 @@ namespace gmx::editor_view
 		}
 	}
 
+	void MakeWaterCheap(const std::string& material)
+	{
+		auto* found = materials->FindMaterial(material.c_str(), TEXTURE_GROUP_WORLD, false);
+		if (!found || found->IsErrorMaterial() || V_strnicmp(found->GetShaderName(), "Water", 5))
+			return;
+		for (const char* key : {"$reflecttexture", "$refracttexture"})
+		{
+			bool there = false;
+			auto* var = found->FindVar(key, &there, false);
+			if (there && var)
+				var->SetUndefined();
+		}
+		bool there = false;
+		if (auto* cheap = found->FindVar("$forcecheap", &there, false); there && cheap)
+			cheap->SetIntValue(1);
+		found->RecomputeStateSnapshots();
+	}
+
 	void DrawSky(const std::string& name, const SkyPaint& paint, const double (&view)[16], const double (&projection)[16])
 	{
 		double around[16];

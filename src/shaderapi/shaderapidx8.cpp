@@ -10392,9 +10392,11 @@ void CShaderAPIDx8::SetVertexShaderViewProj()
 		
 		SetVertexShaderConstant( VERTEX_SHADER_VIEWPROJ, transpose, 4 );
 
-		D3DXMATRIX projection;
+		D3DXMATRIX projection, view;
 		D3DXMatrixTranspose( &projection, &GetTransform( MATERIAL_PROJECTION ) );
+		D3DXMatrixTranspose( &view, &GetTransform( MATERIAL_VIEW ) );
 		Dx9Device()->SetDepthProjection( projection );
+		Dx9Device()->SetAirView( view );
 
 		// If we're doing FastClip, the above viewproj matrix won't work well for
 		// vertex shaders which compute projPos.z, hence we'll compute a more useful
@@ -11347,6 +11349,16 @@ int CShaderAPIDx8::GetViewports( ShaderViewport_t* pViewports, int nMax ) const
 	return 1;
 }
 
+
+// The device only has the viewport once something's drawn with a material
+void GmxCommitViewport()
+{
+	ShaderViewport_t viewport;
+	g_ShaderAPIDX8.GetViewports( &viewport, 1 );
+	const D3DVIEWPORT9 to = { (DWORD)viewport.m_nTopLeftX, (DWORD)viewport.m_nTopLeftY, (DWORD)viewport.m_nWidth, (DWORD)viewport.m_nHeight, viewport.m_flMinZ, viewport.m_flMaxZ };
+	if ( to.Width && to.Height )
+		Dx9Device()->SetViewport( &to );
+}
 
 //-----------------------------------------------------------------------------
 // Flushes buffered primitives

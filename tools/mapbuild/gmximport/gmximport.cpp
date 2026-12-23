@@ -7,11 +7,13 @@
 //		"treerules" "trees.txt"  "canopy" { "file" "c.tif" } ...
 //		"lamprules" "lamps.txt"  "lamps" { "file" "d.osm" } ...  "groundrules" "ground.txt" }
 // The building rules' file has a gmx_building_style for each of its "style" chunks too, which goes into the map,
-// and the tree and lamp rules' a gmx_foliage for each of their "foliage" chunks
+// and the tree and lamp rules' a gmx_foliage for each of their "foliage" chunks.
+// A map without an atmosphere gets Earth's, stars, and no air outside of it
 
 #include "rules.h"
 #include "values.h"
 
+#include "gmx/world/atmosphere.h"
 #include "hammer/curvegeometry.h"
 #include "miniz.h"
 #include "recipe/sandbox.h"
@@ -235,6 +237,8 @@ namespace
 		snprintf( sz, sizeof( sz ), "%.17g", v );
 		return sz;
 	}
+
+#include "air.inl"
 
 	// Without what a VMF's strings can't hold
 	std::string Clean( std::string text )
@@ -1419,6 +1423,9 @@ int main( int argc, char **argv )
 
 	// the map's own files last
 	{
+		// what's outside of the atmosphere
+		if ( pWorld->Value( "airdensity" ).empty() )
+			pWorld->items.insert( pWorld->items.begin(), { "airdensity", "0", nullptr } );
 		Text text;
 		for ( const Chunk::Item &item : map.items )
 		{
@@ -1457,6 +1464,10 @@ int main( int argc, char **argv )
 		putEntities( buildingsFile, "style", "gmx_building_style", "190 160 110", "generated=buildingstyle" );
 		putEntities( treesFile, "foliage", "gmx_foliage", "96 150 80", "generated=foliage" );
 		putEntities( lampsFile, "foliage", "gmx_foliage", "220 200 120", "generated=foliage" );
+		double x = 0.0, y = 0.0;
+		if ( !grounds.empty() )
+			x = grounds[0].x0 + grounds[0].stepX * ( grounds[0].nPointsX - 1.0 ) * 0.5, y = grounds[0].y0 + grounds[0].stepY * ( grounds[0].nPointsY - 1.0 ) * 0.5;
+		PutAir( map, text, place, x, y, [&] { return ++nID + (int)nSigns.load(); } );
 		const std::vector<uint8_t> bytes = hammermesh::Write( meshes, curves, heightmaps );
 		WriteWhole( base + ".meshes", bytes.data(), bytes.size() );
 		WriteWhole( mapPath, text.out.data(), text.out.size() );

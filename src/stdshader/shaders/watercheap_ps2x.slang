@@ -57,6 +57,8 @@ DX9_SAMPLER( 3 ) Sampler2D FlowSampler;
 DX9_SAMPLER( 4 ) Sampler2D FlowNoiseSampler;
 DX9_SAMPLER( 6 ) SamplerCube NormalizeSampler;
 
+#include "gmx_sun.slang"
+
 struct PS_INPUT
 {
 	float4 fragCoord				: SV_Position;
@@ -195,6 +197,14 @@ float4 main( PS_INPUT i ) : SV_Target
 
 	HALF3 reflectVect = CalcReflectionVectorUnnormalized( worldSpaceNormal, worldSpaceEye );
 	HALF3 specularLighting = ENV_MAP_SCALE * texCUBE( EnvmapSampler, reflectVect ).xyz;
+	float3 waterColour = g_WaterFogColor.xyz;
+	if ( DX9_AIR != 0 )
+	{
+		// in place of a cubemap of one hour
+		if ( dx9_airWorld[0].w != 0.0 )
+			specularLighting = GmxAirMirrored( reflectVect );
+		waterColour *= GmxWaterLight();
+	}
 	specularLighting *= g_ReflectTint.xyz;
 
 	HALF flFresnelFactor;
@@ -234,9 +244,9 @@ float4 main( PS_INPUT i ) : SV_Target
 	{
 		flAlpha = 1.0f;
 		if ( HDRTYPE == 0 || HDRENABLED == 0 )
-			specularLighting = lerp( g_WaterFogColor.xyz, specularLighting, flFresnelFactor );
+			specularLighting = lerp( waterColour, specularLighting, flFresnelFactor );
 		else
-			specularLighting = lerp( GammaToLinear( g_WaterFogColor.xyz ), specularLighting, flFresnelFactor );
+			specularLighting = lerp( GammaToLinear( waterColour ), specularLighting, flFresnelFactor );
 	}
 
 	// multiply the color by alpha.since we are using alpha blending to blend against dest alpha for borders.

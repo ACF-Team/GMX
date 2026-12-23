@@ -1,6 +1,7 @@
 #include "gmx/server/lua_doubles_patch.h"
 
 #include "gmx/activation.h"
+#include "gmx/air/air_library.h"
 #include "gmx/fatal.h"
 #include "gmx/hooking/detour.h"
 #include "gmx/log.h"
@@ -58,6 +59,7 @@ namespace gmx::server
 			if (auto vectors = lua::InstallVectorLibrary(*api, L); !vectors)
 				return std::unexpected(std::format("Vector: {}", vectors.error()));
 			lua::InstallGmxTable(*api, L);
+			air::InstallAirLibrary(*api, L, air::Realm::Server);
 			if (auto entities = InstallEntityFunctions(*api, L); !entities)
 				return std::unexpected(std::format("entity functions: {}", entities.error()));
 			if (auto queries = InstallQueryFunctions(*api, L); !queries)

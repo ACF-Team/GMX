@@ -752,6 +752,8 @@ static ConVar gmx_sun_quality( "gmx_sun_quality", "2", FCVAR_ARCHIVE,
 static ConVar gmx_detail_distance( "gmx_detail_distance", "1", FCVAR_ARCHIVE,
 	"How far a GMX map's grass is drawn, times the map's own distance. 0 draws none", true, 0.0f, true, 4.0f );
 
+static ConVar gmx_sky_quality( "gmx_sky_quality", "2", FCVAR_ARCHIVE, "Atmospheres on GMX maps: 0 none, 1 low, 2 medium, 3 high", true, 0.0f, true, 3.0f );
+
 class CGmxShaderApi : public IGmxShaderApi
 {
 public:
@@ -860,6 +862,25 @@ public:
 	{
 		if ( s_pDevice )
 			s_pDevice->DrawMarks( draws, count );
+	}
+
+	int SkyQuality() override
+	{
+		return gmx_sky_quality.GetInt();
+	}
+
+	void SetAir( const GmxAir *air ) override
+	{
+		if ( s_pDevice )
+			s_pDevice->SetAir( air, gmx_sky_quality.GetInt() );
+	}
+
+	void DrawAirSky( const float *view, const float *projection, float scale ) override
+	{
+		if ( !s_pDevice )
+			return;
+		GmxCommitViewport();
+		s_pDevice->DrawAirSky( view, projection, scale );
 	}
 
 	void SetPlainLook( const GmxPlainLook *look ) override

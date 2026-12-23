@@ -105,3 +105,104 @@
 
 	targetname(target_source) : "Name (Read notes)" : : "The name that other entities refer to this entity by. Setting this will allow scripts to control this entity, but will also substantially increase filesize of the map."
 ]
+
+@SolidClass base(worldspawn) = worldspawn : "This is the world entity. Each map can only contain one, and it's automatically created for you."
+[
+	airdensity(float) : "Air Density" : "1" : "Times physenv's air density, outside of any gmx_atmosphere."
+]
+
+@PointClass base(Targetname, Parentname, Angles) color(120 170 255) = gmx_atmosphere : "An atmosphere. Earth's when nothing is set."
+[
+	shape(choices) : "Shape" : 0 =
+	[
+		0 : "Flat"
+		1 : "Box"
+		2 : "Island"
+		3 : "Planet"
+	]
+	size(vector) : "Size" : "8192 8192 8192" : "Box"
+	radius(float) : "Radius" : "4096" : "Island"
+	sidefade(float) : "Side Fade" : "0" : "0: a quarter of the way in"
+	sealevel(float) : "Sea Level" : "0" : "From this entity. A planet's radius"
+	karmanline(float) : "Karman Line" : "0" : "From sea level. 0: 100 km, or the shape's top"
+	density(float) : "Density" : "2" : "At sea level"
+	falloff(float) : "Fall Off" : "0" : "Height for 1 / e of the air. 0: Earth's"
+	physical(choices) : "Physical" : 0 =
+	[
+		0 : "No"
+		1 : "Yes"
+	]
+	visual(choices) : "Visual" : 1 =
+	[
+		0 : "No"
+		1 : "Yes"
+	]
+	lightspherical(choices) : "Light as if Spherical" : 1 =
+	[
+		0 : "No"
+		1 : "Yes"
+	]
+	lightradius(float) : "Light Radius" : "0" : "0: Earth's"
+	gascolor(color255) : "Gas Color" : "45 104 255"
+	gas(float) : "Gas" : "1" : "1: Earth's"
+	hazecolor(color255) : "Haze Color" : "255 255 255"
+	haze(float) : "Haze" : "1" : "1: Earth's"
+	hazedark(float) : "Haze Darkness" : "1"
+	hazeforward(float) : "Haze Glow" : "0.8" : "Around the sun, -1 to 1"
+	hazefalloff(float) : "Haze Fall Off" : "0" : "0: Earth's"
+	ozonecolor(color255) : "Ozone Color" : "255 184 8" : "The light it takes"
+	ozone(float) : "Ozone" : "1" : "1: Earth's"
+]
+
+@PointClass base(Targetname, Parentname) color(150 190 255) = gmx_atmosphere_layer : "A change to the air between two heights. Parent it to a gmx_atmosphere."
+[
+	low(float) : "Low" : "0" : "From sea level"
+	high(float) : "High" : "0" : "From sea level. 0: the Karman line"
+	blend(float) : "Blend" : "0" : "0: a quarter of its height"
+	share(float) : "Air at Low" : "-1" : "1: as at sea level. -1: no change"
+	falloff(float) : "Fall Off at Low" : "0" : "0: smooth"
+	added(float) : "Added Air" : "0" : "1: as at sea level"
+	gascolor(color255) : "Gas Color" : "45 104 255"
+	gas(float) : "Gas" : "0"
+	hazecolor(color255) : "Haze Color" : "255 255 255"
+	haze(float) : "Haze" : "0"
+	hazedark(float) : "Haze Darkness" : "1"
+	ozonecolor(color255) : "Ozone Color" : "255 184 8" : "The light it takes"
+	ozone(float) : "Ozone" : "0"
+]
+
+@PointClass base(Targetname, Parentname) iconsprite("editor/light_env.vmt") color(255 240 180) = gmx_star : "A sun. It shines the way it points."
+[
+	angles(angle) : "Pitch Yaw Roll (Y Z X)" : "50 0 0"
+	on(choices) : "On" : 1 =
+	[
+		0 : "No"
+		1 : "Yes"
+	]
+	starcolor(color255) : "Color" : "255 255 255"
+	brightness(float) : "Brightness" : "200"
+	starsize(float) : "Size" : "0.53" : "Degrees of sky"
+	distant(choices) : "Endlessly Far" : 1 =
+	[
+		0 : "No"
+		1 : "Yes"
+	]
+]
+
+@PointClass base(Targetname) color(255 200 120) = gmx_day_cycle : "Day and night. Its star is where it points at noon."
+[
+	star(target_destination) : "Star" : "" : "None: the sun"
+	timeofday(float) : "Time of Day" : "12"
+	daylength(float) : "Day Length" : "24" : "Minutes"
+	running(choices) : "Running" : 1 =
+	[
+		0 : "No"
+		1 : "Yes"
+	]
+]
+
+@PointClass base(Targetname, Parentname, Angles) color(90 90 140) = gmx_space : "What's behind all the air."
+[
+	stars(float) : "Stars" : "1" : "Brightness"
+	spacecolor(color255) : "Color" : "0 0 0"
+]

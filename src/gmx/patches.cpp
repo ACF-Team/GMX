@@ -1,5 +1,6 @@
 #include "gmx/patches.h"
 
+#include "gmx/air/air_library.h"
 #if defined(_WIN32)
 #include "gmx/client/bone_setup_patch.h"
 #include "gmx/client/client_frame_patch.h"
@@ -48,6 +49,7 @@
 #include "gmx/vphysics/constraint_solver_patch.h"
 #include "gmx/vphysics/contact_point_patch.h"
 #include "gmx/vphysics/creation_patch.h"
+#include "gmx/vphysics/drag_patch.h"
 #include "gmx/vphysics/position_patch.h"
 #include "gmx/vphysics/shadow_patch.h"
 #include "gmx/vphysics/hull_patch.h"
@@ -73,6 +75,7 @@ namespace gmx
 		both(std::make_unique<engine::MapFilesPatch>());
 		both(std::make_unique<lua::ChunkLoaderPatch>());
 		both(std::make_unique<lua::AddonFixesPatch>());
+		both(std::make_unique<air::AirLuaPatch>());
 		both(std::make_unique<lua::UpdatePatch>());
 		both(std::make_unique<vphysics::PolysoupPatch>());
 		both(std::make_unique<engine::HandshakePatch>());
@@ -126,6 +129,7 @@ namespace gmx
 		both(std::make_unique<vphysics::PositionPatch>());
 		both(std::make_unique<vphysics::ContactPointPatch>());
 		both(std::make_unique<vphysics::ShadowPatch>());
+		both(std::make_unique<vphysics::DragPatch>());
 		server(std::make_unique<engine::PartitionPatch>());
 		both(std::make_unique<engine::TracePatch>(game ? engine::TraceRole::Both : engine::TraceRole::Server));
 		server(std::make_unique<engine::PvsPatch>());

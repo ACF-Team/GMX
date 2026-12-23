@@ -1,0 +1,65 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+
+// What the air does in one view: SKY all around the eye, else in front of it, step by step
+
+#include "air.glsl"
+#include "air_march.glsl"
+
+layout( local_size_x = 8, local_size_y = 8 ) in;
+
+#ifdef SKY
+
+layout( set = 0, binding = 5, rgba16f ) uniform writeonly image2D made;
+
+void main()
+{
+	const ivec2 size = imageSize( made ), at = ivec2( gl_GlobalInvocationID.xy );
+	if ( any( greaterThanEqual( at, size ) ) )
+		return;
+	const Atmosphere a = airs[0];
+	const float around = ( float( at.x ) + 0.5 ) / float( size.x ) * 2.0 * PI, dip = HorizonDip( a );
+	const int half_ = size.y / 2;
+	// the horizon is between the two halves, nothing's kept right on it
+	const bool over = at.y < half_;
+	const float s = float( over ? half_ - 1 - at.y : at.y - half_ ) / float( half_ - 1 );
+	const float up = -dip + ( over ? s * s * ( PI * 0.5 + dip ) + 1e-5 : -s * s * ( PI * 0.5 - dip ) - 1e-5 );
+	const vec3 x = SkyAcross( a ), y = cross( a.up.xyz, x );
+	const vec3 way = normalize( ( x * cos( around ) + y * sin( around ) ) * cos( up ) + a.up.xyz * sin( up ) );
+	vec3 light = vec3( 0.0 ), through = vec3( 1.0 );
+	const bool lands = Look( way, 0, count.y, volume.w, light, through );
+	imageStore( made, at, vec4( light, lands ? 0.0 : dot( through, vec3( 0.3, 0.5, 0.2 ) ) ) );
+}
+
+#else
+
+layout( set = 0, binding = 6, rgba16f ) uniform writeonly image3D lights;
+layout( set = 0, binding = 7, rgba16f ) uniform writeonly image3D lefts;
+
+void main()
+{
+	const ivec3 size = imageSize( lights );
+	const ivec2 at = ivec2( gl_GlobalInvocationID.xy );
+	if ( any( greaterThanEqual( at, size.xy ) ) )
+		return;
+	// from edge to edge, the outermost are right on it
+	const vec2 flat_ = ( vec2( at ) / vec2( size.xy - 1 ) * vec2( 2.0, -2.0 ) + vec2( -1.0, 1.0 ) + middle.xy ) * vec2( view[0].w, view[1].w );
+	const vec3 way = normalize( view[0].xyz * flat_.x + view[1].xyz * flat_.y + view[2].xyz );
+	vec3 light = vec3( 0.0 ), through = vec3( 1.0 );
+	float t = volume.x;
+	for ( int z = 0; z < size.z; z++ )
+	{
+		if ( z > 0 )
+		{
+			const float s = float( z ) / float( size.z - 1 ), next = volume.x + volume.y * s * s;
+			const float dt = 0.5 * ( next - t );
+			Go( way, t + 0.5 * dt, dt, 0, count.x, light, through );
+			Go( way, t + 1.5 * dt, dt, 0, count.x, light, through );
+			t = next;
+		}
+		imageStore( lights, ivec3( at, z ), vec4( light, 1.0 ) );
+		imageStore( lefts, ivec3( at, z ), vec4( through, 1.0 ) );
+	}
+}
+
+#endif

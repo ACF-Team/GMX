@@ -672,7 +672,7 @@ VkShaderModule CVkShader::Module( const DxsoVariant_t &variant )
 		return VK_NULL_HANDLE;
 	for ( Variant_t &v : m_Variants )
 	{
-		if ( v.key.depthSamplers == variant.depthSamplers && v.key.vsOutputs == variant.vsOutputs && v.key.psReads == variant.psReads )
+		if ( v.key.depthSamplers == variant.depthSamplers && v.key.vsOutputs == variant.vsOutputs && v.key.psReads == variant.psReads && v.key.air == variant.air )
 			return v.module;
 	}
 

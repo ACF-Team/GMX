@@ -50,6 +50,12 @@ namespace gmx::client
 		textureWatch = outer;
 	}
 
+	const world::Heavens& DrawHost::Heavens()
+	{
+		static const world::Heavens none;
+		return none;
+	}
+
 	int DrawHost::SunQuality()
 	{
 		auto* api = ShaderApi();

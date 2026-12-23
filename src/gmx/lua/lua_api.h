@@ -78,6 +78,7 @@ namespace gmx::lua
 		/// Pushes "chunk:line: " for the function at that level, as luaL_error puts before its message
 		void (*where)(lua_State*, int) = nullptr;
 		int (*pcall)(lua_State*, int, int, int) = nullptr;
+		int (*loadbuffer)(lua_State*, const char* text, std::size_t size, const char* name, const char* mode) = nullptr;
 
 		// only for running Lua outside the game
 		lua_State* (*newstate)() = nullptr;

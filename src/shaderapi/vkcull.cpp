@@ -62,7 +62,7 @@ void CVkDevice::FullBarrier()
 	vkCmdPipelineBarrier2( Cmd(), &dep );
 }
 
-VkPipeline CVkDevice::CullPipeline( const uint32_t *pCode, size_t size )
+VkPipeline CVkDevice::ComputePipeline( const uint32_t *pCode, size_t size, VkPipelineLayout layout )
 {
 	VkShaderModuleCreateInfo mci = { VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO };
 	mci.codeSize = size;
@@ -71,7 +71,7 @@ VkPipeline CVkDevice::CullPipeline( const uint32_t *pCode, size_t size )
 	ci.stage = { VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO };
 	ci.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
 	ci.stage.pName = "main";
-	ci.layout = m_CullLayout;
+	ci.layout = layout;
 	VkPipeline pipeline = VK_NULL_HANDLE;
 	if ( vkCreateShaderModule( m_Device, &mci, nullptr, &ci.stage.module ) != VK_SUCCESS )
 		return VK_NULL_HANDLE;
@@ -105,9 +105,9 @@ void CVkDevice::InitCull()
 	pci.pSetLayouts = &m_CullSetLayout;
 	if ( vkCreatePipelineLayout( m_Device, &pci, nullptr, &m_CullLayout ) != VK_SUCCESS || vkCreateSampler( m_Device, &sci, nullptr, &m_CullSampler ) != VK_SUCCESS )
 		return;
-	m_CullPipelines[0] = CullPipeline( g_CullCS, sizeof( g_CullCS ) );
-	m_CullPipelines[1] = CullPipeline( g_PyramidCS, sizeof( g_PyramidCS ) );
-	m_CullPipelines[2] = CullPipeline( g_PyramidSamplesCS, sizeof( g_PyramidSamplesCS ) );
+	m_CullPipelines[0] = ComputePipeline( g_CullCS, sizeof( g_CullCS ), m_CullLayout );
+	m_CullPipelines[1] = ComputePipeline( g_PyramidCS, sizeof( g_PyramidCS ), m_CullLayout );
+	m_CullPipelines[2] = ComputePipeline( g_PyramidSamplesCS, sizeof( g_PyramidSamplesCS ), m_CullLayout );
 	m_bCullReady = m_CullPipelines[0] && m_CullPipelines[1] && m_CullPipelines[2] && InitPlants();
 	if ( !m_bCullReady )
 		Warning( "vk13: no compute pipelines, nothing hidden is left out\n" );

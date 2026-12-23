@@ -73,6 +73,8 @@ namespace gmx::editor_view
 		float starFade = 1.5f;
 		std::string starTexture = "skybox/starfield";
 	};
+	/// Draws a water material without reflections, which only the game renders
+	void MakeWaterCheap(const std::string& material);
 	/// Around the eye, behind everything drawn after it
 	void DrawSky(const std::string& name, const SkyPaint& paint, const double (&view)[16], const double (&projection)[16]);
 

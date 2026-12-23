@@ -1,4 +1,5 @@
 #include "gmx/platform/windows/pe_image.h"
+#include "gmx/vphysics/drag_sites.h"
 #include "gmx/vphysics/broadphase_patch.h"
 #include "gmx/vphysics/constraint_patch.h"
 #include "gmx/vphysics/constraint_solver_patch.h"
@@ -198,4 +199,11 @@ TEST_F(ShippedVPhysics, FindsTheContactPoint)
 	auto sites = gmx::vphysics::ContactPointSites::Locate(image_);
 	ASSERT_TRUE(sites) << sites.error();
 	EXPECT_EQ(sites->getContactPoint - image_.base, 0x13550u);
+}
+
+TEST_F(ShippedVPhysics, FindsDrag)
+{
+	auto simulate = gmx::vphysics::sites::DragSimulation.Resolve(image_);
+	ASSERT_TRUE(simulate) << simulate.error();
+	EXPECT_EQ(simulate->Address() - image_.base, 0x16370u);
 }

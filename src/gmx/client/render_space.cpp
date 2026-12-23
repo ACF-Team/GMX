@@ -150,13 +150,18 @@ namespace gmx::client
 		});
 	}
 
-	std::optional<std::array<float, 3>> CurrentEye()
+	std::optional<std::array<float, 16>> CurrentView()
 	{
-		auto view = WithContext([](void* context) {
+		return WithContext([](void* context) {
 			Matrix out{};
 			Virtual<GetMatrixFn>(context, getMatrixSlot_)(context, MaterialView, &out);
 			return out;
 		});
+	}
+
+	std::optional<std::array<float, 3>> CurrentEye()
+	{
+		auto view = CurrentView();
 		if (!view)
 			return std::nullopt;
 		// the inverse of a rotation then a move: -R^T t

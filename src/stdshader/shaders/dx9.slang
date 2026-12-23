@@ -78,6 +78,13 @@ float4 tex2D( Sampler2DShadow s, float2 t ) { return s.SampleCmp( t, 0 ).xxxx; }
 	float4 dx9_clipPlanes[8];
 	float4 dx9_depth;			// x: 1 where depth is reversed, y: 1 with dx9_depthRow, z: share nearer, w: depth nearer
 	float4 dx9_depthRow;		// the projection's z from w: a, b, and reversed: 1 - a, -b
+	float4 dx9_air;				// how haze goes on it, what its light is multiplied by, 1 for a linear target, how far it's dithered
+	float4 dx9_airPixel;		// from a pixel to the way there, one unit ahead: scale, then what's added
+	float4 dx9_airRay;			// from that to where it is across the volume
+	float4 dx9_airVolume;		// where the volume starts, 1 / how far it goes, its steps, how far land fades out at its edges
+	float4 dx9_airLand[2];		// from the way there times how far ahead it is to a place on the map's land, -1 to 1
+	float4 dx9_airSky[3];		// from the way there to around and up in the sky, w 1 / how far ahead the view ends, the horizon's dip, 1 for air like Earth's
+	float4 dx9_airWorld[3];		// the same from a way in the world, w 1 for an eye that's in the air
 };
 
 // HLSL matrices are column major, each register is a column
@@ -243,6 +250,103 @@ float4 dx9_output( float4 color )
 	return color;
 }
 
+// 1 with an atmosphere in the view
+[vk::constant_id( 100 )] const int DX9_AIR = 0;
+[[vk::binding( 29, 0 )]] Sampler3D gmx_airLights;
+[[vk::binding( 30, 0 )]] Sampler3D gmx_airLefts;
+[[vk::binding( 31, 0 )]] Sampler2D gmx_airAround;
+
+// The air's light as a photograph has it: more contrast and deeper colours, and what's too bright keeps its colour. Has to
+// agree with sky.frag's Film
+float3 GmxAirFilm( float3 light )
+{
+	float earthly = dx9_airSky[2].w;
+	light = 0.3 * pow( max( light, 0.0 ) / 0.27, 1.4 );
+	// red and blue light together make white, not green, but for three lone colours
+	light = max( lerp( dot( light, float3( 0.2126, 0.7152, 0.0722 ) ).xxx, light, 1.2 ), 0.0 );
+	light.g = lerp( light.g, min( light.g, 0.42 * ( light.r + light.b ) + 0.16 * max( light.r, light.b ) ), earthly );
+	float most = max( light.r, max( light.g, light.b ) );
+	if ( most <= 0.35 )
+		return light;
+	float shown = 0.35 + 0.55 * ( 1.0 - exp( ( 0.35 - most ) / 1.1 ) );
+	return lerp( light * ( shown / most ), float3( shown, shown, shown ), clamp( ( most - 2.0 ) / 60.0, 0.0, 0.06 ) );
+}
+
+// What the sky pass draws that way when nothing's in front, sky.frag's
+float3 GmxAirAround( float x, float y, float z )
+{
+	uint w, h;
+	gmx_airAround.GetDimensions( w, h );
+	float dip = dx9_airSky[1].w, rows = float( h / 2 );
+	float up = asin( clamp( z, -1.0, 1.0 ) ) + dip;
+	float s = sqrt( up >= 0.0 ? up / ( 1.57079633 + dip ) : -up / ( 1.57079633 - dip ) ) * ( rows - 1.0 );
+	float2 at = float2( atan2( y, x ) / 6.28318531, ( up >= 0.0 ? rows - 0.5 - s : rows + 0.5 + s ) / ( rows * 2.0 ) );
+	return GmxAirFilm( gmx_airAround.SampleLevel( at, 0.0 ).rgb );
+}
+
+float3 GmxAirBehind( float3 way )
+{
+	return GmxAirAround( dot( dx9_airSky[0].xyz, way ), dot( dx9_airSky[1].xyz, way ), dot( dx9_airSky[2].xyz, way ) );
+}
+
+// What water mirrors that way in the world. Nothing under the horizon
+float3 GmxAirMirrored( float3 way )
+{
+	way = normalize( way );
+	return GmxAirAround( dot( dx9_airWorld[0].xyz, way ), dot( dx9_airWorld[1].xyz, way ), max( dot( dx9_airWorld[2].xyz, way ), 0.01 ) );
+}
+
+// An atmosphere's haze on what's drawn, by how far it is from the eye. Has to agree with vkdxso.cpp's gmx_air
+float3 GmxAir( float4 color, float4 fragCoord )
+{
+	int mode = int( dx9_air.x );
+	if ( mode == 0 )
+		return color.rgb;
+	float2 ray = fragCoord.xy * dx9_airPixel.xy + dx9_airPixel.zw;
+	float away = length( float3( ray, 1.0 ) ) / fragCoord.w;
+	float steps = dx9_airVolume.z, x = saturate( ( away - dx9_airVolume.x ) * dx9_airVolume.y );
+	// its steps get longer with the square of the way, straight in between
+	float i = min( floor( sqrt( x ) * steps ), steps - 1.0 );
+	float f = saturate( ( x * steps * steps - i * i ) / ( 2.0 * i + 1.0 ) );
+	uint w, h, d;
+	gmx_airLights.GetDimensions( w, h, d );
+	float3 size = float3( w, h, d );
+	float3 at = ( float3( saturate( ray * dx9_airRay.xy + dx9_airRay.zw ) * ( size.xy - 1.0 ), i + f ) + 0.5 ) / size;
+	float3 light = GmxAirFilm( gmx_airLights.SampleLevel( at, 0.0 ).rgb ) * dx9_air.y, left = gmx_airLefts.SampleLevel( at, 0.0 ).rgb;
+	float3 c = dx9_air.z != 0.0 ? color.rgb : pow( max( color.rgb, 0.0 ), 2.2 );
+	// where the view or the map's land ends it goes over into what's drawn past it
+	float3 way = float3( ray, 1.0 ) / fragCoord.w, behind = float3( 0.0, 0.0, 0.0 );
+	float gone = smoothstep( 0.7, 1.0, way.z * dx9_airSky[0].w );
+	if ( dx9_airVolume.w > 0.0 )
+	{
+		float2 land = abs( float2( dot( dx9_airLand[0].xyz, way ) + dx9_airLand[0].w, dot( dx9_airLand[1].xyz, way ) + dx9_airLand[1].w ) );
+		gone = max( gone, smoothstep( 1.0 - dx9_airVolume.w, 1.0, max( land.x, land.y ) ) );
+	}
+	if ( gone > 0.0 )
+		behind = GmxAirBehind( normalize( way ) ) * dx9_air.y;
+	if ( mode == 1 )
+		c = lerp( c * left + light, behind, gone );
+	else if ( mode == 2 )
+		c *= left * ( 1.0 - gone );
+	else if ( mode == 3 )
+		c = lerp( c * left + light * color.a, behind * color.a, gone );
+	else
+	{
+		left.g *= 1.0 - gone;
+		// what it does shows less the more haze is in front of it, on something as bright as ground
+		float none = mode == 4 ? 1.0 : mode == 5 ? 0.5 : 0.0;
+		float seen = left.g * 0.25 / max( left.g * 0.25 + light.g, 1e-6 );
+		return lerp( float3( none, none, none ), color.rgb, seen );
+	}
+	c = dx9_air.z != 0.0 ? c : pow( max( c, 0.0 ), 1.0 / 2.2 );
+	if ( dx9_air.w != 0.0 )
+	{
+		float3 slope = dx9_air.z != 0.0 ? max( 2.2 * pow( max( c, 0.0 ), 0.545 ), 0.0774 ) : float3( 1.0, 1.0, 1.0 );
+		c += ( frac( 52.9829189 * frac( dot( fragCoord.xy, float2( 0.06711056, 0.00583715 ) ) ) ) - 0.5 ) * dx9_air.w * ( 1.0 - left.g ) * slope;
+	}
+	return c;
+}
+
 // ps 2.x gets fixed function fog on top, 3.0 doesn't. fragCoord is SV_Position, its w is 1 / w like GLSL's.
 float4 dx9_output( float4 color, float4 fragCoord, float4 vFog )
 {
@@ -261,6 +365,8 @@ float4 dx9_output( float4 color, float4 fragCoord, float4 vFog )
 		}
 		color.rgb = lerp( dx9_fogColor.rgb, color.rgb, saturate( f ) );
 	}
+	if ( DX9_AIR != 0 )
+		color.rgb = GmxAir( color, fragCoord );
 	return color;
 }
 

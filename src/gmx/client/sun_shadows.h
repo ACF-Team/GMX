@@ -117,6 +117,8 @@ namespace gmx::client
 		/// This frame's sun, the way its light goes, and how much of its light is left above the horizon
 		std::optional<math::Vector3d> sun;
 		double sunScale = 1.0;
+		/// The view's, in the world
+		math::Vector3d eye;
 		/// The sun's light now, and the sky's on a map that's lit live
 		math::Vector3d sunlight;
 		std::optional<world::SkyLight> sky;

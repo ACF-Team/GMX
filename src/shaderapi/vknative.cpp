@@ -107,7 +107,7 @@ CVkShader::CVkShader( CVkDevice *pDevice, const NativeShader_t *pNative, int nCo
 		m_Info.vsOutputs = v->varyings;
 }
 
-const VkSpecializationInfo *CVkShader::SpecInfo( SpecData_t &data ) const
+const VkSpecializationInfo *CVkShader::SpecInfo( SpecData_t &data, bool bAir ) const
 {
 	VK_LOCK();
 	if ( !m_pNative )
@@ -117,6 +117,11 @@ const VkSpecializationInfo *CVkShader::SpecInfo( SpecData_t &data ) const
 	{
 		data.entries[n] = { (uint32_t)i, (uint32_t)( n * sizeof( int32_t ) ), sizeof( int32_t ) };
 		data.values[n] = m_SpecValues[i];
+	}
+	if ( bAir )
+	{
+		data.entries[n] = { DXSO_CONSTANT_AIR, (uint32_t)( n * sizeof( int32_t ) ), sizeof( int32_t ) };
+		data.values[n++] = 1;
 	}
 	data.info.mapEntryCount = n;
 	data.info.pMapEntries = data.entries;

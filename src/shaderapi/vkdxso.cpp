@@ -82,6 +82,72 @@ static std::string Float( float f )
 
 
 // d3d9's math, where it differs from glsl's
+// dx9.slang's GmxAir
+static const char *DXSO_AIR = R"(
+vec3 air_film(vec3 light)
+{
+	float earthly = airSky[2].w;
+	light = 0.3 * pow(max(light, vec3(0.0)) / 0.27, vec3(1.4));
+	light = max(mix(vec3(dot(light, vec3(0.2126, 0.7152, 0.0722))), light, 1.2), vec3(0.0));
+	light.g = mix(light.g, min(light.g, 0.42 * (light.r + light.b) + 0.16 * max(light.r, light.b)), earthly);
+	float most = max(light.r, max(light.g, light.b));
+	if (most <= 0.35)
+		return light;
+	float shown = 0.35 + 0.55 * (1.0 - exp((0.35 - most) / 1.1));
+	return mix(light * (shown / most), vec3(shown), clamp((most - 2.0) / 60.0, 0.0, 0.06));
+}
+
+vec3 air_behind(vec3 way)
+{
+	float up = asin(clamp(dot(airSky[2].xyz, way), -1.0, 1.0)) + airSky[1].w, rows = float(textureSize(airAround, 0).y / 2);
+	float s = sqrt(up >= 0.0 ? up / (1.57079633 + airSky[1].w) : -up / (1.57079633 - airSky[1].w)) * (rows - 1.0);
+	return air_film(textureLod(airAround, vec2(atan(dot(airSky[1].xyz, way), dot(airSky[0].xyz, way)) / 6.28318531, (up >= 0.0 ? rows - 0.5 - s : rows + 0.5 + s) / (rows * 2.0)), 0.0).rgb);
+}
+
+vec3 gmx_air(vec4 color)
+{
+	vec2 ray = gl_FragCoord.xy * airPixel.xy + airPixel.zw;
+	float away = length(vec3(ray, 1.0)) / gl_FragCoord.w;
+	float steps = airVolume.z, x = clamp((away - airVolume.x) * airVolume.y, 0.0, 1.0);
+	float i = min(floor(sqrt(x) * steps), steps - 1.0);
+	float f = clamp((x * steps * steps - i * i) / (2.0 * i + 1.0), 0.0, 1.0);
+	vec3 size = vec3(textureSize(airLights, 0));
+	vec3 at = (vec3(clamp(ray * airRay.xy + airRay.zw, 0.0, 1.0) * (size.xy - 1.0), i + f) + 0.5) / size;
+	vec3 light = air_film(textureLod(airLights, at, 0.0).rgb) * air.y, left = textureLod(airLefts, at, 0.0).rgb;
+	vec3 c = air.z != 0.0 ? color.rgb : pow(max(color.rgb, vec3(0.0)), vec3(2.2));
+	int mode = int(air.x);
+	vec3 way = vec3(ray, 1.0) / gl_FragCoord.w, behind = vec3(0.0);
+	float gone = smoothstep(0.7, 1.0, way.z * airSky[0].w);
+	if (airVolume.w > 0.0)
+	{
+		vec2 land = abs(vec2(dot(airLand[0].xyz, way) + airLand[0].w, dot(airLand[1].xyz, way) + airLand[1].w));
+		gone = max(gone, smoothstep(1.0 - airVolume.w, 1.0, max(land.x, land.y)));
+	}
+	if (gone > 0.0)
+		behind = air_behind(normalize(way)) * air.y;
+	if (mode == 1)
+		c = mix(c * left + light, behind, gone);
+	else if (mode == 2)
+		c *= left * (1.0 - gone);
+	else if (mode == 3)
+		c = mix(c * left + light * color.a, behind * color.a, gone);
+	else
+	{
+		left.g *= 1.0 - gone;
+		float none = mode == 4 ? 1.0 : mode == 5 ? 0.5 : 0.0;
+		float seen = left.g * 0.25 / max(left.g * 0.25 + light.g, 1e-6);
+		return mix(vec3(none), color.rgb, seen);
+	}
+	c = air.z != 0.0 ? c : pow(max(c, vec3(0.0)), vec3(1.0 / 2.2));
+	if (air.w != 0.0)
+	{
+		vec3 slope = air.z != 0.0 ? max(2.2 * pow(max(c, vec3(0.0)), vec3(0.545)), vec3(0.0774)) : vec3(1.0);
+		c += (fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))) - 0.5) * air.w * (1.0 - left.g) * slope;
+	}
+	return c;
+}
+)";
+
 static const char *DXSO_HELPERS = R"(
 vec4 dx_mul(vec4 a, vec4 b)
 {
@@ -849,7 +915,7 @@ bool CDxsoTranslator::Run( std::string &glsl, DxsoShaderInfo_t &info, std::strin
 
 	g += Fmt( "layout(std140, set = 0, binding = %d) uniform Consts\n{\n\tvec4 c[%d];\n\tivec4 i[16];\n\tuvec4 b[4];\n};\n\n",
 		IsPixel() ? DXSO_BINDING_PS_CONSTS : DXSO_BINDING_VS_CONSTS, IsPixel() ? 224 : 256 );
-	g += Fmt( "layout(std140, set = 0, binding = %d) uniform State\n{\n\tvec4 halfPixel;\n\tvec4 fogColor;\n\tvec4 fogParams;\n\tivec4 fogMode;\n\tivec4 alphaTest;\n\tvec4 alphaRef;\n\tivec4 clipMask;\n\tvec4 clipPlanes[8];\n\tvec4 depth;\n\tvec4 depthRow;\n};\n\n", DXSO_BINDING_STATE );
+	g += Fmt( "layout(std140, set = 0, binding = %d) uniform State\n{\n\tvec4 halfPixel;\n\tvec4 fogColor;\n\tvec4 fogParams;\n\tivec4 fogMode;\n\tivec4 alphaTest;\n\tvec4 alphaRef;\n\tivec4 clipMask;\n\tvec4 clipPlanes[8];\n\tvec4 depth;\n\tvec4 depthRow;\n\tvec4 air;\n\tvec4 airPixel;\n\tvec4 airRay;\n\tvec4 airVolume;\n\tvec4 airLand[2];\n\tvec4 airSky[3];\n\tvec4 airWorld[3];\n};\n\n", DXSO_BINDING_STATE );
 
 	for ( int i = 0; i < 16; i++ )
 	{
@@ -1027,7 +1093,14 @@ bool CDxsoTranslator::Run( std::string &glsl, DxsoShaderInfo_t &info, std::strin
 					"\t\toC0.rgb = mix(fogColor.rgb, oC0.rgb, clamp(f, 0.0, 1.0));\n"
 					"\t}\n";
 			}
-			epilog = at + fog + epilog;
+			std::string air;
+			if ( m_Variant.air )
+			{
+				g += Fmt( "layout(set = 0, binding = %d) uniform sampler3D airLights;\nlayout(set = 0, binding = %d) uniform sampler3D airLefts;\n"
+					"layout(set = 0, binding = %d) uniform sampler2D airAround;\n", DXSO_BINDING_GMX_AIR, DXSO_BINDING_GMX_AIR + 1, DXSO_BINDING_GMX_SKY );
+				air = "\toC0.rgb = gmx_air(oC0);\n";
+			}
+			epilog = at + fog + air + epilog;
 		}
 	}
 
@@ -1041,6 +1114,8 @@ bool CDxsoTranslator::Run( std::string &glsl, DxsoShaderInfo_t &info, std::strin
 	if ( m_bUsesPredicate )
 		g += "bvec4 p0 = bvec4(false);\n";
 	g += DXSO_HELPERS;
+	if ( m_Variant.air )
+		g += DXSO_AIR;
 
 	for ( int l : m_Labels )
 		g += Fmt( "void L%d();\n", l );

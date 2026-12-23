@@ -27,6 +27,8 @@ namespace gmx::engine
 {
 	namespace
 	{
+		bool (*skyDrawer)() = nullptr;
+
 		// Frustum_t's planes
 		constexpr int FrustumPlanes = 6;
 
@@ -184,6 +186,11 @@ namespace gmx::engine
 					drawn(flags, view);
 			}
 		}
+	}
+
+	void SetSkyDrawer(bool (*draw)())
+	{
+		skyDrawer = draw;
 	}
 
 	void OnWorldListsDrawn(WorldListsDrawnFn drawn)
@@ -588,6 +595,8 @@ namespace gmx::engine
 		void DrawSkyBoxHook(float zFar, int faces)
 		{
 			auto& state = Current();
+			if (skyDrawer && skyDrawer())
+				return;
 			auto* context = worldShift ? RenderContext() : nullptr;
 			if (!context)
 				return state.drawSkyBox(zFar, faces);

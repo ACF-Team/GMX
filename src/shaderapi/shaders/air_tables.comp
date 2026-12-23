@@ -1,0 +1,118 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+
+// An atmosphere's tables, by height and how high the star is: THROUGH the share of its light that comes through to there,
+// AGAIN what's scattered more than once, SKYLIGHT all the sky gives something facing up
+
+#include "air.glsl"
+
+#ifdef THROUGH
+layout( local_size_x = 8, local_size_y = 8 ) in;
+#else
+layout( local_size_x = 4, local_size_y = 4 ) in;
+#endif
+
+layout( set = 0, binding = 4, rgba32f ) uniform writeonly image2DArray made;
+
+layout( push_constant ) uniform Constants
+{
+	vec4 land;
+	float radius, top, layer;
+	int into;
+};
+
+#ifdef THROUGH
+
+void main()
+{
+	const vec2 at = vec2( gl_GlobalInvocationID.xy ) / ( THROUGH_SIZE - 1.0 );
+	const float H = sqrt( top * ( top + 2.0 * radius ) ), rho = H * at.y;
+	const float h = rho * rho / ( radius + sqrt( rho * rho + radius * radius ) ), r = radius + h;
+	const float least = top - h, d = least + at.x * ( rho + H - least );
+	const float mu = d > 0.0 ? clamp( ( H * H - rho * rho - d * d ) / ( 2.0 * r * d ), -1.0, 1.0 ) : 1.0;
+	const float low = clamp( -r * mu, 0.0, d );
+	const float STEPS = 64.0;
+	vec3 lost = vec3( 0.0 );
+	float t = 0.0;
+	for ( float i = 0.0; i < STEPS; i++ )
+	{
+		const float next = StepAt( i + 1.0, STEPS, 0.0, d, low );
+		lost += MediumAt( Climb( r, h, mu, 0.5 * ( t + next ) ), top, layer ).lost * ( next - t );
+		t = next;
+	}
+	imageStore( made, ivec3( gl_GlobalInvocationID.xy, into ), vec4( exp( -lost ), 1.0 ) );
+}
+
+#else
+
+void main()
+{
+	const vec2 at = vec2( gl_GlobalInvocationID.xy ) / ( AGAIN_SIZE - 1.0 );
+	const float side = at.x * 2.0 - 1.0, starUp = side * abs( side ), h = at.y * at.y * top * 0.9999, r = radius + h;
+	const vec3 star = vec3( sqrt( max( 1.0 - starUp * starUp, 0.0 ) ), 0.0, starUp );
+#ifdef AGAIN
+	const int UP = 12, AROUND = 12;
+	const float STEPS = 24.0;
+#else
+	const int UP = 12, AROUND = 16;
+	const float STEPS = 32.0;
+#endif
+	vec3 sum = vec3( 0.0 ), share = vec3( 0.0 );
+	for ( int i = 0; i < UP * AROUND; i++ )
+	{
+		const float around = ( float( i % AROUND ) + 0.5 ) * 2.0 * PI / float( AROUND );
+#ifdef AGAIN
+		const float mu = 1.0 - 2.0 * ( float( i / AROUND ) + 0.5 ) / float( UP );
+#else
+		// as many for as much light on something facing up
+		const float mu = sqrt( ( float( i / AROUND ) + 0.5 ) / float( UP ) );
+#endif
+		const float across = sqrt( max( 1.0 - mu * mu, 0.0 ) );
+		const vec3 way = vec3( across * cos( around ), across * sin( around ), mu );
+		float near, end, down, unused;
+		Sphere( r, mu, radius, h, top, near, end );
+		const bool hits = Sphere( r, mu, radius, h, 0.0, down, unused ) && mu < 0.0 && down >= 0.0;
+		if ( hits )
+			end = down;
+		const float low = clamp( -r * mu, 0.0, end ), c = dot( way, star );
+		vec3 through = vec3( 1.0 ), light = vec3( 0.0 );
+		float t = 0.0;
+		for ( float s = 0.0; s < STEPS; s++ )
+		{
+			const float next = StepAt( s + 1.0, STEPS, 0.0, end, low ), dt = next - t, mid = 0.5 * ( t + next );
+			t = next;
+			const float height = max( Climb( r, h, mu, mid ), 0.0 );
+			const vec3 up = ( vec3( 0.0, 0.0, r ) + way * mid ) / ( radius + height );
+			const float starAt = dot( up, star );
+			const Medium m = MediumAt( height, top, layer );
+			const float lit = smoothstep( -0.005, 0.005, starAt - HorizonAt( radius, height ) );
+			const vec3 toStar = ThroughAt( height, starAt, radius, top, layer ) * lit;
+#ifdef AGAIN
+			const vec3 give = toStar * ( m.gas + m.haze ) / ( 4.0 * PI );
+#else
+			const vec3 give = toStar * ( m.gas * GasPhase( c ) + m.haze * HazePhase( c, m.forward ) ) + AgainAt( height, starAt, top, layer ) * ( m.gas + m.haze );
+#endif
+			const vec3 left = exp( -m.lost * dt ), over = ( 1.0 - left ) / max( m.lost, 1e-9 );
+			light += through * give * over;
+#ifdef AGAIN
+			share += through * ( m.gas + m.haze ) * over / float( UP * AROUND );
+#endif
+			through *= left;
+		}
+		if ( hits )
+		{
+			const vec3 up = ( vec3( 0.0, 0.0, r ) + way * end ) / radius;
+			const float starAt = dot( up, star );
+			light += through * land.rgb / PI * ThroughAt( 0.0, starAt, radius, top, layer ) * max( starAt, 0.0 );
+		}
+		sum += light;
+	}
+#ifdef AGAIN
+	sum = sum / float( UP * AROUND ) / ( 1.0 - min( share, vec3( 0.98 ) ) );
+#else
+	sum *= PI / float( UP * AROUND );
+#endif
+	imageStore( made, ivec3( gl_GlobalInvocationID.xy, into ), vec4( log( max( sum, vec3( 1e-14 ) ) ), 1.0 ) );
+}
+
+#endif

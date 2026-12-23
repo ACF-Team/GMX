@@ -173,6 +173,8 @@ namespace gmx::editor
 		if (!meshes_)
 			return nullptr;
 		meshes_->SetColors(MarkColorsOf(Look::Get()));
+		if (const auto text = sky_.Update(editor.Map().Objects()))
+			game_->SetEntities(*text);
 		if (const int number = game_->LevelNumber(); number != level_)
 		{
 			level_ = number;

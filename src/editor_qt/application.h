@@ -1,5 +1,6 @@
 #pragma once
 
+#include "editor_qt/logic/sky_text.h"
 #include "editor_qt/logic/areas.h"
 #include "editor_qt/logic/editor.h"
 #include "editor_qt/logic/store.h"
@@ -160,6 +161,7 @@ namespace gmx::editor
 		/// The compiled map the views have, and what the last one was made from
 		int level_ = 0;
 		Table levelObjects_;
+		SkyText sky_;
 		std::unique_ptr<MainWindow> main_;
 		std::vector<AreaHost*> hosts_;
 		QPointer<QWidget> preferences_;

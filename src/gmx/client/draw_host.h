@@ -3,6 +3,7 @@
 #include "gmx/client/world_effects.h"
 #include "gmx/level/level.h"
 #include "gmx/math/vector.h"
+#include "gmx/world/atmosphere.h"
 
 #include <cstdint>
 #include <functional>
@@ -49,6 +50,8 @@ namespace gmx::client
 		virtual std::optional<double> Time() { return std::nullopt; }
 		/// The way to the sun as env_sun has it. Nullopt without one
 		virtual std::optional<math::Vector3d> EnvSun() { return std::nullopt; }
+		/// The atmospheres, stars and space there are in this frame. It stays good until the next one
+		virtual const world::Heavens& Heavens();
 		/// gmx_sun_quality and gmx_detail_distance
 		virtual int SunQuality();
 		virtual float DetailDistance();

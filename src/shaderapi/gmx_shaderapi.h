@@ -35,7 +35,9 @@ struct GmxGroundConstants
 };
 
 // Stretches of a frame gmx.dll times on the GPU, its own numbering
-#define GMX_GPU_PARTS 8
+#define GMX_GPU_PARTS 9
+// The atmospheres', which the shader API times itself
+#define GMX_GPU_AIR 8
 
 // A frame the GPU finished, from timestamps
 struct GmxGpuFrame
@@ -199,6 +201,63 @@ struct GmxMarkDraw
 	bool over;					// nothing is in front of it
 };
 
+#define GMX_AIRS 4
+#define GMX_AIR_STARS 4
+#define GMX_AIR_HEIGHTS 256
+
+// The air at one height, shares of light for each unit it goes
+struct GmxAirHeight
+{
+	float gas[3];				// scattered by gas, and by haze
+	float haze[3];
+	float hazeForward;
+	float lost[3];				// all that's scattered or swallowed
+};
+
+enum GmxAirShape
+{
+	GMX_AIR_FLAT,
+	GMX_AIR_BOX,
+	GMX_AIR_ISLAND,
+	GMX_AIR_PLANET,
+};
+
+struct GmxAtmosphere
+{
+	double place[3][4];			// rows, from the frame to its own space
+	GmxAirShape shape;
+	double seaLevel;			// from its middle to the sea
+	double radius;				// the ground curves by, under the eye when it isn't a planet
+	double top;					// where it ends, over the sea
+	double extents[3];			// half a box's size, or an island's radius in the first
+	double sideFade;
+	unsigned long long made;	// another number for other heights, radius or top
+	GmxAirHeight heights[GMX_AIR_HEIGHTS];	// the one at i is at top * ( i / ( GMX_AIR_HEIGHTS - 1 ) )^2
+};
+
+struct GmxAirStar
+{
+	double place[3];			// in the frame, or the way to it
+	bool distant;				// it's that way from everywhere
+	float light[3];				// linear, outside of any air
+	float size;					// half of what it takes up, in radians
+};
+
+struct GmxAir
+{
+	int atmosphereCount;
+	int starCount;
+	GmxAtmosphere atmospheres[GMX_AIRS];
+	GmxAirStar stars[GMX_AIR_STARS];
+	float night[3];				// light there's from everywhere, always
+	float starlight;			// how bright the starry sky is
+	float space[3];				// what's behind that
+	float spaceTurn[3][3];		// rows, from the frame to the starry sky
+	float ground[3];			// what share of light the ground gives back where nothing's drawn
+	double landMin[2], landMax[2];	// the map's land in the frame. What's drawn there fades into what's past its edges
+	float landFade;				// how far from them, as a share of half its size. 0 for not at all
+};
+
 class IGmxShaderApi
 {
 public:
@@ -283,4 +342,13 @@ public:
 	virtual void FreeMarks( const GmxMarks &marks ) = 0;
 	// Render thread, in order with the drawing, into the target and viewport there are
 	virtual void DrawMarks( const GmxMarkDraw *draws, int count ) = 0;
+
+	// gmx_sky_quality, the player's choice: 0 no atmospheres, 1 low, 2 medium, 3 high
+	virtual int SkyQuality() = 0;
+	// Render thread, in order with the drawing: the draws after it in perspective views have this air in front of them, or
+	// none with null
+	virtual void SetAir( const GmxAir *air ) = 0;
+	// Render thread, in order with the drawing: the sky of the last SetAir behind all that's in the view. The view's
+	// matrices are rows for column vectors, scale is what its colours are multiplied by
+	virtual void DrawAirSky( const float *view, const float *projection, float scale ) = 0;
 };

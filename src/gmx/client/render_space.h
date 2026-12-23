@@ -27,6 +27,9 @@ namespace gmx::client
 	/// column vectors. Nullopt until SetRenderSpace
 	std::optional<std::array<float, 16>> CurrentViewProjection();
 
+	/// The current render context's view, row major for column vectors. Nullopt until SetRenderSpace
+	std::optional<std::array<float, 16>> CurrentView();
+
 	/// The current render context's projection, row major for column vectors. Nullopt until SetRenderSpace
 	std::optional<std::array<float, 16>> CurrentProjection();
 

@@ -21,7 +21,10 @@ add_library(gmx_level STATIC
 	gmx/partition/spatial_grid.cpp
 	gmx/patching/site.cpp
 	gmx/patching/target.cpp
+	gmx/world/air_light.cpp
+	gmx/world/atmosphere.cpp
 	gmx/world/ground_look.cpp
+	gmx/world/heavens.cpp
 	gmx/world/keyvalue_text.cpp
 	gmx/world/mesh_trace.cpp
 	gmx/world/model_lighting.cpp
@@ -63,10 +66,12 @@ endif()
 # needs of the program it's in comes through client/draw_host.h
 if(WIN32)
 	add_library(gmx_draw STATIC
+		gmx/client/air.cpp
 		gmx/client/detail_objects.cpp
 		gmx/client/draw_host.cpp
 		gmx/client/frame_profile.cpp
 		gmx/client/game_files.cpp
+		gmx/client/land_look.cpp
 		gmx/client/level_renderer.cpp
 		gmx/client/level_view.cpp
 		gmx/client/plants.cpp
@@ -86,6 +91,8 @@ endif()
 
 add_library(gmx STATIC
 	gmx/activation.cpp
+	gmx/air/air_library.cpp
+	gmx/air/heavens_now.cpp
 	gmx/boot.cpp
 	gmx/engine/partition_binary.cpp
 	gmx/engine/double_queries.cpp
@@ -152,6 +159,7 @@ add_library(gmx STATIC
 	gmx/vphysics/constraint_patch.cpp
 	gmx/vphysics/contact_point_patch.cpp
 	gmx/vphysics/creation_patch.cpp
+	gmx/vphysics/drag_patch.cpp
 	gmx/vphysics/fast_impact.cpp
 	gmx/vphysics/hull_patch.cpp
 	gmx/vphysics/impact_patch.cpp

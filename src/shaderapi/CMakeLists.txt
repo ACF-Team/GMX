@@ -123,6 +123,7 @@ add_library(gmx_shaderapi SHARED
 	vkworld.cpp
 	vkcull.cpp
 	vkplants.cpp
+	vkair.cpp
 	vkcache.cpp
 	vknative.cpp
 	vkdxso.cpp
@@ -175,7 +176,7 @@ endforeach()
 function(shaderapi_compute name shader variable)
 	add_custom_command(OUTPUT ${SHADERAPI_GEN}/${name}.h
 		COMMAND ${GLSLANG} -V --target-env vulkan1.3 ${ARGN} --vn ${variable} -o ${SHADERAPI_GEN}/${name}.h ${CMAKE_CURRENT_SOURCE_DIR}/shaders/${shader}
-		DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/shaders/${shader}
+		DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/shaders/${shader} ${AIR_PARTS}
 		VERBATIM)
 	target_sources(gmx_shaderapi PRIVATE ${SHADERAPI_GEN}/${name}.h)
 endfunction()
@@ -184,6 +185,14 @@ shaderapi_compute(plants_comp plants.comp g_PlantsCS)
 shaderapi_compute(pyramid_comp pyramid.comp g_PyramidCS)
 shaderapi_compute(pyramid_samples_comp pyramid.comp g_PyramidSamplesCS -DFROM_SAMPLES)
 shaderapi_compute(plain_frag plain.frag g_PlainPS)
+set(AIR_PARTS ${CMAKE_CURRENT_SOURCE_DIR}/shaders/air.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/air_march.glsl)
+shaderapi_compute(air_through_comp air_tables.comp g_AirThroughCS -DTHROUGH)
+shaderapi_compute(air_again_comp air_tables.comp g_AirAgainCS -DAGAIN)
+shaderapi_compute(air_skylight_comp air_tables.comp g_AirSkylightCS -DSKYLIGHT)
+shaderapi_compute(air_sky_comp air_view.comp g_AirSkyCS -DSKY)
+shaderapi_compute(air_volume_comp air_view.comp g_AirVolumeCS -DVOLUME)
+shaderapi_compute(sky_vert sky.vert g_SkyVS)
+shaderapi_compute(sky_frag sky.frag g_SkyPS)
 foreach(kind FACES LINES DOTS)
 	shaderapi_compute(marks_${kind}_vert marks.vert g_Marks${kind}VS -D${kind})
 	shaderapi_compute(marks_${kind}_frag marks.frag g_Marks${kind}PS -D${kind})

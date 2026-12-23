@@ -44,6 +44,7 @@ set(logicSources
 	logic/live_heights.cpp
 	logic/live_meshes.cpp
 	logic/settings.cpp
+	logic/sky_text.cpp
 	logic/store.cpp
 	logic/terrain_mode.cpp
 	logic/texture_lock.cpp

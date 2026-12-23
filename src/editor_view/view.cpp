@@ -1,12 +1,14 @@
 #include "editor_view/materials.h"
 #include "editor_view/view_api.h"
 
+#include "gmx/client/air.h"
 #include "gmx/client/level_renderer.h"
 #include "gmx/client/level_view.h"
 #include "gmx/client/live_meshes.h"
 #include "gmx/client/render_thread.h"
 #include "gmx/level/level_file.h"
 #include "gmx/log.h"
+#include "gmx/world/heavens.h"
 #include "gmx/world/keyvalue_text.h"
 #include "shaderapi/gmx_shaderapi.h"
 
@@ -14,6 +16,7 @@
 #include <array>
 #include <atomic>
 #include <cmath>
+#include <cstring>
 #include <filesystem>
 #include <format>
 #include <future>
@@ -37,6 +40,7 @@ namespace gmx::editor_view
 		public:
 			std::shared_ptr<const level::Level> level;
 			std::optional<Vector3d> sun;
+			world::Heavens heavens;
 			/// The view being drawn shows shapes only
 			bool plain = false;
 
@@ -52,6 +56,7 @@ namespace gmx::editor_view
 				return bytes;
 			}
 			std::optional<Vector3d> EnvSun() override { return sun; }
+			const world::Heavens& Heavens() override { return heavens; }
 			int SunQuality() override { return plain ? 0 : DrawHost::SunQuality(); }
 			float DetailDistance() override { return plain ? 0.0f : DrawHost::DetailDistance(); }
 		};
@@ -128,6 +133,55 @@ namespace gmx::editor_view
 					sky.paint.sunNormal[i] = static_cast<float>((*sky.sun)[i]);
 			}
 			return sky;
+		}
+
+		/// Nothing but the light gmxbsp gives a map with these entities
+		std::shared_ptr<const level::Level> LitLevel(const std::string& entities)
+		{
+			auto level = std::make_shared<level::Level>();
+			for (const auto& entity : world::ParseKeyValueBlocks(entities))
+			{
+				if (entity.Get("classname") != "light_environment")
+					continue;
+				auto light = [&](std::string_view key) -> std::optional<std::array<float, 3>> {
+					const auto text = entity.Get(key);
+					const auto n = text ? world::NumbersIn(*text) : std::vector<double>();
+					if (n.empty())
+						return std::nullopt;
+					std::array<float, 3> out{};
+					for (std::size_t i = 0; i < 3; ++i)
+						out[i] = static_cast<float>(std::pow(std::max(n[n.size() >= 3 ? i : 0], 0.0) / 255.0, 2.2) * (n.size() >= 4 ? n[3] / 255.0 : 1.0));
+					return out;
+				};
+				const auto sun = light("_light").value_or(std::array<float, 3>{});
+				const auto sky = light("_ambient").value_or(std::array{sun[0] * 0.5f, sun[1] * 0.5f, sun[2] * 0.5f});
+				const auto star = world::SunOfMap(std::array{entity});
+				constexpr int SkyLight = 3, SkyAmbient = 5;
+				gmxmap::WorldLight added{};
+				for (std::size_t i = 0; i < 3; ++i)
+				{
+					added.intensity[i] = sun[i];
+					added.normal[i] = star ? static_cast<float>(-star->direction[i]) : i == 2 ? -1.0f : 0.0f;
+				}
+				added.type = SkyLight;
+				level->light.worldLights.push_back(added);
+				std::ranges::copy(sky, added.intensity);
+				std::ranges::fill(added.normal, 0.0f);
+				added.type = SkyAmbient;
+				level->light.worldLights.push_back(added);
+				break;
+			}
+			if (!level->light.worldLights.empty())
+			{
+				level->world.lighting = gmxmap::Realtime;
+				level->light.live = true;
+			}
+			return level;
+		}
+
+		bool SameLight(const level::Level& a, const level::Level& b)
+		{
+			return std::ranges::equal(a.light.worldLights, b.light.worldLights, [](const gmxmap::WorldLight& x, const gmxmap::WorldLight& y) { return !std::memcmp(&x, &y, sizeof(x)); });
 		}
 
 		/// Lines and triangles into a camera's space
@@ -244,7 +298,7 @@ namespace gmx::editor_view
 					error_ = started.error();
 					return false;
 				}
-				host_.level = std::make_shared<const level::Level>();
+				host_.level = LitLevel("");
 				workshop_ = std::async(std::launch::async, [game = std::string(game)] { AddWorkshopFiles(game); }).share();
 				return true;
 			}
@@ -340,6 +394,12 @@ namespace gmx::editor_view
 			}
 			void FreeMarks(int marks) override { client::FreeLiveMarks(marks); }
 
+			void SetEntities(const char* text) override
+			{
+				entities_ = text ? std::optional<std::string>(text) : std::nullopt;
+				TakeEntities();
+			}
+
 			void MaterialSize(const char* material, int (&size)[2]) override { editor_view::MaterialSize(material, size); }
 
 			void AddView(void* window) override
@@ -367,6 +427,9 @@ namespace gmx::editor_view
 				camera.fov = std::atan(std::tan(frame.fov * std::numbers::pi / 360.0) * camera.aspect) * 360.0 / std::numbers::pi;
 				camera.halfHeight = frame.halfHeight;
 				camera.zNear = frame.nearest;
+				// as far as the game sees, from high up there's no less
+				if (client::HasAir())
+					camera.zFar = 1 << 23;
 				// depths near enough each other for clay's light
 				if (frame.halfHeight > 0.0 && frame.look == Look::Clay)
 				{
@@ -387,7 +450,7 @@ namespace gmx::editor_view
 				if (frame.look != Look::None && host_.level)
 				{
 					const bool plain = frame.look == Look::Lines || frame.look == Look::Clay;
-					if (!plain && frame.halfHeight <= 0.0 && !sky_.name.empty())
+					if (!plain && frame.halfHeight <= 0.0 && !sky_.name.empty() && !client::HasAir())
 						DrawSky(sky_.name, sky_.paint, Rows(space.view), Rows(space.projection));
 					auto& view = views_[window];
 					if (!view)
@@ -454,6 +517,25 @@ namespace gmx::editor_view
 					Take(std::move(*loaded));
 			}
 
+			void TakeEntities()
+			{
+				const auto& text = entities_ ? *entities_ : host_.level->entities;
+				if (!hasLevel_)
+				{
+					// lit from the start, not only once it's compiled
+					auto level = LitLevel(text);
+					if (!SameLight(*level, *host_.level))
+						host_.level = std::move(level);
+				}
+				sky_ = SkyOf(text);
+				// the map's own settings aren't among them
+				if (sky_.name.empty() && entities_)
+					sky_.name = SkyOf(host_.level->entities).name;
+				host_.sun = sky_.sun;
+				// its day stands still
+				host_.heavens = world::MapHeavens(world::ParseKeyValueBlocks(text), 0.0);
+			}
+
 			void Take(Loaded next)
 			{
 				loading_ = false;
@@ -462,12 +544,16 @@ namespace gmx::editor_view
 				// what's packed in the map
 				if (next.level)
 					AddFiles(next.file.string());
-				sky_ = next.level ? SkyOf(next.level->entities) : Sky();
-				host_.sun = sky_.sun;
 				hasLevel_ = next.level != nullptr;
 				++taken_;
 				// meshes are drawn without one too
-				host_.level = next.level ? next.level : std::make_shared<const level::Level>();
+				host_.level = next.level ? next.level : LitLevel("");
+				for (const auto& sea : host_.level->seas)
+				{
+					for (const auto material : {sea.surfaceMaterial, sea.undersideMaterial})
+						MakeWaterCheap(host_.level->MaterialName(material));
+				}
+				TakeEntities();
 				std::scoped_lock lock(mutex_);
 				if (shown_.ours)
 					spent_.push_back(shown_.file);
@@ -481,6 +567,7 @@ namespace gmx::editor_view
 			}
 
 			std::string error_;
+			std::optional<std::string> entities_;
 			Host host_;
 			Sky sky_;
 			std::map<void*, std::unique_ptr<client::LevelView>> views_;

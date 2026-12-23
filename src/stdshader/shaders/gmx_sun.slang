@@ -149,6 +149,14 @@ float3 GmxSunVertexLight( float3 position, float3 normal, bool halfLambert )
 	return gmx_sunColour.rgb * ( max( 0.0, term ) * GmxSunModelVisibility( visibility, NdotL ) );
 }
 
+#ifndef DX9_VERTEX_SHADER
+// What a water material's own colour is lit by, which is as bright at any hour without an atmosphere
+float3 GmxWaterLight()
+{
+	return gmx_sky.w == 0.0 ? float3( 1.0, 1.0, 1.0 ) : saturate( gmx_sky.rgb + gmx_sunColour.rgb * saturate( gmx_sunDirection.z ) );
+}
+#endif
+
 // What the debug modes draw in place of the surface's colour
 float3 GmxSunDebugColour( float visibility, int cascade )
 {

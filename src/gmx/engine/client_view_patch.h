@@ -28,6 +28,9 @@ namespace gmx::engine
 	using WorldListsDrawnFn = void (*)(unsigned long flags, const math::Vector3d& view);
 	void OnWorldListsDrawn(WorldListsDrawnFn drawn);
 
+	/// In place of the 2D skybox, in the view it's drawn in. False to leave it to the engine
+	void SetSkyDrawer(bool (*draw)());
+
 	/// g_Frustum, the view's, in the frame's coordinates
 	std::optional<math::Frustum> ViewFrustum();
 

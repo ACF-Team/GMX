@@ -36,6 +36,8 @@ namespace gmx::editor
 		std::pair<int, int> MaterialSize(const std::string& material);
 		/// The compiled map the views draw, empty for none. ours: it's removed once there's another
 		void SetLevel(const std::filesystem::path& file, bool ours = false);
+		/// The open map's entities for the sky and sun, in place of the compiled one's
+		void SetEntities(const std::string& text);
 		/// Different once the views have another one
 		int LevelNumber() const;
 

@@ -632,6 +632,16 @@ bool CVkDevice::AirForDraw( DxsoState_t &state )
 	memcpy( state.airLand, m_AirLand, sizeof( m_AirLand ) );
 	memcpy( state.airSky, m_AirSkyAxes, sizeof( m_AirSkyAxes ) );
 	memcpy( state.airWorld, m_AirWorldAxes, sizeof( m_AirWorldAxes ) );
+	// on something facing up
+	state.airWorld[1][3] = 1.0f;
+	if ( m_GmxSun.sky[3] != 0.0f )
+	{
+		const float lit[3] = { 0.2126f, 0.7152f, 0.0722f }, up = MAX( m_GmxSun.direction[2], 0.0f );
+		float day = 0.0f;
+		for ( int i = 0; i < 3; i++ )
+			day += lit[i] * ( m_GmxSun.sky[i] + m_GmxSun.colour[i] * up );
+		state.airWorld[1][3] = clamp( day, 0.0f, 1.0f );
+	}
 	return true;
 }
 

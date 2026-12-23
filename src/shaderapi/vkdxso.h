@@ -115,5 +115,5 @@ struct DxsoState_t
 	float airVolume[4];		// where the volume starts, 1 / how far it goes, its steps, how far land fades out at its edges
 	float airLand[2][4];	// from the way there times how far ahead it is to a place on the map's land, -1 to 1
 	float airSky[3][4];		// from the way there to around and up in the sky, w 1 / how far ahead the view ends, the horizon's dip, 1 for air like Earth's
-	float airWorld[3][4];	// the same from a way in the world, w 1 for an eye that's in the air
+	float airWorld[3][4];	// the same from a way in the world, w 1 for an eye that's in the air, how bright the day is
 };

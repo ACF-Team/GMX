@@ -4,6 +4,7 @@ struct Spot
 {
 	float h, mu;		// how high, and how far up the ray goes there
 	vec3 up;
+	vec3 way;			// the ray's, mirrored under the sea
 	float part;			// what the sides leave
 };
 
@@ -20,8 +21,16 @@ Spot SpotIn( Atmosphere a, vec3 way, float t )
 	s.h = Climb( r, a.up.w, mu, t );
 	s.up = normalize( a.up.xyz * r + way * t );
 	s.mu = dot( s.up, way );
+	s.way = way;
 	s.part = 1.0;
 	const int shape = int( a.size.z );
+	// an eye under the sea is one over it that sees what the sea mirrors
+	if ( ( shape == FLAT || shape == PLANET ) && s.h < 0.0 )
+	{
+		s.way = way - s.up * ( 2.0 * s.mu );
+		s.mu = -s.mu;
+		s.h = -s.h;
+	}
 	if ( shape == BOX || shape == ISLAND )
 	{
 		const vec3 at = vec3( dot( a.rows[0].xyz, way ), dot( a.rows[1].xyz, way ), dot( a.rows[2].xyz, way ) ) * t + vec3( a.rows[0].w, a.rows[1].w, a.rows[2].w );
@@ -133,11 +142,11 @@ void Go( vec3 way, float t, float dt, int first, int end, inout vec3 light, inou
 	for ( int s = 0; s < count.z; s++ )
 	{
 		const vec3 star = StarWay( s, p );
-		const float c = dot( way, star );
+		const float c = dot( spots[0].way, star );
 		vec3 straight = vec3( 1.0 ), again = vec3( 0.0 );
 		for ( int i = 0; i < count.x; i++ )
 		{
-			straight *= ToStar( airs[i], spots[i], p, way, star, dt, stars[s].light.w );
+			straight *= ToStar( airs[i], spots[i], p, spots[i].way, star, dt, stars[s].light.w );
 			if ( each[i].g > 0.0 )
 				again += each[i] * AgainAt( spots[i].h, dot( spots[i].up, star ), airs[i].size.y, airs[i].size.w );
 		}

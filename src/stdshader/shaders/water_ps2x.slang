@@ -342,7 +342,11 @@ float4 main( PS_INPUT i ) : SV_Target
 	// blend between refraction and fog color.
 	if ( bAboveWater )
 	{
-		vRefractColor = lerp( vRefractColor, vLightmappedWaterFogColor * LINEAR_LIGHT_SCALE, saturate( waterFogDepthValue - 0.05f ) );
+		float4 vFogLight = vLightmappedWaterFogColor * LINEAR_LIGHT_SCALE;
+		// what it reflects and refracts is hazed already
+		if ( DX9_AIR != 0 && ( bReflect || bRefract ) )
+			vFogLight.rgb = GmxAirOver( vFogLight.rgb, i.fragCoord );
+		vRefractColor = lerp( vRefractColor, vFogLight, saturate( waterFogDepthValue - 0.05f ) );
 	}
 	else
 	{
@@ -397,6 +401,9 @@ float4 main( PS_INPUT i ) : SV_Target
 		else
 		{
 			result = lerp( vRefractColor, vReflectColor, fFresnel );
+			// its normal is as good as the world's, on water that lies flat
+			if ( DX9_AIR != 0 && bAboveWater && dx9_airWorld[0].w != 0.0 )
+				result.rgb += fFresnel * GmxSunOnWater( GmxAirToEye( i.fragCoord ), vNormal.xyz ) * LINEAR_LIGHT_SCALE * ( 1.0 - result.rgb );
 		}
 	}
 	else if ( bRefract )

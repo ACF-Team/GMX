@@ -11,7 +11,7 @@
 #define cLightScale c[30]
 #define LINEAR_LIGHT_SCALE (cLightScale.x)
 #define LIGHT_MAP_SCALE (cLightScale.y)
-#define ENV_MAP_SCALE (cLightScale.z)
+#define ENV_MAP_SCALE (cLightScale.z * GmxEnvLight())
 #define GAMMA_LIGHT_SCALE (cLightScale.w)
 
 #define cFlashlightColor c[28]

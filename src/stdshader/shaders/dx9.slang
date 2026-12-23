@@ -84,7 +84,7 @@ float4 tex2D( Sampler2DShadow s, float2 t ) { return s.SampleCmp( t, 0 ).xxxx; }
 	float4 dx9_airVolume;		// where the volume starts, 1 / how far it goes, its steps, how far land fades out at its edges
 	float4 dx9_airLand[2];		// from the way there times how far ahead it is to a place on the map's land, -1 to 1
 	float4 dx9_airSky[3];		// from the way there to around and up in the sky, w 1 / how far ahead the view ends, the horizon's dip, 1 for air like Earth's
-	float4 dx9_airWorld[3];		// the same from a way in the world, w 1 for an eye that's in the air
+	float4 dx9_airWorld[3];		// the same from a way in the world, w 1 for an eye that's in the air, how bright the day is
 };
 
 // HLSL matrices are column major, each register is a column
@@ -296,12 +296,16 @@ float3 GmxAirMirrored( float3 way )
 	return GmxAirAround( dot( dx9_airWorld[0].xyz, way ), dot( dx9_airWorld[1].xyz, way ), max( dot( dx9_airWorld[2].xyz, way ), 0.01 ) );
 }
 
-// An atmosphere's haze on what's drawn, by how far it is from the eye. Has to agree with vkdxso.cpp's gmx_air
-float3 GmxAir( float4 color, float4 fragCoord )
+// What an atmosphere leaves of what's at a place in the view, its light, and how far the place goes over into behind
+struct GmxAirAt
 {
-	int mode = int( dx9_air.x );
-	if ( mode == 0 )
-		return color.rgb;
+	float3 light, left, behind;
+	float gone;
+};
+
+GmxAirAt GmxAirTo( float4 fragCoord )
+{
+	GmxAirAt air;
 	float2 ray = fragCoord.xy * dx9_airPixel.xy + dx9_airPixel.zw;
 	float away = length( float3( ray, 1.0 ) ) / fragCoord.w;
 	float steps = dx9_airVolume.z, x = saturate( ( away - dx9_airVolume.x ) * dx9_airVolume.y );
@@ -312,18 +316,53 @@ float3 GmxAir( float4 color, float4 fragCoord )
 	gmx_airLights.GetDimensions( w, h, d );
 	float3 size = float3( w, h, d );
 	float3 at = ( float3( saturate( ray * dx9_airRay.xy + dx9_airRay.zw ) * ( size.xy - 1.0 ), i + f ) + 0.5 ) / size;
-	float3 light = GmxAirFilm( gmx_airLights.SampleLevel( at, 0.0 ).rgb ) * dx9_air.y, left = gmx_airLefts.SampleLevel( at, 0.0 ).rgb;
-	float3 c = dx9_air.z != 0.0 ? color.rgb : pow( max( color.rgb, 0.0 ), 2.2 );
+	air.light = GmxAirFilm( gmx_airLights.SampleLevel( at, 0.0 ).rgb ) * dx9_air.y;
+	air.left = gmx_airLefts.SampleLevel( at, 0.0 ).rgb;
 	// where the view or the map's land ends it goes over into what's drawn past it
-	float3 way = float3( ray, 1.0 ) / fragCoord.w, behind = float3( 0.0, 0.0, 0.0 );
-	float gone = smoothstep( 0.7, 1.0, way.z * dx9_airSky[0].w );
+	float3 way = float3( ray, 1.0 ) / fragCoord.w;
+	air.behind = float3( 0.0, 0.0, 0.0 );
+	air.gone = smoothstep( 0.7, 1.0, way.z * dx9_airSky[0].w );
 	if ( dx9_airVolume.w > 0.0 )
 	{
 		float2 land = abs( float2( dot( dx9_airLand[0].xyz, way ) + dx9_airLand[0].w, dot( dx9_airLand[1].xyz, way ) + dx9_airLand[1].w ) );
-		gone = max( gone, smoothstep( 1.0 - dx9_airVolume.w, 1.0, max( land.x, land.y ) ) );
+		air.gone = max( air.gone, smoothstep( 1.0 - dx9_airVolume.w, 1.0, max( land.x, land.y ) ) );
 	}
-	if ( gone > 0.0 )
-		behind = GmxAirBehind( normalize( way ) ) * dx9_air.y;
+	if ( air.gone > 0.0 )
+		air.behind = GmxAirBehind( normalize( way ) ) * dx9_air.y;
+	return air;
+}
+
+// On a linear colour of something that's there
+float3 GmxAirOver( float3 color, float4 fragCoord )
+{
+	GmxAirAt air = GmxAirTo( fragCoord );
+	return lerp( color * air.left + air.light, air.behind, air.gone );
+}
+
+// The way from a place in the view to the eye, in the world. For an eye that's in the air
+float3 GmxAirToEye( float4 fragCoord )
+{
+	float3 way = float3( fragCoord.xy * dx9_airPixel.xy + dx9_airPixel.zw, 1.0 );
+	return -normalize( dx9_airWorld[0].xyz * dot( dx9_airSky[0].xyz, way ) + dx9_airWorld[1].xyz * dot( dx9_airSky[1].xyz, way ) +
+		dx9_airWorld[2].xyz * dot( dx9_airSky[2].xyz, way ) );
+}
+
+// How bright a cubemap is to be, which was taken by day
+float GmxEnvLight()
+{
+	return DX9_AIR != 0 ? dx9_airWorld[1].w : 1.0;
+}
+
+// An atmosphere's haze on what's drawn, by how far it is from the eye. Has to agree with vkdxso.cpp's gmx_air
+float3 GmxAir( float4 color, float4 fragCoord )
+{
+	int mode = int( dx9_air.x );
+	if ( mode == 0 )
+		return color.rgb;
+	GmxAirAt air = GmxAirTo( fragCoord );
+	float3 light = air.light, left = air.left, behind = air.behind;
+	float gone = air.gone;
+	float3 c = dx9_air.z != 0.0 ? color.rgb : pow( max( color.rgb, 0.0 ), 2.2 );
 	if ( mode == 1 )
 		c = lerp( c * left + light, behind, gone );
 	else if ( mode == 2 )

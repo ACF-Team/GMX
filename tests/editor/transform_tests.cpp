@@ -427,7 +427,6 @@ namespace gmx::editor
 		Bench bench;
 		auto& editor = bench.editor;
 		editor.Select({}, false);
-		const auto state = editor.Map().State();
 		for (const auto* command : {"object.move", "object.rotate", "object.scale", "object.mirror", "object.duplicate", "mesh.duplicate"})
 			EXPECT_FALSE(editor.commands.Run(command)) << command;
 		editor.Select(bench.a, false);
@@ -438,7 +437,6 @@ namespace gmx::editor
 		editor.commands.Run("object.move");
 		EXPECT_FALSE(editor.Running());
 		EXPECT_EQ(editor.Map().NextUndo()->name, "Lock");
-		(void)state;
 	}
 
 	TEST(EditorTransform, FarOutItStaysOnTheGrid)
@@ -606,8 +604,7 @@ namespace gmx::editor
 		}
 		// two boxes that don't touch
 		auto mesh = EditMesh::From(*BoxMesh({0, 0, 0}, {8, 8, 8}, {"a"}));
-		const auto second = mesh.Duplicate({{0, 1, 2, 3, 4, 5, 6, 7}, {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11}, {0, 1, 2, 3, 4, 5}});
-		(void)second;
+		mesh.Duplicate({{0, 1, 2, 3, 4, 5, 6, 7}, {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11}, {0, 1, 2, 3, 4, 5}});
 		const auto both = mesh.To();
 		auto one = MeshParts::Of(both, PartKind::Vertices);
 		one.vertices[0] = 1;

@@ -1,9 +1,11 @@
 # The editor's core: maps and what's done to them. Nothing of the window, the renderer or the game is in it
 add_library(gmx_editor STATIC
 	blocks.cpp
+	bounds.cpp
 	box_tree.cpp
 	document.cpp
 	files.cpp
+	heights.cpp
 	id.cpp
 	import_brush.cpp
 	import_map.cpp
@@ -13,9 +15,11 @@ add_library(gmx_editor STATIC
 	mesh_tree.cpp
 	object.cpp
 	object_text.cpp
+	pick.cpp
 	region.cpp
 	session.cpp
 	shared_text.cpp
+	spatial_index.cpp
 	table.cpp
 	text.cpp
 )

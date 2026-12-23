@@ -23,6 +23,8 @@ add_executable(gmx_tests
 	editor/mesh_tree_tests.cpp
 	editor/session_tests.cpp
 	editor/shared_text_tests.cpp
+	editor/spatial_index_tests.cpp
+	editor/spatial_speed_tests.cpp
 	editor/text_tests.cpp
 	level/level_light_tests.cpp
 	level/level_trace_tests.cpp

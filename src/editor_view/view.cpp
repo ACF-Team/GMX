@@ -1,0 +1,360 @@
+#include "editor_view/materials.h"
+#include "editor_view/view_api.h"
+
+#include "gmx/client/level_renderer.h"
+#include "gmx/client/level_view.h"
+#include "gmx/level/level_file.h"
+#include "gmx/log.h"
+#include "gmx/world/keyvalue_text.h"
+
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <cmath>
+#include <filesystem>
+#include <format>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <numbers>
+#include <optional>
+#include <thread>
+#include <utility>
+
+namespace gmx::editor_view
+{
+	namespace
+	{
+		using math::Vector3d;
+
+		class Host final : public client::DrawHost
+		{
+		public:
+			std::shared_ptr<const level::Level> level;
+			std::optional<Vector3d> sun;
+
+			std::shared_ptr<const level::Level> Level() override { return level; }
+			void* Materials() override { return MaterialSystem(); }
+			void* HardwareConfig() override { return editor_view::HardwareConfig(); }
+			IGmxShaderApi* ShaderApi() override { return static_cast<IGmxShaderApi*>(editor_view::ShaderApi()); }
+			std::optional<std::vector<std::uint8_t>> ReadFile(const std::string& name) override
+			{
+				std::vector<std::uint8_t> bytes;
+				if (!ReadGameFile(name, bytes))
+					return std::nullopt;
+				return bytes;
+			}
+			std::optional<Vector3d> EnvSun() override { return sun; }
+		};
+
+		class Sink final : public LogSink
+		{
+		public:
+			void Write(LogLevel, std::string_view line) override { WriteLog(std::string(line)); }
+		};
+
+		template <std::size_t N>
+		void TakeNumbers(const world::KeyValues& entity, std::string_view key, float (&out)[N])
+		{
+			const auto text = entity.Get(key);
+			const auto numbers = text ? world::NumbersIn(*text) : std::vector<double>();
+			for (std::size_t i = 0; i < N && numbers.size() == N; ++i)
+				out[i] = static_cast<float>(numbers[i]);
+		}
+		void TakeNumber(const world::KeyValues& entity, std::string_view key, float& out)
+		{
+			if (const auto number = entity.Number(key))
+				out = static_cast<float>(*number);
+		}
+
+		struct Sky
+		{
+			std::string name;
+			SkyPaint paint;
+			std::optional<Vector3d> sun;
+		};
+
+		/// From the level's entities
+		Sky SkyOf(const std::string& entities)
+		{
+			Sky sky;
+			for (const auto& entity : world::ParseKeyValueBlocks(entities))
+			{
+				const auto classname = entity.Get("classname").value_or("");
+				if (classname == "worldspawn")
+					sky.name = entity.Get("skyname").value_or("");
+				else if (classname == "env_sun" && !sky.sun)
+				{
+					const auto text = entity.Get("angles");
+					const auto angles = text ? world::NumbersIn(*text) : std::vector<double>();
+					const double pitch = entity.Number("pitch").value_or(angles.size() == 3 ? angles[0] : 0.0) * std::numbers::pi / 180.0;
+					const double yaw = (angles.size() == 3 ? angles[1] : 0.0) * std::numbers::pi / 180.0;
+					// the light goes down along them, the sun is the other way
+					sky.sun = Vector3d{-std::cos(yaw) * std::cos(pitch), -std::sin(yaw) * std::cos(pitch), -std::sin(pitch)};
+				}
+				else if (classname == "env_skypaint")
+				{
+					auto& paint = sky.paint;
+					TakeNumbers(entity, "topcolor", paint.top);
+					TakeNumbers(entity, "bottomcolor", paint.bottom);
+					TakeNumbers(entity, "duskcolor", paint.dusk);
+					TakeNumbers(entity, "sunnormal", paint.sunNormal);
+					TakeNumbers(entity, "suncolor", paint.sunColor);
+					TakeNumber(entity, "duskscale", paint.duskScale);
+					TakeNumber(entity, "duskintensity", paint.duskIntensity);
+					TakeNumber(entity, "fadebias", paint.fadeBias);
+					TakeNumber(entity, "hdrscale", paint.hdrScale);
+					TakeNumber(entity, "sunsize", paint.sunSize);
+					TakeNumber(entity, "starscale", paint.starScale);
+					TakeNumber(entity, "starfade", paint.starFade);
+					paint.stars = entity.Number("drawstars").value_or(1.0) != 0.0;
+					paint.starLayers = static_cast<int>(entity.Number("starlayers").value_or(1.0));
+					if (const auto texture = entity.Get("startexture"))
+						paint.starTexture = *texture;
+				}
+			}
+			if (sky.sun)
+			{
+				for (std::size_t i = 0; i < 3; ++i)
+					sky.paint.sunNormal[i] = static_cast<float>((*sky.sun)[i]);
+			}
+			return sky;
+		}
+
+		/// Lines and triangles into a camera's space
+		class Shapes
+		{
+		public:
+			Shapes(const client::LevelSpace& space, const Frame& frame) : space_(space), height_(frame.height), flat_(frame.halfHeight > 0.0)
+			{
+				for (std::size_t row = 0; row < 3; ++row)
+					axes_[row] = {space.view[row * 4], space.view[row * 4 + 1], space.view[row * 4 + 2]};
+				size_ = {1.0 / space.projection[0], 1.0 / space.projection[5]};
+			}
+
+			void Add(const Triangle& triangle)
+			{
+				for (const auto& corner : triangle.corners)
+				{
+					const auto at = Vector3d{corner[0], corner[1], corner[2]} - space_.frame;
+					corners.push_back({{static_cast<float>(at.x), static_cast<float>(at.y), static_cast<float>(at.z)}, triangle.color});
+				}
+			}
+
+			/// A strip as wide as the line, facing the eye. nearer brings it before the surface it's on
+			void Add(const Line& line, bool nearer)
+			{
+				auto a = Seen(line.from), b = Seen(line.to);
+				if (!flat_)
+				{
+					// behind the eye
+					const double da = -a.z - Near, db = -b.z - Near;
+					if (da < 0.0 && db < 0.0)
+						return;
+					if (da < 0.0)
+						a = a + (b - a) * (da / (da - db));
+					else if (db < 0.0)
+						b = b + (a - b) * (db / (db - da));
+				}
+				// across the picture
+				const double ax = flat_ ? a.x : a.x / -a.z, ay = flat_ ? a.y : a.y / -a.z, bx = flat_ ? b.x : b.x / -b.z, by = flat_ ? b.y : b.y / -b.z;
+				double sx = ay - by, sy = bx - ax;
+				const double length = std::hypot(sx, sy);
+				if (length <= 0.0)
+					return;
+				const double half = line.width * size_[1] / height_;
+				sx *= half / length;
+				sy *= half / length;
+				const double wa = flat_ ? 1.0 : -a.z, wb = flat_ ? 1.0 : -b.z;
+				const Vector3d sideA{sx * wa, sy * wa, 0.0}, sideB{sx * wb, sy * wb, 0.0};
+				const Corner strip[4] = {Put(a - sideA, nearer, line.color), Put(a + sideA, nearer, line.color), Put(b + sideB, nearer, line.color), Put(b - sideB, nearer, line.color)};
+				for (int i : {0, 1, 2, 0, 2, 3})
+					corners.push_back(strip[i]);
+			}
+
+			std::vector<Corner> corners;
+
+		private:
+			static constexpr double Near = 1.0;
+
+			/// Right, up and back from the eye
+			Vector3d Seen(const double (&place)[3]) const
+			{
+				const auto at = Vector3d{place[0], place[1], place[2]} - space_.frame - space_.eye;
+				return {Dot(at, axes_[0]), Dot(at, axes_[1]), Dot(at, axes_[2])};
+			}
+
+			Corner Put(Vector3d seen, bool nearer, Color color) const
+			{
+				if (nearer)
+				{
+					if (flat_)
+						seen.z += size_[1] * 0.002;
+					else
+						seen = seen * 0.998;
+				}
+				const auto at = space_.eye + axes_[0] * seen.x + axes_[1] * seen.y + axes_[2] * seen.z;
+				return {{static_cast<float>(at.x), static_cast<float>(at.y), static_cast<float>(at.z)}, color};
+			}
+
+			const client::LevelSpace& space_;
+			double height_;
+			bool flat_;
+			std::array<Vector3d, 3> axes_;
+			/// Half the picture's width and height, one unit away
+			std::array<double, 2> size_{};
+		};
+
+		void DrawShapes(const client::LevelSpace& space, const Frame& frame)
+		{
+			Shapes shapes(space, frame);
+			for (int i = 0; i < frame.triangleCount; ++i)
+				shapes.Add(frame.triangles[i]);
+			DrawTriangles(shapes.corners, ColorPass::Solid);
+			shapes.corners.clear();
+			for (int i = 0; i < frame.lineCount; ++i)
+				shapes.Add(frame.lines[i], true);
+			DrawTriangles(shapes.corners, ColorPass::Lines);
+			shapes.corners.clear();
+			for (int i = 0; i < frame.lineOverCount; ++i)
+				shapes.Add(frame.linesOver[i], false);
+			DrawTriangles(shapes.corners, ColorPass::Over);
+		}
+
+		class LevelRenderer final : public Renderer
+		{
+		public:
+			bool Start(void* window, const char* game, const char* log) override
+			{
+				error_ = StartMaterials(window, game, log);
+				if (!error_.empty())
+					return false;
+				Log::AddSink(std::make_unique<Sink>());
+				if (const auto started = client::StartLevelViews(host_); !started)
+				{
+					error_ = started.error();
+					return false;
+				}
+				return true;
+			}
+
+			const char* Error() override { return error_.c_str(); }
+
+			void LoadLevel(const wchar_t* file) override
+			{
+				// one it's still reading is let go of when it's read
+				const int load = ++load_;
+				if (!file)
+				{
+					Take(nullptr, {});
+					return;
+				}
+				loading_ = true;
+				std::thread([this, load, path = std::filesystem::path(file)] {
+					auto level = level::LoadFile(path, level::CurrentLightRange());
+					if (!level)
+						Log::Error("{}: {}", path.string(), level.error());
+					std::scoped_lock lock(mutex_);
+					if (load != load_)
+						return;
+					loaded_ = Loaded{level ? *level : nullptr, path.string()};
+				}).detach();
+			}
+
+			bool Loading() override { return loading_; }
+
+			void AddView(void* window) override
+			{
+				AddWindow(window);
+				views_[window];
+			}
+
+			void RemoveView(void* window) override
+			{
+				views_.erase(window);
+				RemoveWindow(window);
+			}
+
+			void Draw(void* window, const Frame& frame) override
+			{
+				TakeLoaded();
+				client::UpdateLevelRenderer();
+				BeginPicture(window, frame.width, frame.height, frame.back);
+				client::LevelCamera camera;
+				camera.eye = {frame.eye[0], frame.eye[1], frame.eye[2]};
+				camera.angles = {frame.pitch, frame.yaw, 0.0};
+				camera.aspect = static_cast<double>(frame.width) / frame.height;
+				camera.fov = std::atan(std::tan(frame.fov * std::numbers::pi / 360.0) * camera.aspect) * 360.0 / std::numbers::pi;
+				camera.halfHeight = frame.halfHeight;
+				camera.zNear = frame.nearest;
+				auto over = [&](const client::LevelSpace& space) { DrawShapes(space, frame); };
+				const auto space = client::SpaceOf(camera);
+				if (frame.level && host_.level)
+				{
+					if (frame.halfHeight <= 0.0 && !sky_.name.empty())
+						DrawSky(sky_.name, sky_.paint, Rows(space.view), Rows(space.projection));
+					auto& view = views_[window];
+					if (!view)
+						view = std::make_unique<client::LevelView>();
+					view->Draw(camera, over);
+				}
+				else
+				{
+					PushSpace(Rows(space.view), Rows(space.projection));
+					over(space);
+					PopSpace();
+				}
+				if (frame.overlay)
+					DrawOverlay(window, frame.overlay, frame.width, frame.height, frame.overlayVersion);
+				EndPicture(window, frame.width, frame.height, frame.picture);
+			}
+
+		private:
+			struct Loaded
+			{
+				std::shared_ptr<const level::Level> level;
+				std::string file;
+			};
+
+			static const double (&Rows(const client::LevelMatrix& matrix))[16] { return *reinterpret_cast<const double(*)[16]>(matrix.data()); }
+
+			void TakeLoaded()
+			{
+				std::optional<Loaded> loaded;
+				{
+					std::scoped_lock lock(mutex_);
+					loaded = std::exchange(loaded_, std::nullopt);
+				}
+				if (loaded)
+					Take(std::move(loaded->level), loaded->file);
+			}
+
+			void Take(std::shared_ptr<const level::Level> level, const std::string& file)
+			{
+				loading_ = false;
+				// what's packed in the map
+				if (level)
+					AddFiles(file);
+				sky_ = level ? SkyOf(level->entities) : Sky();
+				host_.sun = sky_.sun;
+				host_.level = std::move(level);
+			}
+
+			std::string error_;
+			Host host_;
+			Sky sky_;
+			std::map<void*, std::unique_ptr<client::LevelView>> views_;
+			std::atomic<int> load_ = 0;
+			std::atomic<bool> loading_ = false;
+			std::mutex mutex_;
+			std::optional<Loaded> loaded_;
+		};
+	}
+}
+
+extern "C" __declspec(dllexport) gmx::editor_view::Renderer* GmxEditorRenderer(int version)
+{
+	// lives as long as the program: it may still be reading a level when that ends
+	static auto* const renderer = new gmx::editor_view::LevelRenderer();
+	return version == gmx::editor_view::Version ? renderer : nullptr;
+}

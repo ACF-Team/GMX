@@ -1,6 +1,7 @@
 #include "editor_qt/application.h"
 
 #include "editor_qt/area_host.h"
+#include "editor_qt/game_views.h"
 #include "editor_qt/logic/view_picture.h"
 #include "editor_qt/look.h"
 #include "editor_qt/preferences.h"
@@ -122,6 +123,34 @@ namespace gmx::editor
 		main_.reset();
 	}
 
+	void Application::UseGame()
+	{
+		const auto game = Q(store.Get("game", GameViews::FindGame().toStdString()));
+		if (game.isEmpty() || folder_.isEmpty())
+			return;
+		QDir().mkpath(folder_);
+		QString error;
+		game_ = GameViews::Start(game, folder_ + "/renderer.log", error);
+		if (!game_)
+			return ShowMessage(error);
+		makePicture = [this] { return game_->Make(); };
+		ShowLevel();
+		main_->Again();
+		main_->Tell(Editor::What::Map);
+	}
+
+	void Application::ShowLevel()
+	{
+		if (!game_)
+			return;
+		// the map compiled, beside it
+		auto file = editor.File() ? editor.File()->Path() : std::filesystem::path();
+		std::error_code error;
+		if (!file.empty() && !std::filesystem::exists(file.replace_extension(".bsp"), error))
+			file.clear();
+		game_->SetLevel(file);
+	}
+
 	void Application::Hook()
 	{
 		auto& window = editor.window;
@@ -234,6 +263,8 @@ namespace gmx::editor
 			if (!(told & (1u << i)))
 				continue;
 			const auto what = static_cast<Editor::What>(i);
+			if (what == Editor::What::Map)
+				ShowLevel();
 			for (auto* host : std::vector(hosts_))
 				host->Tell(what);
 		}

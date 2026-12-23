@@ -1,11 +1,29 @@
 #pragma once
 
-#include "editor_qt/logic/editor.h"
+#include "editor_qt/logic/view_shapes.h"
 
-#include <cstdint>
+#include <vector>
 
 namespace gmx::editor
 {
+	/// What's drawn with the map, or in its place
+	struct ViewShapes
+	{
+		struct Triangle
+		{
+			math::Vector3d corners[3];
+			ShapeColor color = 0;
+		};
+		std::vector<Triangle> triangles;
+		std::vector<ShapeLine> lines;
+		/// Never behind anything
+		std::vector<ShapeLine> over;
+		/// Whether the compiled map is drawn
+		bool level = false;
+		/// Where there's nothing
+		ShapeColor back = 0;
+	};
+
 	/// What a view needs drawn
 	struct ViewFrame
 	{
@@ -16,11 +34,13 @@ namespace gmx::editor
 		int height = 0;
 		/// With where it's cut, for an orthographic one
 		Camera camera;
-		Shading shading = Shading::Lit;
-		/// Drawn over the picture: the view's name and axes, blue, green, red and alpha a byte each, multiplied by alpha
-		const std::uint32_t* overlay = nullptr;
+		const ViewShapes* shapes = nullptr;
+		/// Drawn over the picture: the view's name and axes, multiplied by their alpha
+		const ShapeColor* overlay = nullptr;
 		/// Different when the overlay is
 		unsigned overlayVersion = 0;
+		/// Null, or where the finished picture goes
+		ShapeColor* picture = nullptr;
 	};
 
 	/// Draws one view
@@ -28,6 +48,8 @@ namespace gmx::editor
 	{
 	public:
 		virtual ~ViewPicture() = default;
-		virtual void Draw(const ViewFrame& frame) = 0;
+		/// Whether it should be drawn again soon, something in it isn't there yet
+		virtual bool Draw(const ViewFrame& frame) = 0;
+		virtual bool HasLevel() const = 0;
 	};
 }

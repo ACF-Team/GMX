@@ -3,7 +3,7 @@
 #include "gmx/engine/bsp_header.h"
 #include "gmx/engine/map_files_sites.h"
 #include "gmx/hooking/detour.h"
-#include "gmx/level/level.h"
+#include "gmx/level/level_file.h"
 #include "gmx/log.h"
 #include "gmx/platform/module.h"
 #include "gmx/platform/process.h"
@@ -233,42 +233,9 @@ namespace gmx::engine
 			return true;
 		}
 
-		/// A GMX map's header, game lump entries and directory. Empty when the file isn't a GMX map
-		std::vector<std::uint8_t> GmxFingerprint(void* base, void* file)
+		level::FileReader ReaderOf(void* base, void* file)
 		{
-			std::vector<std::uint8_t> header;
-			if (!ReadAt(base, file, 0, sizeof(gmxmap::StockHeader), header))
-				return {};
-			auto probe = gmxmap::DirectoryProbeSize(header.data(), header.size());
-			if (probe <= header.size())
-				return {};
-			gmxmap::StockHeader stock;
-			std::memcpy(&stock, header.data(), sizeof(stock));
-			std::vector<std::uint8_t> entries;
-			auto gameAt = static_cast<std::size_t>(stock.lumps[gmxmap::StockGameLump].offset);
-			if (probe <= gameAt || !ReadAt(base, file, gameAt, probe - gameAt, entries))
-				return {};
-			// HasDirectory wants the game lump where the header says it is
-			std::vector<std::uint8_t> start(probe);
-			std::memcpy(start.data(), header.data(), header.size());
-			std::memcpy(start.data() + gameAt, entries.data(), entries.size());
-			if (!gmxmap::HasDirectory(start.data(), start.size()))
-				return {};
-			std::int32_t count = 0;
-			std::memcpy(&count, entries.data(), 4);
-			for (std::int32_t i = 0; i < count; ++i)
-			{
-				gmxmap::GameLumpEntry entry;
-				std::memcpy(&entry, entries.data() + 4 + static_cast<std::size_t>(i) * sizeof(entry), sizeof(entry));
-				std::vector<std::uint8_t> directory;
-				if (entry.id == gmxmap::DirectoryId && ReadAt(base, file, static_cast<std::size_t>(entry.offset), sizeof(gmxmap::Directory), directory))
-				{
-					header.insert(header.end(), entries.begin(), entries.end());
-					header.insert(header.end(), directory.begin(), directory.end());
-					return header;
-				}
-			}
-			return {};
+			return [base, file](std::uint64_t offset, std::size_t length, std::vector<std::uint8_t>& out) { return ReadAt(base, file, static_cast<std::size_t>(offset), length, out); };
 		}
 
 		/// Whether the file at path is a GMX map, from its fingerprint
@@ -278,24 +245,9 @@ namespace gmx::engine
 			if (!file)
 				return false;
 			auto* base = BaseOf(fileSystem);
-			bool gmx = !GmxFingerprint(base, file).empty();
+			bool gmx = !level::FileFingerprint(ReaderOf(base, file)).empty();
 			Slot<CloseFn>(base, Offsets().closeSlot)(base, file);
 			return gmx;
-		}
-
-		/// A lump of the GMX map at path again, from where stored's entry says, if the file is still the one fingerprint is
-		/// of
-		bool ReadLumpAgain(void* fileSystem, const char* path, const char* pathId, const std::vector<std::uint8_t>& fingerprint,
-			gmxmap::StoredLump& stored)
-		{
-			void* file = Current().openEx(fileSystem, path, "rb", 0, pathId, nullptr);
-			if (!file)
-				return false;
-			auto* base = BaseOf(fileSystem);
-			bool read = GmxFingerprint(base, file) == fingerprint &&
-				ReadAt(base, file, static_cast<std::size_t>(stored.entry.offset), static_cast<std::size_t>(stored.entry.length), stored.data);
-			Slot<CloseFn>(base, Offsets().closeSlot)(base, file);
-			return read;
 		}
 
 		/// A stretch of the GMX map at path again, if the file is still the one fingerprint is of
@@ -309,7 +261,7 @@ namespace gmx::engine
 			if (!file)
 				return false;
 			auto* base = BaseOf(fileSystem);
-			bool read = GmxFingerprint(base, file) == fingerprint && ReadAt(base, file, static_cast<std::size_t>(offset), length, out);
+			bool read = level::FileFingerprint(ReaderOf(base, file)) == fingerprint && ReadAt(base, file, static_cast<std::size_t>(offset), length, out);
 			Slot<CloseFn>(base, Offsets().closeSlot)(base, file);
 			return read;
 		}
@@ -325,7 +277,7 @@ namespace gmx::engine
 				return std::nullopt;
 			auto* base = BaseOf(fileSystem);
 			auto close = [&] { Slot<CloseFn>(base, Offsets().closeSlot)(base, file); };
-			auto fingerprint = GmxFingerprint(base, file);
+			auto fingerprint = level::FileFingerprint(ReaderOf(base, file));
 			if (fingerprint.empty())
 			{
 				close();
@@ -346,68 +298,21 @@ namespace gmx::engine
 			auto started = std::chrono::steady_clock::now();
 			std::shared_ptr<level::Level> loaded;
 			auto range = level::CurrentLightRange();
-			// the lumps a level wants, each read from the file as it's wanted, so the file and its big lumps are never all held
-			gmxmap::StockHeader stock;
-			std::memcpy(&stock, fingerprint.data(), sizeof(stock));
-			gmxmap::Directory directory;
-			std::memcpy(&directory, fingerprint.data() + fingerprint.size() - sizeof(directory), sizeof(directory));
-			std::string error;
-			std::vector<std::uint8_t> entityBytes;
-			const auto& entityLump = stock.lumps[gmxmap::StockEntitiesLump];
-			if (directory.magic != gmxmap::DirectoryMagic)
-				error = "the GMX directory's magic is wrong";
-			else if (directory.version != gmxmap::DirectoryVersion || directory.lumpCount != gmxmap::LumpCount)
-				error = std::format("GMX directory version {} with {} lumps, this reads version {} with {}", directory.version, directory.lumpCount,
-					gmxmap::DirectoryVersion, gmxmap::LumpCount);
-			else if (!gmxmap::KnowsAll(directory, &error))
-				;
-			else if (entityLump.offset < 0 || entityLump.length < 0 ||
-					 !ReadAt(base, file, static_cast<std::size_t>(entityLump.offset), static_cast<std::size_t>(entityLump.length), entityBytes))
-				error = "the entity lump is cut short";
-			std::string entities(entityBytes.begin(), entityBytes.end());
-			while (!entities.empty() && entities.back() == '\0')
-				entities.pop_back();
-			level::LumpSource lumps = [&](int lump, gmxmap::Bytes& out, std::string& why) {
-				gmxmap::StoredLump stored;
-				stored.lump = lump;
-				stored.entry = directory.lumps[lump];
-				if (!ReadAt(base, file, static_cast<std::size_t>(stored.entry.offset), static_cast<std::size_t>(stored.entry.length), stored.data))
-				{
-					why = std::format("GMX lump {} is cut short", lump);
-					return false;
-				}
-				return gmxmap::Unpack(stored, out, &why);
-			};
-			// what's read a stretch at a time as it's needed stays in the file
-			level::StretchSource stretches = [fileSystem, path = std::string(path), pathId = pathId ? std::optional<std::string>(pathId) : std::nullopt, fingerprint,
-												 &directory](int lump) -> level::StretchReader {
-				const auto entry = directory.lumps[lump];
-				if (entry.length == 0 || (entry.flags & gmxmap::LumpCompressed) != 0)
-					return {};
-				return [=](std::uint64_t offset, std::size_t length, std::vector<std::uint8_t>& out) {
-					return offset <= entry.length && length <= entry.length - offset &&
-						ReadRangeAgain(fileSystem, path.c_str(), pathId ? pathId->c_str() : nullptr, fingerprint, entry.offset + offset, length, out);
-				};
-			};
 			// a dedicated server draws nothing: collision and traces take only the vertices' shapes
-			auto made = error.empty() ? level::Level::Load(name, std::move(entities), lumps, range,
-											platform::IsDedicatedServer() ? level::VertexUse::Shape : level::VertexUse::Drawn, stretches)
-									  : std::unexpected(error);
+			auto made = level::LoadFile(name, fingerprint, ReaderOf(base, file),
+				[fileSystem, path = std::string(path), pathId = pathId ? std::optional<std::string>(pathId) : std::nullopt, fingerprint](std::uint64_t offset, std::size_t length,
+					std::vector<std::uint8_t>& out) { return ReadRangeAgain(fileSystem, path.c_str(), pathId ? pathId->c_str() : nullptr, fingerprint, offset, length, out); },
+				range, platform::IsDedicatedServer() ? level::VertexUse::Shape : level::VertexUse::Drawn);
 			close();
 			if (!made)
 				Log::Error("map {}: not a GMX map GMX can read: {}", name, made.error());
 			else
 			{
 				loaded = std::move(*made);
-				if (loaded->light.Baked())
+				if (loaded->light.reread)
 				{
-					// where they are in the file, to read them again when they're needed
-					int lump = range == level::LightRange::Hdr ? gmxmap::LightmapsHdrLump : gmxmap::LightmapsLump;
-					loaded->light.stored.lump = lump;
-					loaded->light.stored.entry = directory.lumps[lump];
-					loaded->light.reread = [fileSystem, path = std::string(path), pathId = pathId ? std::optional<std::string>(pathId) : std::nullopt,
-												fingerprint, name](gmxmap::StoredLump& stored) {
-						if (ReadLumpAgain(fileSystem, path.c_str(), pathId ? pathId->c_str() : nullptr, fingerprint, stored))
+					loaded->light.reread = [reread = std::move(loaded->light.reread), name](gmxmap::StoredLump& stored) {
+						if (reread(stored))
 							return true;
 						Log::Warning("map {}: its lightmaps can't be read again, it's changed or gone", name);
 						return false;

@@ -1,0 +1,41 @@
+#pragma once
+
+#include "editor_qt/logic/view_picture.h"
+
+#include <QString>
+
+#include <filesystem>
+#include <memory>
+
+class QWindow;
+
+namespace gmx::editor_view
+{
+	class Renderer;
+}
+
+namespace gmx::editor
+{
+	/// The game's renderer for the views (editor_view/view_api.h). It's there until the program ends once it's started
+	class GameViews
+	{
+	public:
+		/// Garry's Mod where Steam has it, empty for nowhere
+		static QString FindGame();
+		/// Null with why in error when it can't be started
+		static std::unique_ptr<GameViews> Start(const QString& game, const QString& log, QString& error);
+		~GameViews();
+
+		std::unique_ptr<ViewPicture> Make();
+		/// The compiled map the views draw, empty for none
+		void SetLevel(const std::filesystem::path& file);
+
+	private:
+		explicit GameViews(editor_view::Renderer& renderer);
+
+		editor_view::Renderer& renderer_;
+		/// The renderer's own, never shown
+		std::unique_ptr<QWindow> window_;
+		std::shared_ptr<bool> level_;
+	};
+}

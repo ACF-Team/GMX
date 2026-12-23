@@ -372,13 +372,17 @@ namespace
 	{
 		static inline int drawn = 0;
 		static inline ViewFrame last;
+		static inline ViewShapes shapes;
 		static inline bool overlaid = false;
 
-		void Draw(const ViewFrame& frame) override
+		bool HasLevel() const override { return false; }
+		bool Draw(const ViewFrame& frame) override
 		{
 			++drawn;
 			last = frame;
+			shapes = *frame.shapes;
 			overlaid = std::any_of(frame.overlay, frame.overlay + static_cast<std::ptrdiff_t>(frame.width) * frame.height, [](std::uint32_t pixel) { return pixel != 0; });
+			return false;
 		}
 	};
 
@@ -394,6 +398,8 @@ namespace
 		CHECK(FakePicture::last.width == view->width() && FakePicture::last.height == view->height());
 		CHECK(FakePicture::last.camera == view->state.camera);
 		CHECK(FakePicture::overlaid);
+		CHECK(!FakePicture::shapes.triangles.empty() && !FakePicture::shapes.lines.empty());
+		CHECK(FakePicture::shapes.over.size() == app.editor.SelectedObjects() * 12);
 		app.makePicture = nullptr;
 		app.Main().Host().Again();
 		Settle(app);

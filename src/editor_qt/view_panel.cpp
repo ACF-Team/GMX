@@ -1,6 +1,5 @@
 #include "editor_qt/view_panel.h"
 
-#include "editor/bounds.h"
 #include "editor/pick.h"
 #include "editor_qt/area_host.h"
 #include "editor_qt/logic/menus.h"
@@ -8,7 +7,6 @@
 #include "editor_qt/look.h"
 #include "editor_qt/property_view.h"
 #include "editor_qt/widgets.h"
-#include "gmx/math/transform.h"
 
 #include <QEasingCurve>
 #include <QMenu>
@@ -20,8 +18,8 @@
 #include <QVariantAnimation>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
-#include <unordered_map>
 
 namespace gmx::editor
 {
@@ -30,15 +28,8 @@ namespace gmx::editor
 	namespace
 	{
 		constexpr double NearPlane = 1.0;
-		constexpr std::size_t MostBoxes = 8000;
-		/// More than these are only lines
-		constexpr std::size_t MostSolid = 2000;
 		constexpr const char* AxisNames[] = {"X", "Y", "Z"};
 		constexpr Color AxisColors[] = {Color::AxisX, Color::AxisY, Color::AxisZ};
-
-		/// Each edge's corners
-		constexpr int BoxEdges[12][2] = {{0, 1}, {2, 3}, {4, 5}, {6, 7}, {0, 2}, {1, 3}, {4, 6}, {5, 7}, {0, 4}, {1, 5}, {2, 6}, {3, 7}};
-		constexpr int BoxFaces[6][4] = {{0, 1, 5, 4}, {2, 3, 7, 6}, {0, 2, 6, 4}, {1, 3, 7, 5}, {4, 5, 7, 6}, {0, 1, 3, 2}};
 
 		/// Something over a view. A native one can't show through
 		QColor Over(const Application& app, Color color)
@@ -109,6 +100,7 @@ namespace gmx::editor
 
 	void ViewCanvas::Go()
 	{
+		still_.start();
 		const auto& to = panel_.state.camera;
 		const int time = static_cast<int>(panel_.app.store.Number("smooth_view", 200.0));
 		if (std::exchange(panel_.state.smooth, false) && time > 0 && !panel_.app.background && isVisible())
@@ -138,6 +130,7 @@ namespace gmx::editor
 
 	void ViewCanvas::Changed()
 	{
+		still_.start();
 		moving_->stop();
 		shown_ = panel_.state.camera;
 		update();
@@ -146,206 +139,119 @@ namespace gmx::editor
 
 	void ViewCanvas::resizeEvent(QResizeEvent*)
 	{
+		still_.start();
 		panel_.state.width = std::max(1, width());
 		panel_.state.height = std::max(1, height());
 	}
 
-	void ViewCanvas::DrawGrid(QPainter& painter) const
+	std::vector<ShapeLine> ViewCanvas::Grid() const
 	{
 		const auto& look = Look::Get();
-		const auto& state = panel_.state;
-		if (!state.overlays || (!state.grid && !state.axes))
-			return;
-		const double units = shown_.UnitsPerPixel(height());
-		double fine = panel_.app.editor.grid;
-		while (fine / units < look.Px(16))
-			fine *= 2.0;
-		const double coarse = fine * 8.0;
+		GridColors colors{look(Color::ViewLineFine).rgba(), look(Color::ViewLine).rgba(), {}};
+		for (int i = 0; i < 3; ++i)
+			colors.axes[i] = look(AxisColors[i]).rgba();
+		return GridOf(shown_, panel_.state, panel_.app.editor.grid, width(), height(), look.Px(16), colors);
+	}
+
+	void ViewCanvas::DrawGrid(QPainter& painter) const
+	{
 		const Projector projector(shown_, size());
-		const auto side = shown_.LooksFrom();
-		// the two axes the grid lies along
-		std::size_t a = 0, b = 1;
-		if (side && *side != Viewpoint::Top && *side != Viewpoint::Bottom)
+		const bool flat = shown_.LooksFrom() && shown_.orthographic;
+		for (const auto& each : Grid())
 		{
-			a = *side == Viewpoint::Front || *side == Viewpoint::Back ? 0 : 1;
-			b = 2;
-		}
-		const bool flat = side && shown_.orthographic;
-		const double whole = std::hypot(width(), height()) * units * (flat ? 0.5 : 2.0);
-		auto lines = [&](std::size_t along, std::size_t across, double step, Color color) {
-			// far away the fine ones would run into each other
-			const double reach = !flat && step < coarse ? whole * 0.25 : whole;
-			painter.setPen(QPen(look(color), 1.0));
-			QList<QLineF> drawn;
-			const double middle = shown_.target[across];
-			for (double at = std::ceil((middle - reach) / step) * step; at <= middle + reach; at += step)
-			{
-				if (std::abs(at) < step * 0.001)
-					continue;
-				Vector3d from, to;
-				from[across] = to[across] = at;
-				from[along] = shown_.target[along] - reach;
-				to[along] = shown_.target[along] + reach;
-				if (flat)
-				{
-					// on what they lie on, never cut away
-					const std::size_t other = 3 - a - b;
-					from[other] = to[other] = shown_.target[other] + (shown_.cut ? shown_.Forward()[other] * (*shown_.cut + 1.0) : 0.0);
-				}
-				if (auto line = projector.Line(from, to))
-				{
-					if (flat)
-						line = QLineF(std::round(line->x1()) + 0.5, std::round(line->y1()) + 0.5, std::round(line->x2()) + 0.5, std::round(line->y2()) + 0.5);
-					drawn.push_back(*line);
-				}
-			}
-			painter.drawLines(drawn);
-		};
-		if (state.grid)
-		{
-			for (auto [step, color] : {std::pair(fine, Color::ViewLineFine), std::pair(coarse, Color::ViewLine)})
-			{
-				lines(a, b, step, color);
-				lines(b, a, step, color);
-			}
-		}
-		if (state.axes)
-		{
-			for (auto axis : {a, b})
-			{
-				Vector3d from, to;
-				from[axis] = shown_.target[axis] - whole;
-				to[axis] = shown_.target[axis] + whole;
-				if (flat && shown_.cut)
-				{
-					const std::size_t other = 3 - a - b;
-					from[other] = to[other] = shown_.target[other] + shown_.Forward()[other] * (*shown_.cut + 1.0);
-				}
-				painter.setPen(QPen(look(AxisColors[axis]), flat ? 1.0 : 1.5));
-				if (const auto line = projector.Line(from, to))
-					painter.drawLine(flat ? QLineF(std::round(line->x1()) + 0.5, std::round(line->y1()) + 0.5, std::round(line->x2()) + 0.5, std::round(line->y2()) + 0.5) : *line);
-			}
+			auto line = projector.Line(each.from, each.to);
+			if (!line)
+				continue;
+			// on whole pixels
+			if (flat)
+				line = QLineF(std::round(line->x1()) + 0.5, std::round(line->y1()) + 0.5, std::round(line->x2()) + 0.5, std::round(line->y2()) + 0.5);
+			painter.setPen(QPen(QColor::fromRgba(each.color), each.width));
+			painter.drawLine(*line);
 		}
 	}
 
 	void ViewCanvas::DrawObjects(QPainter& painter) const
 	{
-		struct Found
-		{
-			ObjectPtr object;
-			Box world;
-			double depth;
-			double size;
-		};
 		const auto& look = Look::Get();
-		const auto& editor = panel_.app.editor;
 		const Projector projector(shown_, size());
 		const auto forward = shown_.Forward(), from = shown_.Position();
-		const double units = shown_.UnitsPerPixel(height());
-		std::vector<Found> found;
-		for (auto& seen : editor.Places().In(shown_.Sees(width(), height())))
-		{
-			const auto world = editor.Places().BoundsOf(seen.object->id);
-			const double radius = Length(world.Size()) * 0.5, depth = Dot(world.Centre() - from, forward);
-			const double pixel = shown_.orthographic ? units : units * std::max(depth - radius, NearPlane) / shown_.distance;
-			if (radius >= pixel * 1.5)
-				found.push_back({std::move(seen.object), world, depth, radius / pixel});
-		}
-		if (found.size() > MostBoxes)
-		{
-			std::ranges::nth_element(found, found.begin() + MostBoxes, std::ranges::greater(), &Found::size);
-			found.resize(MostBoxes);
-		}
-		std::unordered_map<Id, bool> folders;
-		std::erase_if(found, [&](const Found& each) {
-			const auto& object = *each.object;
-			if (object.hidden || !object.folder)
-				return object.hidden;
-			auto [folder, added] = folders.try_emplace(object.folder, false);
-			if (added)
-				folder->second = editor.IsHidden(object);
-			return folder->second;
-		});
-		std::ranges::sort(found, std::ranges::greater(), &Found::depth);
-
-		const bool solid = panel_.state.shading != Shading::Wireframe && found.size() <= MostSolid;
+		const auto boxes = BoxesIn(panel_.app.editor, shown_, panel_.state.shading, width(), height());
 		const auto line = look(Color::ViewObject), selected = look(Color::ViewSelected);
 		const QColor fill = look(Color::ViewBack);
 		QList<QLineF> marked;
 		QList<QLineF> lines;
 		// smooth lines take too long for thousands
-		painter.setRenderHint(QPainter::Antialiasing, !shown_.LooksFrom() && found.size() <= MostSolid);
-		for (const auto& each : found)
+		painter.setRenderHint(QPainter::Antialiasing, !shown_.LooksFrom() && boxes.size() <= 2000);
+		for (const auto& box : boxes)
 		{
-			Vector3d corners[8];
-			bool whole = true;
-			// a box around it that isn't turned with it, for a big mesh
-			const auto& shape = each.object->shape;
-			const auto* mesh = std::get_if<MeshPtr>(&shape);
-			const bool turned = each.object->placement.angles != Vector3d{} && mesh && *mesh && (*mesh)->VertexCount() <= 1000;
-			const auto own = turned ? OwnBoundsOf(*each.object) : each.world;
-			const auto matrix = MatrixOf(each.object->placement);
-			for (int i = 0; i < 8; ++i)
+			const bool solid = box.solid && std::ranges::all_of(box.corners, [&](const Vector3d& corner) { return projector.Depth(corner) > projector.Near(); });
+			// only edges of faces that show
+			bool shows[12] = {};
+			for (const auto& face : BoxFaces)
 			{
-				corners[i] = turned ? math::VectorTransform(own.Corner(i), matrix) : own.Corner(i);
-				whole = whole && projector.Depth(corners[i]) > projector.Near();
-			}
-			const bool sized = !std::holds_alternative<std::monostate>(shape);
-			const bool on = editor.selection.Has(each.object->id);
-			const bool trigger = each.object->entity && each.object->entity->classname.Str().starts_with("trigger");
-			if (solid && whole && sized && !trigger)
-			{
-				const auto middle = each.world.Centre();
+				const auto out = OutOf(box, face), at = (box.corners[face[0]] + box.corners[face[2]]) * 0.5;
+				if (!solid || Dot(out, shown_.orthographic ? forward : at - from) >= 0.0)
+					continue;
+				for (int i = 0; i < 12; ++i)
+					shows[i] = shows[i] || (std::ranges::find(face, BoxEdges[i][0]) != std::end(face) && std::ranges::find(face, BoxEdges[i][1]) != std::end(face));
+				const float light = static_cast<float>(LightOn(out));
+				QPointF points[4];
+				for (int i = 0; i < 4; ++i)
+					points[i] = projector.At(box.corners[face[i]]);
 				painter.setPen(Qt::NoPen);
-				for (const auto& face : BoxFaces)
-				{
-					const auto at = (corners[face[0]] + corners[face[2]]) * 0.5;
-					auto normal = Cross(corners[face[1]] - corners[face[0]], corners[face[3]] - corners[face[0]]);
-					if (Dot(normal, at - middle) < 0.0)
-						normal = -normal;
-					if (Dot(normal, shown_.orthographic ? forward : at - from) >= 0.0)
-						continue;
-					const double light = 0.86 + 0.24 * Dot(normal / std::max(Length(normal), 1.0e-12), Vector3d{-0.36, -0.48, 0.8});
-					QPointF points[4];
-					for (int i = 0; i < 4; ++i)
-						points[i] = projector.At(corners[face[i]]);
-					painter.setBrush(QColor::fromRgbF(std::clamp(fill.redF() * float(light), 0.0f, 1.0f), std::clamp(fill.greenF() * float(light), 0.0f, 1.0f),
-						std::clamp(fill.blueF() * float(light), 0.0f, 1.0f)));
-					painter.drawPolygon(points, 4);
-				}
+				painter.setBrush(QColor::fromRgbF(std::clamp(fill.redF() * light, 0.0f, 1.0f), std::clamp(fill.greenF() * light, 0.0f, 1.0f), std::clamp(fill.blueF() * light, 0.0f, 1.0f)));
+				painter.drawPolygon(points, 4);
 				painter.setBrush(Qt::NoBrush);
 			}
 			lines.clear();
-			for (const auto& edge : BoxEdges)
+			for (int i = 0; i < 12; ++i)
 			{
-				if (solid && whole && sized && !trigger)
-				{
-					// only edges of faces that show
-					bool shows = false;
-					for (const auto& face : BoxFaces)
-					{
-						if (std::ranges::find(face, edge[0]) == std::end(face) || std::ranges::find(face, edge[1]) == std::end(face))
-							continue;
-						const auto at = (corners[face[0]] + corners[face[2]]) * 0.5;
-						const auto out = at - each.world.Centre();
-						shows = shows || Dot(out, shown_.orthographic ? forward : at - from) < 0.0;
-					}
-					if (!shows)
-						continue;
-				}
-				if (auto drawn = projector.Line(corners[edge[0]], corners[edge[1]]))
+				if (solid && !shows[i])
+					continue;
+				if (auto drawn = projector.Line(box.corners[BoxEdges[i][0]], box.corners[BoxEdges[i][1]]))
 					lines.push_back(*drawn);
 			}
-			if (on)
+			if (box.selected)
 			{
 				marked += lines;
 				continue;
 			}
-			painter.setPen(QPen(trigger ? selected.darker(125) : line, 1.0));
+			painter.setPen(QPen(box.trigger ? selected.darker(125) : line, 1.0));
 			painter.drawLines(lines);
 		}
 		painter.setPen(QPen(selected, 2.0, Qt::SolidLine, Qt::RoundCap));
 		painter.drawLines(marked);
+	}
+
+	ViewShapes ViewCanvas::Shapes() const
+	{
+		const auto& look = Look::Get();
+		const bool level = picture_->HasLevel() && panel_.state.shading >= Shading::Textured;
+		ViewShapes shapes;
+		shapes.level = level;
+		shapes.back = look(Color::ViewBack).rgba();
+		shapes.lines = Grid();
+		const auto line = look(Color::ViewObject).rgba(), selected = look(Color::ViewSelected).rgba(), trigger = look(Color::ViewSelected).darker(125).rgba();
+		const QColor fill = look(Color::ViewBack);
+		for (const auto& box : BoxesIn(panel_.app.editor, shown_, panel_.state.shading, width(), height()))
+		{
+			// the level has the rest
+			if (level && !box.selected && !box.point && !box.trigger)
+				continue;
+			auto& to = box.selected ? shapes.over : shapes.lines;
+			for (const auto& edge : BoxEdges)
+				to.push_back({box.corners[edge[0]], box.corners[edge[1]], box.selected ? selected : box.trigger ? trigger : line, box.selected ? 2.0f : 1.0f});
+			if (level || !box.solid)
+				continue;
+			for (const auto& face : BoxFaces)
+			{
+				const float light = static_cast<float>(LightOn(OutOf(box, face)));
+				const auto color = QColor::fromRgbF(std::clamp(fill.redF() * light, 0.0f, 1.0f), std::clamp(fill.greenF() * light, 0.0f, 1.0f), std::clamp(fill.blueF() * light, 0.0f, 1.0f)).rgba();
+				for (const auto& [a, b, c] : {std::array{0, 1, 2}, std::array{0, 2, 3}})
+					shapes.triangles.push_back({{box.corners[face[a]], box.corners[face[b]], box.corners[face[c]]}, color});
+			}
+		}
+		return shapes;
 	}
 
 	QPointF ViewCanvas::AxesMiddle() const
@@ -446,25 +352,55 @@ namespace gmx::editor
 		}
 	}
 
+	bool ViewCanvas::Render(QImage* to)
+	{
+		const double scale = devicePixelRatioF();
+		const QSize pixels(static_cast<int>(width() * scale), static_cast<int>(height() * scale));
+		QImage overlay(pixels, QImage::Format_ARGB32_Premultiplied);
+		overlay.setDevicePixelRatio(scale);
+		overlay.fill(Qt::transparent);
+		{
+			QPainter painter(&overlay);
+			DrawOverlay(painter);
+		}
+		if (overlay != overlay_)
+		{
+			overlay_ = std::move(overlay);
+			++version_;
+		}
+		const auto shapes = Shapes();
+		ViewFrame frame;
+		frame.window = reinterpret_cast<void*>(winId());
+		frame.width = pixels.width();
+		frame.height = pixels.height();
+		frame.camera = shown_;
+		frame.shapes = &shapes;
+		frame.overlay = reinterpret_cast<const ShapeColor*>(overlay_.constBits());
+		frame.overlayVersion = version_;
+		if (to)
+		{
+			*to = QImage(pixels, QImage::Format_RGB32);
+			frame.picture = reinterpret_cast<ShapeColor*>(to->bits());
+		}
+		return picture_->Draw(frame);
+	}
+
+	QImage ViewCanvas::Picture()
+	{
+		if (!picture_)
+			return grab().toImage();
+		QImage picture;
+		Render(&picture);
+		return picture;
+	}
+
 	void ViewCanvas::paintEvent(QPaintEvent*)
 	{
 		if (picture_)
 		{
-			const double scale = devicePixelRatioF();
-			const QSize pixels(static_cast<int>(width() * scale), static_cast<int>(height() * scale));
-			QImage overlay(pixels, QImage::Format_ARGB32_Premultiplied);
-			overlay.setDevicePixelRatio(scale);
-			overlay.fill(Qt::transparent);
-			{
-				QPainter painter(&overlay);
-				DrawOverlay(painter);
-			}
-			if (overlay != overlay_)
-			{
-				overlay_ = std::move(overlay);
-				++version_;
-			}
-			picture_->Draw({reinterpret_cast<void*>(winId()), pixels.width(), pixels.height(), shown_, panel_.state.shading, reinterpret_cast<const std::uint32_t*>(overlay_.constBits()), version_});
+			// more of the level comes in for a while
+			if (Render() || still_.elapsed() < 3000)
+				update();
 			return;
 		}
 		QPainter painter(this);

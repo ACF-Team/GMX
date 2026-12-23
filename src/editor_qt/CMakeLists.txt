@@ -14,6 +14,7 @@ set(logicSources
 	logic/editor_commands.cpp
 	logic/store.cpp
 	logic/theme.cpp
+	logic/view_shapes.cpp
 )
 add_library(gmx_editor_logic STATIC ${logicSources})
 target_link_libraries(gmx_editor_logic PUBLIC gmx_editor)
@@ -85,6 +86,7 @@ add_library(gmx_editor_window STATIC
 	application.cpp
 	area_host.cpp
 	browser_panel.cpp
+	game_views.cpp
 	look.cpp
 	object_panel.cpp
 	panel.cpp
@@ -126,7 +128,9 @@ if(WIN32)
 		# Windows has its own
 		COMMAND ${CMAKE_COMMAND} -E rm -f ${CMAKE_BINARY_DIR}/editor/icuuc.dll
 		COMMAND ${CMAKE_COMMAND} -E copy_if_different ${CMAKE_INSTALL_SYSTEM_RUNTIME_LIBS} ${CMAKE_BINARY_DIR}/editor
-		DEPENDS gmx_editor_qt
+		# what draws the views, with the game's shader API and shaders on Vulkan
+		COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_FILE:gmx_editor_view> $<TARGET_FILE:gmx_shaderapi> $<TARGET_FILE:gmx_stdshader> ${GMX_SHADERC_DLL} ${CMAKE_BINARY_DIR}/editor
+		DEPENDS gmx_editor_qt gmx_editor_view gmx_shaderapi gmx_stdshader
 		VERBATIM
 	)
 endif()

@@ -10,6 +10,7 @@ configure_file(gmx/version.h.in ${CMAKE_CURRENT_BINARY_DIR}/generated/gmx/versio
 # Levels and what reads them, and finding things in modules. Nothing of the game's is in it
 add_library(gmx_level STATIC
 	gmx/level/level.cpp
+	gmx/level/level_file.cpp
 	gmx/level/level_trace.cpp
 	gmx/level/recipes.cpp
 	gmx/level/surface_patches.cpp
@@ -236,7 +237,6 @@ endif()
 
 add_subdirectory(recipe)
 add_subdirectory(editor)
-add_subdirectory(editor_qt)
 
 # What GMX's install keeps beside the updater, shared by GMX and the updater
 add_library(gmx_update_files STATIC update/update_files.cpp)
@@ -330,7 +330,9 @@ endif()
 if(WIN32)
 	add_subdirectory(shaderapi)
 	add_subdirectory(stdshader)
+	add_subdirectory(editor_view)
 endif()
+add_subdirectory(editor_qt)
 
 # The game client's launcher.dll: hands over to the stock one, loading gmx.dll first unless -nogmx
 if(WIN32)

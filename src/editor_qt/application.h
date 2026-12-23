@@ -25,6 +25,7 @@ namespace gmx::editor
 	std::optional<Key> KeyOf(const QKeyEvent& event);
 
 	class AreaHost;
+	class GameViews;
 	class MainWindow;
 	class Panel;
 	class ViewPicture;
@@ -41,6 +42,8 @@ namespace gmx::editor
 		Store store;
 		/// Makes what draws the views. Null for lines
 		std::function<std::unique_ptr<ViewPicture>()> makePicture;
+		/// Draws the views with Garry's Mod's renderer, if it's there
+		void UseGame();
 		/// Windows open behind others and never take the keyboard
 		bool background = false;
 
@@ -92,7 +95,10 @@ namespace gmx::editor
 		bool PressKey(const QWidget& widget, QKeyEvent& event);
 		QString DefaultFolder() const;
 
+		void ShowLevel();
+
 		QString folder_;
+		std::unique_ptr<GameViews> game_;
 		std::unique_ptr<MainWindow> main_;
 		std::vector<AreaHost*> hosts_;
 		QPointer<QWidget> preferences_;

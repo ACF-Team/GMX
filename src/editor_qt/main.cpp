@@ -23,6 +23,9 @@ int main(int argc, char** argv)
 		gmx::editor::OpenSample(app.editor, arguments.value(sample + 1).toULongLong());
 	else if (arguments.size() > 1 && !arguments[1].startsWith('-'))
 		app.OpenMap(arguments[1].toStdU16String());
+	// -lines draws the views without the game
+	if (!arguments.contains("-lines"))
+		app.UseGame();
 	app.Show(app.Main());
 	return QApplication::exec();
 }

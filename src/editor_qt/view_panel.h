@@ -3,6 +3,7 @@
 #include "editor_qt/logic/view_picture.h"
 #include "editor_qt/panel.h"
 
+#include <QElapsedTimer>
 #include <QImage>
 
 #include <memory>
@@ -27,6 +28,10 @@ namespace gmx::editor
 		void SetInset(int inset);
 		void SetShort(bool isShort) { short_ = isShort; }
 		QPaintEngine* paintEngine() const override;
+		/// With the game's renderer. to gets the picture too when it isn't null. Whether it should be drawn again soon
+		bool Render(QImage* to = nullptr);
+		/// What's in it now
+		QImage Picture();
 
 	protected:
 		void paintEvent(QPaintEvent*) override;
@@ -56,6 +61,9 @@ namespace gmx::editor
 			bool front = false;
 		};
 
+		std::vector<ShapeLine> Grid() const;
+		/// For what draws the view
+		ViewShapes Shapes() const;
 		void DrawObjects(QPainter& painter) const;
 		void DrawGrid(QPainter& painter) const;
 		void DrawOverlay(QPainter& painter) const;
@@ -69,6 +77,8 @@ namespace gmx::editor
 
 		ViewPanel& panel_;
 		std::unique_ptr<ViewPicture> picture_;
+		/// Since anything changed
+		QElapsedTimer still_;
 		QImage overlay_;
 		unsigned version_ = 0;
 		Camera shown_;

@@ -345,7 +345,7 @@ namespace gmxc
 		class Source : public MapSource
 		{
 		public:
-			explicit Source(MapFile::Opened opened);
+			Source(MapFile::Opened opened, bool meshes);
 
 			const MapKeys& World() const override { return world_; }
 			std::size_t EntityCount() const override { return entities_.size(); }
@@ -434,7 +434,7 @@ namespace gmxc
 			return object.hidden || (object.folder && hiddenFolders_[object.folder]);
 		}
 
-		Source::Source(MapFile::Opened opened)
+		Source::Source(MapFile::Opened opened, bool meshes)
 		{
 			warnings_ = std::move(opened.warnings);
 			for (const auto& section : opened.settings.sections)
@@ -516,7 +516,10 @@ namespace gmxc
 				else if (object->entity && !(isSolid && Same(object->entity->classname.Str(), "func_detail")))
 					entities_.push_back(object);
 				else if (isSolid || isLoose || object->entity)
-					solids_.push_back(object);
+				{
+					if (meshes || !IsPlainMesh(*object))
+						solids_.push_back(object);
+				}
 				else
 					placed_.push_back(object);
 			});
@@ -1224,7 +1227,7 @@ namespace gmxc
 		}
 	}
 
-	std::unique_ptr<MapSource> MapSource::Open(const std::string& path, std::string& error)
+	std::unique_ptr<MapSource> MapSource::Open(const std::string& path, std::string& error, bool meshes)
 	{
 		// files are named from the map's folder on
 		const std::filesystem::path file(path);
@@ -1243,7 +1246,7 @@ namespace gmxc
 				return fail(opened.error());
 			// it has the objects as well
 			opened->file.reset();
-			return std::make_unique<Source>(std::move(*opened));
+			return std::make_unique<Source>(std::move(*opened), meshes);
 		}
 		catch (const std::exception& problem)
 		{

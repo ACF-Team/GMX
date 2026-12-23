@@ -95,7 +95,7 @@ namespace gmxc
 	{
 	public:
 		/// Null with why when it can't be read
-		static std::unique_ptr<MapSource> Open( const std::string &path, std::string &error );
+		static std::unique_ptr<MapSource> Open( const std::string &path, std::string &error, bool bMeshes = true );
 		virtual ~MapSource() = default;
 
 		virtual const MapKeys &World() const = 0;

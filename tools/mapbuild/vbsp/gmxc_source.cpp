@@ -72,7 +72,7 @@ static bool OwnEntity( const std::string &className )
 void GmxcOpenMap( const char *pszFileName )
 {
 	std::string error;
-	s_pMap = gmxc::MapSource::Open( pszFileName, error );
+	s_pMap = gmxc::MapSource::Open( pszFileName, error, !g_bGMXNoMeshes );
 	if ( !s_pMap )
 		Error( "gmxbsp: %s\n", error.c_str() );
 	gmxc::MapSource &map = *s_pMap;

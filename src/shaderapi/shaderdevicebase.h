@@ -129,15 +129,7 @@ protected:
 class CShaderDeviceBase : public IShaderDevice
 {
 public:
-	enum IPCMessage_t
-	{
-		RELEASE_MESSAGE		= 0x5E740DE0,
-		REACQUIRE_MESSAGE	= 0x5E740DE1,
-		EVICT_MESSAGE		= 0x5E740DE2,
-	};
-
 	// Methods of IShaderDevice
-public:
 	virtual ImageFormat GetBackBufferFormat() const;
 	virtual int StencilBufferBits() const;
 	virtual bool IsAAEnabled() const;
@@ -159,13 +151,7 @@ public:
 	virtual void OtherAppInitializing( bool initializing ) {}
 	virtual void EvictManagedResourcesInternal() {}
 
-	void* GetIPCHWnd();
-	void SendIPCMessage( IPCMessage_t message );
-
 protected:
-	// IPC communication for multiple shaderapi apps
-	void InstallWindowHook( void *hWnd );
-	void RemoveWindowHook( void *hWnd );
 	void SetCurrentThreadAsOwner();
 	void RemoveThreadOwner();
 	bool ThreadOwnsDevice();
@@ -175,7 +161,6 @@ protected:
 
 	int m_nAdapter;
 	void *m_hWnd;
-	void* m_hWndCookie;
 	bool m_bInitialized : 1;
 	bool m_bIsMinimized : 1;
 
@@ -186,15 +171,6 @@ protected:
 	int m_nWindowHeight;
 	uint32 m_dwThreadId;
 };
-
-
-//-----------------------------------------------------------------------------
-// Inline methods
-//-----------------------------------------------------------------------------
-inline void* CShaderDeviceBase::GetIPCHWnd()
-{
-	return m_hWndCookie;
-}
 
 
 //-----------------------------------------------------------------------------

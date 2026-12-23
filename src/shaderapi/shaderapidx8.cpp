@@ -12594,8 +12594,6 @@ void CShaderAPIDx8::EvictManagedResources( void )
 
 	LOCK_SHADERAPI();
 	Assert(ThreadOwnsDevice());
-	// Tell other material system applications to release resources
-	SendIPCMessage( EVICT_MESSAGE );
 	EvictManagedResourcesInternal();
 }
 

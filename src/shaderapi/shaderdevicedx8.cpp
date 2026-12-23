@@ -1793,13 +1793,7 @@ bool CShaderDeviceDx8::InitDevice( void* hwnd, int nAdapter, const ShaderDeviceI
 	//#endif
 	
 	// windowed
-	if ( !CreateD3DDevice( (VD3DHWND)hwnd, nAdapter, info ) )
-		return false;
-
-	// Hook up our own windows proc to get at messages to tell us when
-	// other instances of the material system are trying to set the mode
-	InstallWindowHook( (VD3DHWND)m_hWnd );
-	return true;
+	return CreateD3DDevice( (VD3DHWND)hwnd, nAdapter, info );
 }
 
 void CShaderDeviceDx8::ShutdownDevice()
@@ -1814,7 +1808,6 @@ void CShaderDeviceDx8::ShutdownDevice()
 
 		g_pD3DDevice = NULL;
 
-		RemoveWindowHook( (VD3DHWND)m_hWnd );
 		m_hWnd = 0;
 	}
 }
@@ -2250,9 +2243,6 @@ bool CShaderDeviceDx8::CreateD3DDevice( void* pHWnd, int nAdapter, const ShaderD
 	DWORD deviceCreationFlags = ComputeDeviceCreationFlags( caps, adapterCaps.m_bSoftwareVertexProcessing );
 	SetPresentParameters( hWnd, nAdapter, info );
 
-	// Tell all other instances of the material system to let go of memory
-	SendIPCMessage( RELEASE_MESSAGE );
-
 	// Creates the device
 	CVkDevice *pD3DDevice = InvokeCreateDevice( pHWnd, nAdapter, deviceCreationFlags );
 
@@ -2325,9 +2315,6 @@ bool CShaderDeviceDx8::CreateD3DDevice( void* pHWnd, int nAdapter, const ShaderD
 #endif
 
 	// CheckDeviceLost();
-
-	// Tell all other instances of the material system it's ok to grab memory
-	SendIPCMessage( REACQUIRE_MESSAGE );
 
 	m_hWnd = pHWnd;
 	m_nAdapter = m_DisplayAdapter = nAdapter;

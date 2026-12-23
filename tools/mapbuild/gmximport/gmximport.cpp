@@ -10,6 +10,7 @@
 // and the tree and lamp rules' a gmx_foliage for each of their "foliage" chunks
 
 #include "rules.h"
+#include "values.h"
 
 #include "hammer/curvegeometry.h"
 #include "miniz.h"
@@ -175,6 +176,11 @@ namespace
 		if ( in.size() != 1 )
 			Fail( path + " ends inside " + in.back()->name );
 		return root;
+	}
+
+	void NoSuchKey( const char *pszFile, const Chunk::Item &item )
+	{
+		printf( "gmximport: the %s have nothing called \"%s\"\n", pszFile, item.key.c_str() );
 	}
 
 	Chunk ReadChunks( const std::string &path )
@@ -503,8 +509,22 @@ int main( int argc, char **argv )
 		const Chunk rules = ReadChunks( resolve( pProject->Value( "roadrules" ) ) );
 		if ( const Chunk *pRules = rules.Child( "roadrules" ) )
 		{
+			roadrules::Sizes usual;
 			for ( const Chunk::Item &item : pRules->items )
-				roadrules::LoadKey( roadRules, item.key.c_str(), item.value.c_str() );
+			{
+				const char *pszKey = item.key.c_str(), *pszValue = item.value.c_str();
+				if ( !( roadRules.empty() && ShapeValue( pszKey, pszValue ) ) && !roadrules::LoadKey( roadRules, usual, pszKey, pszValue ) )
+					NoSuchKey( "road rules", item );
+			}
+			std::set<std::string> unknown;
+			for ( const roadrules::Rule &rule : roadRules )
+			{
+				for ( const auto &[key, value] : rule.sizes.recipeValues )
+				{
+					if ( !gmx::recipe::HasSetting( key ) && unknown.insert( key ).second )
+						printf( "gmximport: no recipe has a setting called \"%s\"\n", key.c_str() );
+				}
+			}
 		}
 	}
 	if ( !pProject->Value( "signrules" ).empty() )
@@ -513,7 +533,10 @@ int main( int argc, char **argv )
 		if ( const Chunk *pRules = rules.Child( "signrules" ) )
 		{
 			for ( const Chunk::Item &item : pRules->items )
-				signrules::LoadKey( signRules, item.key.c_str(), item.value.c_str() );
+			{
+				if ( !signrules::LoadKey( signRules, item.key.c_str(), item.value.c_str() ) )
+					NoSuchKey( "sign rules", item );
+			}
 		}
 	}
 	std::vector<BuildingRule> buildingRules;
@@ -817,11 +840,21 @@ int main( int argc, char **argv )
 	}
 
 	// a bridge's pillars, and what they hold it up with: boxes
-	const double flPillar = georef::Units( place, 1.3 ), flCap = georef::Units( place, 1.4 );
-	int nPillarProfile = 0, nCapProfile = 0;
-	if ( std::any_of( roads.begin(), roads.end(), []( const Road &road ) { return road.bBridge && road.rule.flPillars > 0.0; } ) )
+	struct PillarProfiles
 	{
-		for ( const auto &[pID, flWide, flTall, pszName] : { std::make_tuple( &nPillarProfile, flPillar, flPillar, "pillar" ), std::make_tuple( &nCapProfile, flCap, flCap * 0.7, "pillar cap" ) } )
+		int nPillar = 0, nCap = 0;
+	};
+	std::map<std::pair<double, double>, PillarProfiles> pillarProfiles;
+	for ( const Road &road : roads )
+	{
+		if ( road.bBridge && road.rule.flPillars > 0.0 )
+			pillarProfiles[{ road.rule.pSizes->flPillar, road.rule.pSizes->flPillarCap }];
+	}
+	for ( auto &[sizes, made] : pillarProfiles )
+	{
+		// a beam's a little wider than what's under it
+		const double flPillar = georef::Units( place, sizes.first ), flCap = georef::Units( place, sizes.first + 0.1 ), flCapHeight = georef::Units( place, sizes.second );
+		for ( const auto &[pID, flWide, flTall, pszName] : { std::make_tuple( &made.nPillar, flPillar, flPillar, "pillar" ), std::make_tuple( &made.nCap, flCap, flCapHeight, "pillar cap" ) } )
 		{
 			hammermesh::Curve curve;
 			curve.id = *pID = ++nID;
@@ -1052,6 +1085,8 @@ int main( int argc, char **argv )
 			settings.flOffset = offset->second;
 		settings.bFillCaps = true;
 		settings.bJunctions = true;
+		for ( const auto &[key, value] : road.rule.pSizes->recipeValues )
+			settings.recipeValues.push_back( { key, roadrules::RecipeValue( value, place ) } );
 		return settings;
 	};
 	const bool bPaint = std::any_of( signRules.begin(), signRules.end(), []( const signrules::Rule &rule ) { return !rule.material.empty(); } );
@@ -1115,12 +1150,12 @@ int main( int argc, char **argv )
 					regionCurves.push_back( std::move( curve ) );
 				}
 
-				if ( nPillarProfile )
+				if ( !pillarProfiles.empty() )
 				{
-					auto box = [&]( const DVector &a, const DVector &b, int nProfile, int nTwist ) {
+					auto box = [&]( const std::string &material, const DVector &a, const DVector &b, int nProfile, int nTwist ) {
 						hammermesh::Curve curve;
 						curve.id = nSignID++;
-						curve.data.materials = { roadrules::g_BridgeMaterial };
+						curve.data.materials = { material };
 						for ( const DVector &p : { a, b } )
 						{
 							hammermesh::CurvePoint point = {};
@@ -1145,8 +1180,10 @@ int main( int argc, char **argv )
 						regionCurves.push_back( std::move( curve ) );
 						nPillars++;
 					};
-					PutPillars( roads, boxes, pRegion->roads, grounds, place, flPillar, flCap * 0.7, [&]( const DVector &a, const DVector &b, bool bCap ) {
-						box( a, b, bCap ? nCapProfile : nPillarProfile, bCap ? curvegeometry::TwistZUp : curvegeometry::TwistMinimum );
+					PutPillars( roads, boxes, pRegion->roads, grounds, place, [&]( const Road &road, const DVector &a, const DVector &b, bool bCap ) {
+						const roadrules::Sizes &sizes = *road.rule.pSizes;
+						const PillarProfiles &profiles = pillarProfiles.at( { sizes.flPillar, sizes.flPillarCap } );
+						box( sizes.bridgeMaterial, a, b, bCap ? profiles.nCap : profiles.nPillar, bCap ? curvegeometry::TwistZUp : curvegeometry::TwistMinimum );
 					} );
 				}
 

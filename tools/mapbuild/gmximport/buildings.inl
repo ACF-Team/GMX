@@ -32,11 +32,7 @@
 				continue;
 			BuildingRule &rule = rules.back();
 			if ( item.key == "condition" )
-			{
-				roadrules::Rules one( 1 );
-				roadrules::LoadKey( one, "condition", item.value.c_str() );
-				rule.conditions.insert( rule.conditions.end(), one[0].conditions.begin(), one[0].conditions.end() );
-			}
+				roadrules::ReadCondition( item.value.c_str(), rule.conditions );
 			else if ( item.key == "style" )
 			{
 				rule.styles.clear();
@@ -62,6 +58,8 @@
 				if ( rule.storeys.empty() )
 					rule.storeys = { 1 };
 			}
+			else
+				NoSuchKey( "building rules", item );
 		}
 		return rules;
 	}

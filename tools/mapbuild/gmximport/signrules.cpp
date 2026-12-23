@@ -1,6 +1,7 @@
 // Sign import rules (rules.h)
 
 #include "rules.h"
+#include "values.h"
 
 #include <algorithm>
 #include <cfloat>
@@ -20,25 +21,26 @@ namespace signrules
 
 	namespace
 	{
-		// how far onto a road its Where Value Changes sign stands
-		const double AfterStartMetres = 20.0;
 		// roads and nodes this close to a road are on it
 		const double NearMetres = 3.0;
-		// how far from a road's lanes a sign stands, and how far over or under one it isn't in its way
-		const double ClearMetres = 0.4, OverMetres = 4.0;
 		// a place that isn't clear moves along its road by steps
 		const double LookStepMetres = 2.0;
 		const int LookSteps = 8;
+		// What the sign rules can set for all of them, before the first
+		// how far onto a road its Where Value Changes sign stands
+		double AfterStartMetres = 20.0;
+		// how far from a road's lanes a sign stands, and how far over or under one it isn't in its way
+		double ClearMetres = 0.4, OverMetres = 4.0;
 		// a node this near before a junction is for it, and a road between two junctions this near isn't a way to the second
-		const double ApproachMetres = 45.0, BetweenMetres = 28.0;
+		double ApproachMetres = 45.0, BetweenMetres = 28.0;
 		// past the widest road's edge at a junction, where its corners are
-		const double CornerMetres = 2.0;
+		double CornerMetres = 2.0;
 		// the road a junction's paint takes behind it
-		const double ApproachRoomMetres = 3.5;
+		double ApproachRoomMetres = 3.5;
 		// how far it moves for a flatter place
-		const double FlatMetres = 4.0;
+		double FlatMetres = 4.0;
 		// how near a road's ends and kerbs paint goes, how far behind a crosswalk one stops, and how high it's over the road, in units
-		const double PaintEdgeMetres = 0.25, StopMetres = 1.2, PaintLift = 1.0;
+		double PaintEdgeMetres = 0.25, StopMetres = 1.2, PaintLift = 1.0;
 		// the grid the roads' stretches are looked up in
 		const double CellUnits = 1024.0;
 
@@ -378,7 +380,7 @@ namespace signrules
 				const bool bSidewalk = nSides == roadrules::SidesBoth || nSides == ( bCurveRight ? roadrules::SidesRight : roadrules::SidesLeft );
 				made.origin = at + right * ( flSide * ( road.flHalf + georef::Units( m_Place, rule.flOffset ) ) );
 				made.bSidewalk = bSidewalk;
-				made.origin.z = at.z - road.flMiddle + ( bSidewalk ? roadrules::KerbHeight( m_Place ) : 0.0 );
+				made.origin.z = at.z - road.flMiddle + ( bSidewalk ? roadrules::KerbHeight( road.road, m_Place ) : 0.0 );
 				made.flYaw = atan2( -travel.y, -travel.x ) * 180.0 / georef::Pi;
 			}
 
@@ -583,7 +585,7 @@ namespace signrules
 								return;
 							flNearest = flAway;
 							made.bSidewalk = other.road.nSides != roadrules::SidesNone;
-							made.origin.z = z - other.flMiddle + ( made.bSidewalk ? roadrules::KerbHeight( m_Place ) : 0.0 );
+							made.origin.z = z - other.flMiddle + ( made.bSidewalk ? roadrules::KerbHeight( other.road, m_Place ) : 0.0 );
 						} );
 						made.flYaw = atan2( -travel.y, -travel.x ) * 180.0 / georef::Pi;
 					}
@@ -958,35 +960,23 @@ namespace signrules
 	}
 
 
-	void LoadKey( std::vector<Rule> &rules, const char *pszKey, const char *pszValue )
+	bool LoadKey( std::vector<Rule> &rules, const char *pszKey, const char *pszValue )
 	{
 		if ( !_stricmp( pszKey, "rule" ) )
 		{
 			rules.push_back( Rule() );
 			rules.back().name = pszValue;
-			return;
+			return true;
 		}
 		if ( rules.empty() )
-			return;
+			return values::Set( { { "afterstart", &AfterStartMetres, 0.0, 500.0 }, { "clear", &ClearMetres, 0.0, 50.0 }, { "over", &OverMetres, 0.0, 50.0 }, { "approach", &ApproachMetres, 0.0, 500.0 },
+									{ "between", &BetweenMetres, 0.0, 500.0 }, { "corner", &CornerMetres, 0.0, 50.0 }, { "approachroom", &ApproachRoomMetres, 0.0, 50.0 },
+									{ "flatter", &FlatMetres, 0.0, 50.0 }, { "paintedge", &PaintEdgeMetres, 0.0, 10.0 }, { "stopbehind", &StopMetres, 0.0, 50.0 }, { "paintlift", &PaintLift, 0.0, 16.0 } },
+				pszKey, pszValue );
 		Rule &rule = rules.back();
 		if ( !_stricmp( pszKey, "condition" ) )
-		{
-			const std::string text = pszValue;
-			const size_t nFirst = text.find( '|' ), nSecond = nFirst == std::string::npos ? nFirst : text.find( '|', nFirst + 1 );
-			if ( nSecond == std::string::npos )
-				return;
-			roadrules::Condition condition;
-			condition.tag = text.substr( 0, nFirst );
-			const std::string op = text.substr( nFirst + 1, nSecond - nFirst - 1 );
-			for ( int i = 0; i < roadrules::OpCount; i++ )
-			{
-				if ( op == roadrules::g_OpNames[i] )
-					condition.nOp = i;
-			}
-			condition.value = text.substr( nSecond + 1 );
-			rule.conditions.push_back( std::move( condition ) );
-		}
-		else if ( !_stricmp( pszKey, "place" ) )
+			return roadrules::ReadCondition( pszValue, rule.conditions );
+		if ( !_stricmp( pszKey, "place" ) )
 			rule.nPlace = roadrules::Choice( pszValue, g_PlaceNames, PlaceCount );
 		else if ( !_stricmp( pszKey, "side" ) )
 			rule.nSide = roadrules::Choice( pszValue, g_SideNames, SideCount );
@@ -1024,6 +1014,9 @@ namespace signrules
 			sscanf( pszValue, "%lf %lf", &rule.flScale[0], &rule.flScale[1] );
 		else if ( !_stricmp( pszKey, "lanesonly" ) )
 			rule.bLanesOnly = atoi( pszValue ) != 0;
+		else
+			return false;
+		return true;
 	}
 
 

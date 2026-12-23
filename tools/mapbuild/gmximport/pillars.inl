@@ -1,29 +1,46 @@
 // Pillars under bridges. Included in gmximport.cpp's namespace
 
+	// The road rules can set these too (ShapeValue)
 	// a bridge lower than this over the ground stands on it
-	const double PillarLeastMetres = 3.0;
+	double PillarLeastMetres = 3.0;
 	// left between a pillar and the edge of a road it's beside
-	const double PillarClearMetres = 1.0;
+	double PillarClearMetres = 1.0;
 	// how far one's moved along to miss a road, and how far at a time
-	const double PillarMoveMetres = 14.0, PillarMoveStepMetres = 2.0;
+	double PillarMoveMetres = 14.0, PillarMoveStepMetres = 2.0;
 	// what a pillar goes into the ground
-	const double PillarFootMetres = 2.0;
+	double PillarFootMetres = 2.0;
 	// decks wider than these have two and three side by side
-	const double PillarTwoMetres = 9.0, PillarThreeMetres = 24.0;
+	double PillarTwoMetres = 9.0, PillarThreeMetres = 24.0;
 
-	// put( from, to, bCap ) for each box: the pillars from under the deck down, and the beam across on top of them
+	// A key of the road rules that's for all roads
+	bool ShapeValue( const char *pszKey, const char *pszValue )
+	{
+		return values::Set( { { "lift", &RoadLift, 0.0, 256.0 }, { "smoothing", &RoadSmoothMetres, 0.1, 1000.0 }, { "level", &BesideMetres, 0.1, 100.0 },
+								{ "clearance", &ClearanceMetres, 0.0, 100.0 }, { "rampgrade", &RampGrade, 0.005, 1.0 }, { "divided", &DividedMetres, 0.0, 200.0 },
+								{ "median", &MedianMetres, 0.0, 50.0 }, { "underpass", &UnderpassMetres, 0.0, 5000.0 }, { "smoothdegrees", &SmoothDegrees, 0.5, 90.0 },
+								{ "sharpdegrees", &CornerDegrees, 1.0, 180.0 }, { "smoothstep", &SmoothMetres, 0.5, 100.0 }, { "mergeleast", &MergeLeastMetres, 5.0, 1000.0 },
+								{ "mergeback", &MergeShiftMetres, 5.0, 2000.0 }, { "mergefollow", &MergeFollowMetres, 5.0, 5000.0 }, { "mergeslope", &MergeSlope, 1.0, 200.0 },
+								{ "mergesoft", &MergeSoftMetres, 0.0, 50.0 }, { "mergeapart", &MergeLevelMetres, 0.0, 50.0 }, { "mergegrade", &MergeGrade, 0.001, 1.0 },
+								{ "pillarleast", &PillarLeastMetres, 0.0, 100.0 }, { "pillarclear", &PillarClearMetres, 0.0, 50.0 }, { "pillarmove", &PillarMoveMetres, 0.0, 100.0 },
+								{ "pillarfoot", &PillarFootMetres, 0.0, 50.0 }, { "pillarstwo", &PillarTwoMetres, 0.0, 1000.0 }, { "pillarsthree", &PillarThreeMetres, 0.0, 1000.0 } },
+			pszKey, pszValue );
+	}
+
+	// put( road, from, to, bCap ) for each box: the pillars from under the deck down, and the beam across on top of them
 	template <typename Fn>
 	void PutPillars( const std::vector<Road> &roads, const std::vector<std::array<double, 4>> &boxes, const std::vector<uint32_t> &mine, const std::vector<Ground> &grounds,
-		const georef::Place &place, double flPillar, double flCap, Fn put )
+		const georef::Place &place, Fn put )
 	{
 		const double flCell = 2048.0;
 		std::array<double, 4> all = { DBL_MAX, DBL_MAX, -DBL_MAX, -DBL_MAX };
 		std::vector<uint32_t> bridges;
+		double flWidest = 0.0;
 		for ( uint32_t r : mine )
 		{
 			if ( !roads[r].bBridge || roads[r].rule.flPillars <= 0.0 )
 				continue;
 			bridges.push_back( r );
+			flWidest = std::max( flWidest, georef::Units( place, roads[r].rule.pSizes->flPillar ) );
 			all = { std::min( all[0], boxes[r][0] ), std::min( all[1], boxes[r][1] ), std::max( all[2], boxes[r][2] ), std::max( all[3], boxes[r][3] ) };
 		}
 		if ( bridges.empty() )
@@ -40,7 +57,7 @@
 		{
 			if ( boxes[r][2] < all[0] - flCell || boxes[r][0] > all[2] + flCell || boxes[r][3] < all[1] - flCell || boxes[r][1] > all[3] + flCell )
 				continue;
-			const double flOut = georef::Units( place, roads[r].rule.flWidth * 0.5 + PillarClearMetres ) + flPillar;
+			const double flOut = georef::Units( place, roads[r].rule.flWidth * 0.5 + PillarClearMetres ) + flWidest;
 			for ( uint32_t k = 0; k + 1 < roads[r].points.size(); k++ )
 			{
 				const DVector &a = roads[r].points[k], &b = roads[r].points[k + 1];
@@ -49,6 +66,7 @@
 		}
 		// whether a road goes by there under this height
 		auto blocked = [&]( double x, double y, double z, uint32_t nSelf ) {
+			const double flPillar = georef::Units( place, roads[nSelf].rule.pSizes->flPillar );
 			bool bBlocked = false;
 			cells( x, y, x, y, [&]( uint64_t cell ) {
 				const auto found = grid.find( cell );
@@ -67,10 +85,10 @@
 			} );
 			return bBlocked;
 		};
-		const double flSlab = roadrules::BridgeSlab( place );
 		for ( uint32_t r : bridges )
 		{
 			const Road &road = roads[r];
+			const double flSlab = georef::Units( place, road.rule.pSizes->flSlab ), flCap = georef::Units( place, road.rule.pSizes->flPillarCap );
 			std::vector<double> at = { 0.0 };
 			for ( size_t k = 1; k < road.points.size(); k++ )
 				at.push_back( at.back() + std::hypot( road.points[k].x - road.points[k - 1].x, road.points[k].y - road.points[k - 1].y ) );
@@ -115,9 +133,9 @@
 					if ( !bHigh )
 						continue;
 					const DVector cap = middle - DVector( 0, 0, flCap * 0.5 );
-					put( cap - right * ( flWide * 0.46 ), cap + right * ( flWide * 0.46 ), true );
+					put( road, cap - right * ( flWide * 0.46 ), cap + right * ( flWide * 0.46 ), true );
 					for ( const auto &[top, foot] : pillars )
-						put( foot, top, false );
+						put( road, foot, top, false );
 				}
 			}
 		}

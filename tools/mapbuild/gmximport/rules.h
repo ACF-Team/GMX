@@ -66,9 +66,33 @@ namespace roadrules
 		std::string value;
 	};
 
+	// How big a road's parts are, in metres
+	struct Sizes
+	{
+		double flLane = 3.7;
+		// what a road with its lanes tagged has beside them: shoulders, gutters, parking
+		double flBesideLanes = 2.5;
+		// beside a marked road's lanes: the strip its edge line is on
+		double flEdge = 1.0;
+		double flSidewalk = 2.0;
+		// a sidewalk's top over the road
+		double flKerb = 0.15;
+		// the profile's sides go this far straight down, past ground that's lower beside the road
+		double flSkirt = 2.4;
+		// a bridge's thickness, deck to underside
+		double flSlab = 1.2;
+		double flWall = 0.35, flWallHeight = 0.85;
+		// a pillar's side, and how high the beam on top of them is
+		double flPillar = 1.3, flPillarCap = 0.98;
+		std::string sidewalkMaterial = "concrete/concretefloor019a", bridgeMaterial = "concrete/concretewall004a";
+		// recipes' settings its curves get, "junctions.corner", as the file has them: in units, or metres with an m after
+		std::vector<std::pair<std::string, std::string>> recipeValues;
+	};
+
 	struct Rule
 	{
 		std::string name;
+		Sizes sizes;
 		// all of them hold. None matches every tagged object
 		std::vector<Condition> conditions;
 		// a visgroup the object is in, "" for anywhere
@@ -109,14 +133,19 @@ namespace roadrules
 		SidesRight,
 	};
 
-	// how wide a marked lane is
-	inline constexpr double LaneMetres = 3.7;
+	inline const Sizes &Usual()
+	{
+		static const Sizes s_Usual;
+		return s_Usual;
+	}
 
 	// What a rule gives an object
 	struct Road
 	{
 		// -1 when no rule matches
 		int nRule = -1;
+		// its rule's
+		const Sizes *pSizes = &Usual();
 		std::string profile;
 		double flWidth = 5.0;
 		int nSides = SidesNone;
@@ -139,14 +168,19 @@ namespace roadrules
 	bool Matches( const std::vector<Condition> &conditions, const Tags &tags );
 	bool IsOneWay( const Tags &tags );
 	// A sidewalk's top over the road, in units
-	double KerbHeight( const georef::Place &place );
+	double KerbHeight( const Road &road, const georef::Place &place );
 	// A number at the start of a tag's value, as "12" or "12.5 m"; below zero without one
 	double Number( const std::string &text );
 	const std::string &TagOf( const Tags &tags, const char *pszKey );
 	// One of the names, or its number
 	int Choice( const char *pszValue, const char *const *pNames, int nCount );
-	// A key of a rules file
-	void LoadKey( Rules &rules, const char *pszKey, const char *pszValue );
+	// A condition of a rules file, "tag|op|value". False when it isn't one
+	bool ReadCondition( const char *pszValue, std::vector<Condition> &conditions );
+	// A key of a rules file. Those before the first rule are sizes every rule starts with. False when there's nothing of
+	// that name
+	bool LoadKey( Rules &rules, Sizes &usual, const char *pszKey, const char *pszValue );
+	// A value of Sizes::recipeValues in units
+	double RecipeValue( const std::string &value, const georef::Place &place );
 
 	// The map's lane textures as materials, each with the line at the strip's low side across and mirrored, and a
 	// turning lane with its own on both. Empty names without lane markings
@@ -160,9 +194,6 @@ namespace roadrules
 	hammermesh::CurveData ProfileShape( const Road &road, const georef::Place &place, const LaneMaterials &lanes );
 	// Where the lanes going the curve's way start and those against it end, to the right of its middle, in units
 	void LanesPart( const Road &road, const georef::Place &place, double &flForward, double &flBackward );
-	// A bridge's thickness, deck to underside, in units
-	double BridgeSlab( const georef::Place &place );
-	extern const char *const g_BridgeMaterial;
 	// The middle of a profile's height: where the sweep puts a curve's points
 	double MiddleOf( const hammermesh::CurveData &data );
 }
@@ -231,7 +262,8 @@ namespace signrules
 		bool bLanesOnly = false;
 	};
 
-	void LoadKey( std::vector<Rule> &rules, const char *pszKey, const char *pszValue );
+	// Those before the first rule are for all of them. False when there's nothing of that name
+	bool LoadKey( std::vector<Rule> &rules, const char *pszKey, const char *pszValue );
 
 	// A road as the signs see it
 	struct Road

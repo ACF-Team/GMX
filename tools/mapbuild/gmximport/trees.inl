@@ -15,8 +15,11 @@
 		double flKeep = 1.0;
 	};
 
-	// Keys of the "treerules" chunk: "rule" starts one, then "condition" "tag|op|value", "foliage" "a, b", "height" "least most"
-	// and "keep"
+	// How far a trunk is from a road's and a wall's edge, how far it moves to be, and how near a road it's a street's, in metres
+	double TreeClearMetres = 0.7, TreeMoveMetres = 3.5, TreeStreetMetres = 5.0;
+
+	// Keys of the "treerules" chunk: "clear", "move" and "street" for all of them, "rule" starts one, then "condition"
+	// "tag|op|value", "foliage" "a, b", "height" "least most" and "keep"
 	std::vector<TreeRule> LoadTreeRules( const Chunk &chunk )
 	{
 		std::vector<TreeRule> rules;
@@ -29,14 +32,14 @@
 				continue;
 			}
 			if ( rules.empty() )
+			{
+				if ( !values::Set( { { "clear", &TreeClearMetres, 0.0, 100.0 }, { "move", &TreeMoveMetres, 0.0, 100.0 }, { "street", &TreeStreetMetres, 0.0, 100.0 } }, item.key.c_str(), item.value.c_str() ) )
+					NoSuchKey( "tree rules", item );
 				continue;
+			}
 			TreeRule &rule = rules.back();
 			if ( item.key == "condition" )
-			{
-				roadrules::Rules one( 1 );
-				roadrules::LoadKey( one, "condition", item.value.c_str() );
-				rule.conditions.insert( rule.conditions.end(), one[0].conditions.begin(), one[0].conditions.end() );
-			}
+				roadrules::ReadCondition( item.value.c_str(), rule.conditions );
 			else if ( item.key == "foliage" )
 			{
 				rule.kinds.clear();
@@ -47,6 +50,8 @@
 				sscanf( item.value.c_str(), "%lf %lf", &rule.flLeast, &rule.flMost );
 			else if ( item.key == "keep" )
 				rule.flKeep = atof( item.value.c_str() );
+			else
+				NoSuchKey( "tree rules", item );
 		}
 		return rules;
 	}
@@ -380,7 +385,7 @@
 	{
 		const double flSquare = 65536.0, flUnit = georef::Units( place, 1.0 );
 		// a trunk's this far off a road's and a wall's edge, and moves this far to be
-		const double flClear = 0.7 * flUnit, flMove = 3.5 * flUnit, flStreet = 5.0 * flUnit;
+		const double flClear = TreeClearMetres * flUnit, flMove = TreeMoveMetres * flUnit, flStreet = TreeStreetMetres * flUnit;
 		std::map<std::pair<int, int>, hammermesh::Mesh> squares;
 		// what a tree in each block of it is in
 		std::unordered_map<uint64_t, osm::Tags> blocks;

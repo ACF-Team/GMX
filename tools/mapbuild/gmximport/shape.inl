@@ -1,26 +1,26 @@
-	// roads' height over the ground
-	const double RoadLift = 4.0;
 	// a draped road's points are no further apart than this
 	const double DrapeMetres = 30.0;
+	// What the road rules can set for all roads, before their first rule (ShapeValue)
+	// roads' height over the ground, in units
+	double RoadLift = 4.0;
 	// how far along a road its heights are smoothed (a Gaussian's sigma), as roads are graded rather than following every
 	// bump in the ground
-	const double RoadSmoothMetres = 40.0;
+	double RoadSmoothMetres = 40.0;
 	// roads running side by side closer than this are at one height
-	const double BesideMetres = 8.0;
+	double BesideMetres = 8.0;
 	// the room a bridge leaves over a road it crosses, deck to deck less the bridge's own thickness
-	const double ClearanceMetres = 5.5;
-	const double BridgeThickMetres = 1.2;
+	double ClearanceMetres = 5.5;
 	// how steeply roads climb to a bridge lifted for that
-	const double RampGrade = 0.06;
+	double RampGrade = 0.06;
 	// how far apart a divided road's carriageways can be
-	const double DividedMetres = 40.0;
+	double DividedMetres = 40.0;
 	// what's left between two
-	const double MedianMetres = 0.6;
+	double MedianMetres = 0.6;
 	// no road goes under bridges for longer than this
-	const double UnderpassMetres = 250.0;
+	double UnderpassMetres = 250.0;
 	// a smooth road turns no more than this from one point to the next, and not at all at a corner sharper than that. Its
 	// points are no nearer than so many metres
-	const double SmoothDegrees = 3.0, CornerDegrees = 45.0, SmoothMetres = 4.0;
+	double SmoothDegrees = 3.0, CornerDegrees = 45.0, SmoothMetres = 4.0;
 
 
 	// Runs fn( i ) for i in [0, n) on every core
@@ -256,7 +256,7 @@
 	// it, so they still meet
 	void LiftBridges( std::vector<Road> &roads, const georef::Place &place )
 	{
-		const double flClear = georef::Units( place, ClearanceMetres + BridgeThickMetres ), flCell = 4096.0;
+		const double flCell = 4096.0;
 		auto cell = []( double x, double y ) { return ( (uint64_t)(uint32_t)(int32_t)floor( x ) << 32 ) | (uint32_t)(int32_t)floor( y ); };
 		auto spot = []( const DVector &p ) { return ( (uint64_t)(uint32_t)(int32_t)llround( p.x * 4.0 ) << 32 ) | (uint32_t)(int32_t)llround( p.y * 4.0 ); };
 		auto layer = []( const Road &road ) {
@@ -380,6 +380,7 @@
 		{
 			for ( const Crossing &c : crossings )
 			{
+				const double flClear = georef::Units( place, ClearanceMetres + roads[c.nBridge].rule.pSizes->flSlab );
 				const double flShort = height( c.nOther, c.nOtherPoint, c.s ) + flClear - height( c.nBridge, c.nPoint, c.t );
 				if ( flShort <= 0.5 )
 					continue;

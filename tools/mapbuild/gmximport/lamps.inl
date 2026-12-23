@@ -20,8 +20,12 @@
 		int nSides = SideAlternate;
 	};
 
-	// Keys of the "lamprules" chunk: "rule" starts one, then "condition" "tag|op|value", "foliage" "a, b", "spacing" and
-	// "sides" "right", "alternate" or "both"
+	// How far from a road's edge lamps stand, how far from everything else, and how far lamps put by rule are from mapped
+	// ones, in metres
+	double LampOffMetres = 0.6, LampClearMetres = 0.35, LampApartMetres = 45.0;
+
+	// Keys of the "lamprules" chunk: "offset", "clear" and "apart" for all of them, "rule" starts one, then "condition"
+	// "tag|op|value", "foliage" "a, b", "spacing" and "sides" "right", "alternate" or "both"
 	std::vector<LampRule> LoadLampRules( const Chunk &chunk )
 	{
 		std::vector<LampRule> rules;
@@ -34,14 +38,14 @@
 				continue;
 			}
 			if ( rules.empty() )
+			{
+				if ( !values::Set( { { "offset", &LampOffMetres, 0.0, 100.0 }, { "clear", &LampClearMetres, 0.0, 100.0 }, { "apart", &LampApartMetres, 1.0, 1000.0 } }, item.key.c_str(), item.value.c_str() ) )
+					NoSuchKey( "lamp rules", item );
 				continue;
+			}
 			LampRule &rule = rules.back();
 			if ( item.key == "condition" )
-			{
-				roadrules::Rules one( 1 );
-				roadrules::LoadKey( one, "condition", item.value.c_str() );
-				rule.conditions.insert( rule.conditions.end(), one[0].conditions.begin(), one[0].conditions.end() );
-			}
+				roadrules::ReadCondition( item.value.c_str(), rule.conditions );
 			else if ( item.key == "foliage" )
 			{
 				rule.kinds.clear();
@@ -52,6 +56,8 @@
 				rule.flSpacing = atof( item.value.c_str() );
 			else if ( item.key == "sides" )
 				rule.nSides = item.value == "right" ? LampRule::SideRight : item.value == "both" ? LampRule::SideBoth : LampRule::SideAlternate;
+			else
+				NoSuchKey( "lamp rules", item );
 		}
 		return rules;
 	}
@@ -64,7 +70,7 @@
 	{
 		const double flSquare = 65536.0, flUnit = georef::Units( place, 1.0 );
 		// on a sidewalk's outer half, off every other road, and none by rule this near a mapped one
-		const double flOff = 0.6 * flUnit, flClear = 0.35 * flUnit, flApart = 45.0 * flUnit;
+		const double flOff = LampOffMetres * flUnit, flClear = LampClearMetres * flUnit, flApart = LampApartMetres * flUnit;
 		std::map<std::pair<int, int>, hammermesh::Mesh> squares;
 		std::unordered_map<uint64_t, std::vector<std::pair<double, double>>> placed;
 		auto cell = [&]( double x, double y, int dx, int dy ) { return (uint64_t)(uint32_t)( (int)floor( x / flApart ) + dx ) << 32 | (uint32_t)( (int)floor( y / flApart ) + dy ); };
@@ -174,7 +180,7 @@
 			bool bSidewalk = false;
 			double z = roadTop( roads[r], x, y, bSidewalk );
 			const bool bOn = bSidewalk && flRoad < 2.0 * flUnit;
-			z = bOn ? z + roadrules::KerbHeight( place ) : groundAt( x, y, z );
+			z = bOn ? z + roadrules::KerbHeight( roads[r].rule, place ) : groundAt( x, y, z );
 			if ( inside( x, y ) )
 				put( *pRule, roads[r], x, y, z, -outX, -outY );
 			else
@@ -238,7 +244,7 @@
 					const bool bSidewalk = nSides == roadrules::SidesBoth || nSides == ( nSide > 0 ? roadrules::SidesRight : roadrules::SidesLeft );
 					const double z = a.z + ( b.z - a.z ) * t - road.flMiddle;
 					if ( inside( x, y ) )
-						put( *pRule, road, x, y, bSidewalk ? z + roadrules::KerbHeight( place ) : groundAt( x, y, z ), -outX, -outY );
+						put( *pRule, road, x, y, bSidewalk ? z + roadrules::KerbHeight( road.rule, place ) : groundAt( x, y, z ), -outX, -outY );
 				}
 			}
 		}

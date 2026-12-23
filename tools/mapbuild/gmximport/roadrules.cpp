@@ -1,6 +1,7 @@
 // Road import rules (rules.h)
 
 #include "rules.h"
+#include "values.h"
 
 #include <algorithm>
 #include <cfloat>
@@ -18,29 +19,14 @@ namespace roadrules
 	const char *const g_WidthNames[WidthCount] = { "From Tag", "Fixed" };
 	const char *const g_TurnLaneNames[TurnLanesCount] = { "From Tag", "Whole Block" };
 	const char *const g_SidewalkNames[SidewalksCount] = { "From Tag or Both", "From Tag or None", "Both", "None" };
-	const char *const g_BridgeMaterial = "concrete/concretewall004a";
 	static const char *const s_LightingNames[] = { "Auto", "Baked", "From Ground" };
 
 	namespace
 	{
-		// the profiles' sides go this far straight down, past ground that's lower beside the road
-		const double SkirtMetres = 2.4;
-		const double SidewalkMetres = 2.0;
-		// what a road with its lanes tagged has beside them: shoulders, gutters, parking
-		const double BesideLanesMetres = 2.5;
-		// how thick a bridge is, deck to underside
-		const double BridgeSlabMetres = 1.2;
-		// a bridge's walls
-		const double WallMetres = 0.35, WallHeightMetres = 0.85;
-		// a sidewalk's top over the road
-		const double KerbMetres = 0.15;
 		// road widths that share a generated profile
 		const double ProfileStepMetres = 0.5;
-		// beside a marked road's lanes: the strip its edge line is on, and plain road at least this wide
-		const double EdgeMetres = 1.0;
+		// beside a marked road's edge lines: plain road at least this wide
 		const double MarginMetres = 0.05;
-
-		const char *const s_SidewalkMaterial = "concrete/concretefloor019a";
 
 		std::vector<std::string> Split( const std::string &text, char cBetween )
 		{
@@ -150,12 +136,12 @@ namespace roadrules
 
 		// How many marked lanes a road has each way, from its lanes tags or what its width holds. None on one too
 		// narrow for a lane and its edge lines
-		void LanesOf( const Tags &tags, double flWidthMetres, int &nForward, int &nBackward, bool &bTurn )
+		void LanesOf( const Sizes &sizes, const Tags &tags, double flWidthMetres, int &nForward, int &nBackward, bool &bTurn )
 		{
 			nForward = nBackward = 0;
 			bTurn = false;
-			const double flRoom = Steps( flWidthMetres ) * ProfileStepMetres - ( EdgeMetres + MarginMetres ) * 2.0;
-			const int nMost = (int)std::floor( flRoom / LaneMetres + 1e-6 );
+			const double flRoom = Steps( flWidthMetres ) * ProfileStepMetres - ( sizes.flEdge + MarginMetres ) * 2.0;
+			const int nMost = (int)std::floor( flRoom / sizes.flLane + 1e-6 );
 			const std::string &oneway = TagOf( tags, "oneway" );
 			const bool bOneWay = IsOneWay( tags ) || !TagOf( tags, "divided" ).empty();
 			const bool bTagged = Number( TagOf( tags, "lanes" ) ) >= 1;
@@ -182,7 +168,7 @@ namespace roadrules
 		// The generated profile: the deck in the road's own material, with a skirt down each side that has no sidewalk
 		// and a sidewalk block (kerb, top, skirt) in the sidewalk material on each that has. A bridge's has a slab's
 		// sides and underside below those, in the bridge material
-		hammermesh::CurveData GeneratedShape( double flWidthMetres, int nSides, bool bBridge, const georef::Place &place, int nForward = 0, int nBackward = 0,
+		hammermesh::CurveData GeneratedShape( const Sizes &sizes, double flWidthMetres, int nSides, bool bBridge, const georef::Place &place, int nForward = 0, int nBackward = 0,
 			bool bTurn = false, const LaneMaterials *pLanes = nullptr, bool bWalls = false )
 		{
 			hammermesh::CurveData curve;
@@ -199,19 +185,19 @@ namespace roadrules
 				}
 				curve.splines.push_back( { nFirst, (uint32_t)points.size(), hammermesh::PolySpline, nFlags, nMaterial, 12 } );
 			};
-			const double w = georef::Units( place, Steps( flWidthMetres ) * ProfileStepMetres ) * 0.5, d = -georef::Units( place, SkirtMetres );
-			const double k = georef::Units( place, KerbMetres ), o = w + georef::Units( place, SidewalkMetres );
+			const double w = georef::Units( place, Steps( flWidthMetres ) * ProfileStepMetres ) * 0.5, d = -georef::Units( place, sizes.flSkirt );
+			const double k = georef::Units( place, sizes.flKerb ), o = w + georef::Units( place, sizes.flSidewalk );
 			// the sweep mirrors it across: the curve's left is drawn on the right
 			const bool bLow = nSides != SidesLeft && nSides != SidesNone, bHigh = nSides != SidesRight && nSides != SidesNone;
 			if ( bBridge )
 			{
-				curve.materials = { "", s_SidewalkMaterial, g_BridgeMaterial };
-				const double t = -georef::Units( place, BridgeSlabMetres ), flWall = bWalls ? georef::Units( place, WallMetres ) : 0.0;
+				curve.materials = { "", sizes.sidewalkMaterial, sizes.bridgeMaterial };
+				const double t = -georef::Units( place, sizes.flSlab ), flWall = bWalls ? georef::Units( place, sizes.flWall ) : 0.0;
 				const double x0 = ( bLow ? -o : -w ) - flWall, x1 = ( bHigh ? o : w ) + flWall;
 				add( { { x1, d }, { x1, t }, { x0, t }, { x0, d } }, 0, 2 );
 			}
 			if ( nSides != SidesNone && curve.materials.empty() )
-				curve.materials = { "", s_SidewalkMaterial };
+				curve.materials = { "", sizes.sidewalkMaterial };
 			// the deck in strips across, low side first. An empty material is the road's own
 			struct Strip
 			{
@@ -234,7 +220,7 @@ namespace roadrules
 				// its driver's left is: yellow on the one nearest the oncoming lanes, or a one-way road's leftmost,
 				// dashes on the rest. A solid white line runs along the right of the outermost each way. The
 				// outsides stay in the road's own material: its deck is known by that
-				const double l = georef::Units( place, LaneMetres ), e = georef::Units( place, EdgeMetres );
+				const double l = georef::Units( place, sizes.flLane ), e = georef::Units( place, sizes.flEdge );
 				double x = -( nForward + nBackward + bTurn ) * l * 0.5;
 				if ( nForward > 0 )
 				{
@@ -275,7 +261,7 @@ namespace roadrules
 			if ( bBridge && bWalls )
 			{
 				// past a sidewalk it's open below: closed sections are sidewalks to the junctions, and without those it's one to them
-				const double h = georef::Units( place, WallHeightMetres ), t = georef::Units( place, WallMetres );
+				const double h = georef::Units( place, sizes.flWallHeight ), t = georef::Units( place, sizes.flWall );
 				if ( nSides == SidesNone )
 				{
 					add( { { -w - t, d }, { -w - t, h }, { -w, h }, { -w, d } }, hammermesh::SplineCyclic, 2 );
@@ -326,15 +312,15 @@ namespace roadrules
 
 	void LanesPart( const Road &road, const georef::Place &place, double &flForward, double &flBackward )
 	{
-		const double l = georef::Units( place, LaneMetres ), flMiddle = ( road.nLanesBackward - road.nLanesForward ) * l * 0.5;
+		const double l = georef::Units( place, road.pSizes->flLane ), flMiddle = ( road.nLanesBackward - road.nLanesForward ) * l * 0.5;
 		flForward = flMiddle + ( road.bTurnLane ? l * 0.5 : 0.0 );
 		flBackward = flMiddle - ( road.bTurnLane ? l * 0.5 : 0.0 );
 	}
 
 
-	double KerbHeight( const georef::Place &place )
+	double KerbHeight( const Road &road, const georef::Place &place )
 	{
-		return georef::Units( place, KerbMetres );
+		return georef::Units( place, road.pSizes->flKerb );
 	}
 
 
@@ -380,6 +366,7 @@ namespace roadrules
 		if ( road.nRule < 0 )
 			return road;
 		const Rule &rule = rules[road.nRule];
+		road.pSizes = &rule.sizes;
 		road.profile = rule.profile;
 		road.flWidth = rule.flWidth;
 		if ( rule.nWidth == WidthFromTag )
@@ -388,9 +375,9 @@ namespace roadrules
 			if ( LengthOf( TagOf( tags, "width" ) ) > 0 )
 				road.flWidth = LengthOf( TagOf( tags, "width" ) );
 			else if ( Number( TagOf( tags, "lanes" ) ) >= 1 )
-				road.flWidth = Number( TagOf( tags, "lanes" ) ) * LaneMetres + BesideLanesMetres;
+				road.flWidth = Number( TagOf( tags, "lanes" ) ) * rule.sizes.flLane + rule.sizes.flBesideLanes;
 			else if ( !TagOf( tags, "divided" ).empty() )
-				road.flWidth = std::max( rule.flWidth * 0.5, LaneMetres + BesideLanesMetres );
+				road.flWidth = std::max( rule.flWidth * 0.5, rule.sizes.flLane + rule.sizes.flBesideLanes );
 		}
 		road.nSides = rule.nSidewalks == SidewalksBoth ? SidesBoth :
 			rule.nSidewalks == SidewalksNone ? SidesNone : SidesOf( tags, rule.nSidewalks == SidewalksFromTagOrBoth );
@@ -404,7 +391,7 @@ namespace roadrules
 		road.flPillars = rule.flPillars;
 		// the map's lane textures are on its road material
 		if ( rule.bMarkings && ( rule.material.empty() || !rule.lanes.empty() ) )
-			LanesOf( tags, road.flWidth, road.nLanesForward, road.nLanesBackward, road.bTurnLane );
+			LanesOf( rule.sizes, tags, road.flWidth, road.nLanesForward, road.nLanesBackward, road.bTurnLane );
 		return road;
 	}
 
@@ -420,35 +407,68 @@ namespace roadrules
 	}
 
 
-	void LoadKey( Rules &rules, const char *pszKey, const char *pszValue )
+	bool ReadCondition( const char *pszValue, std::vector<Condition> &conditions )
+	{
+		const std::string text = pszValue;
+		const size_t nFirst = text.find( '|' ), nSecond = nFirst == std::string::npos ? nFirst : text.find( '|', nFirst + 1 );
+		if ( nSecond == std::string::npos )
+			return false;
+		Condition condition;
+		condition.tag = text.substr( 0, nFirst );
+		const std::string op = text.substr( nFirst + 1, nSecond - nFirst - 1 );
+		for ( int i = 0; i < OpCount; i++ )
+		{
+			if ( op == g_OpNames[i] )
+				condition.nOp = i;
+		}
+		condition.value = text.substr( nSecond + 1 );
+		conditions.push_back( std::move( condition ) );
+		return true;
+	}
+
+
+	static bool LoadSize( Sizes &sizes, const char *pszKey, const char *pszValue )
+	{
+		if ( strchr( pszKey, '.' ) )
+		{
+			std::erase_if( sizes.recipeValues, [&]( const auto &value ) { return value.first == pszKey; } );
+			sizes.recipeValues.push_back( { pszKey, pszValue } );
+			return true;
+		}
+		if ( !_stricmp( pszKey, "sidewalkmaterial" ) )
+			return sizes.sidewalkMaterial = pszValue, true;
+		if ( !_stricmp( pszKey, "bridgematerial" ) )
+			return sizes.bridgeMaterial = pszValue, true;
+		return values::Set( { { "lanewidth", &sizes.flLane, 1.0, 20.0 }, { "besidelanes", &sizes.flBesideLanes, 0.0, 50.0 }, { "edgewidth", &sizes.flEdge, 0.0, 10.0 },
+								{ "sidewalkwidth", &sizes.flSidewalk, 0.1, 50.0 }, { "curbheight", &sizes.flKerb, 0.0, 1.0 }, { "sidedepth", &sizes.flSkirt, 0.1, 100.0 },
+								{ "bridgethickness", &sizes.flSlab, 0.1, 20.0 }, { "bridgewallwidth", &sizes.flWall, 0.05, 10.0 }, { "bridgewallheight", &sizes.flWallHeight, 0.05, 20.0 },
+								{ "pillarwidth", &sizes.flPillar, 0.1, 20.0 }, { "pillarbeam", &sizes.flPillarCap, 0.1, 20.0 } },
+			pszKey, pszValue );
+	}
+
+
+	double RecipeValue( const std::string &value, const georef::Place &place )
+	{
+		const double v = atof( value.c_str() );
+		return !value.empty() && value.back() == 'm' ? georef::Units( place, v ) : v;
+	}
+
+
+	bool LoadKey( Rules &rules, Sizes &usual, const char *pszKey, const char *pszValue )
 	{
 		if ( !_stricmp( pszKey, "rule" ) )
 		{
 			rules.push_back( Rule() );
 			rules.back().name = pszValue;
-			return;
+			rules.back().sizes = usual;
+			return true;
 		}
 		if ( rules.empty() )
-			return;
+			return LoadSize( usual, pszKey, pszValue );
 		Rule &rule = rules.back();
 		if ( !_stricmp( pszKey, "condition" ) )
-		{
-			const std::string text = pszValue;
-			const size_t nFirst = text.find( '|' ), nSecond = nFirst == std::string::npos ? nFirst : text.find( '|', nFirst + 1 );
-			if ( nSecond == std::string::npos )
-				return;
-			Condition condition;
-			condition.tag = text.substr( 0, nFirst );
-			const std::string op = text.substr( nFirst + 1, nSecond - nFirst - 1 );
-			for ( int i = 0; i < OpCount; i++ )
-			{
-				if ( op == g_OpNames[i] )
-					condition.nOp = i;
-			}
-			condition.value = text.substr( nSecond + 1 );
-			rule.conditions.push_back( std::move( condition ) );
-		}
-		else if ( !_stricmp( pszKey, "area" ) )
+			return ReadCondition( pszValue, rule.conditions );
+		if ( !_stricmp( pszKey, "area" ) )
 			rule.area = pszValue;
 		else if ( !_stricmp( pszKey, "profile" ) )
 			rule.profile = pszValue;
@@ -476,6 +496,9 @@ namespace roadrules
 			rule.bBridgeWalls = atoi( pszValue ) != 0;
 		else if ( !_stricmp( pszKey, "bridgepillars" ) )
 			rule.flPillars = std::max( atof( pszValue ), 0.0 );
+		else
+			return LoadSize( rule.sizes, pszKey, pszValue );
+		return true;
 	}
 
 
@@ -483,7 +506,7 @@ namespace roadrules
 	{
 		road.flWidth = flWidthMetres;
 		if ( road.nLanesForward + road.nLanesBackward > 0 )
-			LanesOf( tags, road.flWidth, road.nLanesForward, road.nLanesBackward, road.bTurnLane );
+			LanesOf( *road.pSizes, tags, road.flWidth, road.nLanesForward, road.nLanesBackward, road.bTurnLane );
 	}
 
 
@@ -494,6 +517,21 @@ namespace roadrules
 			key += " walls";
 		if ( road.nLanesForward + road.nLanesBackward > 0 && !road.lanes.empty() )
 			key += " " + road.lanes;
+		const Sizes &sizes = *road.pSizes, &usual = Usual();
+		for ( const auto &[pszName, pValue] : { std::make_pair( "lane", &Sizes::flLane ), std::make_pair( "edge", &Sizes::flEdge ), std::make_pair( "sidewalk", &Sizes::flSidewalk ),
+				  std::make_pair( "kerb", &Sizes::flKerb ), std::make_pair( "skirt", &Sizes::flSkirt ), std::make_pair( "slab", &Sizes::flSlab ), std::make_pair( "wall", &Sizes::flWall ),
+				  std::make_pair( "wallheight", &Sizes::flWallHeight ) } )
+		{
+			char szValue[64];
+			snprintf( szValue, sizeof( szValue ), " %s %g", pszName, sizes.*pValue );
+			if ( sizes.*pValue != usual.*pValue )
+				key += szValue;
+		}
+		for ( const auto pMaterial : { &Sizes::sidewalkMaterial, &Sizes::bridgeMaterial } )
+		{
+			if ( sizes.*pMaterial != usual.*pMaterial )
+				key += " " + sizes.*pMaterial;
+		}
 		return key;
 	}
 
@@ -501,13 +539,7 @@ namespace roadrules
 	hammermesh::CurveData ProfileShape( const Road &road, const georef::Place &place, const LaneMaterials &lanes )
 	{
 		const bool bLanes = !lanes.dash[0].empty();
-		return GeneratedShape( road.flWidth, road.nSides, road.bBridge, place, bLanes ? road.nLanesForward : 0, bLanes ? road.nLanesBackward : 0, bLanes && road.bTurnLane, bLanes ? &lanes : nullptr, road.bBridgeWalls );
-	}
-
-
-	double BridgeSlab( const georef::Place &place )
-	{
-		return georef::Units( place, BridgeSlabMetres );
+		return GeneratedShape( *road.pSizes, road.flWidth, road.nSides, road.bBridge, place, bLanes ? road.nLanesForward : 0, bLanes ? road.nLanesBackward : 0, bLanes && road.bTurnLane, bLanes ? &lanes : nullptr, road.bBridgeWalls );
 	}
 
 

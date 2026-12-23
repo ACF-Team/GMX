@@ -1,17 +1,18 @@
 // Ramps and lanes lined up where one-way roads split and join. Included in gmximport.cpp's namespace
 
+	// The road rules can set these too (ShapeValue)
 	// how much road there has to be past a split to line it up
-	const double MergeLeastMetres = 25.0;
+	double MergeLeastMetres = 25.0;
 	// a road moved over for another's lanes is back on its own line after this
-	const double MergeShiftMetres = 150.0;
+	double MergeShiftMetres = 150.0;
 	// how far a ramp's followed along the road it leaves
-	const double MergeFollowMetres = 700.0;
+	double MergeFollowMetres = 700.0;
 	// how far roads go along for each metre they move over, and how gently a ramp turns off
-	const double MergeSlope = 15.0, MergeSoftMetres = 4.0;
+	double MergeSlope = 15.0, MergeSoftMetres = 4.0;
 	// a point this often along both there
-	const double MergeStepMetres = 10.0;
+	double MergeStepMetres = 10.0;
 	// the ground between two decks before a ramp can be at another height, and how fast it gets there
-	const double MergeLevelMetres = 1.0, MergeGrade = 0.03;
+	double MergeLevelMetres = 1.0, MergeGrade = 0.03;
 
 	// Where a smooth one-way road splits in two its lanes go on into theirs: the road's own keep to one side and a
 	// ramp's leave from the other, side by side until it's clear. The same where two join, the other way round. A lane that
@@ -308,7 +309,7 @@
 		bool Splits( std::vector<Arm> arms, Split &split )
 		{
 			auto isOut = [&]( const Arm &arm ) { return FlowOf( m_Roads[arm.nRoad] ) == arm.nWay; };
-			const double l = Units( roadrules::LaneMetres ), flLeast = Units( MergeLeastMetres );
+			const double flLeast = Units( MergeLeastMetres );
 			const int nOut = (int)std::count_if( arms.begin(), arms.end(), isOut );
 			if ( arms.size() == 2 && nOut == 1 && arms[0].nRoad != arms[1].nRoad )
 			{
@@ -317,7 +318,7 @@
 				const int nLess = LanesOf( from ) - LanesOf( to );
 				if ( !nLess || WayOf( split.single, flLeast ).Dot( WayOf( split.main, flLeast ) ) > -0.9 || Walk( split.main, flLeast * 2.0 ).back().d < flLeast )
 					return false;
-				split.flMain = nLess * -0.5 * l;
+				split.flMain = nLess * -0.5 * Units( from.rule.pSizes->flLane );
 				split.flSide = split.flApart = 0.0;
 				return true;
 			}
@@ -357,6 +358,7 @@
 			}
 			if ( split.flSide == 0.0 )
 				return false;
+			const double l = Units( one.rule.pSizes->flLane );
 			const int nOne = LanesOf( one ), nMain = LanesOf( main ), nRamp = LanesOf( ramp );
 			split.flMain = split.main.nRoad == split.single.nRoad ? 0.0 : split.flSide * ( nMain - nOne ) * 0.5 * l;
 			// the ramp's outside lane goes on from the outside one there is
@@ -403,7 +405,7 @@
 				break;
 			}
 			std::vector<Move> moves( ramp.size() );
-			const double flEnd = ramp.back().d, l = Units( roadrules::LaneMetres );
+			const double flEnd = ramp.back().d, l = Units( m_Roads[split.single.nRoad].rule.pSizes->flLane );
 			double flApart = split.flApart;
 			for ( size_t i = 0; i < ramp.size(); i++ )
 			{

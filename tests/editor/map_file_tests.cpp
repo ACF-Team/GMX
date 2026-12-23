@@ -32,7 +32,7 @@ namespace
 		{
 			beforeFileChange = nullptr;
 			std::error_code ignored;
-			fs::remove_all(LongPath(folder), ignored);
+			fs::remove_all(folder, ignored);
 		}
 
 		std::map<std::string, std::string> Files() const
@@ -1044,6 +1044,10 @@ TEST_F(EditorMapFile, LongPaths)
 	const auto missing = MapFile::Open(deep / "city.gmxmap");
 	ASSERT_FALSE(missing);
 	EXPECT_EQ(missing.error(), "city.gmxmap is missing");
+	opened.file.reset();
+	// from the inside out, what's too deep first
+	for (auto inside = deep; inside != folder; inside = inside.parent_path())
+		fs::remove_all(LongPath(inside));
 }
 
 TEST_F(EditorMapFile, WhatErrorsSay)

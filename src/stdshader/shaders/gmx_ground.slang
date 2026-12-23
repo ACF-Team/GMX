@@ -43,6 +43,13 @@ float GmxGroundNoise( float2 p, uint seed )
 		GmxGroundOctave( p * 8.0, seed + 3u ) * 0.1;
 }
 
+// Its last octave only where that's wider than a pixel, which is this many of the noise's cells across
+float GmxGroundNoise( float2 p, uint seed, float across )
+{
+	return across < 0.125 ? GmxGroundNoise( p, seed ) :
+		GmxGroundOctave( p, seed ) * 0.5 + GmxGroundOctave( p * 2.0, seed + 1u ) * 0.25 + GmxGroundOctave( p * 4.0, seed + 2u ) * 0.15 + 0.05;
+}
+
 float GmxGroundPatch( float weight, float noise, float patches )
 {
 	float under = 1.0 / ( 1.0 + exp( -( noise - 0.5 ) * 13.0 ) );
@@ -58,7 +65,9 @@ float3 GmxGroundLayer( Sampler2D s, int layer, float2 at, float2 atDx, float2 at
 	float3 colour;
 	// with a repeat every few pixels it's its mean, wherever it's laid
 	float2 repeats = max( abs( uvDx ), abs( uvDy ) );
-	if ( gmx_groundBreak[layer].x > 0.0 && max( repeats.x, repeats.y ) < 0.5 )
+	if ( max( repeats.x, repeats.y ) > 4.0 )
+		colour = s.SampleLevel( uv, 16.0 ).rgb;
+	else if ( gmx_groundBreak[layer].x > 0.0 && max( repeats.x, repeats.y ) < 0.5 )
 	{
 		// two of eight places on the texture, fading from one to the next as the noise goes up
 		float pick = GmxGroundOctave( at * gmx_groundBreak[layer].xy + gmx_groundBreak[layer].zw, 7u ) * 8.0;
@@ -70,7 +79,7 @@ float3 GmxGroundLayer( Sampler2D s, int layer, float2 at, float2 atDx, float2 at
 	}
 	else
 		colour = s.SampleGrad( uv, uvDx, uvDy ).rgb;
-	// its finer octaves only where they're wider than a pixel
+	// soft enough to go without its finer octaves sooner
 	float2 place = at * gmx_groundTints[layer].x + gmx_groundTints[layer].zw;
 	float along = across * gmx_groundTints[layer].x < 0.06 ? GmxGroundNoise( place, 17u ) : GmxGroundOctave( place, 17u ) * 0.5 + GmxGroundOctave( place * 2.0, 18u ) * 0.25 + 0.125;
 	float3 tint = lerp( gmx_groundTint1[layer].rgb, gmx_groundTint2[layer].rgb, smoothstep( 0.25, 0.75, along ) );
@@ -96,7 +105,7 @@ float3 GmxGround( Sampler2D s0, Sampler2D s1, Sampler2D s2, Sampler2D s3, float4
 		// patches narrower than a pixel are their mix again
 		float ragged = patches.y * saturate( 2.0 - across * patches.x * 8.0 );
 		if ( ragged > 0.0 && w[k] > 0.0 && w[k] < 1.0 )
-			w[k] = GmxGroundPatch( w[k], GmxGroundNoise( at * patches.x + patches.zw, 23u + uint( gmx_groundTint1[k].w ) ), ragged );
+			w[k] = GmxGroundPatch( w[k], GmxGroundNoise( at * patches.x + patches.zw, 23u + uint( gmx_groundTint1[k].w ), across * patches.x ), ragged );
 	}
 	// the grass itself is most of what's seen up close
 	float growth = smoothstep( gmx_groundGrowthFade.x, gmx_groundGrowthFade.y, distance( position, eye ) );

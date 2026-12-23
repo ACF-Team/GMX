@@ -137,10 +137,16 @@ float4 main( PS_INPUT i ) : SV_Target
 {
 	float3 lumWeights = float3( 0.2125f, 0.7154f, 0.0721f );
 
-	float4 baseColor = SampleBase( BaseTextureSampler, i );
-	float4 baseColor2 = SampleLayer( BaseTextureSampler2, i, g_uvScales23.xy );
-	float4 baseColor3 = SampleLayer( BaseTextureSampler3, i, g_uvScales23.zw );
-	float4 baseColor4 = SampleLayer( BaseTextureSampler4, i, g_BlendStartEnd4_uvScales4.zw );
+	// GMX's ground samples its layers itself (GmxGround)
+	const bool bGround = gmx_groundAxisX.w > 0.5;
+	float4 baseColor = 1.0f, baseColor2 = 1.0f, baseColor3 = 1.0f, baseColor4 = 1.0f;
+	if ( !bGround )
+	{
+		baseColor = SampleBase( BaseTextureSampler, i );
+		baseColor2 = SampleLayer( BaseTextureSampler2, i, g_uvScales23.xy );
+		baseColor3 = SampleLayer( BaseTextureSampler3, i, g_uvScales23.zw );
+		baseColor4 = SampleLayer( BaseTextureSampler4, i, g_BlendStartEnd4_uvScales4.zw );
+	}
 
 	float lum1 = smoothstep( g_LumStartEnd12.x, g_LumStartEnd12.y, dot( baseColor.rgb, lumWeights ) );
 	float lum2 = smoothstep( g_LumStartEnd12.z, g_LumStartEnd12.w, dot( baseColor2.rgb, lumWeights ) );
@@ -302,7 +308,7 @@ float4 main( PS_INPUT i ) : SV_Target
 
 	float3 worldSpaceNormal = TangentToWorld( i, vNormal.xyz );
 
-	if ( gmx_groundAxisX.w > 0.5 )
+	if ( bGround )
 	{
 		worldSpaceNormal = normalize( worldSpaceNormal );
 		albedo.xyz = GmxGround( BaseTextureSampler, BaseTextureSampler2, BaseTextureSampler3, BaseTextureSampler4, i.vertexBlend, i.worldPos_projPosZ.xyz, g_EyePos, worldSpaceNormal );

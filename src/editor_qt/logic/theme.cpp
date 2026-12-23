@@ -40,7 +40,7 @@ namespace gmx::editor
 		return Names[static_cast<std::size_t>(color)];
 	}
 
-	std::optional<Theme> Theme::Parse(std::string_view text)
+	std::optional<Theme> Theme::Parse(std::string_view text, std::span<const Theme> rest)
 	{
 		Theme theme;
 		std::array<bool, Names.size()> has{};
@@ -70,8 +70,16 @@ namespace gmx::editor
 				has[place] = true;
 			}
 		}
-		if (theme.name.empty() || !std::ranges::all_of(has, [](bool each) { return each; }))
+		if (theme.name.empty())
 			return std::nullopt;
+		const auto like = std::ranges::find(rest, theme.dark, &Theme::dark);
+		for (std::size_t i = 0; i < has.size(); ++i)
+		{
+			if (!has[i] && like == rest.end())
+				return std::nullopt;
+			if (!has[i])
+				theme.colors[i] = like->colors[i];
+		}
 		return theme;
 	}
 }

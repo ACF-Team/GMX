@@ -441,6 +441,20 @@ namespace gmx::editor
 		return std::holds_alternative<CurvePtr>(object.shape) ? "curve" : std::holds_alternative<HeightmapPtr>(object.shape) ? "heightmap" : "box";
 	}
 
+	std::string TypeOf(const Object& object)
+	{
+		if (object.entity)
+			return object.entity->classname.Str();
+		// by Shape's order
+		constexpr const char* names[] = {"", "Mesh", "Curve", "Heightmap", "Buildings", "Foliage", "Instances"};
+		return names[object.shape.index()];
+	}
+
+	std::string TitleOf(const Object& object)
+	{
+		return object.name.Str().empty() ? TypeOf(object) : object.name.Str();
+	}
+
 	std::vector<TabInfo> TabsFor(const Editor& editor)
 	{
 		const auto* object = editor.Active();
@@ -462,7 +476,7 @@ namespace gmx::editor
 		const auto* object = editor.Active();
 		if (!object)
 			return {};
-		Page page{IconOf(*object), object->name.Str(), {}, {}};
+		Page page{IconOf(*object), TitleOf(*object), {}, {}};
 		const auto* info = object->entity ? editor.entities.Find(object->entity->classname) : nullptr;
 		switch (tab)
 		{
@@ -599,7 +613,7 @@ namespace gmx::editor
 	std::string PathOf(const Editor& editor, const Object& object)
 	{
 		const auto& folder = object.folder ? editor.Map().Objects().Find(object.folder) : ObjectPtr();
-		return folder ? folder->name.Str() + " | " + object.name.Str() : object.name.Str();
+		return folder ? folder->name.Str() + " | " + TitleOf(object) : TitleOf(object);
 	}
 
 	std::vector<std::string> StatusOf(const Editor& editor)

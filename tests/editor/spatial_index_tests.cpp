@@ -619,6 +619,40 @@ TEST(EditorPick, HiddenAndLockedFolders)
 	EXPECT_TRUE(Pick(document, index, ray).object);
 }
 
+TEST(EditorPick, Buildings)
+{
+	// both ways around, the ground runs under them
+	for (const bool turned : {false, true})
+	{
+		Buildings buildings;
+		buildings.outlines.faceFirst.push_back(0);
+		buildings.outlines.faceSize.push_back(4);
+		std::vector<Vector3d> outline{{0, 0, 0}, {0, 100, 0}, {100, 100, 0}, {100, 0, 0}};
+		if (turned)
+			std::ranges::reverse(outline);
+		for (const auto& point : outline)
+		{
+			buildings.outlines.cornerVerts.push_back(buildings.outlines.VertexCount());
+			buildings.outlines.positions.push_back({point.x, point.y, point.z});
+		}
+		buildings.values.faces.push_back({200.0f, 0, 0, 0, 0});
+		Object object;
+		object.id = Id{1};
+		object.placement.origin = {1000, 0, 0};
+		object.shape = std::make_shared<const Buildings>(std::move(buildings));
+		const auto shared = std::make_shared<const Object>(std::move(object));
+		// at each wall from outside, and down on the roof
+		for (const auto& [from, along, at] : {std::tuple(Vector3d{500, 50, 100}, Vector3d{1, 0, 0}, 500.0), {Vector3d{1500, 50, 100}, Vector3d{-1, 0, 0}, 400.0},
+				 {Vector3d{1050, -500, 100}, Vector3d{0, 1, 0}, 500.0}, {Vector3d{1050, 500, 100}, Vector3d{0, -1, 0}, 400.0}, {Vector3d{1050, 50, 900}, Vector3d{0, 0, -1}, 700.0}})
+		{
+			const auto hit = PickOn(shared, Ray{from, along});
+			ASSERT_TRUE(hit) << turned;
+			EXPECT_NEAR(hit->along, at, 1e-9) << turned;
+			EXPECT_NEAR(Dot(hit->normal, along), -1.0, 1e-9) << turned;
+		}
+	}
+}
+
 TEST(EditorPick, CurvesAndGround)
 {
 	Random random(6);

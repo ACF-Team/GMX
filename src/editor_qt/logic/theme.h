@@ -3,6 +3,7 @@
 #include <array>
 #include <cstdint>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 
@@ -72,7 +73,8 @@ namespace gmx::editor
 		const Rgba& operator[](Color color) const { return colors[static_cast<std::size_t>(color)]; }
 
 		static std::string_view NameOf(Color color);
-		/// "name" and "dark" lines, then a colour a line. Nothing when one's missing or can't be read
-		static std::optional<Theme> Parse(std::string_view text);
+		/// "name" and "dark" lines, then a colour a line. Nothing when one can't be read, or is missing and rest hasn't a theme
+		/// as light or dark to take it from
+		static std::optional<Theme> Parse(std::string_view text, std::span<const Theme> rest = {});
 	};
 }

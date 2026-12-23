@@ -218,7 +218,7 @@ namespace gmx::editor
 				if (!file.open(QIODevice::ReadOnly))
 					continue;
 				const auto text = file.readAll();
-				if (auto theme = Theme::Parse({text.constData(), static_cast<std::size_t>(text.size())}))
+				if (auto theme = Theme::Parse({text.constData(), static_cast<std::size_t>(text.size())}, themes_))
 					themes_.push_back(std::move(*theme));
 			}
 		}

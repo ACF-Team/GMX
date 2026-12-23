@@ -125,7 +125,7 @@ namespace gmx::editor
 			const auto name = Q(at.object->name.Str());
 			look.Text(painter, {x, y, std::max(0, end - x), height}, name, text);
 			x += look.TextWidth(name) + look.Px(6);
-			const auto after = at.folder ? (at.open || at.inside == 0 ? QString() : Q(NumberText(static_cast<double>(at.inside)))) : at.object->entity ? Q(at.object->entity->classname.Str()) : QString();
+			const auto after = at.folder ? (at.open || at.inside == 0 ? QString() : Q(NumberText(static_cast<double>(at.inside)))) : at.object->entity || name.isEmpty() ? Q(TypeOf(*at.object)) : QString();
 			if (!after.isEmpty() && after != name && end > x)
 				look.Text(painter, {x, y, end - x, height}, after, dim);
 		});

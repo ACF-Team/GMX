@@ -1415,7 +1415,12 @@ TEST(EditorTheme, FilesHaveEveryColor)
 		auto theme = Theme::Parse(text.str());
 		ASSERT_TRUE(theme) << name;
 		EXPECT_EQ(theme->dark, std::string_view(name) == "dark");
-		EXPECT_FALSE(Theme::Parse(text.str().substr(0, text.str().size() / 2)));
+		// one made before there was a color has it from one like it
+		const auto half = text.str().substr(0, text.str().rfind('\n', text.str().size() / 2));
+		EXPECT_FALSE(Theme::Parse(half));
+		const auto filled = Theme::Parse(half, std::span(&*theme, 1));
+		ASSERT_TRUE(filled);
+		EXPECT_EQ(filled->colors.back(), theme->colors.back());
 	}
 	EXPECT_EQ(Rgba::Parse("#ff8000"), (Rgba{255, 128, 0, 255}));
 	EXPECT_FALSE(Rgba::Parse("ff8000"));

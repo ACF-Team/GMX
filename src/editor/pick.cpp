@@ -104,7 +104,7 @@ namespace gmx::editor
 					for (std::uint32_t k = 0; k < count; ++k)
 					{
 						const auto a = low + 2 * k, b = low + 2 * ((k + 1) % count);
-						face({a, a + 1, b + 1, b});
+						face({a, b, b + 1, a + 1});
 					}
 					face({});
 					mesh.faceSize.Set(mesh.FaceCount() - 1, count);

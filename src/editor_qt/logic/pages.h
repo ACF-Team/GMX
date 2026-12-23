@@ -44,6 +44,10 @@ namespace gmx::editor
 
 	/// The icon an object has in lists
 	std::string IconOf(const Object& object);
+	/// Its classname, or what kind of shape it is
+	std::string TypeOf(const Object& object);
+	/// Its name, or else its type
+	std::string TitleOf(const Object& object);
 	/// "Warehouse | Roll-up door"
 	std::string PathOf(const Editor& editor, const Object& object);
 	/// What the status bar has at its right

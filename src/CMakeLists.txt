@@ -58,6 +58,30 @@ if(GMX_AVX2)
 	target_compile_definitions(gmx_level PUBLIC GMX_REQUIRES_AVX2)
 endif()
 
+# Draws a level on the game's material system with gmx_shaderapi. Nothing of client.dll's or engine.dll's is in it: what it
+# needs of the program it's in comes through client/draw_host.h
+if(WIN32)
+	add_library(gmx_draw STATIC
+		gmx/client/detail_objects.cpp
+		gmx/client/draw_host.cpp
+		gmx/client/frame_profile.cpp
+		gmx/client/game_files.cpp
+		gmx/client/level_renderer.cpp
+		gmx/client/plants.cpp
+		gmx/client/render_space.cpp
+		gmx/client/render_thread.cpp
+		gmx/client/static_props.cpp
+		gmx/client/sun_shadows.cpp
+		gmx/client/world_overlays.cpp
+		gmx/platform/windows/device_memory.cpp
+	)
+	target_link_libraries(gmx_draw PUBLIC gmx_level)
+	gmx_configure_target(gmx_draw)
+	if(GMX_AVX2)
+		gmx_enable_avx2(gmx_draw)
+	endif()
+endif()
+
 add_library(gmx STATIC
 	gmx/activation.cpp
 	gmx/boot.cpp
@@ -152,36 +176,24 @@ if(WIN32)
 		gmx/client/client_frame_patch.cpp
 		gmx/client/client_lua_patch.cpp
 		gmx/client/vgui_status.cpp
-		gmx/client/detail_objects.cpp
-		gmx/client/draw_host.cpp
 		gmx/client/game_drawing.cpp
-		gmx/client/game_files.cpp
 		gmx/client/effect_data.cpp
 		gmx/client/far_entities.cpp
 		gmx/client/far_plane_patch.cpp
-		gmx/client/frame_profile.cpp
 		gmx/client/frame_requests.cpp
 		gmx/client/frame_step_shift.cpp
-		gmx/client/level_renderer.cpp
 		gmx/client/model_lighting_patch.cpp
-		gmx/client/render_space.cpp
 		gmx/client/world_effects_patch.cpp
 		gmx/client/world_objects.cpp
-		gmx/client/world_overlays.cpp
 		gmx/client/showpos_patch.cpp
 		gmx/engine/client_view_patch.cpp
-		gmx/client/render_thread.cpp
 		gmx/client/sea_water.cpp
-		gmx/client/static_props.cpp
-		gmx/client/sun_shadows.cpp
 		gmx/client/sun_shadows_patch.cpp
-		gmx/client/plants.cpp
 	)
 	target_sources(gmx PRIVATE
 		gmx/platform/windows/module_watcher.cpp
 		gmx/platform/windows/background_window.cpp
 		gmx/platform/windows/d3d9_device_patch.cpp
-		gmx/platform/windows/device_memory.cpp
 		gmx/platform/windows/shader_api_patch.cpp
 		gmx/platform/windows/sockets.cpp
 		gmx/platform/windows/watchpoints.cpp
@@ -260,7 +272,7 @@ gmx_configure_target(gmx_updater)
 
 target_link_libraries(gmx PRIVATE minhook gmx_update_files PUBLIC gmx_level)
 if(WIN32)
-	target_link_libraries(gmx PRIVATE ws2_32)
+	target_link_libraries(gmx PRIVATE ws2_32 PUBLIC gmx_draw)
 else()
 	target_link_libraries(gmx PRIVATE dl pthread)
 endif()

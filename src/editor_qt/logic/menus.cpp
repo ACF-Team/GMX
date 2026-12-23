@@ -49,6 +49,19 @@ namespace gmx::editor
 		}
 	}
 
+	Menu AddMenu(Mode mode)
+	{
+		const Menu shapes{Run("add.plane"), Run("add.box"), Run("add.wedge"), Run("add.cylinder"), Run("add.spike"), Run("add.sphere"), Run("add.arch"), Run("add.torus"), Run("add.stairs")};
+		if (mode != Mode::Object)
+			return shapes;
+		return {Sub("Mesh", shapes), Run("add.curve"), Run("add.entity")};
+	}
+
+	Menu ApplyMenu()
+	{
+		return {Run("apply.location"), Run("apply.rotation"), Run("apply.scale"), Line, Run("apply.all"), Run("apply.rotation_scale")};
+	}
+
 	Menu AreaMenu()
 	{
 		return {Run("area.split_horizontal"), Run("area.split_vertical"), Line, Run("area.to_window"), Run("area.maximize"), Run("area.close")};
@@ -77,7 +90,7 @@ namespace gmx::editor
 			return {
 				view,
 				Sub("Select", {Run("select.all"), Run("select.none"), Run("select.invert")}),
-				Sub("Add", {Sub("Mesh", {Run("add.plane"), Run("add.cube"), Run("add.cylinder")}), Run("add.curve"), Run("add.entity")}),
+				Sub("Add", AddMenu(mode)),
 				Sub("Object", ObjectMenu(mode)),
 				Sub("Entity", {Run("entity.tie"), Run("entity.to_world")}),
 			};
@@ -85,7 +98,7 @@ namespace gmx::editor
 		return {
 			view,
 			Sub("Select", {Run("mesh.select_all"), Run("mesh.select_none"), Run("mesh.select_invert"), Line, Run("mesh.select_more"), Run("mesh.select_less"), Line, Run("mesh.select_linked")}),
-			Sub("Add", {Run("add.plane"), Run("add.cube"), Run("add.cylinder")}),
+			Sub("Add", AddMenu(mode)),
 			Sub("Mesh", {Run("mesh.duplicate"), Run("mesh.extrude"), Line, Run("mesh.merge"), Run("mesh.split"), Run("mesh.separate"), Run("mesh.knife"), Line, Run("mesh.reveal"),
 						 Run("mesh.hide"), Run("mesh.hide_unselected"), Line, Run("mesh.delete")}),
 			Sub("Vertex", {Run("mesh.extrude_vertices"), Run("mesh.bevel_vertices"), Line, Run("mesh.connect"), Run("mesh.vertex_slide")}),
@@ -99,7 +112,7 @@ namespace gmx::editor
 	{
 		if (mode == Mode::Edit)
 			return {Run("mesh.extrude"), Run("mesh.inset"), Line, Run("mesh.fill"), Line, Run("mesh.triangulate"), Run("mesh.to_quads"), Line, Run("mesh.flip")};
-		return {Sub("Transform", {Run("object.move"), Run("object.rotate"), Run("object.scale")}), Run("object.apply"), Line, Run("object.duplicate"), Run("object.join"), Run("object.rename"), Line,
+		return {Sub("Transform", {Run("object.move"), Run("object.rotate"), Run("object.scale")}), Sub("Apply", ApplyMenu()), Line, Run("object.duplicate"), Run("object.join"), Run("object.rename"), Line,
 			Run("edit.copy"), Run("edit.paste"), Line, Run("object.group"), Run("object.ungroup"), Line,
 			Sub("Show/Hide", {Run("object.show_hidden"), Run("object.hide"), Run("object.hide_unselected")}), Line, Run("object.delete")};
 	}

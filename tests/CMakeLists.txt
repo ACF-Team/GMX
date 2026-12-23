@@ -103,6 +103,7 @@ add_executable(gmx_editor_tests
 	editor/document_tests.cpp
 	editor/edit_mesh_tests.cpp
 	editor/import_tests.cpp
+	editor/make_tests.cpp
 	editor/map_file_tests.cpp
 	editor/mesh_tree_tests.cpp
 	editor/operation_tests.cpp

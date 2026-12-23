@@ -5,6 +5,15 @@ set(logicSources
 	logic/commands.cpp
 	logic/keys.cpp
 	logic/fly.cpp
+	logic/make_block.cpp
+	logic/make_clip.cpp
+	logic/make_commands.cpp
+	logic/make_entity.cpp
+	logic/make_measure.cpp
+	logic/make_meshes.cpp
+	logic/make_paint.cpp
+	logic/make_shapes.cpp
+	logic/make_view.cpp
 	logic/menus.cpp
 	logic/mesh_tool.cpp
 	logic/navigate.cpp

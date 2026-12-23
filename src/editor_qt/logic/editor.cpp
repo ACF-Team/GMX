@@ -63,6 +63,7 @@ namespace gmx::editor
 		AddCommands();
 		AddViewCommands();
 		AddMeshCommands();
+		AddMakeCommands();
 	}
 
 	LoadedMap LoadedMap::New(const std::filesystem::path& unsaved)

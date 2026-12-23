@@ -106,15 +106,7 @@ namespace gmx::editor
 		AddUnusable(objects, {
 			{"object.rotate", "Rotate", "R"},
 			{"object.scale", "Scale", "S"},
-			{"object.join", "Join", "Ctrl J"},
-			{"object.apply", "Apply", "Ctrl A"},
-			{"entity.tie", "Tie to Entity", "Ctrl T"},
-			{"entity.to_world", "Move to World", "Ctrl Shift W"},
-			{"add.plane", "Plane", ""},
-			{"add.cube", "Cube", ""},
-			{"add.cylinder", "Cylinder", ""},
 			{"add.curve", "Curve", ""},
-			{"add.entity", "Entity", ""},
 		});
 
 		auto isMesh = [this] { return Active() && std::holds_alternative<MeshPtr>(Active()->shape); };
@@ -127,16 +119,17 @@ namespace gmx::editor
 			const char* text;
 			const char* icon;
 			bool made = false;
+			const char* keys = "";
 		};
 		for (const auto& each : {Tool{"tool.select_box", "Select Box", "select_box", true}, Tool{"tool.tweak", "Tweak", "cursor", true}, Tool{"tool.move", "Move", "move"},
-				 Tool{"tool.rotate", "Rotate", "rotate"}, Tool{"tool.scale", "Scale", "scale"}, Tool{"tool.block", "Block Tool", "box"},
-				 Tool{"tool.clip", "Clipping Tool", "clip"}, Tool{"tool.curve", "Curve", "curve"}, Tool{"tool.entity", "Entity Tool", "entity"},
-				 Tool{"tool.material", "Texture Application", "paint"}, Tool{"tool.measure", "Measure", "measure"},
+				 Tool{"tool.rotate", "Rotate", "rotate"}, Tool{"tool.scale", "Scale", "scale"}, Tool{"tool.block", "Block Tool", "box", true, "Shift B"},
+				 Tool{"tool.clip", "Clipping Tool", "clip", true, "Shift X"}, Tool{"tool.curve", "Curve", "curve"}, Tool{"tool.entity", "Entity Tool", "entity", true, "Shift E"},
+				 Tool{"tool.material", "Texture Application", "paint", true, "Shift T"}, Tool{"tool.measure", "Measure", "measure", true, "Shift M"},
 				 Tool{"tool.extrude", "Extrude Region", "extrude"}, Tool{"tool.inset", "Inset Faces", "inset"}, Tool{"tool.bevel", "Bevel", "bevel"},
 				 Tool{"tool.loop_cut", "Loop Cut", "loop_cut"}, Tool{"tool.knife", "Knife", "knife"}, Tool{"tool.poly_build", "Poly Build", "poly_build"},
 				 Tool{"tool.edge_slide", "Edge Slide", "edge_slide"}})
 		{
-			add(each.id, each.text, window_, "", each.icon, each.made ? std::function<void()>([this, id = each.id] { tool = id; Tell(What::Tools); }) : nullptr, nullptr,
+			add(each.id, each.text, window_, each.keys, each.icon, each.made ? std::function<void()>([this, id = each.id] { tool = id; Tell(What::Tools); }) : nullptr, nullptr,
 				[this, id = each.id] { return tool == id; });
 		}
 	}

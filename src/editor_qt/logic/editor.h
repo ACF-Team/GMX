@@ -319,6 +319,7 @@ namespace gmx::editor
 		void AddCommands();
 		void AddViewCommands();
 		void AddMeshCommands();
+		void AddMakeCommands();
 		void AddUnusable(const char* place, std::initializer_list<std::array<const char*, 3>> commands);
 		void OnEdit(const Edit& edit);
 		/// Edit Mode is only for the mesh it was started on

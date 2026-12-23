@@ -364,9 +364,10 @@ namespace gmx::editor
 			for (const auto& material : mesh.materials)
 				slots.lines.push_back({material});
 			slots.picked = editor.materialSlot;
-			slots.pick = [&editor](int line) {
+			slots.pick = [&editor, names = mesh.materials](int line) {
 				editor.materialSlot = line;
-				editor.Tell(Editor::What::Tools);
+				// Assign and the tools take it from here
+				editor.Pick(0, names[static_cast<std::size_t>(line)]);
 			};
 			if (!slots.lines.empty())
 				page.top.push_back(std::move(slots));

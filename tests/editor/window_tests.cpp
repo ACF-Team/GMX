@@ -1082,7 +1082,7 @@ namespace
 		Settle(app);
 
 		// what isn't made yet can't be picked
-		CHECK(!Named<Button>(app.Main(), "Knife") && !Named<Button>(app.Main(), "Block Tool")->isEnabled());
+		CHECK(!Named<Button>(app.Main(), "Knife") && !Named<Button>(app.Main(), "Curve")->isEnabled());
 		CHECK(Named<Button>(app.Main(), "Tweak")->isEnabled());
 
 		// a filter that's on shows

@@ -11,6 +11,9 @@ namespace gmx::editor
 	/// For the right mouse button
 	Menu AreaMenu();
 	Menu ObjectMenu(Mode mode);
+	/// Those with a key of their own
+	Menu AddMenu(Mode mode);
+	Menu ApplyMenu();
 
 	/// Commands of the tool panel, in groups
 	std::vector<std::vector<std::string>> Tools(Mode mode);

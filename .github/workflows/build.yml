@@ -29,8 +29,15 @@ jobs:
           version: latest
           cache: true
 
+      # Core, Gui and Widgets, for the editor
+      - uses: jurplel/install-qt-action@v4
+        with:
+          version: "6.10.3"
+          archives: qtbase
+          cache: true
+
       - name: Configure
-        run: cmake --preset windows
+        run: cmake --preset windows -DGMX_BUILD_EDITOR=ON "-DCMAKE_PREFIX_PATH=$env:QT_ROOT_DIR"
 
       - name: Build
         run: cmake --build --preset windows-release
@@ -48,6 +55,14 @@ jobs:
           path: |
             build/windows/packages/*.zip
             build/windows/packages/*.exe
+
+      - name: Lay out the editor
+        run: cmake --build --preset windows-release --target gmx_editor_folder
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: win64-editor
+          path: build/windows/editor
 
   linux64:
     runs-on: ubuntu-24.04

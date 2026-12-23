@@ -65,8 +65,15 @@ jobs:
           version: latest
           cache: true
 
+      # Core, Gui and Widgets, for the editor, which is built and tested but isn't in a release
+      - uses: jurplel/install-qt-action@v4
+        with:
+          version: "6.10.3"
+          archives: qtbase
+          cache: true
+
       - name: Configure
-        run: cmake --preset windows -DGMX_RELEASE=${{ needs.number.outputs.release }}
+        run: cmake --preset windows -DGMX_RELEASE=${{ needs.number.outputs.release }} -DGMX_BUILD_EDITOR=ON "-DCMAKE_PREFIX_PATH=$env:QT_ROOT_DIR"
 
       - name: Build
         run: cmake --build --preset windows-release

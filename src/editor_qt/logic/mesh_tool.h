@@ -12,8 +12,8 @@ namespace gmx::editor
 	EditMesh OpenMesh(const hammermesh::MeshData& mesh, const MeshParts& parts);
 	/// The one in Edit Mode as it was before the operation. Faster when nothing changed it yet
 	EditMesh OpenMesh(const Stage& stage);
-	/// The mesh, and what's marked selected. kind is what's picked after
-	std::pair<MeshPtr, MeshPartsPtr> CloseMesh(EditMesh& mesh, PartKind kind);
+	/// The mesh, and what's marked selected. kind is what's picked after, with the kinds picked beside it before
+	std::pair<MeshPtr, MeshPartsPtr> CloseMesh(EditMesh& mesh, PartKind kind, const MeshParts* before = nullptr);
 	/// Onto the stage, and what's marked selected. kind is what's picked after
 	void PutMesh(Stage& stage, EditMesh& mesh, PartKind kind);
 	inline void PutMesh(Stage& stage, EditMesh& mesh) { PutMesh(stage, mesh, stage.partsBefore->kind); }

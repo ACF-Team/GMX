@@ -73,6 +73,9 @@ namespace gmx::editor_view
 	/// Around the eye, behind everything drawn after it
 	void DrawSky(const std::string& name, const SkyPaint& paint, const double (&view)[16], const double (&projection)[16]);
 
+	/// Of a material's texture, 0 0 for one that isn't there
+	void MaterialSize(const char* name, int (&size)[2]);
+
 	/// Over the whole picture. Its colours are multiplied by its alpha
 	void DrawOverlay(void* window, const std::uint32_t* pixels, int width, int height, unsigned version);
 	/// Shows the picture in the window, after it's copied to pixels when that isn't null

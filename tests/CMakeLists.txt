@@ -101,6 +101,8 @@ gtest_discover_tests(gmx_tests)
 add_executable(gmx_editor_tests
 	${PROJECT_SOURCE_DIR}/src/gmx/math/transform.cpp
 	editor/document_tests.cpp
+	editor/edge_operations_tests.cpp
+	editor/edge_tools_tests.cpp
 	editor/edit_mesh_tests.cpp
 	editor/bevel_tests.cpp
 	editor/editor_speed_tests.cpp
@@ -111,6 +113,7 @@ add_executable(gmx_editor_tests
 	editor/import_tests.cpp
 	editor/make_tests.cpp
 	editor/map_file_tests.cpp
+	editor/mapping_tests.cpp
 	editor/mesh_tree_tests.cpp
 	editor/operation_tests.cpp
 	editor/sculpt_mode_tests.cpp

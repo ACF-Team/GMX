@@ -39,13 +39,14 @@ namespace gmx::editor
 		{
 			explicit Kept(const MeshParts& parts);
 			std::optional<MeshParts> Of(const hammermesh::MeshData& data) const;
-			std::size_t Bytes() const { return bits.size() * sizeof(bits[0]) + sizeof(*this); }
+			std::size_t Bytes() const { return bits.size() * sizeof(bits[0]) + order.size() * sizeof(order[0]) + sizeof(*this); }
 
 			std::size_t count = 0;
 			std::vector<std::uint64_t> bits;
 			PartKind kind, otherKind;
 			std::uint8_t also;
 			std::uint32_t active, otherActive;
+			std::vector<std::uint32_t> order;
 		};
 		struct Steps
 		{

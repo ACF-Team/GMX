@@ -1,4 +1,7 @@
 #include "editor_qt/logic/editor.h"
+#include "editor_qt/logic/edge_operations.h"
+#include "editor_qt/logic/knife_operations.h"
+#include "editor_qt/logic/poly_build.h"
 
 #include "editor/bounds.h"
 #include "editor/files.h"
@@ -65,6 +68,9 @@ namespace gmx::editor
 		AddCommands();
 		AddViewCommands();
 		AddMeshCommands();
+		AddEdgeCommands(*this);
+		AddKnifeCommands(*this);
+		AddPolyBuild(*this);
 		AddMakeCommands();
 		AddSculpting(*this);
 		AddTransforms(*this);

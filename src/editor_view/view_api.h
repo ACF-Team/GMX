@@ -151,12 +151,15 @@ namespace gmx::editor_view
 		/// Into the window, on the thread that has it
 		virtual void Draw(void* window, const Frame& frame) = 0;
 
+		/// Of its texture, in texels. 0 0 for one that isn't there
+		virtual void MaterialSize(const char* material, int (&size)[2]) = 0;
+
 	protected:
 		~Renderer() = default;
 	};
 
 	/// Another number with every change here
-	inline constexpr int Version = 4;
+	inline constexpr int Version = 5;
 	/// gmx_editor_view.dll's export. Null for another version
 	using GetRendererFn = Renderer* (*)(int version);
 	inline constexpr const char* GetRendererName = "GmxEditorRenderer";

@@ -29,7 +29,7 @@ namespace gmx::editor
 		return OpenMesh(*mesh, *stage.partsBefore);
 	}
 
-	std::pair<MeshPtr, MeshPartsPtr> CloseMesh(EditMesh& mesh, PartKind kind)
+	std::pair<MeshPtr, MeshPartsPtr> CloseMesh(EditMesh& mesh, PartKind kind, const MeshParts* before)
 	{
 		EditMesh::Maps maps;
 		auto data = std::make_shared<hammermesh::MeshData>(mesh.To(&maps, EditMesh::Corners::Kept));
@@ -45,19 +45,15 @@ namespace gmx::editor
 		else
 			take(parts.faces, maps.faces, [&](std::uint32_t f) { return mesh.FaceSelected(f); });
 		parts.Follow(*data);
+		// the kinds picked beside it stay on
+		if (before && before->Picks(kind))
+			parts.SetKinds(*data, before->Kinds());
 		return {std::move(data), std::make_shared<const MeshParts>(std::move(parts))};
 	}
 
 	void PutMesh(Stage& stage, EditMesh& mesh, PartKind kind)
 	{
-		auto [data, parts] = CloseMesh(mesh, kind);
-		// the kinds picked beside it stay on
-		if (stage.partsBefore && stage.partsBefore->Picks(kind))
-		{
-			auto more = *parts;
-			more.SetKinds(*data, stage.partsBefore->Kinds());
-			parts = std::make_shared<const MeshParts>(std::move(more));
-		}
+		auto [data, parts] = CloseMesh(mesh, kind, stage.partsBefore.get());
 		stage.SetMesh(std::move(data), std::move(parts));
 	}
 }

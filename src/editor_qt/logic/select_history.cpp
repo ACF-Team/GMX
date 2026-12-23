@@ -5,7 +5,7 @@
 namespace gmx::editor
 {
 	PartsHistory::Kept::Kept(const MeshParts& parts)
-		: count(parts.Own().size()), bits((count + 63) / 64), kind(parts.kind), otherKind(parts.otherKind), also(parts.also), active(parts.active), otherActive(parts.otherActive)
+		: count(parts.Own().size()), bits((count + 63) / 64), kind(parts.kind), otherKind(parts.otherKind), also(parts.also), active(parts.active), otherActive(parts.otherActive), order(parts.order)
 	{
 		const auto& flags = parts.Own();
 		for (std::size_t i = 0; i < count; ++i)
@@ -23,6 +23,7 @@ namespace gmx::editor
 		parts.active = active;
 		parts.otherActive = otherActive;
 		parts.otherKind = otherKind;
+		parts.order = order;
 		parts.Follow(data);
 		return parts;
 	}

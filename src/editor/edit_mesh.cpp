@@ -1017,7 +1017,7 @@ namespace gmx::editor
 		return edges;
 	}
 
-	std::vector<std::uint32_t> EditMesh::WalkEdgeRing(std::uint32_t e, std::vector<std::uint32_t>* faces) const
+	std::vector<std::uint32_t> EditMesh::WalkEdgeRing(std::uint32_t e, std::vector<std::uint32_t>* faces, bool quads) const
 	{
 		if (faces)
 			faces->clear();
@@ -1032,7 +1032,7 @@ namespace gmx::editor
 			for (;;)
 			{
 				const auto f = loops_[l].face, size = faces_[f].size;
-				if (size % 2 || FaceHidden(f))
+				if (size % 2 || (quads && size != 4) || FaceHidden(f))
 					return;
 				for (std::uint32_t i = 0; i < size / 2; ++i)
 					l = loops_[l].next;
@@ -1221,6 +1221,18 @@ namespace gmx::editor
 		{
 			for (std::size_t i = 0; i < flags->Size(); ++i)
 				(*flags)[i] &= Live;
+		}
+	}
+
+	void EditMesh::SelectAll()
+	{
+		for (auto* flags : {&vertexFlags_, &edgeFlags_, &faceFlags_})
+		{
+			for (std::size_t i = 0; i < flags->Size(); ++i)
+			{
+				if ((*flags)[i] & Live)
+					(*flags)[i] |= Selected;
+			}
 		}
 	}
 

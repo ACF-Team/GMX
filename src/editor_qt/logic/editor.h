@@ -163,6 +163,8 @@ namespace gmx::editor
 			std::function<void()> fly;
 			/// A menu at the mouse in the current view
 			std::function<void(const Menu&)> popup;
+			/// How many texels a material's texture has across and down, 0 0 when it isn't there
+			std::function<std::pair<int, int>(const std::string& material)> textureSize;
 		};
 
 		Editor();
@@ -335,11 +337,15 @@ namespace gmx::editor
 		std::map<std::string, std::function<PropertyPanels()>> toolPanels;
 		/// Right clicks, without a drag, before one opens the menu. True when it was for it
 		std::vector<std::function<bool(const Pointer& at)>> rightClicks;
+		/// What a key makes of the operation that's running, in its place, as G again while moving. Null for nothing
+		std::function<OperationPtr(const Operation& running, const Key& key)> another;
 		/// Over the views, the last one on top
 		std::vector<std::unique_ptr<Handles>> handles;
 		std::string tool = "tool.select_box";
 		/// In the active object's materials
 		int materialSlot = 0;
+		/// Whether faces' textures are justified to all of them together
+		bool treatAsOne = true;
 		/// Of the active entity, -1 for none
 		int pickedOutput = -1;
 		/// As the view's header has them

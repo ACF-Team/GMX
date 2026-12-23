@@ -35,6 +35,9 @@ namespace gmx::editor
 		std::uint32_t otherActive = None;
 		PartKind otherKind = PartKind::Edges;
 
+		/// Vertices picked one after another, the first one first
+		std::vector<std::uint32_t> order;
+
 		/// None of a mesh's
 		static MeshParts Of(const hammermesh::MeshData& mesh, PartKind kind, std::uint8_t also = 0);
 		bool Fits(const hammermesh::MeshData& mesh) const;

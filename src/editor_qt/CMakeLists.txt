@@ -3,6 +3,8 @@ set(logicSources
 	logic/areas.cpp
 	logic/camera.cpp
 	logic/commands.cpp
+	logic/edge_operations.cpp
+	logic/edited_view.cpp
 	logic/face_operations.cpp
 	logic/keys.cpp
 	logic/fly.cpp
@@ -16,6 +18,7 @@ set(logicSources
 	logic/make_paint.cpp
 	logic/make_shapes.cpp
 	logic/make_view.cpp
+	logic/mapping_page.cpp
 	logic/menus.cpp
 	logic/motion.cpp
 	logic/mesh_tool.cpp
@@ -23,6 +26,7 @@ set(logicSources
 	logic/numbers.cpp
 	logic/object_tree.cpp
 	logic/pages.cpp
+	logic/poly_build.cpp
 	logic/properties.cpp
 	logic/proportional.cpp
 	logic/sculpt_mode.cpp
@@ -35,6 +39,7 @@ set(logicSources
 	logic/editor.cpp
 	logic/editor_commands.cpp
 	logic/editor_operations.cpp
+	logic/knife_operations.cpp
 	logic/live_meshes.cpp
 	logic/settings.cpp
 	logic/store.cpp

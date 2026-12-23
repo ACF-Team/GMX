@@ -309,6 +309,8 @@ namespace gmx::editor_view
 			}
 			void FreeMarks(int marks) override { client::FreeLiveMarks(marks); }
 
+			void MaterialSize(const char* material, int (&size)[2]) override { editor_view::MaterialSize(material, size); }
+
 			void AddView(void* window) override
 			{
 				AddWindow(window);

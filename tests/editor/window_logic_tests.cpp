@@ -1240,7 +1240,8 @@ TEST(EditorState, ADragPutBackIsNoUndo)
 	const auto page = PageFor(editor, Tab::Material);
 	for (const auto& row : page.panels[0].rows)
 	{
-		if (row.label != "Shift" && row.label != "Scale" && row.label != "Rotation")
+		// each face has another shift
+		if (row.label != "Scale" && row.label != "Rotation")
 			continue;
 		const auto& field = row.fields[0];
 		field.set(field.Number() + 5.0, false);
@@ -1405,7 +1406,7 @@ TEST(EditorStore, SettingsComeBack)
 	EXPECT_FALSE(editor.fgds[1].on);
 	EXPECT_EQ(editor.fgds[2].file, "/my files/c.fgd");
 	// one that can't be used stays unpicked
-	store.Set("tool", "tool.knife");
+	store.Set("tool", "tool.gone");
 	TakeSettings(editor, store);
 	EXPECT_EQ(editor.tool, "tool.tweak");
 }

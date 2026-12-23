@@ -87,6 +87,8 @@ namespace gmx::editor
 		MeshPtr Mesh() const;
 		/// With what's selected in it after. Null keeps that when the mesh has as many parts, else nothing is
 		void SetMesh(MeshPtr mesh, MeshPartsPtr parts = nullptr);
+		/// What SetMesh had selected. Null for nothing
+		const MeshPartsPtr& PartsAfter() const { return parts_; }
 		/// Shown at once
 		void SetSelection(Selection selection) { selection_ = std::move(selection); }
 		void SetParts(MeshPartsPtr parts) { parts_ = std::move(parts); }

@@ -150,6 +150,7 @@ namespace gmx::editor
 		if (!game_)
 			return ShowMessage(error);
 		makePicture = [this] { return game_->Make(); };
+		editor.window.textureSize = [this](const std::string& material) { return game_->MaterialSize(material); };
 		meshes_ = std::make_unique<LiveMeshes>(editor, game_->Meshes());
 		levels_ = LevelMaker::Make(editor, game);
 		if (levels_)
@@ -421,7 +422,18 @@ namespace gmx::editor
 		const auto key = KeyOf(event);
 		if (editor.Running())
 		{
-			if (key)
+			// holding one down isn't pressing it again
+			if (event.isAutoRepeat() && key && key->name.size() == 1 && key->name[0] >= 'A' && key->name[0] <= 'Z')
+				return true;
+			if (const int code = event.key(); code == Qt::Key_Shift || code == Qt::Key_Control || code == Qt::Key_Alt)
+			{
+				OperationInput input;
+				input.at = editor.pointer;
+				const bool held = event.type() == QEvent::KeyPress;
+				(code == Qt::Key_Shift ? input.at.shift : code == Qt::Key_Control ? input.at.ctrl : input.at.alt) = held;
+				editor.Input(input);
+			}
+			else if (key)
 			{
 				OperationInput input;
 				input.kind = event.type() == QEvent::KeyRelease ? OperationInput::Kind::KeyUp : OperationInput::Kind::Key;

@@ -1,13 +1,13 @@
 #include "editor_qt/logic/pages.h"
 
 #include "editor/bounds.h"
+#include "editor_qt/logic/mapping_page.h"
 #include "editor_qt/logic/numbers.h"
 #include "editor_qt/logic/transform.h"
 #include "gmx/math/transform.h"
 
 #include <algorithm>
 #include <cmath>
-#include <numbers>
 #include <variant>
 
 namespace gmx::editor
@@ -346,45 +346,6 @@ namespace gmx::editor
 			return Row({}, {std::move(property)}, PropertyRow::Form::Wide);
 		}
 
-		/// Every face with a material of a mesh
-		void ChangeMappings(Editor& editor, Id id, int slot, bool again, const std::function<void(hammermesh::FaceMapping&)>& fn)
-		{
-			editor.ChangeObject("Mapping", again, id, [&](Object& object) {
-				const auto* mesh = std::get_if<MeshPtr>(&object.shape);
-				if (!mesh || !*mesh)
-					return;
-				auto changed = **mesh;
-				bool any = false;
-				for (std::uint32_t face = 0; face < changed.FaceCount(); ++face)
-				{
-					if (changed.Material(face) != static_cast<std::uint32_t>(slot))
-						continue;
-					auto mapping = changed.Mapping(face);
-					const auto was = mapping;
-					fn(mapping);
-					if (mapping == was)
-						continue;
-					changed.SetMapping(face, mapping);
-					any = true;
-				}
-				if (any)
-					object.shape = std::make_shared<const hammermesh::MeshData>(std::move(changed));
-			});
-		}
-
-		void TurnMapping(hammermesh::FaceMapping& mapping, double degrees)
-		{
-			const double by = (degrees - mapping.rotation) * std::numbers::pi / 180.0;
-			const Vector3d u{mapping.uAxis[0], mapping.uAxis[1], mapping.uAxis[2]}, v{mapping.vAxis[0], mapping.vAxis[1], mapping.vAxis[2]};
-			const auto turnedU = u * std::cos(by) + v * std::sin(by), turnedV = v * std::cos(by) - u * std::sin(by);
-			for (int i = 0; i < 3; ++i)
-			{
-				mapping.uAxis[i] = static_cast<float>(turnedU[static_cast<std::size_t>(i)]);
-				mapping.vAxis[i] = static_cast<float>(turnedV[static_cast<std::size_t>(i)]);
-			}
-			mapping.rotation = static_cast<float>(degrees);
-		}
-
 		Page MaterialPage(Editor& editor, const Object& object, Page page)
 		{
 			const auto* found = std::get_if<MeshPtr>(&object.shape);
@@ -409,46 +370,7 @@ namespace gmx::editor
 					ButtonFor(editor, "material.deselect", "Deselect")}, PropertyRow::Form::Wide));
 			}
 
-			const int slot = editor.materialSlot;
-			hammermesh::FaceMapping mapping = mesh.defaultMapping;
-			for (std::uint32_t face = 0; face < mesh.FaceCount(); ++face)
-			{
-				if (mesh.Material(face) == static_cast<std::uint32_t>(slot))
-				{
-					mapping = mesh.Mapping(face);
-					break;
-				}
-			}
-			const bool uv = mapping.mapping == hammermesh::UvMapping;
-			PropertyPanel panel{"Mapping", {}, true, nullptr, nullptr};
-			Property align;
-			align.kind = Property::Kind::Buttons;
-			align.choices = {{"world", "World"}, {"face", "Face"}, {"uv", "UV"}};
-			align.value = std::string(uv ? "uv" : "world");
-			panel.rows.push_back(Row("Align", {std::move(align)}));
-			auto number = [&](double value, double step, std::function<void(hammermesh::FaceMapping&, double)> put) {
-				auto property = Number({}, value, step, [&editor, id = object.id, slot, put = std::move(put)](double to, bool again) {
-					ChangeMappings(editor, id, slot, again, [&](hammermesh::FaceMapping& changed) { put(changed, to); });
-				});
-				// no farther than floats go
-				property.min = -Farthest;
-				property.max = Farthest;
-				if (uv)
-					property.set = nullptr;
-				return property;
-			};
-			panel.rows.push_back(Row("Scale", {number(mapping.scale[0], 0.01, [](auto& m, double to) { m.scale[0] = static_cast<float>(to); }),
-				number(mapping.scale[1], 0.01, [](auto& m, double to) { m.scale[1] = static_cast<float>(to); })}));
-			panel.rows.push_back(Row("Shift", {number(mapping.uAxis[3], 1.0, [](auto& m, double to) { m.uAxis[3] = static_cast<float>(to); }),
-				number(mapping.vAxis[3], 1.0, [](auto& m, double to) { m.vAxis[3] = static_cast<float>(to); })}));
-			auto rotation = number(mapping.rotation, 1.0, [](auto& m, double to) { TurnMapping(m, to); });
-			rotation.unit = "\u00b0";
-			panel.rows.push_back(Row("Rotation", {std::move(rotation)}));
-			panel.rows.push_back(Row("Justify", {ButtonFor(editor, "material.left", "L"), ButtonFor(editor, "material.right", "R"), ButtonFor(editor, "material.top", "T"),
-				ButtonFor(editor, "material.bottom", "B"), ButtonFor(editor, "material.center", "C")}));
-			panel.rows.push_back(Row({}, {ButtonFor(editor, "material.fit", "Fit")}));
-			panel.rows.push_back(Row("Treat as One", {Check(true, nullptr)}));
-			page.panels.push_back(std::move(panel));
+			page.panels.push_back(MappingPanel(editor));
 			return page;
 		}
 	}

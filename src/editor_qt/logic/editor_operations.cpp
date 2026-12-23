@@ -65,6 +65,12 @@ namespace gmx::editor
 			last_.reset();
 		selectMode = static_cast<int>(parts.kind);
 		selectAlso = parts.also;
+		if (parts.order.empty() && parts_ && parts_->vertices.size() == parts.vertices.size())
+			parts.order = parts_->order;
+		const auto last = parts.Active(PartKind::Vertices);
+		std::erase_if(parts.order, [&](std::uint32_t v) { return v >= parts.vertices.size() || !parts.vertices[v] || v == last; });
+		if (last != MeshParts::None)
+			parts.order.push_back(last);
 		if (parts_ && *parts_ != parts)
 			partsHistory_.Add(Map().State(), editing_, *parts_, parts);
 		parts_ = std::make_shared<const MeshParts>(std::move(parts));
@@ -183,6 +189,14 @@ namespace gmx::editor
 		if (!running_)
 			return false;
 		pointer = input.at;
+		if (input.kind == OperationInput::Kind::Key && another)
+		{
+			if (auto operation = another(*running_->operation, input.key))
+			{
+				Start(std::move(operation));
+				return true;
+			}
+		}
 		switch (running_->operation->On(*this, input))
 		{
 		case Operation::Step::Goes:

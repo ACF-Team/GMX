@@ -6,7 +6,10 @@
 #include <QString>
 
 #include <filesystem>
+#include <map>
 #include <memory>
+#include <string>
+#include <utility>
 
 class QWindow;
 
@@ -29,6 +32,8 @@ namespace gmx::editor
 
 		std::unique_ptr<ViewPicture> Make();
 		MeshTarget& Meshes();
+		/// Of its texture, 0 0 for one that isn't there
+		std::pair<int, int> MaterialSize(const std::string& material);
 		/// The compiled map the views draw, empty for none. ours: it's removed once there's another
 		void SetLevel(const std::filesystem::path& file, bool ours = false);
 
@@ -39,6 +44,7 @@ namespace gmx::editor
 
 		editor_view::Renderer& renderer_;
 		std::unique_ptr<Target> meshes_;
+		std::map<std::string, std::pair<int, int>> sizes_;
 		/// The renderer's own, never shown
 		std::unique_ptr<QWindow> window_;
 	};

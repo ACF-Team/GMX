@@ -5,7 +5,9 @@ add_library(gmx_editor STATIC
 	box_tree.cpp
 	curve.cpp
 	document.cpp
+	edge_tools.cpp
 	edit_mesh.cpp
+	face_cuts.cpp
 	face_tools.cpp
 	files.cpp
 	heights.cpp
@@ -14,7 +16,9 @@ add_library(gmx_editor STATIC
 	import_map.cpp
 	import_shape.cpp
 	import_text.cpp
+	knife.cpp
 	map_file.cpp
+	mapping.cpp
 	mesh_bevel.cpp
 	mesh_fill.cpp
 	mesh_offsets.cpp
@@ -33,6 +37,7 @@ add_library(gmx_editor STATIC
 	subdivide.cpp
 	table.cpp
 	text.cpp
+	unwrap.cpp
 )
 target_include_directories(gmx_editor PUBLIC ${PROJECT_SOURCE_DIR}/src)
 target_include_directories(gmx_editor SYSTEM PUBLIC ${PROJECT_SOURCE_DIR}/third_party/hammer-retooled/public ${GMX_ZSTD_DIR})

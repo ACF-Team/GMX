@@ -236,7 +236,7 @@ namespace gmx::editor
 		};
 
 		/// In the name of a command or tool a closed mesh can have a hole after. Any other leaves it closed
-		constexpr std::string_view Opens[] = {"delete", "split", "separate", "duplicate", "extrude_vertices", "extrude_edges", "merge", "fill", "make_face", "poly_build", "dissolve", "rip", "join", "paste", "cut", "undo", "add.plane", "tie"};
+		constexpr std::string_view Opens[] = {"delete", "collapse", "split", "separate", "duplicate", "extrude_vertices", "extrude_edges", "merge", "fill", "make_face", "poly_build", "dissolve", "rip", "join", "paste", "cut", "undo", "add.plane", "tie"};
 
 		constexpr const char* Orientations[] = {"Global", "Local", "Normal", "View"};
 		constexpr const char* Pivots[] = {"Bounding Box Center", "3D Cursor", "Individual Origins", "Median Point", "Active Element"};

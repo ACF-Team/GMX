@@ -395,8 +395,8 @@ namespace gmx::editor
 		/// Hidden ones stop it
 		std::vector<std::uint32_t> WalkEdgeLoop(std::uint32_t e) const;
 		/// The edges Ctrl+Alt+click selects, in order, and the faces between them: as many as the edges when it's closed, else
-		/// one fewer. Goes through faces with an even number of edges
-		std::vector<std::uint32_t> WalkEdgeRing(std::uint32_t e, std::vector<std::uint32_t>* faces = nullptr) const;
+		/// one fewer. Goes through faces with an even number of edges, or only quads
+		std::vector<std::uint32_t> WalkEdgeRing(std::uint32_t e, std::vector<std::uint32_t>* faces = nullptr, bool quads = false) const;
 		/// Vertices reached along edges from these, these too
 		std::vector<std::uint32_t> Linked(std::span<const std::uint32_t> vertices) const;
 		/// Which linked part each vertex is in, numbered from 0. None for vertices that aren't there. Returns how many
@@ -460,6 +460,7 @@ namespace gmx::editor
 		void SelectEdge(std::uint32_t e, bool selected) { Set(edgeFlags_[e], selected); }
 		void SelectFace(std::uint32_t f, bool selected) { Set(faceFlags_[f], selected); }
 		void SelectNone();
+		void SelectAll();
 		enum class SelectMode
 		{
 			Vertices,

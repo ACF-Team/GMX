@@ -590,6 +590,16 @@ namespace gmx::editor_view
 		context->ClearBuffers(false, true, false);
 	}
 
+	void MaterialSize(const char* name, int (&size)[2])
+	{
+		size[0] = size[1] = 0;
+		auto* found = materials->FindMaterial(name, TEXTURE_GROUP_WORLD, false);
+		if (!found || found->IsErrorMaterial())
+			return;
+		size[0] = found->GetMappingWidth();
+		size[1] = found->GetMappingHeight();
+	}
+
 	void DrawOverlay(void* window, const std::uint32_t* pixels, int width, int height, unsigned version)
 	{
 		overlays[window].Draw(pixels, width, height, version);

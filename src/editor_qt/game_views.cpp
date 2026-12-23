@@ -151,6 +151,18 @@ namespace gmx::editor
 		editor_view::Renderer& renderer_;
 	};
 
+	std::pair<int, int> GameViews::MaterialSize(const std::string& material)
+	{
+		const auto [found, added] = sizes_.try_emplace(material);
+		if (added)
+		{
+			int size[2] = {};
+			renderer_.MaterialSize(material.c_str(), size);
+			found->second = {size[0], size[1]};
+		}
+		return found->second;
+	}
+
 	QString GameViews::FindGame()
 	{
 		const auto steam = QSettings("HKEY_CURRENT_USER\\Software\\Valve\\Steam", QSettings::NativeFormat).value("SteamPath").toString();

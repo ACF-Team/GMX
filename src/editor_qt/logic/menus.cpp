@@ -1,6 +1,7 @@
 #include "editor_qt/logic/menus.h"
 
 #include "editor/files.h"
+#include "editor_qt/logic/edge_operations.h"
 #include "editor_qt/logic/select.h"
 
 #include <algorithm>
@@ -102,13 +103,16 @@ namespace gmx::editor
 			view,
 			Sub("Select", SelectMenu(mode)),
 			Sub("Add", AddMenu(mode)),
-			Sub("Mesh", {Sub("Transform", {Run("object.move"), Run("object.rotate"), Run("object.scale"), Run("object.mirror")}), Run("mesh.duplicate"), Run("mesh.extrude"), Line, Run("mesh.merge"), Run("mesh.split"), Run("mesh.separate"), Run("mesh.knife"), Line,
+			Sub("Mesh", {Sub("Transform", {Run("object.move"), Run("object.rotate"), Run("object.scale"), Run("object.mirror")}), Run("mesh.duplicate"), Run("mesh.extrude"), Line,
+						 Sub("Merge", MergeMenu()), Run("mesh.split"), Sub("Separate", SeparateMenu()), Run("mesh.knife"), Line,
 						 Sub("Normals", {Run("mesh.flip"), Run("mesh.recalculate"), Run("mesh.recalculate_inside")}), Sub("Shading", {Run("mesh.shade_smooth"), Run("mesh.shade_auto"), Run("mesh.shade_flat")}), Line,
-						 Run("mesh.reveal"), Run("mesh.hide"), Run("mesh.hide_unselected"), Line, Sub("Clean Up", {Run("mesh.delete_loose"), Run("mesh.merge_distance"), Run("mesh.dissolve_degenerate")}), Run("mesh.delete")}),
-			Sub("Vertex", {Run("mesh.extrude_vertices"), Run("mesh.bevel_vertices"), Line, Run("mesh.make_face"), Run("mesh.connect"), Run("mesh.vertex_slide")}),
-			Sub("Edge", {Run("mesh.extrude_edges"), Run("mesh.bevel_edges"), Run("mesh.bridge"), Line, Run("mesh.loop_cut"), Run("mesh.edge_slide")}),
+						 Run("mesh.reveal"), Run("mesh.hide"), Run("mesh.hide_unselected"), Line,
+						 Sub("Clean Up", {Run("mesh.delete_loose"), Run("mesh.merge_distance"), Run("mesh.dissolve_limited"), Run("mesh.dissolve_degenerate")}), Sub("Delete", DeleteMenu())}),
+			Sub("Vertex", {Run("mesh.extrude_vertices"), Run("mesh.bevel_vertices"), Line, Run("mesh.make_face"), Run("mesh.connect"), Line, Run("mesh.rip"), Line, Run("mesh.vertex_slide")}),
+			Sub("Edge", {Run("mesh.extrude_edges"), Run("mesh.bevel_edges"), Run("mesh.bridge"), Line, Run("mesh.subdivide"), Line, Run("mesh.rotate_edge"), Run("mesh.rotate_edge_back"), Line,
+						 Run("mesh.edge_slide"), Run("mesh.loop_cut")}),
 			Sub("Face", ObjectMenu(mode)),
-			Sub("UV", {Run("uv.unwrap"), Line, Run("uv.cube"), Run("uv.from_view"), Line, Run("uv.reset")}),
+			Sub("UV", UnwrapMenu()),
 		};
 	}
 

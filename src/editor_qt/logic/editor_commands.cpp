@@ -252,21 +252,6 @@ namespace gmx::editor
 		pick("mesh.select_all", "All", "A", [](MeshParts& parts, const hammermesh::MeshData& mesh) { parts.SetAll(mesh, true); });
 		pick("mesh.select_none", "None", "Alt A", [](MeshParts& parts, const hammermesh::MeshData& mesh) { parts.SetAll(mesh, false); });
 		pick("mesh.select_invert", "Invert", "Ctrl I", [](MeshParts& parts, const hammermesh::MeshData& mesh) { parts.Invert(mesh); });
-		AddUnusable(place, {
-			{"mesh.delete", "Delete", "X, Delete"},
-			{"mesh.merge", "Merge", "M"},
-			{"mesh.split", "Split", "Y"},
-			{"mesh.separate", "Separate", "P"},
-			{"mesh.connect", "Connect Vertex Path", "J"},
-			{"mesh.vertex_slide", "Slide Vertices", "Shift V"},
-			{"mesh.loop_cut", "Loop Cut and Slide", "Ctrl R"},
-			{"mesh.edge_slide", "Slide Edges", ""},
-			{"mesh.knife", "Knife Topology Tool", "K"},
-			{"uv.unwrap", "Unwrap", "U"},
-			{"uv.cube", "Cube Projection", ""},
-			{"uv.from_view", "Project from View", ""},
-			{"uv.reset", "Reset UVs", ""},
-		});
 		AddFaceCommands(*this);
 	}
 }

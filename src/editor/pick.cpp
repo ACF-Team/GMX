@@ -222,20 +222,19 @@ namespace gmx::editor
 
 		// fn(a, b, point the span starts at) for each piece of a curve's lines, while it gives true
 		template <class Fn>
-		void ForEachLine(const hammermesh::CurveData& curve, const Matrix3x4d& matrix, Fn&& fn)
+		void ForEachLine(const Curve& curve, const Matrix3x4d& matrix, Fn&& fn)
 		{
 			auto place = [&](const double* p) { return math::VectorTransform({p[0], p[1], p[2]}, matrix); };
 			for (const auto& spline : curve.splines)
 			{
 				if (!spline.pointCount)
 					continue;
-				const auto* points = &curve.points[spline.pointFirst];
 				const bool round = spline.flags & hammermesh::SplineCyclic && spline.pointCount > 1;
-				if (spline.pointCount == 1 && !fn(place(points[0].position), place(points[0].position), spline.pointFirst))
+				if (const auto only = curve.points[spline.pointFirst]; spline.pointCount == 1 && !fn(place(only.position), place(only.position), spline.pointFirst))
 					return;
 				for (std::uint32_t k = 0; k + (round ? 0 : 1) < spline.pointCount; ++k)
 				{
-					const auto &from = points[k], &to = points[(k + 1) % spline.pointCount];
+					const auto from = curve.points[spline.pointFirst + k], to = curve.points[spline.pointFirst + (k + 1) % spline.pointCount];
 					const auto a = place(from.position), d = place(to.position);
 					if (spline.type != hammermesh::BezierSpline)
 					{

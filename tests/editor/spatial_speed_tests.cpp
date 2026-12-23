@@ -182,7 +182,7 @@ TEST(EditorSpeed, DISABLED_SpatialIndex)
 		}
 		curve.splines.push_back({0, 20, hammermesh::PolySpline, 0, 0, 1});
 		Object object;
-		object.shape = std::make_shared<const hammermesh::CurveData>(std::move(curve));
+		object.shape = std::make_shared<const Curve>(std::move(curve));
 		object.placement.origin = {Between(engine, -Across, Across), Between(engine, -Across, Across), 300};
 		put(std::move(object));
 	}

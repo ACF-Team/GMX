@@ -551,7 +551,7 @@ TEST(EditorImport, PositionsComeBackExactly)
 		{
 			for (std::size_t i = 0; i < (*curve)->points.size(); ++i)
 			{
-				const auto& point = (*curve)->points[i];
+				const auto point = (*curve)->points[i];
 				got.push_back(origin + Vector3d(point.position[0], point.position[1], point.position[2]));
 				for (int axis = 0; axis < 3; ++axis)
 				{

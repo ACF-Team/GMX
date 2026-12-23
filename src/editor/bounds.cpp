@@ -112,7 +112,7 @@ namespace gmx::editor
 						{
 							for (std::uint32_t i = 0; i < spline.pointCount; ++i)
 							{
-								const auto& point = data->points[spline.pointFirst + i];
+								const auto point = data->points[spline.pointFirst + i];
 								add({point.position[0], point.position[1], point.position[2]});
 								for (int side = 0; side < 2 && spline.type == hammermesh::BezierSpline; ++side)
 									add({point.handles[side][0], point.handles[side][1], point.handles[side][2]});

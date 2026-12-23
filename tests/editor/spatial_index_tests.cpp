@@ -64,7 +64,7 @@ namespace
 			curve.points.push_back(point);
 		}
 		curve.splines.push_back({0, Points, hammermesh::BezierSpline, 0, 0, 8});
-		return std::make_shared<const hammermesh::CurveData>(std::move(curve));
+		return std::make_shared<const Curve>(std::move(curve));
 	}
 
 	Object Ground(Random& random, double size)
@@ -603,7 +603,7 @@ TEST(EditorPick, CurvesAndGround)
 	Object curve;
 	curve.id = Id{2};
 	curve.placement.origin = {300, 0, 60};
-	curve.shape = std::make_shared<const hammermesh::CurveData>(line);
+	curve.shape = std::make_shared<const Curve>(line);
 	document.Do("Add", [&](auto& draft) {
 		draft.Put(ground);
 		draft.Put(curve);

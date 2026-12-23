@@ -53,9 +53,9 @@ namespace gmx::editor
 			return sizeof(settings) + settings.size() * sizeof(settings[0]);
 		}
 
-		std::size_t CostOf(const hammermesh::CurveData& curve, const hammermesh::CurveData*)
+		std::size_t CostOf(const Curve& curve, const Curve*)
 		{
-			return sizeof(curve) + curve.points.size() * sizeof(hammermesh::CurvePoint) + curve.splines.size() * sizeof(hammermesh::Spline);
+			return sizeof(curve) + curve.points.Bytes() + curve.splines.size() * sizeof(hammermesh::Spline);
 		}
 
 		std::size_t CostOf(const Heightmap& heightmap, const Heightmap* before)

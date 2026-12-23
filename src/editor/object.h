@@ -1,5 +1,6 @@
 #pragma once
 
+#include "editor/curve.h"
 #include "editor/id.h"
 #include "editor/shared_text.h"
 #include "gmx/math/vector.h"
@@ -50,7 +51,7 @@ namespace gmx::editor
 		bool operator==(const Placement&) const = default;
 	};
 
-	/// A mesh whose faces are buildings' outlines on the ground
+	/// A mesh whose faces are buildings' outlines on the ground. Its edges aren't kept
 	struct Buildings
 	{
 		hammermesh::MeshData outlines;
@@ -95,7 +96,7 @@ namespace gmx::editor
 
 	// all of them around their placement's origin
 	using MeshPtr = std::shared_ptr<const hammermesh::MeshData>;
-	using CurvePtr = std::shared_ptr<const hammermesh::CurveData>;
+	using CurvePtr = std::shared_ptr<const Curve>;
 	using HeightmapPtr = std::shared_ptr<const Heightmap>;
 	using BuildingsPtr = std::shared_ptr<const Buildings>;
 	/// Plants, each standing on its point

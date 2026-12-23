@@ -120,7 +120,7 @@ namespace
 				if constexpr (std::is_same_v<T, MeshPtr>)
 					return Same(*x, *y);
 				else if constexpr (std::is_same_v<T, CurvePtr>)
-					return x->materials == y->materials && SameBytes(x->splines, y->splines) && SameBytes(x->points, y->points);
+					return x->materials == y->materials && SameBytes(x->splines, y->splines) && SameBytes(x->points.ToVector(), y->points.ToVector());
 				else if constexpr (std::is_same_v<T, HeightmapPtr>)
 				{
 					if (std::memcmp(&x->grid, &y->grid, sizeof(x->grid)) || x->layers.size() != y->layers.size())
@@ -200,7 +200,7 @@ namespace
 					point.handleTypes[1] = 2, point.tilt = 0.1f;
 				curve.points.push_back(point);
 			}
-			add("curve").shape = std::make_shared<const hammermesh::CurveData>(std::move(curve));
+			add("curve").shape = std::make_shared<const Curve>(std::move(curve));
 		}
 		{
 			Heightmap heightmap;
@@ -218,6 +218,8 @@ namespace
 		{
 			Buildings buildings;
 			buildings.outlines = Sheet(4, random);
+			buildings.outlines.edges.clear();
+			buildings.outlines.cornerEdges.clear();
 			buildings.values.styles = {"brick", "glass"};
 			for (std::uint32_t f = 0; f < buildings.outlines.FaceCount(); ++f)
 				buildings.values.faces.push_back({100.5f, static_cast<std::uint16_t>(f % 2), 1, 0, random()});

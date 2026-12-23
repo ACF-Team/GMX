@@ -1135,6 +1135,8 @@ namespace gmx::editor
 				{
 					object.placement.origin = MiddleOf(mesh.data);
 					MoveTo(mesh.data, object.placement.origin);
+					mesh.data.edges.clear();
+					mesh.data.cornerEdges.clear();
 					object.shape = std::make_shared<const Buildings>(Buildings{std::move(mesh.data), std::move(mesh.buildings)});
 				}
 				else if (mesh.hasFoliage && mesh.data.positions.empty())
@@ -1261,7 +1263,7 @@ namespace gmx::editor
 							at[axis] -= origin[axis];
 					}
 				}
-				object.shape = std::make_shared<const hammermesh::CurveData>(std::move(curve.data));
+				object.shape = std::make_shared<const Curve>(std::move(curve.data));
 				Leave(Kind::Curve, *geometry, object.id, !chunk || modified);
 				curve = {};
 			}

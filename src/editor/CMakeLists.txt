@@ -3,6 +3,7 @@ add_library(gmx_editor STATIC
 	blocks.cpp
 	bounds.cpp
 	box_tree.cpp
+	curve.cpp
 	document.cpp
 	files.cpp
 	heights.cpp

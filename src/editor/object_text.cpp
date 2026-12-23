@@ -67,16 +67,6 @@ namespace gmx::editor
 			fn(v.scale);
 		}
 
-		// what most points have but for their place
-		CurvePoint PointAt(const double (&position)[3])
-		{
-			CurvePoint point{};
-			for (int i = 0; i < 3; ++i)
-				point.position[i] = point.handles[0][i] = point.handles[1][i] = position[i];
-			point.radius = 1.0f;
-			return point;
-		}
-
 		// what most of an element's bytes are numbers of
 		template <class T>
 		constexpr std::size_t PlaneOf()
@@ -166,14 +156,16 @@ namespace gmx::editor
 				text_.Out();
 			}
 
-			void Put(std::string_view name, const std::vector<std::string>& list)
+			template <class Text>
+				requires std::convertible_to<const Text&, std::string_view>
+			void Put(std::string_view name, const std::vector<Text>& list)
 			{
 				if (list.empty())
 					return;
 				text_.Line(name);
 				text_.In();
 				for (const auto& item : list)
-					text_.LineOf(item);
+					text_.LineOf(std::string_view(item));
 				text_.Out();
 			}
 
@@ -238,7 +230,7 @@ namespace gmx::editor
 					else
 						text_.LineOf(point.position[i]);
 				}
-				const auto plain = PointAt(point.position);
+				const auto plain = PlainPoint({point.position[0], point.position[1], point.position[2]});
 				const bool handles = std::memcmp(point.handles, plain.handles, sizeof(point.handles)) != 0;
 				auto rest = point;
 				std::memcpy(rest.handles, plain.handles, sizeof(rest.handles));
@@ -376,7 +368,7 @@ namespace gmx::editor
 				double position[3];
 				for (double& x : position)
 					x = text_.Number<double>();
-				auto point = PointAt(position);
+				auto point = PlainPoint({position[0], position[1], position[2]});
 				if (!text_.More())
 					return point;
 				point.radius = text_.Number<float>();
@@ -590,7 +582,7 @@ namespace gmx::editor
 		}
 
 		// everything points at something that's there, and what's by vertex, face or corner has one each
-		void FinishMesh(const TextReader& text, MeshData& data)
+		void FinishMesh(const TextReader& text, MeshData& data, bool edges)
 		{
 			const std::size_t vertices = data.VertexCount(), faces = data.FaceCount(), corners = data.CornerCount();
 			std::size_t sum = 0;
@@ -606,7 +598,8 @@ namespace gmx::editor
 				good = data.cornerVerts[c] < vertices;
 			if (!good)
 				text.Fail("a mesh over this doesn't fit together");
-			RebuildEdges(data);
+			if (edges)
+				RebuildEdges(data);
 		}
 
 		constexpr std::size_t TilesPerBlock = 16;
@@ -731,7 +724,7 @@ namespace gmx::editor
 			out.Text().In();
 			out.Put("materials", curve->materials);
 			out.Put("splines", curve->splines);
-			out.Put("points", curve->points);
+			out.Put("points", curve->points.ToVector());
 			out.Text().Out();
 		}
 
@@ -809,7 +802,7 @@ namespace gmx::editor
 				if (!GetMeshLine(in, text.Word(), *mesh))
 					text.Fail("not something a mesh has");
 			}
-			FinishMesh(text, *mesh);
+			FinishMesh(text, *mesh, true);
 			return mesh;
 		}
 
@@ -818,16 +811,19 @@ namespace gmx::editor
 			auto& text = in.Text();
 			const auto depth = text.Depth();
 			text.Next();
-			auto curve = std::make_shared<CurveData>();
+			auto curve = std::make_shared<Curve>();
 			while (text.At(depth + 1))
 			{
 				auto word = text.Word();
 				if (word == "materials")
-					in.Get(curve->materials);
+				{
+					const auto names = in.GetNames();
+					curve->materials.assign(names.begin(), names.end());
+				}
 				else if (word == "splines")
 					in.Get(curve->splines);
 				else if (word == "points")
-					in.Get(curve->points);
+					curve->points = CurvePoints(in.Get<CurvePoint>());
 				else
 					text.Fail("not something a curve has");
 			}
@@ -894,7 +890,7 @@ namespace gmx::editor
 				else if (!GetMeshLine(in, word, buildings->outlines))
 					text.Fail("not something buildings have");
 			}
-			FinishMesh(text, buildings->outlines);
+			FinishMesh(text, buildings->outlines, false);
 			if (buildings->values.faces.size() != buildings->outlines.FaceCount())
 				text.Fail("buildings over this don't fit together");
 			for (const auto& face : buildings->values.faces)

@@ -10,7 +10,9 @@
 #include "editor/pick.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
+#include <cstdio>
 
 namespace gmx::editor
 {
@@ -457,6 +459,95 @@ namespace gmx::editor
 		EXPECT_FALSE(editor.Input(wheel));
 		bench.Press("Enter");
 		EXPECT_EQ(high(41), 0.0);
+	}
+
+	TEST(EditorTransform, DISABLED_ManyObjects)
+	{
+		Bench bench;
+		auto& editor = bench.editor;
+		editor.Map().Do("Add", [&](Document::Draft& draft) {
+			const auto shape = bench.Get(bench.a).shape;
+			for (int i = 0; i < 100000; ++i)
+			{
+				auto box = BoxAt({(i % 300) * 128.0, 512.0 + i / 300 * 128.0, 0}, "box");
+				box.shape = shape;
+				draft.Put(std::move(box));
+			}
+		});
+		editor.commands.Run("select.all");
+		auto time = [from = std::chrono::steady_clock::now()](const char* what) mutable {
+			const auto now = std::chrono::steady_clock::now();
+			std::printf("%s: %.1f ms\n", what, std::chrono::duration<double, std::milli>(now - from).count());
+			from = std::chrono::steady_clock::now();
+		};
+		time("made");
+		editor.commands.Run("object.rotate");
+		time("started");
+		editor.UpdateStage();
+		time("shown");
+		bench.Mouse(Kind::Move, 400, 400, Button::None, true);
+		time("moved");
+		bench.Mouse(Kind::Move, 300, 480, Button::None, true);
+		time("moved");
+		bench.Press("Enter");
+		time("done");
+		editor.commands.Run("edit.undo");
+		time("undone");
+		editor.pivot = pivots::Individual;
+		editor.commands.Run("object.rotate");
+		time("started");
+		bench.Mouse(Kind::Move, 400, 400, Button::None, true);
+		time("moved each");
+		bench.Mouse(Kind::Move, 300, 480, Button::None, true);
+		time("moved each");
+		bench.Press("Esc");
+		time("cancelled");
+	}
+
+	TEST(EditorProportional, SettingsChangeItAfter)
+	{
+		Bench bench;
+		auto& editor = bench.editor;
+		editor.ChangeObject("Sheet", false, bench.a, [](Object& object) { object.shape = Sheet(8); });
+		editor.SetMode(Mode::Edit);
+		SelectParts(editor, PartKind::Vertices, {40});
+		bench.Type("object.move", {"Z", "8"});
+		const auto high = [&] { return MeshIn(bench.Get(bench.a)).positions[41].z; };
+		const auto rows = [&] { return editor.Last()->Settings(editor, [&](bool again) { editor.DoAgain(again); }); };
+		EXPECT_EQ(high(), 0.0);
+		ASSERT_EQ(rows().size(), 5u);
+		rows()[4].fields[0].set(std::string("Constant"), false);
+		EXPECT_EQ(high(), 8.0);
+		ASSERT_EQ(rows().size(), 7u);
+		rows()[5].fields[0].set(8.0, false);
+		EXPECT_EQ(high(), 0.0);
+		rows()[6].fields[0].set(true, false);
+		rows()[5].fields[0].set(17.0, false);
+		EXPECT_EQ(high(), 8.0);
+		editor.commands.Run("edit.undo");
+		EXPECT_EQ(high(), 0.0);
+		EXPECT_EQ(MeshIn(bench.Get(bench.a)).positions[40].z, 0.0);
+	}
+
+	TEST(EditorProportional, DISABLED_Speed)
+	{
+		Bench bench;
+		auto& editor = bench.editor;
+		editor.ChangeObject("Sheet", false, bench.a, [](Object& object) { object.shape = Sheet(316); });
+		editor.SetMode(Mode::Edit);
+		SelectParts(editor, PartKind::Vertices, {50000, 50001, 50002});
+		for (const bool connected : {false, true})
+		{
+			editor.proportional = {true, connected, Proportional::Falloff::Smooth, 2000.0};
+			editor.commands.Run(connected ? "object.rotate" : "object.move");
+			for (int i = 0; i < 4; ++i)
+			{
+				const auto from = std::chrono::steady_clock::now();
+				bench.Mouse(Kind::Move, 100.0 + i * 50.0, 80.0 * i, Button::None, true);
+				std::printf("%s %d: %.1f ms\n", connected ? "connected" : "free", i, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - from).count());
+			}
+			bench.Press("Esc");
+		}
 	}
 
 	TEST(EditorProportional, ConnectedGoesAlongTheMesh)

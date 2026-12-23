@@ -239,7 +239,8 @@ namespace gmx::editor
 		ObjectPtr ShownActive() const;
 		/// What moves with the mouse as one, and how it's moved. None for nothing
 		std::optional<math::Matrix3x4d> Carried() const { return running_ ? running_->carry : std::nullopt; }
-		std::vector<ObjectPtr> CarriedObjects() const { return SelectedToChange(); }
+		std::vector<ObjectPtr> CarriedObjects() const { return mode == Mode::Edit ? std::vector{Map().Objects().Find(editing_)} : SelectedToChange(); }
+		bool IsCarried(const Object& object) const { return mode == Mode::Edit ? object.id == editing_ : IsSelected(object); }
 		/// What's selected without folders and what's locked, but with what's in selected folders
 		std::vector<ObjectPtr> SelectedToChange() const;
 		/// With folders and what's in them, locked ones too

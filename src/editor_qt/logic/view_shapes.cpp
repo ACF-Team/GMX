@@ -130,7 +130,7 @@ namespace gmx::editor
 			if (!object || (drawn && drawn(*object)))
 				return;
 			auto world = before;
-			if (carried && editor.IsSelected(*object))
+			if (carried && editor.IsCarried(*object))
 			{
 				if (IsPoint(*object))
 				{
@@ -198,7 +198,7 @@ namespace gmx::editor
 			const bool turned = each.object->placement.angles != Vector3d{} && mesh && *mesh && (*mesh)->VertexCount() <= 1000;
 			const auto own = turned ? OwnBoundsOf(*each.object) : each.world;
 			auto matrix = MatrixOf(each.object->placement);
-			if (carried && editor.IsSelected(*each.object))
+			if (carried && editor.IsCarried(*each.object))
 				matrix = math::ConcatTransforms(*carried, matrix);
 			for (int i = 0; i < 8; ++i)
 				box.corners[i] = turned ? math::VectorTransform(own.Corner(i), matrix) : own.Corner(i);

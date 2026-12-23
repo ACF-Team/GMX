@@ -608,7 +608,8 @@ namespace gmx::editor
 
 	std::optional<PropertyPanel> LastOperation(Editor& editor)
 	{
-		auto* last = editor.Last();
+		// not over the one that's running
+		auto* last = editor.Running() ? nullptr : editor.Last();
 		auto rows = last ? last->Settings(editor, [&editor](bool again) { editor.DoAgain(again); }) : std::vector<PropertyRow>();
 		if (rows.empty())
 			return std::nullopt;

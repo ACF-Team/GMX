@@ -105,7 +105,7 @@ namespace gmx::editor
 		bool Spreads() const;
 
 		void DoObjects(Stage& stage, bool last);
-		void DoParts(Stage& stage);
+		void DoParts(Stage& stage, bool last);
 		void MakeBase(const hammermesh::MeshData& mesh, MeshPartsPtr parts);
 		void FindNear(const math::Matrix3x4d& world);
 

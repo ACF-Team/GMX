@@ -87,8 +87,8 @@ namespace gmx::editor
 		void SetMesh(MeshPtr mesh, MeshPartsPtr parts = nullptr);
 		void SetSelection(Selection selection) { selection_ = std::move(selection); }
 		void SetParts(MeshPartsPtr parts) { parts_ = std::move(parts); }
-		/// All that's selected moved as one, while it's dragged: much faster than changing each. Only shown, so never on the
-		/// last time
+		/// All that's selected moved as one, while it's dragged: much faster than changing each. In Edit Mode it's the whole
+		/// mesh. Only shown, so never on the last time
 		void Carry(const math::Matrix3x4d& by) { carry_ = by; }
 
 	private:

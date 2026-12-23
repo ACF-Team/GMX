@@ -25,6 +25,8 @@ namespace gmx::editor
 		constexpr double Farthest = 16777216.0;
 		/// How many objects are changed one by one while it's only shown
 		constexpr std::size_t Few = 1024;
+		/// A whole mesh with more is only carried
+		constexpr std::size_t ManyVertices = 20000;
 		constexpr Vector3d One{1.0, 1.0, 1.0};
 
 		/// fn( i, where it is ) says where each vertex goes
@@ -185,7 +187,7 @@ namespace gmx::editor
 	void TransformOperation::Do(Stage& stage, bool last)
 	{
 		if (edit_)
-			DoParts(stage);
+			DoParts(stage, last);
 		else
 			DoObjects(stage, last);
 	}
@@ -301,7 +303,7 @@ namespace gmx::editor
 		return edit_ && near_.on && !copies_ && way_ != Way::Mirror;
 	}
 
-	void TransformOperation::DoParts(Stage& stage)
+	void TransformOperation::DoParts(Stage& stage, bool last)
 	{
 		const auto mesh = stage.Mesh();
 		if (!mesh || !stage.partsBefore || !stage.partsBefore->Fits(*mesh))
@@ -326,6 +328,9 @@ namespace gmx::editor
 			affines.push_back(Into(motion.At(), world, inverse));
 
 		const bool turns = affines.front().Mirrors();
+		// a big mesh goes as it is while it's dragged
+		if (!last && !copies_ && !turns && islands_.of.empty() && vertices_.size() > ManyVertices && vertices_.size() == base_->VertexCount() && motions.front().Keeps(placement_))
+			return stage.Carry(motions.front().At().Matrix());
 		if (turns && !turned_)
 		{
 			auto turned = std::make_shared<hammermesh::MeshData>(*base_);
@@ -982,16 +987,6 @@ namespace gmx::editor
 			};
 			add(std::move(label), std::move(property));
 		};
-		const auto check = [&](std::string label, bool Proportional::*which) {
-			Property property;
-			property.kind = Property::Kind::Check;
-			property.value = near_.*which;
-			property.set = [this, which, changed](const Value& to, bool) {
-				near_.*which = std::get<bool>(to);
-				changed(false);
-			};
-			add(std::move(label), std::move(property));
-		};
 
 		const bool free = lock_.kind == AxisLock::Kind::None;
 		if (way_ == Way::Move || way_ == Way::Scale)
@@ -1033,19 +1028,28 @@ namespace gmx::editor
 		}
 		if (keep_ && edit_ && !copies_ && way_ != Way::Mirror)
 		{
-			check("Proportional", &Proportional::on);
+			std::vector<Choice> falloffs{{"None", "None"}};
+			for (const auto* name : Proportional::Names)
+				falloffs.push_back({name, name});
+			choice("Falloff", Property::Kind::Choice, std::move(falloffs), near_.on ? Proportional::Names[static_cast<std::size_t>(near_.falloff)] : "None", [this](const std::string& to) {
+				const auto found = std::ranges::find(Proportional::Names, to);
+				near_.on = found != Proportional::Names.end();
+				if (near_.on)
+					near_.falloff = static_cast<Proportional::Falloff>(found - Proportional::Names.begin());
+			});
 			if (near_.on)
 			{
-				std::vector<Choice> falloffs;
-				for (const auto* name : Proportional::Names)
-					falloffs.push_back({name, name});
-				choice("Falloff", Property::Kind::Choice, std::move(falloffs), Proportional::Names[static_cast<std::size_t>(near_.falloff)], [this](const std::string& to) {
-					near_.falloff = static_cast<Proportional::Falloff>(std::ranges::find(Proportional::Names, to) - Proportional::Names.begin());
-				});
 				auto& size = number("Size", near_.size, 8.0, [this](double to) { near_.size = to; });
 				size.min = Proportional::Least;
 				size.max = Proportional::Most;
-				check("Connected Only", &Proportional::connected);
+				Property connected;
+				connected.kind = Property::Kind::Check;
+				connected.value = near_.connected;
+				connected.set = [this, changed](const Value& to, bool) {
+					near_.connected = std::get<bool>(to);
+					changed(false);
+				};
+				add("Connected", std::move(connected));
 			}
 		}
 		return rows;

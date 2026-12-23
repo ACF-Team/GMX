@@ -107,7 +107,7 @@ namespace gmx::editor
 	ObjectPtr Editor::ShownActive() const
 	{
 		auto object = Shown(selection.Active());
-		if (!object || !running_ || !running_->carry || object->locked || IsFolder(*object))
+		if (!object || !running_ || !running_->carry || (mode == Mode::Object && object->locked) || IsFolder(*object))
 			return object;
 		auto carried = *object;
 		carried.placement = gmx::editor::Carried(object->placement, *running_->carry, !std::holds_alternative<std::monostate>(object->shape));

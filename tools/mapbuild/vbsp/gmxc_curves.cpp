@@ -6,6 +6,7 @@
 #include <cstdio>
 #include <filesystem>
 #include <iterator>
+#include <set>
 #include <string>
 
 static GmxcObjects &Objects()
@@ -82,6 +83,15 @@ void GmxcResolveCurves( GmxcObjects &objects )
 	try
 	{
 		objects.file = curvegeometry::ResolveFile( objects.curves, gmx::recipe::Junctions, false );
+		std::set<std::string> unknown;
+		for ( const curvegeometry::FileCurve &curve : objects.file )
+		{
+			for ( const auto &[key, value] : curve.settings.recipeValues )
+			{
+				if ( !gmx::recipe::HasSetting( key ) && unknown.insert( key ).second )
+					Warning( "gmxbsp: no recipe has a setting called %s\n", key.c_str() );
+			}
+		}
 	}
 	catch ( const std::exception &e )
 	{

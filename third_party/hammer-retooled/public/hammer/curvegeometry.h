@@ -308,6 +308,8 @@ namespace curvegeometry
 		int nLightmapScale = 16;
 		// hammermesh::CurveLighting
 		int nLighting = hammermesh::CurveLightingAuto;
+		// recipes' settings it has values of its own for, by recipe and setting: "junctions.corner"
+		std::vector<std::pair<std::string, double>> recipeValues;
 	};
 
 	// A spline as a path with its frames, as the geometry is swept along it: for the Curve modifier
@@ -1534,6 +1536,8 @@ namespace curvegeometry
 				profile += ( profile.empty() ? "" : " " ) + Number( p.x ) + " " + Number( p.y );
 			keys.emplace_back( "profile", profile );
 		}
+		for ( const auto &[key, value] : s.recipeValues )
+			keys.emplace_back( key, Number( value ) );
 	}
 
 
@@ -1599,6 +1603,8 @@ namespace curvegeometry
 				s.profile = Settings().profile;
 			return true;
 		}
+		if ( strchr( pszKey, '.' ) )
+			return s.recipeValues.emplace_back( pszKey, v ), true;
 		return false;
 	}
 

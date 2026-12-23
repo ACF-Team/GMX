@@ -14,9 +14,6 @@ namespace
 {
 	using namespace gmx::recipe;
 
-	/// A pitched roof rises this far at most, as the recipe has it
-	constexpr float MostRoof = 260.0f;
-
 	struct Point
 	{
 		float x, y;
@@ -89,7 +86,7 @@ namespace
 		for ( const GmxcBuildingStyle *s : styles )
 		{
 			rows.Add( { index( s->wall ), index( s->ground ), index( s->roofFlat ), index( s->roofPitched ), index( s->flat ), s->storeyHeight, s->bayWidth,
-				s->parapet, s->overhang, s->pitch, s->roofScale, s->wallTexels[0], s->wallTexels[1], s->groundTexels[0], s->groundTexels[1],
+				s->parapet, s->parapetWidth, s->overhang, s->pitch, s->roofRise, s->roofScale, s->wallTexels[0], s->wallTexels[1], s->groundTexels[0], s->groundTexels[1],
 				(double)std::max( s->wallTiles, 1 ), (double)std::max( s->groundTiles, 1 ), s->tints.empty() ? 0.0 : (double)tints.count,
 				(double)s->tints.size(), (double)s->wallColour, (double)s->flatColour, (double)s->pitchedColour } );
 			for ( std::uint32_t tint : s->tints )
@@ -131,7 +128,7 @@ namespace
 			angle += M_PI;
 		far.turn = (int)llround( angle * 256.0 / M_PI ) & 255;
 		const bool pitched = building.roof != GmxcRoofFlat;
-		far.rise = pitched ? std::min( far.halfShort * style.pitch, MostRoof ) : 0.0f;
+		far.rise = pitched ? std::min( far.halfShort * style.pitch, style.roofRise ) : 0.0f;
 		const std::uint32_t tint = style.tints.empty() ? 0xFFFFFFFFu : style.tints[building.seed % style.tints.size()];
 		far.wall = 0xFF000000u;
 		for ( int shift = 0; shift < 24; shift += 8 )
@@ -259,11 +256,11 @@ void GmxcAddBuildings( const hammermesh::Mesh &mesh, const std::function<const G
 			Point middle{}, along{ 1, 0 };
 			float halfLong = 0.0f, halfShort = 0.0f;
 			Rectangle( building.outline, middle, along, halfLong, halfShort );
-			const float rise = std::min( halfShort * has.pitch, MostRoof );
+			const float rise = std::min( halfShort * has.pitch, has.roofRise );
 			building.eave = building.floor + std::max( building.eave - building.floor - rise, ( building.eave - building.floor ) * 0.55f );
 		}
 		const double over = has.overhang + 8.0;
-		const double top = building.eave + std::max( has.parapet, building.roof == GmxcRoofFlat ? 0.0f : MostRoof );
+		const double top = building.eave + std::max( has.parapet, building.roof == GmxcRoofFlat ? 0.0f : has.roofRise );
 		GmxcReachSweepCell( key.second, key.first, DVector( low[0] - over, low[1] - over, building.ground - over ), DVector( high[0] + over, high[1] + over, top ) );
 		state.cells[key].push_back( std::move( building ) );
 		state.count++;

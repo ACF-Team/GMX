@@ -7,7 +7,9 @@ local Under = 1			-- how far the one that gives way goes on under the other
 local Stub = 33			-- shorter stretches of a road aren't left between two
 local Piece = 4096		-- where it gives way for long it's in pieces
 local Near = 1024		-- and only what's this near one matters to it
-local Taper, TaperMost = 12, 6000	-- a taper's length for its width, and at most
+-- a taper's length for its width, and at most
+Setting("taper", 12, 1, 200)
+Setting("longesttaper", 6000, 16, 12000)
 local floor, ceil, max, min, abs, sqrt = math.floor, math.ceil, math.max, math.min, math.abs, math.sqrt
 local function unit(x, y) local l = sqrt(x * x + y * y) if l < 1e-6 then return 1, 0 end return x / l, y / l end
 local function half(r) return (r.deck1 - r.deck0) * 0.5 end
@@ -359,7 +361,7 @@ local function meet()
 		local a, b = steps.row(w.road, w.last == 1 and one.to or one.from), steps.row(e.road, start)
 		local high = (a.rx * b.rx + a.ry * b.ry > 0) == (q.past == 1)
 		local wide = q.x1 - q.x0
-		local long = min(wide * Taper, (r.to - r.from) * 0.9, TaperMost)
+		local long = min(wide * one.taper, (r.to - r.from) * 0.9, one.longesttaper)
 		local outside = abs(q.x0 - one.deck0) < 1 or abs(q.x1 - one.deck1) < 1
 		info:add(e.road, e.last, high and 1 or 0, wide, long, start, dir, outside and 1 or 0)
 		spans:add(t, e.road, min(start, start + dir * long), max(start, start + dir * long))

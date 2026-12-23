@@ -54,9 +54,11 @@
 		"hipped" : "Hipped"
 	]
 	roofpitch(float) : "Roof Pitch" : "20" : "Degrees."
+	roofrise(float) : "Highest Roof" : "260" : "How far a pitched roof rises at most. Flat on top past that."
 	roofscale(float) : "Roof Texture Scale" : "0.5"
 	overhang(float) : "Eaves" : "24" : "How far a pitched roof reaches past the walls."
 	parapet(float) : "Parapet Height" : "40" : "The wall around a flat roof."
+	parapetwidth(float) : "Parapet Width" : "10"
 	storeyheight(float) : "Storey Height" : "160"
 	baywidth(float) : "Bay Width" : "200" : "Bays are fitted to each wall, about this wide."
 	tints(string) : "Tints" : "" : "Up to 8 wall colours with commas between, 255 255 255, 240 220 200. Each building has one."

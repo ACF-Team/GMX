@@ -4,10 +4,12 @@ local ffi, kit, listWith, step, sweep, Handle, readOnly = api.ffi, api.kit, api.
 local type, error, setmetatable, ipairs = type, error, setmetatable, ipairs
 ffi.cdef[[
 typedef void (*RowCall)(void *kit, uint32_t road, double distance, double *out);
+typedef void (*SettingCall)(void *kit, const char *name, double usual, double least, double most);
+typedef int (*RoadsCall)(void *kit, List *list);
 typedef struct { double x, y, z, rx, ry, rz, ux, uy, uz, tx, ty, tz, scale; } Row;
 ]]
 local calls = ffi.cast("void **", api.calls)
-local rowAt, roadList = ffi.cast("RowCall", calls[0]), ffi.cast("List *", calls[1])
+local rowAt, declare, fill = ffi.cast("RowCall", calls[0]), ffi.cast("SettingCall", calls[1]), ffi.cast("RoadsCall", calls[2])
 
 -- recipe/steps.h's Step, in its order
 local Step = api.numbered {
@@ -43,6 +45,7 @@ function steps.rings(list) return shape(Step.Rings, 0, 0, listWith(list, "group 
 function steps.join(a, b) return shape(Step.Join, numberOf(a), numberOf(b)) end
 function steps.cut(a, b) return shape(Step.Cut, numberOf(a), numberOf(b)) end
 function steps.common(a, b) return shape(Step.Common, numberOf(a), numberOf(b)) end
+-- radius: one, or a list with group 1's first
 function steps.round(a, radius)
 	if type(radius) == "number" then return shape(Step.Round, numberOf(a), radius) end
 	return shape(Step.Round, numberOf(a), 0, listWith(radius, "radius"))
@@ -75,10 +78,22 @@ function steps.cuts(list) return step(2, Step.Cuts, 0, 0, listWith(list, "road f
 function steps.gaps(list) return step(2, Step.Gaps, 0, 0, listWith(list, "road from to side")) end
 function steps.ends(list) return step(2, Step.Ends, 0, 0, listWith(list, "road last tx ty tz ux uy uz mx my")) end
 
-local roads = api.List("deck0 deck1 decky wide0 wide1 high down from to")
-roads[Handle].data, roads[Handle].count, roads[Handle].room = roadList.data, roadList.count, roadList.count
+local fields = "deck0 deck1 decky wide0 wide1 high down from to"
+-- what a mapper can set, each road its own. As the scripts are read, before their functions are called: they're fields of
+-- the roads from there on
+local function Setting(name, usual, least, most)
+	if not fields then error("settings come before functions", 2) end
+	if type(name) ~= "string" then error("a setting has a name", 2) end
+	if type(usual) ~= "number" or type(least) ~= "number" or type(most) ~= "number" or not (least <= usual and usual <= most) then
+		error("a setting has its usual, least and most value", 2)
+	end
+	api.kindOf(fields .. " " .. name)
+	fields = fields .. " " .. name
+	declare(kit, name, usual, least, most)
+end
+
 -- how many there are, whatever a script does to its list of them
-local roadCount = roadList.count
+local roadCount = 0
 function steps.row(road, distance)
 	if type(road) ~= "number" or not (road >= 1 and road <= roadCount) then error("no such road", 2) end
 	local row = ffi.new("Row")
@@ -86,10 +101,15 @@ function steps.row(road, distance)
 	return row
 end
 
-local env = { math = api.math, List = api.List, steps = api.fixed(steps), roads = roads, type = type, error = error }
+local env = { math = api.math, List = api.List, steps = api.fixed(steps), Setting = Setting, type = type, error = error }
 api.extend(env, Handle, Shape)
 -- functions: their names, called in order
 return function(functions)
 	for _, chunk in ipairs(api.chunks) do setfenv(chunk, env)() end
+	local roads = api.List(fields)
+	fields = nil
+	if fill(kit, roads[Handle]) == 0 then error("out of memory", 0) end
+	roadCount = roads[Handle].count
+	env.roads = roads
 	for _, name in ipairs(functions) do env[name]() end
 end

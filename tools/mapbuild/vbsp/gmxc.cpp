@@ -2516,8 +2516,10 @@ namespace
 			record.storeyHeight = (float)number( "storeyheight", 160 );
 			record.bayWidth = (float)number( "baywidth", 200 );
 			record.parapet = (float)number( "parapet", 40 );
+			record.parapetWidth = (float)std::max( number( "parapetwidth", 10 ), 0.0 );
 			record.overhang = (float)number( "overhang", 24 );
 			record.pitch = (float)tan( number( "roofpitch", 20 ) * M_PI / 180.0 );
+			record.roofRise = (float)std::max( number( "roofrise", 260 ), 0.0 );
 			record.roofScale = (float)number( "roofscale", 0.5 );
 			const std::string roof = ValueForKey( entity, "roof" );
 			record.roof = roof == "gabled" ? GmxcRoofGabled : roof == "hipped" ? GmxcRoofHipped : GmxcRoofFlat;

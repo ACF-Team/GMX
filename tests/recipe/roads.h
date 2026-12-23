@@ -12,8 +12,8 @@
 class TestRoads
 {
 public:
-	/// walks: 1 for a sidewalk on its left, 2 on its right, 3 both
-	void Add(const std::vector<DVector>& points, double width = 400.0, int walks = 3)
+	/// walks: 1 for a sidewalk on its left, 2 on its right, 3 both. Its settings
+	curvegeometry::Settings& Add(const std::vector<DVector>& points, double width = 400.0, int walks = 3)
 	{
 		auto road = std::make_unique<Road>();
 		road->profile.materials = {"", "walk"};
@@ -51,6 +51,7 @@ public:
 		road->settings.bJunctions = true;
 		curves.push_back({&road->line, &road->settings, &road->profile});
 		roads_.push_back(std::move(road));
+		return roads_.back()->settings;
 	}
 
 	std::vector<curvegeometry::JoinCurve> curves;

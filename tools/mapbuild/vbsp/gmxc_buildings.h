@@ -27,9 +27,9 @@ struct GmxcBuildingStyle
 	/// off. A wall's texture has a window a bay across and a storey down, and is plain at its top left corner
 	std::uint32_t wall = 0, ground = gmxmap::NoIndex, roofFlat = 0, roofPitched = 0, flat = 0;
 	/// World units
-	float storeyHeight = 0, bayWidth = 0, parapet = 0, overhang = 0;
-	/// A pitched roof's rise over its run
-	float pitch = 0;
+	float storeyHeight = 0, bayWidth = 0, parapet = 0, parapetWidth = 0, overhang = 0;
+	/// A pitched roof's rise over its run, and the most it rises: past that it's flat on top
+	float pitch = 0, roofRise = 0;
 	/// World units per texel
 	float roofScale = 0;
 	/// Texels a bay and a storey are, and the bays across a texture

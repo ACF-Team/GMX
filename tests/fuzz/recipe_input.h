@@ -83,7 +83,12 @@ inline void AddRoads(Choices& choices, TestRoads& roads, bool wild)
 				p[choices.Below(3)] = choices.Wild();
 			points.push_back(p);
 		}
-		roads.Add(points, wild && choices.OneIn(5) ? choices.Wild() : choices.Between(100.0, 1600.0), choices.Below(4));
+		auto& settings = roads.Add(points, wild && choices.OneIn(5) ? choices.Wild() : choices.Between(100.0, 1600.0), choices.Below(4));
+		for (const char* key : {"junctions.corner", "junctions.barecorner", "junctions.slope", "junctions.taper", "junctions.longesttaper"})
+		{
+			if (choices.OneIn(6))
+				settings.recipeValues.emplace_back(key, choices.OneIn(3) ? choices.Wild() : choices.Between(0.0, 1200.0));
+		}
 	}
 }
 

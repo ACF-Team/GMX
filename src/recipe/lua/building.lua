@@ -4,8 +4,6 @@
 local Flat, Gabled, Hipped = 0, 1, 2
 local White = 4294967295
 local Plain = 2				-- texels in from a wall texture's top left corner, which has no window
-local Thick = 10			-- a parapet
-local MostRoof = 260		-- a pitched roof rises this far, a big one is flat on top
 local Big, Tall = 700, 1500	-- half as long as this or as tall it keeps its outline where the rest are boxes
 local floor, max, min, sqrt = math.floor, math.max, math.min, math.sqrt
 
@@ -58,7 +56,7 @@ local function outlined(given, shared, full, wanted)
 		colours:add(colourOf(b, styles:get(b.style), tints))
 	end
 
-	-- the roofs' planes: how far in from each side of the rectangle, and no higher than MostRoof
+	-- the roofs' planes: how far in from each side of the rectangle, and no higher than the style's roofs rise
 	local boxes, planes, out, inward = List "group x y ax ay halflong halfshort area", List "group x y c", List "by", List "by"
 	steps.rectangles(corners, boxes)
 	for i = 1, buildings:count() do out:add(0) inward:add(0) end
@@ -76,10 +74,10 @@ local function outlined(given, shared, full, wanted)
 				planes:add(i, -r.ax, -r.ay, r.halflong + along)
 				planes:add(i, r.ax, r.ay, r.halflong - along)
 			end
-			planes:add(i, 0, 0, MostRoof / max(s.pitch, 0.01))
+			planes:add(i, 0, 0, s.roofrise / max(s.pitch, 0.01))
 			if full then out:get(i).by = s.overhang end
 		elseif full and s.parapet >= 1 then
-			inward:get(i).by = -Thick
+			inward:get(i).by = -s.parapetwidth
 		end
 	end
 
@@ -243,7 +241,7 @@ local function boxed(given, shared)
 			local by = sqrt(min(max(r.area / max(r.halflong * r.halfshort * 4, 1), 0.1), 1))
 			local long, short = r.halflong * by, r.halfshort * by
 			local pitched = b.roof ~= Flat
-			box(s.flat, r.x, r.y, r.ax, r.ay, long, short, b.ground, b.eave, pitched and min(short * s.pitch, MostRoof) or 0, tint(s.wallcolour, colourOf(b, s, tints)),
+			box(s.flat, r.x, r.y, r.ax, r.ay, long, short, b.ground, b.eave, pitched and min(short * s.pitch, s.roofrise) or 0, tint(s.wallcolour, colourOf(b, s, tints)),
 				pitched and s.pitchedcolour or s.flatcolour)
 		end
 	end

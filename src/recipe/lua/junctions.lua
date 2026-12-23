@@ -1,8 +1,13 @@
 -- Where roads meet they stop at a pad: their decks as one shape with its corners rounded, and sidewalks along what's left
 -- of theirs. A small road without sidewalks joins the side of a bigger one, whose sidewalk comes down to it
 local Nearly = 0.5			-- how far off an edge can be for fewer points
-local Rounding = 96			-- a corner's radius
-local Slope = 72			-- how long a sidewalk takes to come down to a driveway
+-- a corner's radius, the widest road's there
+Setting("corner", 96, 0, 1024)
+-- and where there are no sidewalks
+local Square = 12
+Setting("barecorner", Square, 0, 1024)
+-- how long a sidewalk takes to come down to a driveway
+Setting("slope", 72, 0, 1024)
 local PadEnd, PadRoom = 8, 96	-- how far a pad goes on past what it's for, and how near two are to be one
 local Longest = 4096
 local floor, max, min, abs, sqrt, pi = math.floor, math.max, math.min, math.abs, math.sqrt, math.pi
@@ -20,6 +25,7 @@ end
 
 local function walk(r, side) if r.high >= 24 then return 0 end return side < 0 and r.wide0 or r.wide1 end
 local function walked(r) return walk(r, -1) > 0 or walk(r, 1) > 0 end
+local function cornerOf(r) return walked(r) and r.corner or max(r.corner, r.barecorner) end
 local function half(r) return (r.deck1 - r.deck0) * 0.5 end
 local function unit(x, y) local l = sqrt(x * x + y * y) if l < 1e-6 then return 1, 0 end return x / l, y / l end
 
@@ -29,8 +35,8 @@ local function findArms()
 	meets = List "node road d x y z"
 	local count = steps.meets(meets, 64)
 	arms = List "node road way d limit wx wy half out side reached"
-	nodes = List "first last x y z kind a b group"
-	for n = 1, count do nodes:add(0, -1, 0, 0, 0, 0, 0, 0, 0) end
+	nodes = List "first last x y z kind a b group corner barecorner"
+	for n = 1, count do nodes:add(0, -1, 0, 0, 0, 0, 0, 0, 0, 0, 0) end
 	for i = 1, meets:count() do
 		local m = meets:get(i)
 		local r, n = roads:get(m.road), nodes:get(m.node)
@@ -44,6 +50,16 @@ local function findArms()
 			end
 		end
 		n.last = arms:count()
+	end
+	for i = 1, count do
+		local n, widest = nodes:get(i), 0
+		for j = n.first, n.last do
+			local p = arms:get(j)
+			if p.half > widest then
+				local r = roads:get(p.road)
+				n.corner, n.barecorner, widest = r.corner, r.barecorner, p.half
+			end
+		end
 	end
 end
 
@@ -106,6 +122,8 @@ local function joinsSide(n)
 	local p, q = arms:get(a), arms:get(b)
 	local r, s = roads:get(p.road), roads:get(q.road)
 	local bare = not walked(r)
+	-- there's no room for round corners at a side
+	if bare and n.barecorner > Square then return false end
 	if walked(s) == bare or p.road == q.road and p.d ~= q.d then return false end
 	-- as wide on both sides of it, or without sidewalks: that tapers
 	if not bare and (abs(p.half - q.half) > 1 or p.road ~= q.road and p.way == q.way) then return false end
@@ -122,7 +140,7 @@ local function joinsSide(n)
 	return true
 end
 
--- how far each arm goes until it's clear of the others, which are beside(road, side) wider than their decks
+-- how far each arm goes until it's clear of the others, which are beside(road, side, node) wider than their decks
 local function reach(wanted, against, beside, set)
 	local mine, theirs = List "group road from to low high", List "group road from to low high"
 	for i = 1, arms:count() do
@@ -136,13 +154,13 @@ local function reach(wanted, against, beside, set)
 				if q.road == p.road and q.d ~= p.d then most = min(most, abs(q.d - p.d) * 0.5) end
 			end
 			local r, to = roads:get(p.road), p.d + p.way * min(p.limit, most)
-			mine:add(i, p.road, min(p.d, to), max(p.d, to), r.deck0 - beside(r, -1), r.deck1 + beside(r, 1))
+			mine:add(i, p.road, min(p.d, to), max(p.d, to), r.deck0 - beside(r, -1, n), r.deck1 + beside(r, 1, n))
 			for j = n.first, n.last do
 				local q = arms:get(j)
 				-- its own other half as well where it turns back
 				if j ~= i and (q.road ~= p.road or q.d ~= p.d or p.wx * q.wx + p.wy * q.wy > -0.5) and against(n, j) then
 					local s, far = roads:get(q.road), q.d + q.way * min(q.limit, q.road == p.road and most or Longest)
-					theirs:add(i, q.road, min(q.d, far), max(q.d, far), s.deck0 - beside(s, -1), s.deck1 + beside(s, 1))
+					theirs:add(i, q.road, min(q.d, far), max(q.d, far), s.deck0 - beside(s, -1, n), s.deck1 + beside(s, 1, n))
 				end
 			end
 		end
@@ -242,8 +260,9 @@ local function skirt(edges, lines, owner, material, raised, lift)
 	steps.surfaces(points, tris, faces)
 end
 
--- a shape with its inner corners rounded: what rounding adds, near them. A narrow strip between two parts stays
-local function roundCorners(shape)
+-- a shape with its inner corners rounded, by each group's radius: what rounding adds, near them. A narrow strip between two
+-- parts stays
+local function roundCorners(shape, radii)
 	local corners, discs = List "group ring x y", List "group ring x y"
 	steps.corners(shape, corners)
 	local first, count = 1, 0
@@ -262,14 +281,15 @@ local function roundCorners(shape)
 		local cross, dot = ux * vy - uy * vx, ux * vx + uy * vy
 		if cross < -0.1 then
 			-- how far off its rounding starts
-			local far = min(Rounding * (1 - dot) / -cross, 480)
+			local radius = radii:get(b.group).radius
+			local far = min(radius * (1 - dot) / -cross, radius * 5)
 			for k = 0, 7 do
 				local s, c = math.sincos(k * pi / 4)
 				discs:add(b.group, i, b.x + s * (far + 4) * 1.09, b.y + c * (far + 4) * 1.09)
 			end
 		end
 	end
-	return steps.join(shape, steps.common(steps.cut(steps.round(shape, Rounding), shape), steps.rings(discs)))
+	return steps.join(shape, steps.common(steps.cut(steps.round(shape, radii), shape), steps.rings(discs)))
 end
 
 Cut = List "road from to"
@@ -285,7 +305,7 @@ function Make()
 		else n.kind = Pad end
 	end
 	-- room for the corners' rounding where there's no sidewalk
-	reach(function(n) return n.kind ~= Nothing end, function() return true end, function(r, side) local w = walk(r, side) return w > 0 and max(w, Rounding) or 12 end, function(p, d) p.out = d end)
+	reach(function(n) return n.kind ~= Nothing end, function() return true end, function(r, side, n) local w = walk(r, side) return w > 0 and max(w, n.corner) or n.barecorner end, function(p, d) p.out = d end)
 	reach(function(n, i) return n.kind == Side and i ~= n.a and i ~= n.b end, function(n, j) return j == n.a or j == n.b end, walk, function(p, d) p.side = min(d + PadEnd, p.limit) end)
 	for i = 1, nodes:count() do
 		local n = nodes:get(i)
@@ -353,7 +373,8 @@ function Make()
 		local d = drives:get(i)
 		local n, a, b = nodes:get(d.node), arms:get(d.main), arms:get(d.other)
 		d.flat0, d.flat1 = d.low, d.high
-		if walked(roads:get(a.road)) then d.low, d.high = d.low - Slope, d.high + Slope end
+		local r = roads:get(a.road)
+		if walked(r) then d.low, d.high = d.low - r.slope, d.high + r.slope end
 		if d.low < -a.limit + 32 or d.high > b.limit - 32 or arms:get(d.arm).side > arms:get(d.arm).limit - 8 or d.high < d.low then n.kind = Pad end
 		a.side, b.side = max(a.side, -d.low), max(b.side, d.high)
 	end
@@ -429,7 +450,7 @@ function Make()
 	for i = 1, found:count() do
 		local s = found:get(i)
 		local last = stretches:count() > 0 and stretches:get(stretches:count())
-		if last and last.group == s.group and last.road == s.road and s.from <= last.to + max(PadRoom, Rounding * 2 + 8) then last.to = max(last.to, s.to)
+		if last and last.group == s.group and last.road == s.road and s.from <= last.to + max(PadRoom, cornerOf(roads:get(s.road)) * 2 + 8) then last.to = max(last.to, s.to)
 		else stretches:add(s.group, s.road, s.from, s.to) end
 	end
 
@@ -544,7 +565,12 @@ function Make()
 			end
 		end
 	end
-	local deck = roundCorners(steps.join(steps.strips(decks, true), steps.rings(rings)))
+	local radii = List "radius"
+	for i = 1, nodes:count() do
+		local o = owners:get(i).road
+		radii:add(o > 0 and cornerOf(roads:get(o)) or 0)
+	end
+	local deck = roundCorners(steps.join(steps.strips(decks, true), steps.rings(rings)), radii)
 	local whole = steps.join(steps.join(steps.strips(wholes, true), steps.rings(outer)), deck)
 
 	-- roads that only pass by have their own surface

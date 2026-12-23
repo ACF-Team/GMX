@@ -25,7 +25,7 @@ namespace gmx::recipe
 		recipe.text.assign(embedded::building, embedded::buildingSize);
 		recipe.shared = {
 			{"styles", {Material("wall"), Material("shop"), Material("roofflat"), Material("roofpitched"), Material("flat"), Real("storeyheight"), Real("baywidth"),
-						   Real("parapet"), Real("overhang"), Real("pitch"), Real("roofscale"), Real("wallu"), Real("wallv"), Real("shopu"), Real("shopv"), Whole("walltiles"),
+						   Real("parapet"), Real("parapetwidth"), Real("overhang"), Real("pitch"), Real("roofrise"), Real("roofscale"), Real("wallu"), Real("wallv"), Real("shopu"), Real("shopv"), Whole("walltiles"),
 						   Whole("shoptiles"), RowOf("tintfirst", BuildingTints), Whole("tintcount"), Whole("wallcolour"), Whole("flatcolour"), Whole("pitchedcolour")}},
 			{"tints", {Whole("colour")}},
 		};

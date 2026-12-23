@@ -2,6 +2,7 @@
 
 #include "recipe/curves.h"
 #include "recipe/kit.h"
+#include "recipe/sandbox.h"
 #include "recipe/triangles.h"
 
 #include <memory>
@@ -82,6 +83,9 @@ namespace gmx::recipe
 		std::vector<curvegeometry::CurveJoins> Finish();
 
 		Roads roads;
+		std::vector<Setting> settings;
+		/// What comes before its settings' names in a curve's keys, "junctions."
+		std::string prefix;
 
 	private:
 		std::uint32_t DoStep(int step, const double* numbers, List* const* given) override;

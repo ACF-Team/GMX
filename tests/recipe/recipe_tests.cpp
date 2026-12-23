@@ -142,6 +142,48 @@ TEST(Recipe, RoadsThatPassOverEachOtherStayApart)
 	}
 }
 
+TEST(Recipe, SettingsAreARoadsOwn)
+{
+	// 60 units out from a corner, filled only when it's round
+	const auto filled = [](double corner, bool wide, bool other) {
+		TestRoads roads;
+		auto& settings = roads.Add({{-3000, 0, 0}, {0, 0, 0}, {3000, 0, 0}}, wide ? 500.0 : 400.0, 0);
+		auto& beside = roads.Add({{0, -3000, 0}, {0, 0, 0}, {0, 3000, 0}}, 400.0, 0);
+		(other ? beside : settings).recipeValues = {{"junctions.nothing", 5.0}, {"junctions.barecorner", corner}};
+		const Joins joins = recipe::Junctions(roads.curves);
+		ExpectSound(joins);
+		return Over(joins, 260.3, (wide ? 250.0 : 200.0) + 60.7, false);
+	};
+	EXPECT_EQ(filled(12.0, false, false), 0);
+	EXPECT_EQ(filled(0.0, false, false), 0);
+	EXPECT_EQ(filled(400.0, false, false), 1);
+	// the widest road's counts, and one out of reach is as far as it goes
+	EXPECT_EQ(filled(400.0, true, true), 0);
+	EXPECT_EQ(filled(1e300, true, false), 1);
+
+	std::string error;
+	const auto settings = recipe::SettingsOf(recipe::JunctionScripts(), error);
+	ASSERT_EQ(settings.size(), 5u) << error;
+	EXPECT_EQ(settings[0].name, "corner");
+	EXPECT_EQ(settings[0].usual, 96.0);
+	EXPECT_TRUE(recipe::HasSetting("junctions.corner"));
+	EXPECT_FALSE(recipe::HasSetting("corner"));
+}
+
+TEST(Recipe, SettingsAreChecked)
+{
+	std::string error;
+	for (const char* text : {"Setting('deck0', 1, 0, 2)", "Setting('a b', 1, 0, 2)", "Setting('ok', 3, 0, 2)", "Setting('ok', 0/0, 0, 2)", "Setting('ok', '1', 0, 2)",
+			 "Setting('ok', 1, 0, 2) Setting('ok', 1, 0, 2)", "for i = 1, 40 do Setting('ok' .. i, 1, 0, 2) end"})
+	{
+		EXPECT_TRUE(recipe::SettingsOf({{"some", text}}, error).empty()) << text;
+		EXPECT_FALSE(error.empty()) << text;
+		error.clear();
+	}
+	std::vector<curvegeometry::CurveJoins> out;
+	EXPECT_FALSE(recipe::Decide({}, {{"some", "function Make() Setting('late', 1, 0, 2) end"}}, {"Make"}, {}, out, error));
+}
+
 TEST(Recipe, NoRoadsNoJoins)
 {
 	EXPECT_TRUE(recipe::Junctions({}).empty());

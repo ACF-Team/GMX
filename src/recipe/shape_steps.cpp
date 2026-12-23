@@ -377,7 +377,7 @@ namespace gmx::recipe
 			return Failed;
 		Shapes out = *shapes;
 		ForEach(budget, out.size(), 16, [&](std::size_t g) {
-			const double r = !radii ? radius : g < radii->count ? radii->At(static_cast<std::uint32_t>(g))[0] : 0.0;
+			const double r = !radii ? radius : g >= 1 && g <= radii->count ? radii->At(static_cast<std::uint32_t>(g - 1))[0] : 0.0;
 			auto& paths = out[g].paths;
 			if (paths.empty() || !(r > 0.5 && r < 1e4) || !Fits(paths, {}, budget))
 				return;

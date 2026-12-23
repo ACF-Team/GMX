@@ -199,6 +199,9 @@ namespace gmx::editor
 				changed_.clear();
 			for (const auto id : changes.touched)
 				changed_.insert(id);
+			// an operation's own aren't in the map yet
+			for (const auto& object : editor_.Added())
+				changed_.insert(object->id);
 			all_ = false;
 			selection_ = true;
 		}

@@ -430,6 +430,9 @@ namespace gmx::editor
 				auto property = Number({}, value, step, [&editor, id = object.id, slot, put = std::move(put)](double to, bool again) {
 					ChangeMappings(editor, id, slot, again, [&](hammermesh::FaceMapping& changed) { put(changed, to); });
 				});
+				// no farther than floats go
+				property.min = -Farthest;
+				property.max = Farthest;
 				if (uv)
 					property.set = nullptr;
 				return property;

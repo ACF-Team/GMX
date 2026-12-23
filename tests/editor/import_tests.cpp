@@ -813,7 +813,9 @@ TEST(EditorImport, BrokenFilesDontCrash)
 		const auto start = std::string_view(text).substr(0, length);
 		const auto map = ImportMap(start, meshes);
 		if (std::ranges::count(start, '{') != std::ranges::count(start, '}') || !start.contains("world"))
+		{
 			EXPECT_FALSE(map) << length;
+		}
 	}
 	for (std::size_t length = 1; length < meshes.size(); ++length)
 		(void)ImportMap(text, std::span(meshes).first(length));

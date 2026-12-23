@@ -106,10 +106,22 @@ namespace gmx::editor
 		pitch = std::clamp(pitch + y * degreesPerPixel, -90.0, 90.0);
 	}
 
+	namespace
+	{
+		/// Not past where a map can go
+		Vector3d Inside(Vector3d at)
+		{
+			constexpr double farthest = 16777216.0;
+			for (std::size_t axis = 0; axis < 3; ++axis)
+				at[axis] = std::clamp(at[axis], -farthest, farthest);
+			return at;
+		}
+	}
+
 	void Camera::Pan(double x, double y, int height)
 	{
 		const double units = UnitsPerPixel(height);
-		target += Up() * (y * units) - Right() * (x * units);
+		target = Inside(target + Up() * (y * units) - Right() * (x * units));
 	}
 
 	void Camera::Zoom(double factor, double x, double y, int height)
@@ -118,7 +130,7 @@ namespace gmx::editor
 		const double least = orthographic ? MinDistance : std::clamp(distance, MinDistance, Nearest);
 		const double to = std::clamp(distance * factor, least, MaxDistance);
 		factor = to / distance;
-		target += (Right() * (x * units) - Up() * (y * units)) * (1.0 - factor);
+		target = Inside(target + (Right() * (x * units) - Up() * (y * units)) * (1.0 - factor));
 		distance = to;
 	}
 

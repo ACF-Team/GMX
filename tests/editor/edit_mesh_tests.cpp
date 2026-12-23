@@ -1416,7 +1416,9 @@ TEST(EditMesh, ManyRandomChanges)
 				worked[kind] += did;
 			ASSERT_EQ(edit.Check(), "") << "mesh " << m << " change " << change << " kind " << kind;
 			if (watched && !did)
+			{
 				ASSERT_EQ(PictureOf(edit), before) << "mesh " << m << " change " << change << " kind " << kind;
+			}
 			if (change % 40 == 0)
 				ExpectGood(edit);
 			if (HasFatalFailure())

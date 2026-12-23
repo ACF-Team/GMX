@@ -1,12 +1,30 @@
 #include "editor/id.h"
 
+#include <atomic>
 #include <charconv>
 #include <random>
 
 namespace gmx::editor
 {
+	namespace
+	{
+		std::atomic<std::uint64_t> repeated = 0;
+	}
+
+	void Id::Repeat(std::uint64_t seed)
+	{
+		repeated = seed;
+	}
+
 	Id Id::New()
 	{
+		if (repeated)
+		{
+			auto x = repeated += 0x9e3779b97f4a7c15u;
+			x = (x ^ (x >> 30)) * 0xbf58476d1ce4e5b9u;
+			x = (x ^ (x >> 27)) * 0x94d049bb133111ebu;
+			return {(x ^ (x >> 31)) | 1};
+		}
 		// the system's own randomness each time: two people's editors never share a seed
 		thread_local std::random_device device;
 		Id id;

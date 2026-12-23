@@ -1,6 +1,8 @@
 // The editor's window, worked with made up mouse and keyboard events. Pictures of it go in the folder GMX_EDITOR_PICTURES
 // names, when it does
 
+#include "window_fuzz.h"
+
 #include "editor_qt/area_host.h"
 #include "editor_qt/logic/menus.h"
 #include "editor_qt/logic/sample.h"
@@ -1683,6 +1685,13 @@ int main(int argc, char** argv)
 	QApplication qt(argc, argv);
 	QDir::setCurrent(was);
 	QApplication::setStyle("Fusion");
+	if (const auto arguments = qt.arguments(); arguments.value(1) == "-fuzz")
+		return FuzzWindow(arguments.mid(2));
+	else if (arguments.value(1) == "-play")
+	{
+		QCoreApplication::setAttribute(Qt::AA_DontUseNativeDialogs);
+		return PlayWindow(arguments.mid(2));
+	}
 	{
 		Application app{QString()};
 		app.background = true;

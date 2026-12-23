@@ -1,6 +1,7 @@
 #include "editor/map_file.h"
 
 #include "editor/files.h"
+#include "same_objects.h"
 
 #include <gtest/gtest.h>
 
@@ -78,72 +79,6 @@ namespace
 		mesh.SetWeight(mesh.groups[0], 1, 0.7f);
 		hammermesh::RebuildEdges(mesh);
 		return mesh;
-	}
-
-	bool Same(const hammermesh::MeshData& a, const hammermesh::MeshData& b)
-	{
-		if (a.groups.size() != b.groups.size())
-			return false;
-		for (std::size_t i = 0; i < a.groups.size(); ++i)
-		{
-			if (a.groups[i].name != b.groups[i].name || a.groups[i].weights != b.groups[i].weights)
-				return false;
-		}
-		return a.materials == b.materials && a.positions == b.positions && a.edges == b.edges && a.faceFirst == b.faceFirst &&
-			a.faceSize == b.faceSize && a.cornerVerts == b.cornerVerts && a.cornerEdges == b.cornerEdges && a.colours == b.colours &&
-			a.blends == b.blends && a.faceMaterials == b.faceMaterials && a.faceMappings == b.faceMappings && a.uvs == b.uvs &&
-			a.defaultMapping == b.defaultMapping;
-	}
-
-	template <class T>
-	bool SameBytes(const std::vector<T>& a, const std::vector<T>& b)
-	{
-		return a.size() == b.size() && (a.empty() || !std::memcmp(a.data(), b.data(), a.size() * sizeof(T)));
-	}
-
-	bool SameTiles(const std::vector<HeightTilePtr>& a, const std::vector<HeightTilePtr>& b)
-	{
-		return std::ranges::equal(a, b, [](const HeightTilePtr& x, const HeightTilePtr& y) {
-			return *x == *y;
-		});
-	}
-
-	bool Same(const Object& a, const Object& b)
-	{
-		auto same = [](const auto& x, const auto& y) { return x && y ? *x == *y : !x == !y; };
-		if (a.id != b.id || a.folder != b.folder || a.name != b.name || a.placement != b.placement || a.hidden != b.hidden || a.locked != b.locked ||
-			!same(a.entity, b.entity) || !same(a.settings, b.settings) || a.shape.index() != b.shape.index())
-			return false;
-		return std::visit([&]<class T>(const T& x) {
-			if constexpr (std::is_same_v<T, std::monostate>)
-				return true;
-			else
-			{
-				const auto& y = std::get<T>(b.shape);
-				if constexpr (std::is_same_v<T, MeshPtr>)
-					return Same(*x, *y);
-				else if constexpr (std::is_same_v<T, CurvePtr>)
-					return x->materials == y->materials && SameBytes(x->splines, y->splines) && SameBytes(x->points.ToVector(), y->points.ToVector());
-				else if constexpr (std::is_same_v<T, HeightmapPtr>)
-				{
-					if (std::memcmp(&x->grid, &y->grid, sizeof(x->grid)) || x->layers.size() != y->layers.size())
-						return false;
-					for (std::size_t i = 0; i < x->layers.size(); ++i)
-					{
-						if (x->layers[i].settings != y->layers[i].settings || !SameTiles(x->layers[i].tiles, y->layers[i].tiles))
-							return false;
-					}
-					return SameTiles(x->result, y->result);
-				}
-				else if constexpr (std::is_same_v<T, BuildingsPtr>)
-					return Same(x->outlines, y->outlines) && x->values.styles == y->values.styles && SameBytes(x->values.faces, y->values.faces);
-				else if constexpr (std::is_same_v<T, PlantsPtr>)
-					return std::ranges::equal(x->origin, y->origin) && x->kinds == y->kinds && SameBytes(x->points, y->points);
-				else
-					return x->model == y->model && x->skin == y->skin && x->solid == y->solid && x->shadows == y->shadows && x->fadeMin == y->fadeMin &&
-						x->fadeMax == y->fadeMax && SameBytes(x->instances, y->instances);
-			}
-		}, a.shape);
 	}
 
 	void ExpectSame(const Table& a, const Table& b)
@@ -945,7 +880,9 @@ TEST_F(EditorMapFile, EveryWriteThatCanFail)
 				{
 					// it goes on, and what's done next isn't lost
 					if (file->Lock())
+					{
 						EXPECT_TRUE(file->Record(edit));
+					}
 					if (!saved && !over)
 						ExpectSame(unfinished ? now : old, Open(path).objects);
 				}
@@ -958,7 +895,9 @@ TEST_F(EditorMapFile, EveryWriteThatCanFail)
 					EXPECT_EQ(opened.settings.values[0].second, isNew ? "new" : "old");
 					EXPECT_TRUE(opened.warnings.empty());
 					if (saved)
+					{
 						EXPECT_TRUE(isNew);
+					}
 					// the edit before the save is in the new one only as a part of it
 					EXPECT_EQ(opened.unsaved.size(), isNew ? (crash || !(saved || unfinished) ? 0u : 1u) : crash || over ? 1u : 2u);
 					(isNew ? newOnes : oldOnes)++;
@@ -1016,7 +955,9 @@ TEST_F(EditorMapFile, AutosaveGoesOnAfterOneThatFailed)
 		EXPECT_EQ(file->Behind(), !right);
 		beforeFileChange = nullptr;
 		if (i % 6 == 1)
+		{
 			EXPECT_TRUE(file->CatchUp());
+		}
 		if (!file->Behind())
 			expect();
 	}

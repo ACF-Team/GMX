@@ -15,6 +15,8 @@ namespace gmx::editor
 		std::uint64_t value = 0;
 
 		static Id New();
+		/// Has New give the same ones each time from here on, for tests. 0 for random ones again
+		static void Repeat(std::uint64_t seed);
 		/// 16 hex digits. Nothing for any other text
 		static std::optional<Id> Parse(std::string_view text);
 		std::string Text() const;

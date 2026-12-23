@@ -136,7 +136,9 @@ TEST(EditorCommands, MenusHaveOnlyRealOnes)
 		for (const auto& item : menu)
 		{
 			if (!item.command.empty())
+			{
 				EXPECT_NE(editor.commands.Find(item.command), nullptr) << item.command;
+			}
 			check(item.items);
 		}
 	};
@@ -808,7 +810,9 @@ TEST(EditorAreas, AlwaysFillTheWindow)
 				// joining never makes an area, but what's left of the one that's taken
 				const auto count = placed.size();
 				if (areas.Join(pick(), pick(), all))
+				{
 					EXPECT_LE(areas.Count(), count + 1);
+				}
 				break;
 			}
 			case 0:

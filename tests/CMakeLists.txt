@@ -103,15 +103,16 @@ add_executable(gmx_editor_tests
 	editor/document_tests.cpp
 	editor/edit_mesh_tests.cpp
 	editor/bevel_tests.cpp
+	editor/editor_speed_tests.cpp
 	editor/face_operation_tests.cpp
 	editor/face_tools_tests.cpp
 	editor/fill_tests.cpp
+	editor/fuzz_tests.cpp
 	editor/import_tests.cpp
 	editor/make_tests.cpp
 	editor/map_file_tests.cpp
 	editor/mesh_tree_tests.cpp
 	editor/operation_tests.cpp
-	editor/select_tests.cpp
 	editor/sculpt_mode_tests.cpp
 	editor/sculpt_tests.cpp
 	editor/select_tests.cpp
@@ -127,16 +128,20 @@ add_executable(gmx_editor_tests
 target_compile_definitions(gmx_editor_tests PRIVATE GMX_EDITOR_THEMES_DIR="${PROJECT_SOURCE_DIR}/src/editor_qt/themes")
 target_link_libraries(gmx_editor_tests PRIVATE gmx_editor_logic GTest::gtest_main)
 gmx_configure_target(gmx_editor_tests)
+# GCC says it of every EXPECT in an if without braces
+target_compile_options(gmx_editor_tests PRIVATE $<$<CXX_COMPILER_ID:GNU>:-Wno-dangling-else>)
 gtest_discover_tests(gmx_editor_tests DISCOVERY_TIMEOUT 60)
 
 # The editor's window, on its own: Qt has another C++ runtime than gtest here
 if(GMX_BUILD_EDITOR)
-	add_executable(gmx_editor_window_tests editor/window_tests.cpp)
-	target_link_libraries(gmx_editor_window_tests PRIVATE gmx_editor_window)
+	find_package(Qt6 REQUIRED COMPONENTS Gui OPTIONAL_COMPONENTS GuiPrivate)
+	add_executable(gmx_editor_window_tests editor/window_tests.cpp editor/window_fuzz.cpp)
+	target_link_libraries(gmx_editor_window_tests PRIVATE gmx_editor_window Qt6::GuiPrivate)
 	gmx_configure_target(gmx_editor_window_tests)
 	set_target_properties(gmx_editor_window_tests PROPERTIES MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>DLL" INTERPROCEDURAL_OPTIMIZATION_RELWITHDEBINFO OFF)
 	add_test(NAME EditorWindow COMMAND gmx_editor_window_tests)
-	set_tests_properties(EditorWindow PROPERTIES TIMEOUT 300 ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
+	add_test(NAME EditorWindowFuzz COMMAND gmx_editor_window_tests -fuzz)
+	set_tests_properties(EditorWindow EditorWindowFuzz PROPERTIES TIMEOUT 300 ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
 endif()
 
 # With gmx_draw alone, which has to link without the game's half of GMX

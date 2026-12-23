@@ -699,7 +699,12 @@ namespace gmx::editor
 				if (!std::exchange(shape.found, true))
 					shape.grid = GridFor(mesh);
 				return shape.grid.span > 0 && FillGrid(mesh, shape.grid, TowardsView(stage));
-			}, [](Shape& shape, const Changed& changed) { return std::vector{NumberRow("Span", shape.grid.span, {1.0, 1000.0}, changed), NumberRow("Offset", shape.grid.offset, {-1000.0, 1000.0}, changed)}; });
+			}, [](Shape& shape, const Changed& changed) {
+				// nothing it could fill
+				if (shape.grid.span <= 0)
+					return std::vector<PropertyRow>();
+				return std::vector{NumberRow("Span", shape.grid.span, {1.0, 1000.0}, changed), NumberRow("Offset", shape.grid.offset, {-1000.0, 1000.0}, changed)};
+			});
 		});
 		edit("mesh.bridge", "Bridge Edge Loops", "", [kept = std::make_shared<BridgeShape>()] {
 			return Adjusted<BridgeShape>("Bridge Edge Loops", kept, [](EditMesh& mesh, BridgeShape& shape, const Stage&) { return Bridge(mesh, shape); }, [](BridgeShape& shape, const Changed& changed) {

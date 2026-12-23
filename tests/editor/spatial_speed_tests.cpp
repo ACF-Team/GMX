@@ -1,8 +1,9 @@
 #include "editor/pick.h"
 
+#include "timing.h"
+
 #include <gtest/gtest.h>
 
-#include <chrono>
 #include <cstdio>
 #include <random>
 
@@ -15,21 +16,6 @@ using hammermesh::MeshData;
 namespace
 {
 	double Between(std::mt19937_64& engine, double low, double high) { return std::uniform_real_distribution(low, high)(engine); }
-
-	/// The middle of a few runs, in milliseconds each
-	template <class Fn>
-	void Time(const char* what, int runs, Fn&& fn)
-	{
-		std::vector<double> times;
-		for (int i = 0; i < runs; ++i)
-		{
-			const auto start = std::chrono::steady_clock::now();
-			fn(i);
-			times.push_back(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count());
-		}
-		std::ranges::sort(times);
-		std::printf("%-44s %9.4f ms, at most %9.4f\n", what, times[times.size() / 2], times.back());
-	}
 
 	MeshData Ground(int side, bool shuffled)
 	{

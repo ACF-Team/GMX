@@ -499,6 +499,9 @@ namespace gmx::editor
 			return HandleCorners(*watched, *event);
 		if (event->type() == QEvent::Show && watched->isWidgetType())
 			Prepare(*static_cast<QWidget*>(watched));
+		// else what's typed goes on into it
+		if (event->type() == QEvent::Hide && watched == QApplication::focusWidget())
+			static_cast<QWidget*>(watched)->clearFocus();
 		if ((event->type() != QEvent::KeyPress && event->type() != QEvent::KeyRelease) || !watched->isWidgetType())
 			return false;
 		return PressKey(*static_cast<QWidget*>(watched), *static_cast<QKeyEvent*>(event));

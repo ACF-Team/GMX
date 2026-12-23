@@ -171,7 +171,7 @@ namespace gmx::editor
 		{
 			const int wide = Look::Get().Px(28), x = viewport()->width() - wide;
 			if (const auto row = RowAt(static_cast<int>(event->position().y())); row && event->position().x() >= x)
-				ShowTipOn(*viewport(), {x, static_cast<int>(event->position().y()) / RowHeight() * RowHeight(), wide, RowHeight()}, "Hide in Viewport");
+				ShowTipOn(*viewport(), {x, static_cast<int>(event->position().y()) / RowHeight() * RowHeight(), wide, RowHeight()}, "Hide in Viewport", TipPlace::Beside);
 			else
 				HideTip();
 		}

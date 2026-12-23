@@ -400,10 +400,10 @@ namespace gmx::editor
 		widget.installEventFilter(&TipFilter::Get());
 	}
 
-	void ShowTipOn(QWidget& widget, const QRect& part, const QString& name, const QString& key)
+	void ShowTipOn(QWidget& widget, const QRect& part, const QString& name, TipPlace place)
 	{
 		widget.installEventFilter(&TipFilter::Get());
-		ShowTip({widget.mapToGlobal(part.topLeft()), part.size()}, name, key);
+		ShowTip({widget.mapToGlobal(part.topLeft()), part.size()}, name, {}, place);
 	}
 
 	void ShowTip(const QRect& over, const QString& name, const QString& key, TipPlace place)

@@ -602,8 +602,8 @@ namespace gmx::editor
 			if (mode_ != panel_.app.editor.mode)
 				return Make();
 			ShowState();
-			if (orientation_->HasText())
-				orientation_->SetText(Q(panel_.app.editor.orientation));
+			if (placed_ != panel_.app.editor.orientation)
+				Place();
 		}
 
 	protected:
@@ -788,7 +788,8 @@ namespace gmx::editor
 			for (const auto* part : std::initializer_list<const std::vector<QWidget*>*>{&left_, &names, &middle_, &right_})
 				show(*part, true);
 			modeButton_->SetText(mode_ == Mode::Edit ? "Edit Mode" : "Object Mode");
-			orientation_->SetText(Q(editor.orientation));
+			placed_ = editor.orientation;
+			orientation_->SetText(Q(placed_));
 			shading_.front()->show();
 			shadings_->hide();
 			hamburger_->hide();
@@ -860,6 +861,8 @@ namespace gmx::editor
 		Button* kind_;
 		Button* modeButton_ = nullptr;
 		Button* orientation_ = nullptr;
+		/// The orientation there was room made for
+		std::string placed_;
 		Button* pivot_ = nullptr;
 		Button* walk_ = nullptr;
 		Button* overlays_ = nullptr;

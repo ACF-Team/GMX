@@ -22,7 +22,7 @@ namespace gmx::editor
 	void SetTip(QWidget& widget, const QString& name, const QString& key = {}, TipPlace place = TipPlace::Under);
 	void ShowTip(const QRect& over, const QString& name, const QString& key, TipPlace place = TipPlace::Under);
 	/// For a part of a widget, until the mouse leaves it
-	void ShowTipOn(QWidget& widget, const QRect& part, const QString& name, const QString& key = {});
+	void ShowTipOn(QWidget& widget, const QRect& part, const QString& name, TipPlace place = TipPlace::Under);
 	void HideTip();
 	/// Null when none is shown
 	QWidget* TipShown();
@@ -49,7 +49,6 @@ namespace gmx::editor
 
 		void SetOn(bool on);
 		void SetText(QString text);
-		bool HasText() const { return !text_.isEmpty(); }
 		void SetIcon(QString icon);
 		/// No line at its left, where another button is
 		void JoinLeft() { joined_ = true; }

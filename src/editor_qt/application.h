@@ -119,7 +119,7 @@ namespace gmx::editor
 
 		void Watch(Session& session);
 		void Open(Opening opening);
-		void Arrive(const Opening& opening, std::expected<LoadedMap, std::string> read, std::size_t saves);
+		void Arrive(const std::shared_ptr<std::expected<LoadedMap, std::string>>& arrived, std::size_t saves);
 		/// In place of the open one
 		void Replace(LoadedMap map);
 		/// Its autosave goes with it when it's unwanted

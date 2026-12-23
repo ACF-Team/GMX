@@ -523,19 +523,21 @@ namespace gmx::editor
 		main_->ShowDoing();
 		threads_.emplace_back([this, read = opening_->read, saves = editor.File() ? editor.File()->Saves() : 0] {
 			auto map = std::make_shared<std::expected<LoadedMap, std::string>>(read());
-			Later([this, map, saves] {
-				const auto now = std::move(*opening_);
-				opening_.reset();
-				if (!now.name.isEmpty())
-					QGuiApplication::restoreOverrideCursor();
-				main_->ShowDoing();
-				Arrive(now, std::move(*map), saves);
-			});
+			Later([this, map, saves] { Arrive(map, saves); });
 		});
 	}
 
-	void Application::Arrive(const Opening& opening, std::expected<LoadedMap, std::string> read, std::size_t saves)
+	void Application::Arrive(const std::shared_ptr<std::expected<LoadedMap, std::string>>& arrived, std::size_t saves)
 	{
+		// what's asked there is about the open one
+		if (QApplication::activeModalWidget())
+			return QTimer::singleShot(100, this, [this, arrived, saves] { Arrive(arrived, saves); });
+		auto& read = *arrived;
+		const auto opening = std::move(*opening_);
+		opening_.reset();
+		if (!opening.name.isEmpty())
+			QGuiApplication::restoreOverrideCursor();
+		main_->ShowDoing();
 		auto finish = [done = opening.done](bool right) {
 			if (done)
 				done(right);
@@ -644,14 +646,18 @@ namespace gmx::editor
 		auto save = [this, over, &then](const std::filesystem::path& path) {
 			afterSave_ = std::move(then);
 			auto* file = editor.File();
-			file->Save(path, [this, file, path](const std::expected<MapFile::Saved, std::string>& saved) {
-				Later([this, file, path, outside = file->ChangedOutside(), error = saved ? std::string() : saved.error()] {
+			// the views are left alone, a big map takes them a while
+			const bool renamed = path != file->Path();
+			file->Save(path, [this, file, path, renamed](const std::expected<MapFile::Saved, std::string>& saved) {
+				Later([this, file, path, renamed, outside = file->ChangedOutside(), error = saved ? std::string() : saved.error()] {
 					// let go of since
 					if (editor.File() != file)
 						return;
 					auto after = std::exchange(afterSave_, nullptr);
-					editor.Tell(Editor::What::Tools);
+					if (renamed)
+						editor.Tell(Editor::What::Tools);
 					Flush();
+					main_->Tell(Editor::What::Tools);
 					if (error.empty())
 					{
 						AddRecent(path);
@@ -672,8 +678,7 @@ namespace gmx::editor
 						ShowError(Q(error));
 				});
 			}, over);
-			editor.Tell(Editor::What::Tools);
-			main_->ShowDoing();
+			main_->Tell(Editor::What::Tools);
 		};
 		const auto path = editor.File()->Path();
 		if (!as && !path.empty())

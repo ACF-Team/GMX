@@ -1499,6 +1499,18 @@ namespace
 		CHECK(Until([&] { return app.Doing().isEmpty(); }));
 		CHECK(editor.Name() == "Untitled");
 
+		// a file dialog is about the map it was opened for
+		app.OpenMap(street);
+		CHECK(opened("street.gmxmap"));
+		const auto objects = editor.ObjectCount();
+		app.OpenMap(town);
+		ChooseNext(folder.filePath("copy.gmxmap"));
+		app.Run("file.save_as");
+		CHECK(opened("town.gmxmap"));
+		app.OpenMap(at("copy.gmxmap"));
+		CHECK(opened("copy.gmxmap"));
+		CHECK(editor.ObjectCount() == objects);
+
 		// itself again, as it was saved
 		app.OpenMap(town);
 		CHECK(opened("town.gmxmap"));
@@ -1530,13 +1542,13 @@ namespace
 		Settle(app);
 
 		// the menu
-		CHECK(editor.recent.size() == 2);
+		CHECK(editor.recent.size() == 3);
 		CHECK(editor.recent.front().filename() == "town.gmxmap");
 		const auto file = WindowMenus(editor).front();
 		const auto recent = std::ranges::find(file.items, "Open Recent", &MenuItem::text);
-		CHECK(recent != file.items.end() && recent->items.size() == 2);
-		if (recent != file.items.end() && recent->items.size() == 2)
-			recent->items[1].run();
+		CHECK(recent != file.items.end() && recent->items.size() == 3);
+		if (recent != file.items.end() && recent->items.size() == 3)
+			std::ranges::find(recent->items, "street.gmxmap", &MenuItem::text)->run();
 		CHECK(opened("street.gmxmap"));
 
 		// one never saved stays through a crash, and goes when it isn't wanted
@@ -1760,7 +1772,7 @@ int main(int argc, char** argv)
 		CHECK(Until([&] { return app->editor.Changed(); }));
 		CHECK(app->editor.File()->Recovered() == 1);
 		CHECK(app->editor.Name() == "Untitled");
-		CHECK(app->editor.recent.size() == 2);
+		CHECK(app->editor.recent.size() == 3);
 		app->Run("file.new");
 		ANSWER("Don't Save");
 		Settle(*app);

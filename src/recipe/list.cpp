@@ -71,7 +71,18 @@ namespace gmx::recipe
 
 	List* Lists::Make(std::uint32_t stride)
 	{
-		if (lists_.size() >= MostLists || stride == 0)
+		if (stride == 0)
+			return nullptr;
+		if (!gone_.empty())
+		{
+			Held* again = gone_.back();
+			again->stride = stride;
+			if (!Need(*again, 16))
+				return nullptr;
+			gone_.pop_back();
+			return again;
+		}
+		if (lists_.size() >= MostLists)
 			return nullptr;
 		auto list = std::make_unique<Held>();
 		list->stride = stride;
@@ -149,9 +160,8 @@ namespace gmx::recipe
 			left_.push_back({list.start, list.held});
 		for (const auto& [block, bytes] : list.blocks)
 			leftBlocks_[bytes].push_back(block);
-		const auto stride = list.stride;
 		list = Held();
-		list.stride = stride;
+		gone_.push_back(&list);
 	}
 
 	double* Lists::BlockOf(std::size_t bytes)

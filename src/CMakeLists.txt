@@ -24,6 +24,7 @@ add_library(gmx STATIC
 	gmx/log.cpp
 	gmx/level/level.cpp
 	gmx/level/level_trace.cpp
+	gmx/level/recipes.cpp
 	gmx/level/surface_patches.cpp
 	gmx/level/sweeps.cpp
 	gmx/lua/lua_api.cpp
@@ -228,7 +229,7 @@ target_include_directories(gmx_updater PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${CMA
 target_link_libraries(gmx_updater PRIVATE gmx_update milsko)
 gmx_configure_target(gmx_updater)
 
-target_link_libraries(gmx PRIVATE minhook gmx_bsp gmx_update_files)
+target_link_libraries(gmx PRIVATE minhook gmx_update_files PUBLIC gmx_bsp gmx_recipe_build)
 if(WIN32)
 	target_link_libraries(gmx PRIVATE ws2_32)
 else()

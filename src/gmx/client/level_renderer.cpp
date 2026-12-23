@@ -46,6 +46,7 @@
 #include <numbers>
 #include <numeric>
 #include <optional>
+#include <set>
 #include <span>
 #include <stop_token>
 #include <string_view>
@@ -410,7 +411,7 @@ namespace gmx::client
 
 		/// A square of sweep cells drawn as one: at level 0 a block of cells, at level L 2^L blocks a side. Far off it's drawn
 		/// as strips, coarser the higher it is, and a block is drawn in full near the eye. Graphics::sweeps has its strips'
-		/// SweepDraws at its own place, a block's cells in full as far again past the nodes, and those with plain buildings
+		/// SweepDraws at its own place, a block's cells in full as far again past the nodes, and those with recipes' plain ones
 		/// as far again past them
 		struct SweepFarNode
 		{
@@ -421,8 +422,9 @@ namespace gmx::client
 			std::array<std::int32_t, 4> children{-1, -1, -1, -1};
 			/// SWEEP_CELLS
 			std::vector<std::uint32_t> cells;
-			/// BUILDING_FAR, its buildings as boxes, or gmxmap::NoIndex
-			std::uint32_t buildings = gmxmap::NoIndex;
+			/// Its square for recipes (gmxmap::RecipeCell), 0 for none
+			std::uint32_t recipeLevel = 0;
+			std::int32_t recipeX = 0, recipeY = 0;
 			/// Nothing coarser is drawn past it
 			bool last = false;
 		};
@@ -1468,7 +1470,7 @@ namespace gmx::client
 		/// How far from the eye sweep cells are drawn, how long a frame makes their meshes for (a cell's at least), and their
 		/// vertices kept at most
 		constexpr double SweepReach = 131072.0;
-		/// Past this, a block's cells in full have their buildings' walls and roofs alone
+		/// Past this, a block's cells in full have what recipes make of them as it is a little way off
 		constexpr double SweepFullReach = 40960.0;
 		constexpr auto SweepMeshTime = std::chrono::milliseconds(2);
 		constexpr std::size_t SweepVerticesKept = 6'000'000;
@@ -1489,7 +1491,7 @@ namespace gmx::client
 		gmxsweep::FarDetail SweepFarDetail(int farLevel)
 		{
 			auto scale = static_cast<float>(1 << farLevel);
-			return {SweepFarTolerance * scale, 4096.0f * scale, static_cast<float>(SweepReach * SweepFarNarrowest) * scale, farLevel < SweepFarShapeLevels, farLevel == 0};
+			return {SweepFarTolerance * scale, 4096.0f * scale, static_cast<float>(SweepReach * SweepFarNarrowest) * scale, farLevel < SweepFarShapeLevels};
 		}
 
 		double SweepFarLift(const level::Level& level, const math::Vector3d& point, int farLevel, bool last);
@@ -1752,7 +1754,7 @@ namespace gmx::client
 			else
 			{
 				const auto& node = graphics.sweepFar[index];
-				auto strips = std::make_shared<level::BuiltSweeps>(level.sweeps.Far(node.cells, SweepFarDetail(node.level), node.corner));
+				auto strips = std::make_shared<level::BuiltSweeps>(level.sweeps.Far(node.cells, SweepFarDetail(node.level), node.level == 0, node.corner));
 				// over the coarse ground drawn out there
 				for (std::size_t v = 0; v < strips->vertices.size(); ++v)
 				{
@@ -1760,26 +1762,17 @@ namespace gmx::client
 					math::Vector3d point = node.corner + math::Vector3d{vertex.position[0], vertex.position[1], vertex.position[2]};
 					vertex.position[2] += static_cast<float>(SweepFarLift(level, point, node.level, node.last));
 				}
-				const auto& data = level.sweeps.Data();
-				if (node.buildings < data.buildingFar.size() && !data.buildingStyles.empty())
+				if (node.recipeLevel)
 				{
-					const auto& square = data.buildingFar[node.buildings];
-					gmxsweep::Cell boxes;
-					if (gmxsweep::BuildFarBuildings(data, square, data.buildingStyles[0].flat, boxes))
+					gmxsweep::Cell made;
+					level.sweeps.recipes.Add(node.recipeLevel, node.recipeX, node.recipeY, node.corner.z, 0, recipe::Detail::Far, made);
+					const auto base = static_cast<std::uint32_t>(strips->vertices.size());
+					strips->vertices.insert(strips->vertices.end(), made.vertices.begin(), made.vertices.end());
+					for (auto& part : made.parts)
 					{
-						const auto base = static_cast<std::uint32_t>(strips->vertices.size());
-						const auto up = static_cast<float>(square.base - node.corner.z);
-						for (auto& vertex : boxes.vertices)
-						{
-							vertex.position[2] += up;
-							strips->vertices.push_back(vertex);
-						}
-						for (auto& part : boxes.parts)
-						{
-							for (auto& i : part.indices)
-								i += base;
-							strips->parts.push_back(std::move(part));
-						}
+						for (auto& i : part.indices)
+							i += base;
+						strips->parts.push_back(std::move(part));
 					}
 				}
 				built = std::move(strips);
@@ -1897,13 +1890,14 @@ namespace gmx::client
 					node.bounds.max[axis] = std::max(node.bounds.max[axis], bounds.max[axis]);
 				}
 			}
-			int lastBuildings = 0;
-			std::map<std::tuple<int, std::int32_t, std::int32_t>, std::uint32_t> buildings;
-			for (std::uint32_t b = 0; b < sweeps.Data().buildingFar.size(); ++b)
+			// a node's level is this many under its square's
+			constexpr int RecipeLevels = SweepBlockCells;
+			int lastRecipes = 0;
+			std::set<std::tuple<std::uint32_t, std::int32_t, std::int32_t>> recipes;
+			for (const auto& square : sweeps.recipes.FarSquares())
 			{
-				const auto& square = sweeps.Data().buildingFar[b];
-				buildings[{static_cast<int>(square.level), square.index[0], square.index[1]}] = b;
-				lastBuildings = std::max(lastBuildings, static_cast<int>(square.level));
+				recipes.insert(square);
+				lastRecipes = std::max(lastRecipes, static_cast<int>(std::get<0>(square)) - RecipeLevels);
 			}
 			float widest = 0.0f;
 			for (const auto& sweep : sweeps.Data().sweeps)
@@ -1911,7 +1905,7 @@ namespace gmx::client
 			for (int farLevel = 1; current.size() > 1 && farLevel < 24; ++farLevel)
 			{
 				// a level past one that leaves everything out has nothing to add
-				if (SweepFarDetail(farLevel - 1).narrowest > widest && farLevel > lastBuildings)
+				if (SweepFarDetail(farLevel - 1).narrowest > widest && farLevel > lastRecipes)
 					break;
 				std::vector<std::int32_t> parents;
 				std::vector<std::pair<std::int32_t, std::int32_t>> parentPlaces;
@@ -1928,8 +1922,12 @@ namespace gmx::client
 						parent.bounds = nodes[static_cast<std::size_t>(current[k])].bounds;
 						parent.corner = {static_cast<double>(px) * SweepBlockSize * static_cast<double>(1 << farLevel),
 							static_cast<double>(py) * SweepBlockSize * static_cast<double>(1 << farLevel), nodes[static_cast<std::size_t>(current[k])].corner.z};
-						if (auto has = buildings.find({farLevel, px, py}); has != buildings.end())
-							parent.buildings = has->second;
+						if (const auto square = static_cast<std::uint32_t>(farLevel + RecipeLevels); recipes.contains({square, px, py}))
+						{
+							parent.recipeLevel = square;
+							parent.recipeX = px;
+							parent.recipeY = py;
+						}
 						parents.push_back(found->second);
 						parentPlaces.emplace_back(px, py);
 						nodes.push_back(std::move(parent));
@@ -3141,14 +3139,8 @@ namespace gmx::client
 				sweepMaterial(shape.material);
 			for (auto material : level.sweeps.Data().quadMaterials)
 				sweepMaterial(material);
-			for (const auto& style : level.sweeps.Data().buildingStyles)
-			{
-				for (auto material : {style.wall, style.ground, style.roofFlat, style.roofPitched, style.flat})
-				{
-					if (material < level.materials.size())
-						sweepMaterial(material);
-				}
-			}
+			for (auto material : level.sweeps.recipes.Materials())
+				sweepMaterial(material);
 
 			Log::Info("map {}: {} meshes, {} ground nodes ({} drawn from the start), {} sweep cells, {} lightmap pages and {} prop sets made in {:.0f} ms",
 				level.name, graphics->drawn.size(), ground.nodes.size(), ground.meshes, graphics->sweeps.size(), graphics->pages.size(),

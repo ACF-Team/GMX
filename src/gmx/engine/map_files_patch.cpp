@@ -359,6 +359,8 @@ namespace gmx::engine
 			else if (directory.version != gmxmap::DirectoryVersion || directory.lumpCount != gmxmap::LumpCount)
 				error = std::format("GMX directory version {} with {} lumps, this reads version {} with {}", directory.version, directory.lumpCount,
 					gmxmap::DirectoryVersion, gmxmap::LumpCount);
+			else if (!gmxmap::KnowsAll(directory, &error))
+				;
 			else if (entityLump.offset < 0 || entityLump.length < 0 ||
 					 !ReadAt(base, file, static_cast<std::size_t>(entityLump.offset), static_cast<std::size_t>(entityLump.length), entityBytes))
 				error = "the entity lump is cut short";
@@ -376,20 +378,20 @@ namespace gmx::engine
 				}
 				return gmxmap::Unpack(stored, out, &why);
 			};
-			// the sweeps' shape data stays in the file, read a cell's block at a time as cells are made
-			level::SweepShapeSource shapes;
-			const auto shapeEntry = directory.lumps[gmxmap::SweepShapeDataLump];
-			if (shapeEntry.length != 0 && (shapeEntry.flags & gmxmap::LumpCompressed) == 0)
-			{
-				shapes = [fileSystem, path = std::string(path), pathId = pathId ? std::optional<std::string>(pathId) : std::nullopt, fingerprint,
-							 shapeEntry](std::uint64_t offset, std::size_t length, std::vector<std::uint8_t>& out) {
-					return offset + length <= shapeEntry.length &&
-						ReadRangeAgain(fileSystem, path.c_str(), pathId ? pathId->c_str() : nullptr, fingerprint, shapeEntry.offset + offset, length, out);
+			// what's read a stretch at a time as it's needed stays in the file
+			level::StretchSource stretches = [fileSystem, path = std::string(path), pathId = pathId ? std::optional<std::string>(pathId) : std::nullopt, fingerprint,
+												 &directory](int lump) -> level::StretchReader {
+				const auto entry = directory.lumps[lump];
+				if (entry.length == 0 || (entry.flags & gmxmap::LumpCompressed) != 0)
+					return {};
+				return [=](std::uint64_t offset, std::size_t length, std::vector<std::uint8_t>& out) {
+					return offset <= entry.length && length <= entry.length - offset &&
+						ReadRangeAgain(fileSystem, path.c_str(), pathId ? pathId->c_str() : nullptr, fingerprint, entry.offset + offset, length, out);
 				};
-			}
+			};
 			// a dedicated server draws nothing: collision and traces take only the vertices' shapes
 			auto made = error.empty() ? level::Level::Load(name, std::move(entities), lumps, range,
-											platform::IsDedicatedServer() ? level::VertexUse::Shape : level::VertexUse::Drawn, std::move(shapes))
+											platform::IsDedicatedServer() ? level::VertexUse::Shape : level::VertexUse::Drawn, stretches)
 									  : std::unexpected(error);
 			close();
 			if (!made)

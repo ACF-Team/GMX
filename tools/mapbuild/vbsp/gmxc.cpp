@@ -15,6 +15,7 @@
 #include "gmxc_triangles.h"
 #include "gmxc_heightmaps.h"
 #include "gmxc_curves.h"
+#include "gmxc_buildings.h"
 #include "gmxc_sweeps.h"
 #include "hammer/hammermesh.h"
 #include "hammer/signgeometry.h"
@@ -2479,8 +2480,7 @@ namespace
 			entity_t *entity = &entities[i];
 			if ( strcmp( ValueForKey( entity, "classname" ), "gmx_building_style" ) )
 				continue;
-			GmxcBuildingStyle style;
-			gmxmap::BuildingStyle &record = style.record;
+			GmxcBuildingStyle record;
 			auto number = [&]( const char *key, double fallback ) {
 				const char *value = ValueForKey( entity, (char *)key );
 				return *value ? atof( value ) : fallback;
@@ -2520,14 +2520,14 @@ namespace
 			record.pitch = (float)tan( number( "roofpitch", 20 ) * M_PI / 180.0 );
 			record.roofScale = (float)number( "roofscale", 0.5 );
 			const std::string roof = ValueForKey( entity, "roof" );
-			style.roof = roof == "gabled" ? gmxmap::RoofGabled : roof == "hipped" ? gmxmap::RoofHipped : gmxmap::RoofFlat;
+			record.roof = roof == "gabled" ? GmxcRoofGabled : roof == "hipped" ? GmxcRoofHipped : GmxcRoofFlat;
 			// "r g b, r g b, ..."
 			const char *at = ValueForKey( entity, "tints" );
 			int r, g, b;
-			while ( record.tintCount < gmxmap::BuildingTints && sscanf( at, "%d %d %d", &r, &g, &b ) == 3 )
+			while ( sscanf( at, "%d %d %d", &r, &g, &b ) == 3 )
 			{
 				auto linear = []( int c ) { return (std::uint32_t)std::lround( pow( std::clamp( c, 0, 255 ) / 255.0, 2.2 ) * 255.0 ); };
-				record.tints[record.tintCount++] = 0xFF000000u | linear( r ) << 16 | linear( g ) << 8 | linear( b );
+				record.tints.push_back( 0xFF000000u | linear( r ) << 16 | linear( g ) << 8 | linear( b ) );
 				const char *next = strchr( at, ',' );
 				if ( !next )
 					break;
@@ -2536,7 +2536,7 @@ namespace
 			record.wallColour = AverageColour( record.wall );
 			record.flatColour = AverageColour( record.roofFlat );
 			record.pitchedColour = AverageColour( record.roofPitched );
-			styles[ValueForKey( entity, "targetname" )] = style;
+			styles[ValueForKey( entity, "targetname" )] = record;
 			entity->epairs = NULL;
 		}
 		return styles;
@@ -3529,6 +3529,18 @@ void GmxcWrite()
 	lumps[gmxmap::InstancesLump].data = gmxmap::BytesOf( instances );
 	lumps[gmxmap::SeasLump].data = gmxmap::BytesOf( seas );
 	gmxsweep::Data sweeps = GmxcTakeSweeps();
+	{
+		gmxrecipes::Writer writer( [&]( const std::string &text ) { return builder.strings.Add( text ); }, g_bGMXFast ? 1 : 9 );
+		GmxcWriteBuildings( writer, sweeps );
+		gmxrecipes::Lumps recipes = writer.Take();
+		const std::pair<int, gmxmap::Bytes *> parts[] = { { gmxmap::RecipesLump, &recipes.recipes }, { gmxmap::RecipeTextLump, &recipes.text },
+			{ gmxmap::RecipeListsLump, &recipes.lists }, { gmxmap::RecipeCellsLump, &recipes.cells }, { gmxmap::RecipeDataLump, &recipes.data } };
+		for ( const auto &[lump, bytes] : parts )
+		{
+			lumps[lump].data = std::move( *bytes );
+			lumps[lump].needed = true;
+		}
+	}
 	auto take = []( auto &records ) {
 		gmxmap::Bytes bytes = gmxmap::BytesOf( records );
 		records = std::decay_t<decltype( records )>();
@@ -3543,8 +3555,6 @@ void GmxcWrite()
 	lumps[gmxmap::SweepShapesLump].data = take( sweeps.shapes );
 	lumps[gmxmap::SweepShapeDataLump].data = std::move( sweeps.shapeData );
 	lumps[gmxmap::SweepQuadMaterialsLump].data = take( sweeps.quadMaterials );
-	lumps[gmxmap::BuildingStylesLump].data = take( sweeps.buildingStyles );
-	lumps[gmxmap::BuildingFarLump].data = take( sweeps.buildingFar );
 	{
 		std::vector<gmxmap::FoliageCell> cells;
 		std::vector<gmxmap::Foliage> plants;
@@ -3588,7 +3598,7 @@ void GmxcWrite()
 	for ( auto &lump : lumps )
 		lump.compress = true;
 	// its blocks are packed already, each to be read on its own
-	lumps[gmxmap::SweepShapeDataLump].compress = false;
+	lumps[gmxmap::SweepShapeDataLump].compress = lumps[gmxmap::RecipeDataLump].compress = false;
 
 	char fileName[1024];
 	V_strncpy( fileName, source, sizeof( fileName ) );

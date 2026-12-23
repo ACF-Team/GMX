@@ -286,7 +286,7 @@ namespace gmxmap
 			if (directory.version != DirectoryVersion || directory.lumpCount != LumpCount)
 				return Fail(error, "GMX directory version %u with %u lumps, this reads version %u with %d", directory.version,
 					directory.lumpCount, DirectoryVersion, LumpCount);
-			return true;
+			return KnowsAll(directory, error);
 		}
 
 		/// Lump i's data from how it's stored, raw: entry.length bytes
@@ -348,6 +348,7 @@ namespace gmxmap
 				lump.data.clear();
 				// written again as it came, packed or not
 				lump.compress = (entry.flags & LumpCompressed) != 0;
+				lump.needed = (entry.flags & LumpNeeded) != 0;
 				if (entry.length == 0 || (skip && (*skip)[i]))
 					continue;
 				if (entry.offset > size || size - entry.offset < entry.length)
@@ -357,6 +358,16 @@ namespace gmxmap
 			}
 			return true;
 		}
+	}
+
+	bool KnowsAll(const Directory& directory, std::string* error)
+	{
+		for (int i = KnownLumps; i < LumpCount; ++i)
+		{
+			if (directory.lumps[i].flags & LumpNeeded)
+				return Fail(error, "it needs GMX lump %d, which a newer GMX has", i);
+		}
+		return true;
 	}
 
 	bool Load(const std::uint8_t* data, std::size_t size, Map& map, std::string* error, const std::array<bool, LumpCount>* skip)
@@ -527,6 +538,7 @@ namespace gmxmap
 				at += gap;
 				entry.offset = at;
 				entry.fullLength = lumps[i].data.size();
+				entry.flags = lumps[i].needed ? LumpNeeded : 0;
 				Bytes packed;
 				if (lumps[i].compress && packer.Take(i, packed) && packed.size() < lumps[i].data.size())
 				{

@@ -954,15 +954,9 @@ namespace gmx::vphysics
 					if (collides)
 						add(material);
 				}
-				// its buildings' are only known once it's made: any of the map's, those it hasn't come to nothing
-				for (const auto& style : level.sweeps.Data().buildingStyles)
-				{
-					for (auto material : {style.wall, style.ground, style.roofFlat, style.roofPitched, style.flat})
-					{
-						if (material != gmxmap::NoIndex)
-							add(material);
-					}
-				}
+				// what recipes make is only known once it's made: any of theirs, those it hasn't come to nothing
+				for (auto material : level.sweeps.recipes.Materials())
+					add(material);
 				const auto& bounds = level.sweeps.BoundsOf(cell);
 				auto corner = level.sweeps.CornerOf(cell);
 				for (auto surface : surfaces)

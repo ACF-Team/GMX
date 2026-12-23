@@ -23,6 +23,8 @@ namespace gmxmap
 		std::uint32_t version = 1;
 		/// Written as Zstandard chunks (LumpChunked, LumpZstd) where that's smaller
 		bool compress = false;
+		/// The map isn't whole without it (LumpNeeded)
+		bool needed = false;
 	};
 
 	struct Map
@@ -35,6 +37,9 @@ namespace gmxmap
 	/// Whether the file is a stock BSP with a GMX directory. size can be just the start of the file, up to the end of
 	/// the game lump's entry list: false when it's too short to tell
 	bool HasDirectory(const std::uint8_t* data, std::size_t size);
+
+	/// False for a map that needs a lump this doesn't know, with which
+	bool KnowsAll(const Directory& directory, std::string* error);
 
 	/// Where the game lump's entries end, for reading just enough of a file for HasDirectory. 0 when it isn't a BSP
 	std::size_t DirectoryProbeSize(const std::uint8_t* header, std::size_t size);

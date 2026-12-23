@@ -1,5 +1,6 @@
 #pragma once
 
+#include "gmx/level/recipes.h"
 #include "gmx/math/vector.h"
 #include "gmx/partition/spatial_grid.h"
 
@@ -83,14 +84,14 @@ namespace gmx::level
 		/// A cell's triangles, made now when they aren't held. Any thread
 		std::shared_ptr<const BuiltSweeps> Built(std::uint32_t cell) const;
 
-		/// A cell's triangles with its buildings' walls and roofs alone (gmxsweep::AddBuildings, not full). Not held. Any
-		/// thread
+		/// A cell's triangles with what recipes make of it as it is a little way off. Not held. Any thread
 		BuiltSweeps Plain(std::uint32_t cell) const;
 
-		/// Cells as they're drawn far off (gmxsweep::BuildFar), from corner. Not held. Any thread
-		BuiltSweeps Far(const std::vector<std::uint32_t>& cells, const gmxsweep::FarDetail& detail, const math::Vector3d& corner) const;
+		/// Cells as they're drawn far off (gmxsweep::BuildFar), from corner. withRecipes: what recipes make of them too. Not
+		/// held. Any thread
+		BuiltSweeps Far(const std::vector<std::uint32_t>& cells, const gmxsweep::FarDetail& detail, bool withRecipes, const math::Vector3d& corner) const;
 
-		/// The materials a cell's sweeps and shapes are drawn with, each with whether any of it collides
+		/// The materials a cell's sweeps and shapes are drawn with, each with whether any of it collides. Recipes' aren't in it
 		std::vector<std::pair<std::uint32_t, bool>> MaterialsOf(std::uint32_t cell) const;
 
 		/// Cells made since the map loaded
@@ -98,7 +99,12 @@ namespace gmx::level
 		/// What the records and the held cells use in memory
 		std::size_t Bytes() const;
 
+		/// What recipes make in the same squares
+		Recipes recipes;
+
 	private:
+		void AddRecipes(std::uint32_t cell, recipe::Detail detail, gmxsweep::Cell& made) const;
+
 		static std::uint64_t Key(std::int32_t x, std::int32_t y)
 		{
 			return (static_cast<std::uint64_t>(static_cast<std::uint32_t>(x)) << 32) | static_cast<std::uint32_t>(y);

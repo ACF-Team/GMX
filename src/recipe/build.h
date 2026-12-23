@@ -1,0 +1,63 @@
+#pragma once
+
+#include "recipe/state.h"
+
+#include "gmxrecipes.h"
+#include "gmxsweep.h"
+
+#include <cstdint>
+#include <memory>
+#include <mutex>
+#include <span>
+#include <string>
+#include <vector>
+
+// The half of recipes that builds: triangles from a square's lists alone, as the map's played. It never looks at another
+// square, and the same lists make the same triangles on every machine
+
+namespace gmx::recipe
+{
+	/// How much of a square is made
+	enum class Detail
+	{
+		/// As it is near, with what's solid
+		Near,
+		/// A little way off, nothing in it solid
+		Plain,
+		/// Further, or a square over level 0
+		Far,
+	};
+
+	/// One recipe of a map. Any thread
+	class Builder
+	{
+	public:
+		/// materials: how many the map has
+		Builder(gmxrecipes::Recipe recipe, std::uint32_t materials);
+		~Builder();
+		Builder(const Builder&) = delete;
+		Builder& operator=(const Builder&) = delete;
+
+		/// A block's triangles added to out. sweeps: how many the square has. False with why, out as it was then
+		bool Build(std::span<const std::uint8_t> block, std::uint32_t sweeps, Detail detail, gmxsweep::Cell& out, std::string& error);
+
+		/// The materials it can draw with
+		const std::vector<std::uint32_t>& Materials() const { return drawn_; }
+		const std::string& Name() const { return recipe_.name; }
+
+		/// For tests, before the first Build
+		Limits limits;
+
+	private:
+		class Worker;
+
+		std::unique_ptr<Worker> Take(std::string& error);
+
+		gmxrecipes::Recipe recipe_;
+		std::uint32_t materials_;
+		std::vector<std::uint32_t> sharedCounts_, drawn_;
+		std::mutex mutex_;
+		/// Those nobody's using
+		std::vector<std::unique_ptr<Worker>> workers_;
+	};
+}

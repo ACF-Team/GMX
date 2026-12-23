@@ -30,15 +30,8 @@ void GmxcSortCurves( GmxcObjects &objects, bool bakeAll, const GmxcSweepHooks &h
 /// that aren't solid go as quad sets (gmxmap::SweepQuadSet), the rest as shapes
 void GmxcAddSweepQuads( const std::vector<DVector> &corners, const std::vector<std::pair<double, double>> &texels, std::uint32_t material, bool collides );
 
-/// A gmx_building_style, by name
-struct GmxcBuildingStyle
-{
-	gmxmap::BuildingStyle record{};
-	gmxmap::BuildingRoof roof = gmxmap::RoofFlat;
-};
-
-/// A mesh's faces as buildings the game makes, in the cells they're in. style: the style of a name
-void GmxcAddBuildings( const hammermesh::Mesh &mesh, const std::function<const GmxcBuildingStyle *( const std::string &name )> &style );
+/// Something of a recipe's in a cell, which is there and reaches around it then
+void GmxcReachSweepCell( int x, int y, const DVector &mins, const DVector &maxs );
 
 /// The sweep lumps of what GmxcSortCurves kept for them, checked against the editor's geometry: the game's meshes of
 /// them must come out where the editor's vertices are

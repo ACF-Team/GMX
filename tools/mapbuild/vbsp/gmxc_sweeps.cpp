@@ -62,9 +62,6 @@ namespace
 		std::vector<PendingSweep> sweeps;
 		std::vector<PendingShape> shapes;
 		std::vector<PendingQuadSet> quadSets;
-		/// Heights in the world's, points from the cell's corner
-		std::vector<gmxmap::Building> buildings;
-		std::vector<gmxmap::BuildingPoint> buildingPoints;
 		DVector mins{ 1e300, 1e300, 1e300 }, maxs{ -1e300, -1e300, -1e300 };
 
 		void Reach( const DVector &p )
@@ -120,9 +117,6 @@ namespace
 		/// Surface made in the game, baked as set, baked off the ground
 		double area[3] = {};
 		int curves = 0;
-		/// The styles buildings use, by where they are in data.buildingStyles
-		std::map<const GmxcBuildingStyle *, std::uint16_t> styles;
-		std::size_t buildings = 0;
 		/// What the game makes, and how far that is from the curves' geometry at most
 		std::size_t vertices = 0, triangles = 0;
 		double worst = 0.0;
@@ -648,7 +642,7 @@ namespace
 			const gmxmap::SweepCell &record = data.cells[first + c];
 			double &worst = off[c];
 			thread_local gmxsweep::Cell built;
-			gmxsweep::Build( data, (std::uint32_t)( first + c ), built, ~std::size_t{ 0 }, false );
+			gmxsweep::Build( data, (std::uint32_t)( first + c ), built );
 			for ( const gmxsweep::Part &part : built.parts )
 				triangles += part.indices.size() / 3;
 			vertices += built.vertices.size();
@@ -839,15 +833,9 @@ namespace
 				quadSets.push_back( out );
 				quads.insert( quads.end(), set.quads.begin(), set.quads.end() );
 			}
-			for ( gmxmap::Building &building : cell.buildings )
+			if ( !cell.shapes.empty() || !quadSets.empty() )
 			{
-				for ( float *height : { &building.ground, &building.floor, &building.eave } )
-					*height = (float)( *height - record.base );
-			}
-			if ( !cell.shapes.empty() || !quadSets.empty() || !cell.buildings.empty() )
-			{
-				const gmxmap::SweepShapeBlock header{ (std::uint32_t)vertices.size(), (std::uint32_t)indices.size(), (std::uint32_t)quadSets.size(), (std::uint32_t)quads.size(),
-					(std::uint32_t)cell.buildings.size(), (std::uint32_t)cell.buildingPoints.size() };
+				const gmxmap::SweepShapeBlock header{ (std::uint32_t)vertices.size(), (std::uint32_t)indices.size(), (std::uint32_t)quadSets.size(), (std::uint32_t)quads.size() };
 				std::vector<std::uint8_t> block;
 				auto put = [&]( const void *data, std::size_t size ) {
 					if ( size )
@@ -858,8 +846,6 @@ namespace
 				put( indices.data(), indices.size() * sizeof( std::uint16_t ) );
 				put( quadSets.data(), quadSets.size() * sizeof( gmxmap::SweepQuadSet ) );
 				put( quads.data(), quads.size() * sizeof( gmxmap::SweepQuad ) );
-				put( cell.buildings.data(), cell.buildings.size() * sizeof( gmxmap::Building ) );
-				put( cell.buildingPoints.data(), cell.buildingPoints.size() * sizeof( gmxmap::BuildingPoint ) );
 				waiting += block.size();
 				blocks.push_back( { data.cells.size(), std::move( block ) } );
 			}
@@ -877,142 +863,6 @@ namespace
 			Msg( "gmxbsp: the game's are within %.4f units of the curves'\n", state.worst );
 	}
 
-	/// The buildings as boxes for far off, before Write takes their heights apart: a square of them a level at a time, the
-	/// small ones a quarter as many and twice as wide each level up
-	void WriteFar()
-	{
-		State &state = Sweeps();
-		gmxsweep::Data &data = state.data;
-		if ( !state.buildings )
-			return;
-		struct Far
-		{
-			double x, y;
-			float bottom, height, halfLong, halfShort, rise;
-			std::uint8_t turn;
-			std::uint32_t wall, roof, pick;
-		};
-		std::vector<const std::pair<const std::pair<int, int>, PendingCell> *> cells;
-		for ( const auto &entry : state.cells )
-			cells.push_back( &entry );
-		std::vector<std::vector<Far>> made( cells.size() );
-		auto tinted = []( std::uint32_t colour, std::uint32_t tint ) {
-			std::uint32_t out = 0xFF000000u;
-			for ( int shift = 0; shift < 24; shift += 8 )
-				out |= ( ( ( colour >> shift ) & 255u ) * ( ( tint >> shift ) & 255u ) / 255u ) << shift;
-			return out;
-		};
-		curvegeometry::detail::ForEach( cells.size(), 1, [&]( std::size_t c ) {
-			const auto &[key, cell] = *cells[c];
-			std::vector<gmxbuilding::Point> outline;
-			for ( const gmxmap::Building &building : cell.buildings )
-			{
-				outline.clear();
-				for ( int p = 0; p < building.pointCount; p++ )
-				{
-					const gmxmap::BuildingPoint &at = cell.buildingPoints[building.pointFirst + p];
-					outline.push_back( { (float)at.x, (float)at.y } );
-				}
-				gmxbuilding::Point middle{}, along{ 1, 0 };
-				Far far{};
-				gmxbuilding::Rectangle( outline, middle, along, far.halfLong, far.halfShort );
-				// as much ground as the outline covers
-				double area = 0.0;
-				for ( std::size_t p = 0; p < outline.size(); p++ )
-				{
-					const gmxbuilding::Point &a = outline[p], &b = outline[( p + 1 ) % outline.size()];
-					area += ( (double)a.x * b.y - (double)b.x * a.y ) * 0.5;
-				}
-				const double share = sqrt( std::clamp( area / std::max( 4.0 * far.halfLong * far.halfShort, 1.0 ), 0.1, 1.0 ) );
-				far.halfLong = (float)( far.halfLong * share );
-				far.halfShort = (float)( far.halfShort * share );
-				far.x = key.second * gmxmap::SweepCellSize + middle.x;
-				far.y = key.first * gmxmap::SweepCellSize + middle.y;
-				const gmxmap::BuildingStyle &style = data.buildingStyles[building.style];
-				far.bottom = building.ground;
-				far.height = building.eave - building.ground;
-				double angle = atan2( along.y, along.x );
-				if ( angle < 0.0 )
-					angle += M_PI;
-				far.turn = (std::uint8_t)( (int)llround( angle * 256.0 / M_PI ) & 255 );
-				const bool pitched = building.roof != gmxmap::RoofFlat;
-				far.rise = pitched ? std::min( far.halfShort * style.pitch, gmxmap::BuildingMostRoof ) : 0.0f;
-				far.wall = tinted( style.wallColour, style.tintCount ? style.tints[building.seed % style.tintCount] : 0xFFFFFFFFu );
-				far.roof = pitched ? style.pitchedColour : style.flatColour;
-				far.pick = building.seed * 0x9E3779B1u;
-				far.pick ^= far.pick >> 15;
-				made[c].push_back( far );
-			}
-		} );
-		std::vector<Far> all;
-		for ( std::vector<Far> &part : made )
-			all.insert( all.end(), part.begin(), part.end() );
-		made.clear();
-		std::size_t boxes = 0;
-		for ( std::uint32_t level = 1; level < 12; level++ )
-		{
-			const double size = gmxmap::SweepCellSize * gmxmap::BuildingFarCells * (double)( 1u << level );
-			// wide or tall ones stay as they are
-			const float wide = 700.0f * (float)( 1u << ( level - 1 ) ), tall = 1500.0f * (float)( 1u << ( level - 1 ) );
-			const std::uint32_t every = 1u << std::min( 2u * ( level - 1 ), 30u );
-			std::map<std::pair<int, int>, std::vector<gmxmap::BuildingBox>> squares;
-			std::map<std::pair<int, int>, std::vector<const Far *>> in;
-			for ( const Far &far : all )
-			{
-				if ( far.halfLong < wide && far.height < tall && far.pick % every )
-					continue;
-				in[{ (int)floor( far.y / size ), (int)floor( far.x / size ) }].push_back( &far );
-			}
-			std::vector<const std::pair<const std::pair<int, int>, std::vector<const Far *>> *> list;
-			for ( const auto &entry : in )
-				list.push_back( &entry );
-			std::vector<gmxmap::BuildingFar> records( list.size() );
-			std::vector<std::vector<std::uint8_t>> packed( list.size() );
-			curvegeometry::detail::ForEach( list.size(), 1, [&]( std::size_t n ) {
-				const auto &[key, members] = *list[n];
-				gmxmap::BuildingFar &record = records[n];
-				record.index[0] = key.second, record.index[1] = key.first;
-				record.level = level;
-				record.count = (std::uint32_t)members.size();
-				double low = 1e300, high = -1e300;
-				for ( const Far *far : members )
-					low = std::min( low, (double)far->bottom ), high = std::max( high, (double)far->bottom + far->height + far->rise );
-				record.base = floor( ( low + high ) * 0.5 );
-				record.low = (float)( low - record.base ), record.high = (float)( high - record.base );
-				std::vector<gmxmap::BuildingBox> out;
-				for ( const Far *far : members )
-				{
-					gmxmap::BuildingBox box{};
-					box.x = (std::uint16_t)std::clamp( ( far->x / size - key.second ) * 65536.0, 0.0, 65535.0 );
-					box.y = (std::uint16_t)std::clamp( ( far->y / size - key.first ) * 65536.0, 0.0, 65535.0 );
-					box.bottom = (std::int16_t)std::clamp( far->bottom - record.base, -32767.0, 32767.0 );
-					box.height = (std::uint16_t)std::clamp( far->height, 1.0f, 65535.0f );
-					const bool small = far->halfLong < wide && far->height < tall;
-					const float by = small ? std::max( std::min( (float)( 1u << ( level - 1 ) ), wide / std::max( far->halfLong, 1.0f ) ), 1.0f ) : 1.0f;
-					box.halfLong = (std::uint16_t)std::clamp( far->halfLong * by, 1.0f, 65535.0f );
-					box.halfShort = (std::uint16_t)std::clamp( far->halfShort * by, 1.0f, 65535.0f );
-					box.turn = far->turn;
-					box.rise = (std::uint8_t)std::clamp( far->rise * 0.25f, 0.0f, 255.0f );
-					box.wall = far->wall, box.roof = far->roof;
-					out.push_back( box );
-				}
-				std::vector<std::uint8_t> &space = packed[n];
-				space.resize( ZSTD_compressBound( out.size() * sizeof( out[0] ) ) );
-				space.resize( ZSTD_compress( space.data(), space.size(), out.data(), out.size() * sizeof( out[0] ), g_bGMXFast ? 1 : 9 ) );
-			} );
-			for ( std::size_t n = 0; n < records.size(); n++ )
-			{
-				records[n].data = data.shapeData.size();
-				records[n].dataLength = (std::uint32_t)packed[n].size();
-				boxes += records[n].count;
-				data.shapeData.insert( data.shapeData.end(), packed[n].begin(), packed[n].end() );
-				data.buildingFar.push_back( records[n] );
-			}
-			if ( records.size() <= 1 )
-				break;
-		}
-		Msg( "gmxbsp: %zu buildings in %zu styles, %zu boxes in %zu squares for far off\n", state.buildings, data.buildingStyles.size(), boxes, data.buildingFar.size() );
-	}
 }
 
 void GmxcAddSweepQuads( const std::vector<DVector> &corners, const std::vector<std::pair<double, double>> &texels, std::uint32_t material, bool collides )
@@ -1110,82 +960,15 @@ void GmxcSortCurves( GmxcObjects &objects, bool bakeAll, const GmxcSweepHooks &h
 			100.0 * state.area[0] / total, 100.0 * state.area[1] / total, 100.0 * state.area[2] / total );
 }
 
-void GmxcAddBuildings( const hammermesh::Mesh &mesh, const std::function<const GmxcBuildingStyle *( const std::string &name )> &style )
+void GmxcReachSweepCell( int x, int y, const DVector &mins, const DVector &maxs )
 {
-	State &state = Sweeps();
-	const hammermesh::MeshData &data = mesh.data;
-	std::vector<const GmxcBuildingStyle *> styles;
-	for ( const std::string &name : mesh.buildings.styles )
-	{
-		const GmxcBuildingStyle *found = style( name );
-		styles.push_back( found );
-		if ( found && !state.styles.count( found ) )
-		{
-			state.styles[found] = (std::uint16_t)state.data.buildingStyles.size();
-			state.data.buildingStyles.push_back( found->record );
-		}
-	}
-	for ( std::uint32_t f = 0; f < data.FaceCount(); f++ )
-	{
-		const hammermesh::BuildingFace &face = mesh.buildings.faces[f];
-		const std::uint32_t first = data.FaceStart( f ), count = data.FaceSize( f );
-		if ( face.style >= styles.size() || !styles[face.style] || count < 3 || count > 255 )
-			continue;
-		auto at = [&]( std::uint32_t c ) { return data.positions[data.cornerVerts[first + c]]; };
-		double low[3] = { 1e300, 1e300, 1e300 }, high[3] = { -1e300, -1e300, -1e300 }, area = 0.0;
-		for ( std::uint32_t c = 0; c < count; c++ )
-		{
-			const hammermesh::Double3 p = at( c ), q = at( ( c + 1 ) % count );
-			low[0] = std::min( low[0], p.x ), low[1] = std::min( low[1], p.y ), low[2] = std::min( low[2], p.z );
-			high[0] = std::max( high[0], p.x ), high[1] = std::max( high[1], p.y ), high[2] = std::max( high[2], p.z );
-			area += p.x * q.y - q.x * p.y;
-		}
-		const std::pair<int, int> key = CellOf( DVector( ( low[0] + high[0] ) * 0.5, ( low[1] + high[1] ) * 0.5, 0.0 ) );
-		const double x0 = key.second * gmxmap::SweepCellSize, y0 = key.first * gmxmap::SweepCellSize;
-		if ( std::max( { x0 - low[0], y0 - low[1], high[0] - x0, high[1] - y0 } ) > 32767.0 )
-			continue;
-		PendingCell &cell = state.cells[key];
-		const GmxcBuildingStyle &has = *styles[face.style];
-		gmxmap::Building building{};
-		building.ground = (float)( low[2] - 16.0 );
-		building.floor = (float)high[2];
-		building.eave = (float)( high[2] + std::max( face.height, 16.0f ) );
-		building.style = state.styles[styles[face.style]];
-		building.roof = face.roof == hammermesh::RoofFlat ? gmxmap::RoofFlat : face.roof == hammermesh::RoofGabled ? gmxmap::RoofGabled :
-			face.roof == hammermesh::RoofHipped ? gmxmap::RoofHipped : has.roof;
-		building.pointCount = (std::uint8_t)count;
-		building.pointFirst = (std::uint32_t)cell.buildingPoints.size();
-		building.seed = face.seed;
-		for ( std::uint32_t c = 0; c < count; c++ )
-		{
-			// anticlockwise from above, whichever way the face goes
-			const hammermesh::Double3 p = at( area > 0.0 ? c : count - 1 - c );
-			cell.buildingPoints.push_back( { (std::int16_t)llround( p.x - x0 ), (std::int16_t)llround( p.y - y0 ) } );
-		}
-		if ( building.roof != gmxmap::RoofFlat )
-		{
-			// the walls end where the roof starts, but not lower than half the building
-			std::vector<gmxbuilding::Point> outline;
-			for ( std::uint32_t c = 0; c < count; c++ )
-				outline.push_back( { (float)( at( c ).x - x0 ), (float)( at( c ).y - y0 ) } );
-			gmxbuilding::Point middle{}, along{ 1, 0 };
-			float halfLong = 0.0f, halfShort = 0.0f;
-			gmxbuilding::Rectangle( outline, middle, along, halfLong, halfShort );
-			const float rise = std::min( halfShort * has.record.pitch, gmxmap::BuildingMostRoof );
-			building.eave = building.floor + std::max( building.eave - building.floor - rise, ( building.eave - building.floor ) * 0.55f );
-		}
-		cell.buildings.push_back( building );
-		const double over = has.record.overhang + 8.0;
-		const double top = building.eave + std::max( has.record.parapet, building.roof == gmxmap::RoofFlat ? 0.0f : gmxmap::BuildingMostRoof );
-		cell.mins = cell.mins.Min( DVector( low[0] - over, low[1] - over, building.ground - over ) );
-		cell.maxs = cell.maxs.Max( DVector( high[0] + over, high[1] + over, top ) );
-		state.buildings++;
-	}
+	PendingCell &cell = Sweeps().cells[{ y, x }];
+	cell.Reach( mins );
+	cell.Reach( maxs );
 }
 
 gmxsweep::Data GmxcTakeSweeps()
 {
-	WriteFar();
 	Write();
 	gmxsweep::Data data = std::move( Sweeps().data );
 	Sweeps() = State();

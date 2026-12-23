@@ -53,7 +53,7 @@ target_compile_definitions(mb_mimalloc PUBLIC MI_STATIC_LIB)
 target_link_libraries(mb_mimalloc PUBLIC psapi shell32 user32 advapi32 bcrypt)
 
 # vbsp's .vmf handling writing a GMX map (gmxc.cpp)
-add_executable(gmxbsp ${VBSP_SOURCES} gmxc.cpp gmxc_heightmaps.cpp gmxc_curves.cpp gmxc_sweeps.cpp gmxc_new.cpp ${MB}/common/gmxmaplib.cpp)
+add_executable(gmxbsp ${VBSP_SOURCES} gmxc.cpp gmxc_heightmaps.cpp gmxc_buildings.cpp gmxc_curves.cpp gmxc_sweeps.cpp gmxc_new.cpp ${MB}/common/gmxmaplib.cpp)
 mb_tool(gmxbsp)
 target_compile_definitions(gmxbsp PRIVATE MACRO_MATHLIB EXENAME=gmxbsp GMXC NO_MEMOVERRIDE_NEW_DELETE)
 target_link_libraries(gmxbsp PRIVATE mb_fgdlib mb_vtf mb_bitmap odbc32 odbccp32 gmxc_triangles gmx_recipe mb_zstd mb_mimalloc)

@@ -122,8 +122,10 @@ namespace gmx::level
 	/// Reads one of a map's lumps into out, as gmxmap::Load has them. False with why in error when it can't
 	using LumpSource = std::function<bool(int lump, gmxmap::Bytes& out, std::string& error)>;
 
-	/// Reads a stretch of a map's SWEEP_SHAPE_DATA as it's stored, whenever a sweep cell is made. False when it can't
-	using SweepShapeSource = std::function<bool(std::uint64_t offset, std::size_t length, std::vector<std::uint8_t>& out)>;
+	/// Reads a stretch of one of a map's lumps as it's stored, as long as the level's there. False when it can't
+	using StretchReader = std::function<bool(std::uint64_t offset, std::size_t length, std::vector<std::uint8_t>& out)>;
+	/// A lump's, or an empty one for a lump that has to be held whole
+	using StretchSource = std::function<StretchReader(int lump)>;
 
 	struct Level
 	{
@@ -131,10 +133,10 @@ namespace gmx::level
 		static std::expected<std::shared_ptr<Level>, std::string> Load(std::string name, gmxmap::Map map,
 			LightRange range = LightRange::None, VertexUse use = VertexUse::Drawn);
 		/// The same from lumps read as they're wanted, each let go of once it's read, so the big ones are never all held.
-		/// entities: the stub's entity lump. shapes: SWEEP_SHAPE_DATA stays where it's kept and is read through this, a
-		/// cell's part at a time; without it the lump is held whole
+		/// entities: the stub's entity lump. stretches: SWEEP_SHAPE_DATA and RECIPE_DATA stay where they're kept and are read
+		/// through these, a square's part at a time. Without them they're held whole
 		static std::expected<std::shared_ptr<Level>, std::string> Load(std::string name, std::string entities, const LumpSource& lumps,
-			LightRange range = LightRange::None, VertexUse use = VertexUse::Drawn, SweepShapeSource shapes = {});
+			LightRange range = LightRange::None, VertexUse use = VertexUse::Drawn, const StretchSource& stretches = {});
 
 		std::string name;
 		/// The stub's entity lump

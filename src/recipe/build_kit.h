@@ -1,0 +1,85 @@
+#pragma once
+
+#include "recipe/kit.h"
+
+#include "gmxsweep.h"
+
+#include <cstdint>
+#include <span>
+#include <vector>
+
+namespace gmx::recipe
+{
+	/// The steps of the half that builds: general things done to whole lists of outlines, and the triangles of it all
+	class BuildKit : public Kit
+	{
+	public:
+		/// By number, as lua/build.lua calls them
+		enum class Step : int
+		{
+			Edges,
+			Offset,
+			Rectangles,
+			Lowest,
+			Under,
+			Faces,
+			Mesh,
+		};
+
+		BuildKit(std::int64_t bytes, std::uint32_t materials) : Kit(bytes, 1), materials_(materials) {}
+
+		/// Where triangles go
+		gmxsweep::Cell* mesh = nullptr;
+		/// Whether any of them can be solid
+		bool solid = false;
+
+	protected:
+		std::uint32_t DoStep(int step, const double* numbers, List* const* given) override;
+
+	private:
+		struct Point
+		{
+			double x, y;
+		};
+		/// Corners of the same group one after another: an outline each, anticlockwise
+		struct Outline
+		{
+			double group;
+			std::uint32_t first, count;
+		};
+		/// x * x + y * y + c
+		struct Plane
+		{
+			double x, y, c;
+			double At(const Point& p) const { return x * p.x + y * p.y + c; }
+		};
+		struct Planes
+		{
+			std::vector<Plane> all;
+			/// By group: from first[g] to first[g + 1]
+			std::vector<std::uint32_t> first;
+			std::span<const Plane> Of(double group) const;
+		};
+
+		/// False with error set when a number can't be
+		bool OutlinesOf(const List& corners, std::vector<Point>& points, std::vector<Outline>& outlines);
+		bool PlanesOf(const List& in, Planes& planes);
+		double* Add(List& list);
+
+		std::uint32_t Edges(const List& corners, List& out);
+		std::uint32_t Offset(const List& corners, const List& by, List& out);
+		std::uint32_t Rectangles(const List& corners, List& out);
+		std::uint32_t Lowest(const List& corners, const List& planes, List& out);
+		std::uint32_t Under(const List& corners, const List& beside, const List& planes, List& out);
+		std::uint32_t Faces(const List& faces, const List& corners);
+		std::uint32_t Mesh(const List& vertices, const List& triangles);
+		bool VertexOf(const double* place, std::uint32_t normal, const double* texel, gmxsweep::Vertex& vertex);
+		bool NormalOf(const double* normal, std::uint32_t& packed);
+
+		std::uint32_t materials_;
+		std::vector<Point> points_, others_;
+		std::vector<Outline> outlines_, otherOutlines_;
+		std::vector<std::uint32_t> left_;
+		Planes planes_;
+	};
+}

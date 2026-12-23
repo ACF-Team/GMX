@@ -23,7 +23,7 @@ add_executable(gmx_tests
 	lua/addon_fixes_tests.cpp
 	mapbuild/gmxbsp_layout_tests.cpp
 	mapbuild/gmxmap_tests.cpp
-	mapbuild/gmxbuilding_tests.cpp
+	mapbuild/gmxrecipes_tests.cpp
 	mapbuild/gmxfoliage_tests.cpp
 	mapbuild/gmxsweep_tests.cpp
 	math/agreement_tests.cpp
@@ -31,6 +31,7 @@ add_executable(gmx_tests
 	math/precision_tests.cpp
 	mirror/mirror_tests.cpp
 	partition/spatial_grid_tests.cpp
+	recipe/building_tests.cpp
 	recipe/recipe_tests.cpp
 	update/update_fuzz_tests.cpp
 	update/update_tests.cpp

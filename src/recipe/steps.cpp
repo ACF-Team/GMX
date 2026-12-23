@@ -28,18 +28,8 @@ namespace gmx::recipe
 	}
 
 	Run::Run(const std::vector<curvegeometry::JoinCurve>& curves, std::int64_t bytes, const Square* only, unsigned threads)
-		: budget(bytes, threads), lists(budget), roads(curves, budget, only), made_(curves.size()), only_(only)
+		: Kit(bytes, threads), roads(curves, budget, only), made_(curves.size()), only_(only)
 	{
-	}
-
-	std::uint32_t Run::Do(int step, const double* numbers, List* const* given)
-	{
-		if (budget.Stopped())
-			return Fail(budget.Why());
-		budget.StartStep();
-		const auto made = DoStep(step, numbers, given);
-		LetGo();
-		return made;
 	}
 
 	std::uint32_t Run::DoStep(int step, const double* n, List* const* l)
@@ -67,7 +57,6 @@ namespace gmx::recipe
 		case Step::Profile: return Profile(*l[0]);
 		case Step::Heights: return Heights(*l[0], *l[1]);
 		case Step::Pairs: return Pairs(*l[0], n[0], *l[1]);
-		case Step::Sort: return Sort(*l[0], n);
 		case Step::Surfaces: return Surfaces(*l[0], *l[1], *l[2]);
 		case Step::Cuts: return Cuts(*l[0]);
 		case Step::Gaps: return Gaps(*l[0]);
@@ -75,22 +64,6 @@ namespace gmx::recipe
 		case Step::Count: break;
 		}
 		return Fail("no such step");
-	}
-
-	std::uint32_t Run::Fail(const char* why)
-	{
-		error = why;
-		return Failed;
-	}
-
-	bool Run::Index(double number, double first, std::size_t count, std::size_t& index)
-	{
-		const double at = number - first;
-		// also false for what's no number
-		if (!(at >= 0.0 && at < static_cast<double>(count)) || at != std::floor(at))
-			return false;
-		index = static_cast<std::size_t>(at);
-		return true;
 	}
 
 	const Road* Run::RoadOf(double number)
@@ -136,9 +109,7 @@ namespace gmx::recipe
 			shapes_[shape].shapes.reset();
 		}
 		dropped_.clear();
-		for (List* list : droppedLists_)
-			lists.Drop(*list);
-		droppedLists_.clear();
+		Kit::LetGo();
 	}
 
 	bool Run::GroupsOf(const List& in, std::size_t& count)

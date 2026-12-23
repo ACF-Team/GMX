@@ -1,0 +1,67 @@
+#include "gmx/level/recipes.h"
+
+#include "gmx/log.h"
+
+#include <algorithm>
+
+namespace gmx::level
+{
+	bool Recipes::Load(Lumps lumps, const std::vector<std::string>& strings, std::uint32_t materials, std::string& error)
+	{
+		std::vector<gmxrecipes::Recipe> recipes;
+		if (!gmxrecipes::Read(lumps.recipes, lumps.text, lumps.lists, lumps.cells, strings, materials, lumps.read, recipes, error))
+			return false;
+		recipes_.clear();
+		materials_.clear();
+		for (auto& recipe : recipes)
+		{
+			One& one = recipes_.emplace_back(std::make_unique<recipe::Builder>(std::move(recipe), materials), std::make_unique<std::atomic<bool>>(false));
+			materials_.insert(materials_.end(), one.builder->Materials().begin(), one.builder->Materials().end());
+		}
+		std::ranges::sort(materials_);
+		materials_.erase(std::ranges::unique(materials_).begin(), materials_.end());
+		cells_ = std::move(lumps.cells);
+		read_ = std::move(lumps.read);
+		return true;
+	}
+
+	std::vector<std::tuple<std::uint32_t, std::int32_t, std::int32_t>> Recipes::FarSquares() const
+	{
+		std::vector<std::tuple<std::uint32_t, std::int32_t, std::int32_t>> squares;
+		for (const auto& cell : cells_)
+		{
+			const std::tuple square(cell.level, cell.index[0], cell.index[1]);
+			if (cell.level > 0 && (squares.empty() || squares.back() != square))
+				squares.push_back(square);
+		}
+		return squares;
+	}
+
+	void Recipes::Add(std::uint32_t level, std::int32_t x, std::int32_t y, double base, std::uint32_t sweeps, recipe::Detail detail, gmxsweep::Cell& out) const
+	{
+		const auto before = [](const gmxmap::RecipeCell& cell, const std::tuple<std::uint32_t, std::int32_t, std::int32_t>& key) {
+			return std::tuple(cell.level, cell.index[1], cell.index[0]) < key;
+		};
+		const std::tuple key(level, y, x);
+		for (auto cell = std::lower_bound(cells_.begin(), cells_.end(), key, before); cell != cells_.end() && std::tuple(cell->level, cell->index[1], cell->index[0]) == key; ++cell)
+		{
+			const One& one = recipes_[cell->recipe];
+			std::vector<std::uint8_t> block;
+			std::string error = "its numbers can't be read";
+			const std::size_t first = out.vertices.size();
+			if (gmxrecipes::ReadBlock(read_, cell->data, cell->dataLength, cell->dataFull, block) && one.builder->Build(block, sweeps, detail, out, error))
+			{
+				const auto up = static_cast<float>(cell->base - base);
+				for (std::size_t v = first; up != 0.0f && v < out.vertices.size(); ++v)
+					out.vertices[v].position[2] += up;
+			}
+			else if (!one.said->exchange(true))
+				Log::Warning("recipe {}: nothing made at {} {}: {}", one.builder->Name(), x, y, error);
+		}
+	}
+
+	std::size_t Recipes::Bytes() const
+	{
+		return cells_.capacity() * sizeof(gmxmap::RecipeCell);
+	}
+}

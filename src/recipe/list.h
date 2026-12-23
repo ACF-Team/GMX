@@ -10,7 +10,7 @@
 
 namespace gmx::recipe
 {
-	/// Records of doubles one after another. Lua reads and writes it through FFI (lua/host.lua), so its layout is there too
+	/// Records of doubles one after another. Lua reads and writes it through FFI (lua/core.lua), so its layout is there too
 	struct List
 	{
 		double* data = nullptr;
@@ -59,6 +59,8 @@ namespace gmx::recipe
 
 		Budget& budget_;
 		std::vector<std::unique_ptr<Held>> lists_;
+		/// Those dropped, for Make
+		std::vector<Held*> gone_;
 		std::vector<void*> blocks_;
 		std::vector<std::pair<void*, std::size_t>> reserved_;
 		/// What big ones have left: addresses and how much of them has memory

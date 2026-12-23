@@ -1,7 +1,7 @@
 #pragma once
 
 #include "recipe/curves.h"
-#include "recipe/list.h"
+#include "recipe/kit.h"
 #include "recipe/triangles.h"
 
 #include <memory>
@@ -30,7 +30,7 @@ namespace gmx::recipe
 	/// A shape a group
 	using Shapes = std::vector<Shape>;
 
-	/// By number, as lua/host.lua calls them
+	/// By number, as lua/decide.lua calls them
 	enum class Step : int
 	{
 		// shapes
@@ -57,7 +57,6 @@ namespace gmx::recipe
 		// lists
 		Heights,
 		Pairs,
-		Sort,
 		// what comes of it
 		Surfaces,
 		Cuts,
@@ -70,36 +69,22 @@ namespace gmx::recipe
 	void Tidy(curvegeometry::CurveJoins& curve);
 
 	/// One recipe's run: what it works on, what it holds and what it made
-	class Run
+	class Run : public Kit
 	{
 	public:
-		static constexpr std::uint32_t Failed = 0xFFFFFFFFu;
-
 		/// only: null for the whole map. threads: as Budget's
 		Run(const std::vector<curvegeometry::JoinCurve>& curves, std::int64_t bytes, const Square* only = nullptr, unsigned threads = 0);
 
-		/// How many it made, or a shape's number. Failed with error set when it can't
-		std::uint32_t Do(int step, const double* numbers, List* const* given);
-
-		/// A shape no script has any more. Its memory goes after the next step: that can be the one it was handed to last
-		void Drop(std::uint32_t shape) { dropped_.push_back(shape); }
-		void Drop(List* list) { droppedLists_.push_back(list); }
-
-		/// Lets go of what was dropped, when no step is on its way
-		void LetGo();
+		void DropShape(std::uint32_t shape) override { dropped_.push_back(shape); }
+		void LetGo() override;
 
 		/// What it made of the curves, by curve
 		std::vector<curvegeometry::CurveJoins> Finish();
 
-		Budget budget;
-		Lists lists;
 		Roads roads;
-		std::string error;
 
 	private:
-		std::uint32_t DoStep(int step, const double* numbers, List* const* given);
-		using Records = std::vector<double>;
-
+		std::uint32_t DoStep(int step, const double* numbers, List* const* given) override;
 		// shape_steps.cpp
 		std::uint32_t Strips(const List& in, bool rounded);
 		std::uint32_t Rings(const List& in);
@@ -122,7 +107,6 @@ namespace gmx::recipe
 		// list_steps.cpp
 		std::uint32_t Heights(List& points, const List& lines);
 		std::uint32_t Pairs(const List& in, double reach, List& out);
-		std::uint32_t Sort(List& list, const double* fields);
 		std::uint32_t Surfaces(const List& points, const List& triangles, const List& faces);
 		std::uint32_t Cuts(const List& in);
 		std::uint32_t Gaps(const List& in);
@@ -132,9 +116,6 @@ namespace gmx::recipe
 		template <class Fn>
 		void Within(const Road& road, double from, double to, Fn&& fn) const;
 
-		std::uint32_t Fail(const char* why);
-		/// A number from a script as a place in something with count: a whole one from first on. False when it isn't
-		static bool Index(double number, double first, std::size_t count, std::size_t& index);
 		/// Null with error set when a number isn't a road's
 		const Road* RoadOf(double number);
 		const Shapes* ShapesOf(double number);
@@ -159,7 +140,6 @@ namespace gmx::recipe
 
 		std::vector<HeldShapes> shapes_;
 		std::vector<std::uint32_t> dropped_;
-		std::vector<List*> droppedLists_;
 		std::vector<curvegeometry::CurveJoins> made_;
 		const Square* only_;
 	};

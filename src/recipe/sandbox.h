@@ -1,37 +1,20 @@
 #pragma once
 
+#include "recipe/state.h"
+
 #include "hammer/curvegeometry.h"
 
 #include <cstdint>
 #include <string>
 #include <vector>
 
-// Recipes' Lua: a LuaJIT of GMX's own, apart from the game's. A script gets lists, shapes and steps (lua/host.lua), never
-// ffi, files or a way out
+// The half of recipes that decides: what curves near each other make of it, in the editor or as a map's compiled
 
 namespace gmx::recipe
 {
-	struct Limits
-	{
-		/// Lists and shapes, and Lua's own memory
-		std::int64_t stepBytes = std::int64_t{8} << 30;
-		std::size_t luaBytes = std::size_t{1} << 30;
-		double seconds = 1800.0;
-		/// Off for the same without LuaJIT's compiler
-		bool compile = true;
-		/// Trusted Lua that runs before the scripts with what they get and what's under it, for tests
-		std::string extend;
-	};
-
-	/// One file of a recipe. They run in order and see each other's globals. Then its functions are called in order
-	struct Script
-	{
-		std::string name, text;
-	};
-
 	struct Square;
 
-	/// What the scripts make of curves. False with why
+	/// What the scripts make of curves: they're run, then their functions called in order. False with why
 	/// only: a part of the map, the rest is left out (recipe/curves.h). threads: how many it can use, 0 for one a core
 	bool Decide(const std::vector<curvegeometry::JoinCurve>& curves, const std::vector<Script>& scripts, const std::vector<std::string>& functions,
 		const Limits& limits, std::vector<curvegeometry::CurveJoins>& out, std::string& error, const Square* only = nullptr, unsigned threads = 0);

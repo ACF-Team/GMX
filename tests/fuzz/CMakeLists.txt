@@ -5,10 +5,13 @@
 
 set(GMX_SOURCE ${PROJECT_SOURCE_DIR}/src)
 add_library(gmx_fuzz_readers STATIC
+	${GMX_SOURCE}/gmx/log.cpp
 	${GMX_SOURCE}/gmx/level/level.cpp
 	${GMX_SOURCE}/gmx/level/level_trace.cpp
+	${GMX_SOURCE}/gmx/level/recipes.cpp
 	${GMX_SOURCE}/gmx/level/sweeps.cpp
 	${GMX_SOURCE}/gmx/partition/spatial_grid.cpp
+	${GMX_SOURCE}/gmx/platform/windows/process.cpp
 	${GMX_SOURCE}/gmx/world/keyvalue_text.cpp
 	${GMX_SOURCE}/gmx/world/pakfile.cpp
 	${GMX_SOURCE}/gmx/world/studio_model.cpp
@@ -16,7 +19,7 @@ add_library(gmx_fuzz_readers STATIC
 	${GMX_SOURCE}/gmx/world/vtf.cpp
 )
 target_include_directories(gmx_fuzz_readers PUBLIC ${GMX_SOURCE})
-target_link_libraries(gmx_fuzz_readers PUBLIC gmx_bsp)
+target_link_libraries(gmx_fuzz_readers PUBLIC gmx_bsp gmx_recipe_build)
 gmx_configure_target(gmx_fuzz_readers)
 
 function(gmx_fuzz_target name source)
@@ -36,10 +39,10 @@ gmx_fuzz_target(fuzz_keyvalue_tree keyvalue_tree_fuzz.cpp)
 gmx_fuzz_target(fuzz_handshake handshake_fuzz.cpp)
 gmx_fuzz_target(fuzz_positions positions_fuzz.cpp)
 gmx_fuzz_target(fuzz_update update_fuzz.cpp gmx_update)
-foreach(name script roads shapes)
-	gmx_fuzz_target(fuzz_recipe_${name} recipe_${name}_fuzz.cpp gmx_recipe)
+foreach(name script roads shapes build)
+	gmx_fuzz_target(fuzz_recipe_${name} recipe_${name}_fuzz.cpp gmx_recipe gmx_recipe_build)
 	target_include_directories(fuzz_recipe_${name} PRIVATE ${PROJECT_SOURCE_DIR}/tests ${PROJECT_SOURCE_DIR}/tools/mapbuild/gmxcordonvmf)
 endforeach()
 
 add_custom_target(gmx_fuzz DEPENDS fuzz_gmxmap fuzz_gmxbsp fuzz_pakfile fuzz_vtf fuzz_vmt fuzz_studio_model fuzz_keyvalue_tree
-	fuzz_handshake fuzz_positions fuzz_update fuzz_recipe_script fuzz_recipe_roads fuzz_recipe_shapes)
+	fuzz_handshake fuzz_positions fuzz_update fuzz_recipe_script fuzz_recipe_roads fuzz_recipe_shapes fuzz_recipe_build)

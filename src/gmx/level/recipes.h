@@ -1,0 +1,60 @@
+#pragma once
+
+#include "gmxrecipes.h"
+#include "gmxsweep.h"
+
+#include "recipe/build.h"
+
+#include <atomic>
+#include <cstdint>
+#include <map>
+#include <memory>
+#include <span>
+#include <string>
+#include <tuple>
+#include <vector>
+
+// What a GMX map has recipes make: buildings and the like, a square's lists handed to the recipe's Lua as the square is
+// needed. Nothing here knows what they are
+
+namespace gmx::level
+{
+	class Recipes
+	{
+	public:
+		struct Lumps
+		{
+			std::vector<gmxmap::Recipe> recipes;
+			std::vector<std::uint8_t> text, lists;
+			std::vector<gmxmap::RecipeCell> cells;
+			gmxrecipes::ReadData read;
+		};
+
+		/// False with why when they don't fit each other or the map
+		bool Load(Lumps lumps, const std::vector<std::string>& strings, std::uint32_t materials, std::string& error);
+
+		/// What there is over level 0: a square's level and index
+		std::vector<std::tuple<std::uint32_t, std::int32_t, std::int32_t>> FarSquares() const;
+
+		/// What they make of a square, added to out from its corner at base. sweeps: how many it has. One that goes wrong is
+		/// left out and says so once. Any thread
+		void Add(std::uint32_t level, std::int32_t x, std::int32_t y, double base, std::uint32_t sweeps, recipe::Detail detail, gmxsweep::Cell& out) const;
+
+		/// The materials they can draw with
+		const std::vector<std::uint32_t>& Materials() const { return materials_; }
+
+		std::size_t Bytes() const;
+
+	private:
+		struct One
+		{
+			std::unique_ptr<recipe::Builder> builder;
+			std::unique_ptr<std::atomic<bool>> said;
+		};
+
+		std::vector<One> recipes_;
+		std::vector<gmxmap::RecipeCell> cells_;
+		std::vector<std::uint32_t> materials_;
+		gmxrecipes::ReadData read_;
+	};
+}

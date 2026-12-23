@@ -322,7 +322,7 @@ namespace gmx::level
 	}
 
 	std::expected<std::shared_ptr<Level>, std::string> Level::Load(std::string name, std::string entities, const LumpSource& source,
-		LightRange range, VertexUse use, SweepShapeSource shapes)
+		LightRange range, VertexUse use, const StretchSource& stretches)
 	{
 		auto level = std::make_shared<Level>();
 		level->name = std::move(name);
@@ -360,17 +360,29 @@ namespace gmx::level
 		if (!Read(map, gmxmap::SweepProfilesLump, sweeps.profiles, error) || !Read(map, gmxmap::SweepSectionsLump, sweeps.sections, error) ||
 			!Read(map, gmxmap::SweepPointsLump, sweeps.points, error) || !Read(map, gmxmap::SweepCellsLump, sweeps.cells, error) ||
 			!Read(map, gmxmap::SweepsLump, sweeps.sweeps, error) || !Read(map, gmxmap::SweepRowsLump, sweeps.rows, error) ||
-			!Read(map, gmxmap::SweepShapesLump, sweeps.shapes, error) || !Read(map, gmxmap::SweepQuadMaterialsLump, sweeps.quadMaterials, error) ||
-			!Read(map, gmxmap::BuildingStylesLump, sweeps.buildingStyles, error) || !Read(map, gmxmap::BuildingFarLump, sweeps.buildingFar, error))
+			!Read(map, gmxmap::SweepShapesLump, sweeps.shapes, error) || !Read(map, gmxmap::SweepQuadMaterialsLump, sweeps.quadMaterials, error))
 			return std::unexpected(error);
-		if (shapes)
-			sweeps.readShapeData = std::move(shapes);
-		else
-		{
-			if (!map.Get(gmxmap::SweepShapeDataLump, error))
-				return std::unexpected(error);
-			sweeps.shapeData = map.Take(gmxmap::SweepShapeDataLump);
-		}
+		// a lump read a stretch at a time, or held
+		auto stretchesOf = [&](int lump) -> StretchReader {
+			if (auto reader = stretches ? stretches(lump) : StretchReader())
+				return reader;
+			if (!map.Get(lump, error))
+				return {};
+			return [data = std::make_shared<const gmxmap::Bytes>(map.Take(lump))](std::uint64_t offset, std::size_t length, std::vector<std::uint8_t>& out) {
+				if (offset > data->size() || length > data->size() - offset)
+					return false;
+				out.assign(data->begin() + static_cast<std::ptrdiff_t>(offset), data->begin() + static_cast<std::ptrdiff_t>(offset + length));
+				return true;
+			};
+		};
+		sweeps.readShapeData = stretchesOf(gmxmap::SweepShapeDataLump);
+		Recipes::Lumps recipes;
+		if (!Read(map, gmxmap::RecipesLump, recipes.recipes, error) || !Read(map, gmxmap::RecipeTextLump, recipes.text, error) ||
+			!Read(map, gmxmap::RecipeListsLump, recipes.lists, error) || !Read(map, gmxmap::RecipeCellsLump, recipes.cells, error))
+			return std::unexpected(error);
+		recipes.read = stretchesOf(gmxmap::RecipeDataLump);
+		if (!sweeps.readShapeData || !recipes.read)
+			return std::unexpected(error);
 		if (!Read(map, gmxmap::FoliageModelsLump, level->foliageModels, error) || !Read(map, gmxmap::FoliageCellsLump, level->foliageCells, error) ||
 			!Read(map, gmxmap::FoliageLump, level->foliage, error))
 			return std::unexpected(error);
@@ -392,7 +404,8 @@ namespace gmx::level
 			if (plant.model >= level->foliageModels.size())
 				return std::unexpected("a plant's model is past FOLIAGE_MODELS");
 		}
-		if (!level->sweeps.Load(std::move(sweeps), level->materials.size(), error))
+		if (!level->sweeps.recipes.Load(std::move(recipes), level->strings, static_cast<std::uint32_t>(level->materials.size()), error) ||
+			!level->sweeps.Load(std::move(sweeps), level->materials.size(), error))
 			return std::unexpected(error);
 
 		// VERTICES and INDICES stay as the map has them until what's kept of them is made

@@ -79,15 +79,25 @@ namespace gmxmap
 		SweepShapeDataLump = 36,
 		/// MATERIALS' indices of the quad sets in SWEEP_SHAPE_DATA, each once
 		SweepQuadMaterialsLump = 37,
-		BuildingStylesLump = 38,
-		/// Squares of buildings as boxes, for far off. Their boxes are in SWEEP_SHAPE_DATA
-		BuildingFarLump = 39,
 		/// What FOLIAGE is: a FoliageModel each, 256 at most
 		FoliageModelsLump = 40,
 		/// Squares of FOLIAGE, sorted by y then x
 		FoliageCellsLump = 41,
 		FoliageLump = 42,
+		/// Recipes, which make shapes of lists of numbers as the map is played (gmxrecipes.h)
+		RecipesLump = 43,
+		/// Their Lua, one after another
+		RecipeTextLump = 44,
+		/// A RecipeListsHeader, then RecipeLists and RecipeColumns
+		RecipeListsLump = 45,
+		/// Sorted by level, y, x and recipe
+		RecipeCellsLump = 46,
+		/// The lists' numbers, each stretch read when it's needed
+		RecipeDataLump = 47,
 	};
+
+	/// Lumps from here on aren't any this knows
+	inline constexpr int KnownLumps = 48;
 
 	/// The stock lump_t of version 20
 	struct StockLump
@@ -140,6 +150,8 @@ namespace gmxmap
 	inline constexpr std::uint32_t LumpChunked = 1u << 1;
 	/// With LumpChunked: each chunk is a Zstandard frame instead
 	inline constexpr std::uint32_t LumpZstd = 1u << 2;
+	/// Without it there's something missing: what doesn't know the lump doesn't load the map
+	inline constexpr std::uint32_t LumpNeeded = 1u << 3;
 
 	struct ChunkedHeader
 	{
@@ -684,10 +696,8 @@ namespace gmxmap
 	{
 		std::uint32_t vertexCount, indexCount;
 		std::uint32_t quadSetCount, quadCount;
-		/// Its Buildings and their BuildingPoints, after the quads
-		std::uint32_t buildingCount, buildingPointCount;
 	};
-	static_assert(sizeof(SweepShapeBlock) == 24);
+	static_assert(sizeof(SweepShapeBlock) == 16);
 
 	/// Flat quads on one plane, as a sign's letters are: drawn, never solid. They face the way right crossed with up does
 	struct SweepQuadSet
@@ -714,82 +724,75 @@ namespace gmxmap
 	static_assert(sizeof(SweepQuad) == 16);
 	inline constexpr float SweepQuadStep = 1.0f / 32.0f;
 
-	enum BuildingRoof : std::uint8_t
+	/// RECIPES
+	struct Recipe
 	{
-		RoofFlat = 0,
-		/// Two slopes, along the building
-		RoofGabled = 1,
-		/// Four
-		RoofHipped = 2,
+		/// STRINGS
+		std::uint32_t name;
+		/// Its own
+		std::uint32_t version;
+		/// The set of steps it's made for. What a set's steps do never changes
+		std::uint32_t steps;
+		std::uint32_t flags;
+		/// RECIPE_TEXT, bytes
+		std::uint32_t textFirst, textLength;
+		/// RECIPE_LISTS' lists: those of its shared block, then those a square has
+		std::uint32_t sharedFirst, sharedCount;
+		std::uint32_t listFirst, listCount;
+		/// RECIPE_DATA: the block for all its squares, a Zstandard frame of gmxlists::Pack's, and its length unpacked
+		std::uint64_t shared;
+		std::uint32_t sharedLength, sharedFull;
 	};
+	static_assert(sizeof(Recipe) == 56);
 
-	/// A building, which the game makes from its outline (gmxbuilding.h). Heights are from its cell's base
-	struct Building
+	struct RecipeListsHeader
 	{
-		/// The lowest ground at its walls, its floor and the top of its walls
-		float ground, floor, eave;
-		/// BUILDING_STYLES
-		std::uint16_t style;
-		std::uint8_t roof;
-		std::uint8_t pointCount;
-		/// Its cell's block's building points, anticlockwise seen from above
-		std::uint32_t pointFirst;
-		/// What its colour and windows are picked by
-		std::uint32_t seed;
+		std::uint32_t listCount, columnCount;
 	};
-	static_assert(sizeof(Building) == 24);
+	static_assert(sizeof(RecipeListsHeader) == 8);
 
-	struct BuildingPoint
+	struct RecipeList
 	{
-		/// From its cell's corner
-		std::int16_t x, y;
+		/// STRINGS
+		std::uint32_t name;
+		std::uint32_t columnFirst, columnCount;
+		std::uint32_t reserved;
 	};
-	static_assert(sizeof(BuildingPoint) == 4);
+	static_assert(sizeof(RecipeList) == 16);
 
-	inline constexpr std::uint32_t BuildingTints = 8;
-	/// A pitched roof rises this far at most, a big one is flat on top
-	inline constexpr float BuildingMostRoof = 260.0f;
-
-	/// BUILDING_STYLES
-	struct BuildingStyle
+	struct RecipeColumn
 	{
-		/// MATERIALS: the walls', the ground floor's or none, a flat roof's and a pitched one's, and a plain white one for
-		/// far off. A wall's texture has a window a bay across and a storey down, and is plain at its top left corner
-		std::uint32_t wall, ground, roofFlat, roofPitched, flat;
-		/// World units
-		float storeyHeight, bayWidth, parapet, overhang;
-		/// A pitched roof's rise over its run
-		float pitch;
-		/// World units per texel
-		float roofScale;
-		/// Texels a bay and a storey are, and the bays across a texture
-		float wallTexels[2], groundTexels[2];
-		std::int32_t wallTiles, groundTiles;
-		/// 0xAARRGGBB, one a building
-		std::uint32_t tints[BuildingTints];
-		std::uint32_t tintCount;
-		/// The walls' and roofs' mean colour, 0xAARRGGBB, linear
-		std::uint32_t wallColour, flatColour, pitchedColour;
+		/// STRINGS
+		std::uint32_t name;
+		/// gmxlists::Kind
+		std::uint32_t kind;
+		/// What a Number's one is worth
+		float step;
+		/// The list a Row or SharedRow is of
+		std::uint32_t of;
 	};
-	static_assert(sizeof(BuildingStyle) == 116);
+	static_assert(sizeof(RecipeColumn) == 16);
 
-	/// BUILDING_FAR: a square of level level, SweepCellSize * BuildingFarCells * 2^level across. A level has the ones of the
-	/// level under it, the small ones a quarter as many and twice as wide
-	struct BuildingFar
+	/// RECIPE_CELLS: what a recipe has in a square
+	struct RecipeCell
 	{
+		/// Its corner is index times SweepCellSize * 2^level
 		std::int32_t index[2];
+		/// 0 is near. Those over it are drawn instead of what's under them far off, from RecipeFarLevel on
 		std::uint32_t level;
-		std::uint32_t count;
-		/// The height its boxes are from
+		std::uint32_t recipe;
+		/// The height its lists' are from: a level 0 one's is its SweepCell's
 		double base;
-		/// SWEEP_SHAPE_DATA: a Zstandard frame of its BuildingBoxes
+		/// What it makes, from its corner at base
+		float boundsMin[3];
+		float boundsMax[3];
+		/// RECIPE_DATA: a Zstandard frame of gmxlists::Pack's
 		std::uint64_t data;
-		std::uint32_t dataLength, reserved;
-		/// How far up and down from base they reach
-		float low, high;
+		std::uint32_t dataLength, dataFull;
+		std::uint32_t reserved[2];
 	};
-	static_assert(sizeof(BuildingFar) == 48);
-	inline constexpr int BuildingFarCells = 4;
+	static_assert(sizeof(RecipeCell) == 72);
+	inline constexpr int RecipeFarLevel = 3;
 
 	/// FOLIAGE_MODELS
 	struct FoliageModel

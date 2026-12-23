@@ -68,6 +68,7 @@ namespace gmx::level
 		// made outside the lock: two threads after the same cell both make it, and one's is kept
 		gmxsweep::Cell made;
 		gmxsweep::Build(data_, cell, made, materialCount_);
+		AddRecipes(cell, recipe::Detail::Near, made);
 		auto built = std::make_shared<BuiltSweeps>();
 		built->corner = CornerOf(cell);
 		built->vertices = std::move(made.vertices);
@@ -127,13 +128,17 @@ namespace gmx::level
 		return built;
 	}
 
+	void Sweeps::AddRecipes(std::uint32_t cell, recipe::Detail detail, gmxsweep::Cell& made) const
+	{
+		const auto& record = data_.cells[cell];
+		recipes.Add(0, record.index[0], record.index[1], record.base, record.sweepCount, detail, made);
+	}
+
 	BuiltSweeps Sweeps::Plain(std::uint32_t cell) const
 	{
 		gmxsweep::Cell made;
-		gmxsweep::Build(data_, cell, made, materialCount_, false);
-		gmxsweep::CellShapes shapes;
-		if (gmxsweep::UnpackShapes(data_, data_.cells[cell], shapes))
-			gmxsweep::AddBuildings(data_, shapes, false, made);
+		gmxsweep::Build(data_, cell, made, materialCount_);
+		AddRecipes(cell, recipe::Detail::Plain, made);
 		BuiltSweeps built;
 		built.corner = CornerOf(cell);
 		built.vertices = std::move(made.vertices);
@@ -141,13 +146,15 @@ namespace gmx::level
 		return built;
 	}
 
-	BuiltSweeps Sweeps::Far(const std::vector<std::uint32_t>& cells, const gmxsweep::FarDetail& detail, const math::Vector3d& corner) const
+	BuiltSweeps Sweeps::Far(const std::vector<std::uint32_t>& cells, const gmxsweep::FarDetail& detail, bool withRecipes, const math::Vector3d& corner) const
 	{
 		gmxsweep::Cell made;
 		for (auto cell : cells)
 		{
 			auto first = made.vertices.size();
 			gmxsweep::BuildFar(data_, cell, detail, made);
+			if (withRecipes)
+				AddRecipes(cell, recipe::Detail::Far, made);
 			auto offset = CornerOf(cell) - corner;
 			for (auto v = first; v < made.vertices.size(); ++v)
 			{
@@ -205,7 +212,7 @@ namespace gmx::level
 			data_.sweeps.capacity() * sizeof(gmxmap::Sweep) + data_.rows.capacity() * sizeof(gmxmap::SweepRow) +
 			data_.shapes.capacity() * sizeof(gmxmap::SweepShape) + data_.shapeData.capacity() + bounds_.capacity() * sizeof(partition::Bounds);
 		std::scoped_lock lock(mutex_);
-		return bytes + heldBytes_;
+		return bytes + heldBytes_ + recipes.Bytes();
 	}
 
 	GroundLightPoint GroundLightIn(const Level& level, std::uint32_t chunkIndex, const math::Vector3d& point)

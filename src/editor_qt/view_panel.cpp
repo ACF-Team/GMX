@@ -6,6 +6,7 @@
 #include "editor_qt/logic/menus.h"
 #include "editor_qt/logic/navigate.h"
 #include "editor_qt/logic/pages.h"
+#include "editor_qt/logic/sculpt_mode.h"
 #include "editor_qt/look.h"
 #include "editor_qt/property_view.h"
 #include "editor_qt/widgets.h"
@@ -17,6 +18,7 @@
 #include <QPainter>
 #include <QScrollArea>
 #include <QScrollBar>
+#include <QTabletEvent>
 #include <QTimer>
 #include <QVBoxLayout>
 #include <QVariantAnimation>
@@ -110,7 +112,7 @@ namespace gmx::editor
 	Pointer ViewCanvas::At(const QPointF& at, Qt::KeyboardModifiers modifiers) const
 	{
 		const auto from = FromMiddle(at);
-		return {&panel_.state, from.x(), from.y(), modifiers.testFlag(Qt::ControlModifier), modifiers.testFlag(Qt::ShiftModifier), modifiers.testFlag(Qt::AltModifier)};
+		return {&panel_.state, from.x(), from.y(), modifiers.testFlag(Qt::ControlModifier), modifiers.testFlag(Qt::ShiftModifier), modifiers.testFlag(Qt::AltModifier), pressure_};
 	}
 
 	Pointer ViewCanvas::At(const QMouseEvent& event) const
@@ -156,6 +158,8 @@ namespace gmx::editor
 	void ViewCanvas::Go()
 	{
 		FollowRunning();
+		if (const auto shape = panel_.app.editor.mode == Mode::Sculpt ? Qt::CrossCursor : Qt::ArrowCursor; !fly_ && cursor().shape() != shape)
+			setCursor(shape);
 		still_.start();
 		const auto& to = panel_.state.camera;
 		const int time = static_cast<int>(panel_.app.store.Number("smooth_view", 200.0));
@@ -285,9 +289,9 @@ namespace gmx::editor
 		const auto colors = MarkColorsOf(Look::Get());
 		if (const auto* running = editor.Running())
 			return running->Draw(editor, panel_.state, colors, shapes);
-		if (panel_.state.overlays)
+		for (const auto& handles : editor.handles)
 		{
-			for (const auto& handles : editor.handles)
+			if (panel_.state.overlays || handles->Always(editor))
 				handles->Draw(editor, panel_.state, colors, shapes);
 		}
 	}
@@ -698,11 +702,13 @@ namespace gmx::editor
 	bool ViewCanvas::Grab(const Pointer& at)
 	{
 		auto& editor = panel_.app.editor;
-		if (over_ >= 0 || !panel_.state.overlays)
+		if (over_ >= 0 || (HasAxes() && std::hypot(at.x + width() / 2.0 - AxesMiddle().x(), at.y + height() / 2.0 - AxesMiddle().y()) < Look::Get().Px(46)))
 			return false;
 		editor.pointer = at;
 		for (auto handles = editor.handles.rbegin(); handles != editor.handles.rend(); ++handles)
 		{
+			if (!panel_.state.overlays && !(*handles)->Always(editor))
+				continue;
 			if (auto operation = (*handles)->Grab(editor, at))
 			{
 				editor.Start(std::move(operation), true);
@@ -736,7 +742,7 @@ namespace gmx::editor
 			if (!Runs())
 				return;
 			Give(OperationInput::Kind::Move, At(*event));
-			if (running_ && !rect().contains(at.toPoint()))
+			if (running_ && panel_.app.editor.Running()->Wraps() && !rect().contains(at.toPoint()))
 			{
 				const QPoint to(((static_cast<int>(at.x()) % width()) + width()) % width(), ((static_cast<int>(at.y()) % height()) + height()) % height());
 				if (MoveMouse(*event, mapToGlobal(to)))
@@ -841,6 +847,7 @@ namespace gmx::editor
 		{
 			if (Runs())
 				Give(OperationInput::Kind::Release, At(*event), event->button());
+			pressure_ = 1.0;
 			return;
 		}
 		const auto from = FromMiddle(event->position());
@@ -917,9 +924,21 @@ namespace gmx::editor
 		Changed();
 	}
 
+	void ViewCanvas::tabletEvent(QTabletEvent* event)
+	{
+		// the mouse event that comes with it does the rest
+		if (event->type() != QEvent::TabletRelease)
+			pressure_ = event->type() == QEvent::TabletPress || event->buttons() != Qt::NoButton ? event->pressure() : 1.0;
+		event->ignore();
+	}
+
 	void ViewCanvas::leaveEvent(QEvent*)
 	{
 		HideTip();
+		for (const auto& handles : panel_.app.editor.handles)
+			handles->Leave();
+		if (std::exchange(hot_, false))
+			update();
 		if (over_ != -1)
 		{
 			over_ = -1;
@@ -953,6 +972,10 @@ namespace gmx::editor
 			if (mode_ != panel_.app.editor.mode)
 				return Make();
 			ShowState();
+			if (brush_ && brushShown_ != panel_.app.editor.sculpt.kind)
+				Place();
+			for (const auto& [field, make] : fields_)
+				field->Set(make(panel_.app.editor));
 			if (placed_ != panel_.app.editor.orientation)
 				Place();
 		}
@@ -1015,6 +1038,8 @@ namespace gmx::editor
 				ShadingMenu(*menu.addMenu("Viewport Shading"));
 			if (overlays_->isHidden())
 				Overlays(*menu.addMenu("Viewport Overlays"));
+			if (brush_)
+				return;
 			if (orientation_->isHidden())
 				Orientations(*menu.addMenu("Transform Orientations"));
 			if (pivot_->isHidden())
@@ -1024,6 +1049,9 @@ namespace gmx::editor
 		Button* AddCommand(QWidget* parent, const std::string& command)
 		{
 			auto* button = CommandButton(parent, panel_.app, command, false);
+			// "Mirror X" is an X
+			if (const auto* found = panel_.app.editor.commands.Find(command); found->icon.empty())
+				button->SetText(Q(found->text).right(1));
 			button->clicked = [this, command] {
 				panel_.app.SetCurrent(&panel_);
 				panel_.app.Run(command);
@@ -1065,13 +1093,15 @@ namespace gmx::editor
 				part->clear();
 			}
 			commands_.clear();
+			fields_.clear();
+			brush_ = nullptr;
 			auto& editor = panel_.app.editor;
 			mode_ = editor.mode;
 			const bool edit = mode_ == Mode::Edit;
 			left_.push_back(kind_);
-			auto* mode = modeButton_ = Add(left_, new Button(this, edit ? "mesh" : "object", edit ? "Edit Mode" : "Object Mode", true));
-			mode->menu = [this](QMenu& menu) { FillMenu(menu, panel_.app, {{"mode.object", {}, {}}, {"mode.edit", {}, {}}}); };
-			SetTip(*mode, "Mode", [&app = panel_.app] { return KeyTextOf(app, "mode.edit"); });
+			auto* mode = modeButton_ = Add(left_, new Button(this, edit ? "mesh" : mode_ == Mode::Sculpt ? "sculpt" : "object", ModeName(), true));
+			mode->menu = [this](QMenu& menu) { FillMenu(menu, panel_.app, ModeMenu()); };
+			SetTip(*mode, "Mode", [&app = panel_.app] { return KeyTextOf(app, "mode.menu"); });
 			if (edit)
 				left_.push_back(Joined({"mesh.vertices", "mesh.edges", "mesh.faces"}));
 			for (const auto& item : ViewMenus(mode_))
@@ -1098,6 +1128,8 @@ namespace gmx::editor
 			pivot_ = Add(middle_, new Button(this, "pivot", {}, true));
 			SetTip(*pivot_, "Pivot Point");
 			pivot_->menu = [this](QMenu& menu) { Pivots(menu); };
+			if (mode_ == Mode::Sculpt)
+				MakeBrush();
 
 			walk_ = Add(right_, AddCommand(this, "view.walk"));
 			overlays_ = Add(right_, new Button(this, "overlays", {}, true));
@@ -1111,6 +1143,41 @@ namespace gmx::editor
 			shadings_->menu = [this](QMenu& menu) { ShadingMenu(menu); };
 			ShowState();
 			Place();
+		}
+
+		QString ModeName() const { return mode_ == Mode::Edit ? "Edit Mode" : mode_ == Mode::Sculpt ? "Sculpt Mode" : "Object Mode"; }
+
+		/// Sculpt Mode's, in place of what moving things goes by
+		void MakeBrush()
+		{
+			for (auto* widget : middle_)
+			{
+				widget->hide();
+				widget->deleteLater();
+			}
+			middle_.clear();
+			auto& editor = panel_.app.editor;
+			const auto& info = InfoOf(editor.sculpt.kind);
+			brush_ = Add(middle_, new Button(this, info.icon, info.name, true));
+			SetTip(*brush_, "Brush");
+			brush_->menu = [this](QMenu& menu) {
+				Menu items;
+				for (const auto& each : BrushInfos())
+					items.push_back({each.id, {}, {}});
+				FillMenu(menu, panel_.app, items);
+			};
+			for (const auto& [make, command] : {std::pair(&SculptRadius, "sculpt.radius"), std::pair(&SculptStrength, "sculpt.strength")})
+			{
+				auto* field = new HeaderNumber(this, make(editor));
+				field->show();
+				SetTip(*field, Q(editor.commands.Find(command)->text), [&app = panel_.app, command] { return KeyTextOf(app, command); });
+				middle_.push_back(field);
+				fields_.emplace_back(field, make);
+			}
+			middle_.push_back(Joined({"sculpt.add", "sculpt.subtract"}));
+			right_.push_back(new MirrorIcon(this));
+			right_.back()->show();
+			right_.push_back(Joined({"sculpt.mirror_x", "sculpt.mirror_y", "sculpt.mirror_z"}));
 		}
 
 		void Choices(QMenu& menu, const QStringList& names, std::string& now)
@@ -1138,9 +1205,16 @@ namespace gmx::editor
 			};
 			for (const auto* part : std::initializer_list<const std::vector<QWidget*>*>{&left_, &names, &middle_, &right_})
 				show(*part, true);
-			modeButton_->SetText(mode_ == Mode::Edit ? "Edit Mode" : "Object Mode");
+			modeButton_->SetText(ModeName());
 			placed_ = editor.orientation;
-			orientation_->SetText(Q(placed_));
+			if (brush_)
+			{
+				const auto& info = InfoOf(brushShown_ = editor.sculpt.kind);
+				brush_->SetIcon(info.icon);
+				brush_->SetText(info.name);
+			}
+			else
+				orientation_->SetText(Q(placed_));
 			shading_.front()->show();
 			shadings_->hide();
 			hamburger_->hide();
@@ -1154,7 +1228,7 @@ namespace gmx::editor
 			const auto namesWidth = [&] { return names.front()->isHidden() ? 0 : widthOf(names, 0) + gap; };
 			const auto needed = [&] { return gap + widthOf(left_, gap) + namesWidth() + widthOf({hamburger_}, gap) + widthOf(middle_, gap) + widthOf(right_, gap) + widthOf(shading_, gap); };
 			const std::function<void()> steps[] = {
-				[&] { orientation_->SetText({}); },
+				[&] { (brush_ ? brush_ : orientation_)->SetText({}); },
 				[&] { show(middle_, false); },
 				[&] { walk_->hide(); },
 				[&] { modeButton_->SetText({}); },
@@ -1208,6 +1282,31 @@ namespace gmx::editor
 		}
 
 	private:
+		/// A number with room for its name
+		class HeaderNumber : public NumberField
+		{
+		public:
+			using NumberField::NumberField;
+			QSize sizeHint() const override { return {Look::Get().Px(136), Look::Get().Px(24)}; }
+		};
+
+		/// Before the axes it's about
+		class MirrorIcon : public QWidget
+		{
+		public:
+			using QWidget::QWidget;
+			QSize sizeHint() const override { return {Look::Get().Px(18), Look::Get().Px(24)}; }
+
+		protected:
+			void paintEvent(QPaintEvent*) override
+			{
+				QPainter painter(this);
+				const auto& look = Look::Get();
+				const int size = look.Px(16);
+				look.Icon(painter, "mirror", QRect((width() - size) / 2, (height() - size) / 2, size, size), look(Color::Text));
+			}
+		};
+
 		/// An operation's numbers over the menus
 		class Status : public QWidget
 		{
@@ -1236,6 +1335,10 @@ namespace gmx::editor
 		/// The orientation there was room made for
 		std::string placed_;
 		Button* pivot_ = nullptr;
+		/// Null outside Sculpt Mode, and the two before it are gone in it
+		Button* brush_ = nullptr;
+		BrushKind brushShown_ = BrushKind::Draw;
+		std::vector<std::pair<Field*, Property (*)(Editor&)>> fields_;
 		Button* walk_ = nullptr;
 		Button* overlays_ = nullptr;
 		/// All four in one
@@ -1361,6 +1464,8 @@ namespace gmx::editor
 
 	std::vector<std::string_view> ViewPanel::Places() const
 	{
+		if (app.editor.mode == Mode::Sculpt)
+			return {"Sculpt", "3D View", "Window"};
 		return {"3D View", app.editor.mode == Mode::Edit ? "Mesh" : "Object Mode", "Window"};
 	}
 

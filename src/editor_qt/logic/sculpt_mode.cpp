@@ -752,7 +752,7 @@ namespace gmx::editor
 		editor.commands.Add({"sculpt.mask_clear", "Clear Mask", place, ParseKeys("Alt M"), {}, [change] { change("Clear Mask", WithoutMask); }, sculpting});
 		editor.commands.Add({"sculpt.mask_invert", "Invert Mask", place, ParseKeys("Ctrl I"), {}, [change] { change("Invert Mask", WithMaskInverted); }, sculpting});
 		editor.commands.Add({"sculpt.subdivide", "Subdivide", place, {}, {}, [&editor, change] {
-			change("Subdivide", [&editor](const MeshPtr& mesh) { return Subdivided(*mesh, editor.sculpt.cuts); });
+			change("Subdivide", [&editor](const MeshPtr& mesh) { return SubdivideAll(*mesh, editor.sculpt.cuts); });
 		}, [&editor, sculpting] {
 			const auto mesh = sculpting() ? editor.EditedMesh() : nullptr;
 			const auto parts = static_cast<std::size_t>(editor.sculpt.cuts) + 1;

@@ -470,7 +470,7 @@ namespace gmx::editor
 				std::vector<Rows::Row> shown;
 				const auto text = Lowered(search->text().toStdString());
 				auto& editor = app_.editor;
-				for (const char* place : {"Window", "3D View", "Object Mode", "Mesh", "Outliner"})
+				for (const char* place : {"Window", "3D View", "Object Mode", "Mesh", "Sculpt", "Outliner"})
 				{
 					const auto first = shown.size();
 					for (const auto& command : editor.commands.All())

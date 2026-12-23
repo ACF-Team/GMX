@@ -48,6 +48,7 @@ namespace gmx::editor
 		void mouseReleaseEvent(QMouseEvent*) override;
 		void wheelEvent(QWheelEvent*) override;
 		void leaveEvent(QEvent*) override;
+		void tabletEvent(QTabletEvent*) override;
 		void keyPressEvent(QKeyEvent*) override;
 		void keyReleaseEvent(QKeyEvent*) override;
 		void focusOutEvent(QFocusEvent*) override;
@@ -132,6 +133,8 @@ namespace gmx::editor
 		int over_ = -1;
 		/// Over a handle
 		bool hot_ = false;
+		/// A pen's, while it's down
+		double pressure_ = 1.0;
 	};
 
 	/// A view of the map, and its menus

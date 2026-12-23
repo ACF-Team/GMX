@@ -46,10 +46,10 @@ namespace gmx::editor
 			return true;
 		}
 
-		class Subdivision
+		class AllCut
 		{
 		public:
-			Subdivision(const MeshData& mesh, int cuts)
+			AllCut(const MeshData& mesh, int cuts)
 				: from_(mesh), cuts_(static_cast<std::uint32_t>(cuts)), parts_(cuts_ + 1), positions_(mesh.positions.ToVector()), firstOn_(mesh.EdgeCount(), None)
 			{
 				for (const auto edge : Used())
@@ -370,10 +370,10 @@ namespace gmx::editor
 		};
 	}
 
-	MeshPtr Subdivided(const MeshData& mesh, int cuts)
+	MeshPtr SubdivideAll(const MeshData& mesh, int cuts)
 	{
 		if (cuts < 1 || mesh.cornerEdges.size() != mesh.cornerVerts.size())
 			return std::make_shared<MeshData>(mesh);
-		return Subdivision(mesh, cuts).Take();
+		return AllCut(mesh, cuts).Take();
 	}
 }

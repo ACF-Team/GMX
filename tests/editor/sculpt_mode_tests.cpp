@@ -7,7 +7,10 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
+#include <chrono>
 #include <cmath>
+#include <cstdio>
 
 namespace gmx::editor
 {
@@ -29,7 +32,7 @@ namespace gmx::editor
 				Object object;
 				object.id = block = Id::New();
 				object.placement = placement;
-				object.shape = Subdivided(*Subdivided(*BoxMesh({-128, -128, -128}, {128, 128, 128}, {"dev/dev_measuregeneric01"}), 7), 3);
+				object.shape = SubdivideAll(*SubdivideAll(*BoxMesh({-128, -128, -128}, {128, 128, 128}, {"dev/dev_measuregeneric01"}), 7), 3);
 				editor.Map().Do("Add", [&](Document::Draft& draft) { draft.Put(object); });
 				view.width = view.height = 1000;
 				view.camera.LookFrom(Viewpoint::Front);
@@ -363,5 +366,56 @@ namespace gmx::editor
 		EXPECT_FALSE(bench.Start(0, 0));
 		EXPECT_FALSE(bench.editor.commands.Run("mode.sculpt"));
 		EXPECT_FALSE(bench.editor.commands.Run("sculpt.radius"));
+	}
+
+	// Run it with --gtest_also_run_disabled_tests
+	TEST(SculptMode, DISABLED_Times)
+	{
+		const auto time = [](auto&& fn) {
+			const auto start = std::chrono::steady_clock::now();
+			fn();
+			return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+		};
+		Bench bench;
+		auto& editor = bench.editor;
+		editor.commands.Run("mode.object");
+		editor.sculpt.cuts = 12;
+		std::printf("cut %.1f ms\n", time([&] {
+			editor.commands.Run("mode.sculpt");
+			editor.commands.Run("sculpt.subdivide");
+		}));
+		std::printf("%u vertices\n", bench.Mesh()->VertexCount());
+		Counting target;
+		LiveMeshes live(editor, target);
+		std::printf("shown at first %.1f ms\n", time([&] { live.Update(false); }));
+		for (const double radius : {25.0, 50.0, 200.0})
+		{
+			for (const auto kind : {BrushKind::Draw, BrushKind::ClayStrips, BrushKind::Grab, BrushKind::Mask})
+			{
+				editor.sculpt.kind = kind;
+				editor.sculpt.SetRadius(radius);
+				std::vector<double> dabs, shows;
+				target.made = 0;
+				target.vertices = 0;
+				const double first = time([&] { bench.Start(-60, 0); });
+				for (int i = 0; i < 20; ++i)
+				{
+					OperationInput input;
+					input.at = {&bench.view, -60.0 + i * 6.0, 0.0};
+					dabs.push_back(time([&] {
+						editor.Input(input);
+						editor.UpdateStage();
+					}));
+					shows.push_back(time([&] { live.Update(false); }));
+				}
+				const double last = time([&] { bench.Mouse(Kind::Release, 60, 0, Button::Left); });
+				const double after = time([&] { live.Update(false); });
+				std::ranges::sort(dabs);
+				std::ranges::sort(shows);
+				std::printf("radius %3.0f %-11s first %5.2f, a move %5.2f most %5.2f, meshes %5.2f most %5.2f (%d of %zu vertices each), let go %5.2f and %5.2f ms\n", radius, InfoOf(kind).name, first,
+					dabs[10], dabs.back(), shows[10], shows.back(), target.made / 20, target.vertices / std::max(1, target.made), last, after);
+				std::printf("   undo %.2f ms, shown %.2f ms\n", time([&] { editor.commands.Run("edit.undo"); }), time([&] { live.Update(false); }));
+			}
+		}
 	}
 }

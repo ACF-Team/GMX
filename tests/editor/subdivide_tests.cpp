@@ -81,7 +81,7 @@ TEST(Subdivide, KeepsHowItLooks)
 		const auto mesh = Flat(from);
 		for (const int cuts : {1, 2, 5})
 		{
-			const auto cut = Subdivided(mesh, cuts);
+			const auto cut = SubdivideAll(mesh, cuts);
 			// the L is four triangles, the dart two
 			EXPECT_EQ(cut->FaceCount(), 9u * (cuts + 1) * (cuts + 1));
 			auto edited = EditMesh::From(*cut);
@@ -120,7 +120,7 @@ TEST(Subdivide, KeepsHowItLooks)
 
 TEST(Subdivide, NoTwoVerticesInAPlace)
 {
-	const auto cut = Subdivided(Flat(), 3);
+	const auto cut = SubdivideAll(Flat(), 3);
 	std::set<std::pair<long long, long long>> places;
 	for (std::uint32_t v = 0; v < cut->VertexCount(); ++v)
 		EXPECT_TRUE(places.emplace(std::llround(cut->positions[v].x * 1000.0), std::llround(cut->positions[v].y * 1000.0)).second);
@@ -131,7 +131,7 @@ TEST(Subdivide, HiddenStaysHidden)
 	auto mesh = Flat();
 	mesh.SetFaceHidden(0, true);
 	mesh.SetVertexHidden(0, true);
-	const auto cut = Subdivided(mesh, 1);
+	const auto cut = SubdivideAll(mesh, 1);
 	std::uint32_t hidden = 0;
 	for (std::uint32_t f = 0; f < cut->FaceCount(); ++f)
 		hidden += cut->FaceHidden(f);

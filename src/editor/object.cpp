@@ -1,5 +1,7 @@
 #include "editor/object.h"
 
+#include <type_traits>
+
 namespace gmx::editor
 {
 	namespace
@@ -51,6 +53,46 @@ namespace gmx::editor
 				bytes += sizeof(settings[0]) + key.size() + value.size();
 			return bytes;
 		}
+
+		std::size_t CostOf(const hammermesh::CurveData& curve, const hammermesh::CurveData*)
+		{
+			return sizeof(curve) + curve.points.size() * sizeof(hammermesh::CurvePoint) + curve.splines.size() * sizeof(hammermesh::Spline);
+		}
+
+		std::size_t CostOf(const Heightmap& heightmap, const Heightmap* before)
+		{
+			std::size_t bytes = sizeof(heightmap);
+			auto add = [&](const std::vector<HeightTilePtr>& tiles, const std::vector<HeightTilePtr>* was) {
+				for (std::size_t i = 0; i < tiles.size(); ++i)
+				{
+					bytes += sizeof(tiles[0]);
+					if (tiles[i] && !(was && i < was->size() && (*was)[i] == tiles[i]))
+						bytes += sizeof(*tiles[i]) + tiles[i]->values.size() * sizeof(float);
+				}
+			};
+			for (std::size_t i = 0; i < heightmap.layers.size(); ++i)
+			{
+				bytes += CostOf(heightmap.layers[i].settings);
+				add(heightmap.layers[i].tiles, before && i < before->layers.size() ? &before->layers[i].tiles : nullptr);
+			}
+			add(heightmap.result, before ? &before->result : nullptr);
+			return bytes;
+		}
+
+		std::size_t CostOf(const Buildings& buildings, const Buildings* before)
+		{
+			return CostOf(buildings.outlines, before ? &before->outlines : nullptr) + buildings.values.faces.size() * sizeof(hammermesh::BuildingFace);
+		}
+
+		std::size_t CostOf(const hammermesh::MeshFoliage& plants, const hammermesh::MeshFoliage*)
+		{
+			return sizeof(plants) + plants.points.size() * sizeof(hammermesh::FoliagePoint);
+		}
+
+		std::size_t CostOf(const hammermesh::MeshInstancing& copies, const hammermesh::MeshInstancing*)
+		{
+			return sizeof(copies) + copies.instances.size() * sizeof(hammermesh::MeshInstance);
+		}
 	}
 
 	std::size_t Cost(const Object& object, const Object* before)
@@ -58,13 +100,14 @@ namespace gmx::editor
 		auto bytes = sizeof(object) + object.name.size();
 		if (!before || object.shape != before->shape)
 		{
-			if (auto* mesh = std::get_if<MeshPtr>(&object.shape); mesh && *mesh)
-			{
-				auto* was = before ? std::get_if<MeshPtr>(&before->shape) : nullptr;
-				bytes += CostOf(**mesh, was ? was->get() : nullptr);
-			}
-			else if (auto* curve = std::get_if<CurvePtr>(&object.shape); curve && *curve)
-				bytes += sizeof(**curve) + (*curve)->points.size() * sizeof((*curve)->points[0]) + (*curve)->splines.size() * sizeof((*curve)->splines[0]);
+			std::visit([&]<class T>(const T& shape) {
+				if constexpr (!std::is_same_v<T, std::monostate>)
+				{
+					auto* was = before ? std::get_if<T>(&before->shape) : nullptr;
+					if (shape)
+						bytes += CostOf(*shape, was ? was->get() : nullptr);
+				}
+			}, object.shape);
 		}
 		if (object.entity && (!before || object.entity != before->entity))
 			bytes += sizeof(Entity) + CostOf(object.entity->settings) + object.entity->outputs.size() * sizeof(Output);

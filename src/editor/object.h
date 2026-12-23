@@ -48,10 +48,42 @@ namespace gmx::editor
 		bool operator==(const Placement&) const = default;
 	};
 
-	/// Around its placement's origin
+	/// A mesh whose faces are buildings' outlines on the ground
+	struct Buildings
+	{
+		hammermesh::MeshData outlines;
+		hammermesh::MeshBuildings values;
+	};
+
+	/// One channel of a square of points. Copies of a heightmap share the squares that are the same
+	using HeightTilePtr = std::shared_ptr<const hammermesh::HeightTile>;
+
+	struct HeightLayer
+	{
+		Settings settings;
+		/// Only the ones it changes
+		std::vector<HeightTilePtr> tiles;
+	};
+
+	/// Its size and spacing are its object's settings
+	struct Heightmap
+	{
+		hammermesh::HeightGrid grid{};
+		std::vector<HeightLayer> layers;
+		/// All its layers put together
+		std::vector<HeightTilePtr> result;
+	};
+
+	// all of them around their placement's origin
 	using MeshPtr = std::shared_ptr<const hammermesh::MeshData>;
 	using CurvePtr = std::shared_ptr<const hammermesh::CurveData>;
-	using Shape = std::variant<std::monostate, MeshPtr, CurvePtr>;
+	using HeightmapPtr = std::shared_ptr<const Heightmap>;
+	using BuildingsPtr = std::shared_ptr<const Buildings>;
+	/// Plants, each standing on its point
+	using PlantsPtr = std::shared_ptr<const hammermesh::MeshFoliage>;
+	/// Copies of a model
+	using CopiesPtr = std::shared_ptr<const hammermesh::MeshInstancing>;
+	using Shape = std::variant<std::monostate, MeshPtr, CurvePtr, HeightmapPtr, BuildingsPtr, PlantsPtr, CopiesPtr>;
 
 	/// Something in a map. Never changed once it's in one: a changed copy goes in its place, sharing what's the same
 	struct Object

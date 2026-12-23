@@ -22,6 +22,7 @@ add_library(gmx_editor STATIC
 	parallel.cpp
 	pick.cpp
 	region.cpp
+	sculpt.cpp
 	session.cpp
 	shared_text.cpp
 	spatial_index.cpp

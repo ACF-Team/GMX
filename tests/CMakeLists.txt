@@ -107,6 +107,7 @@ add_executable(gmx_editor_tests
 	editor/map_file_tests.cpp
 	editor/mesh_tree_tests.cpp
 	editor/operation_tests.cpp
+	editor/sculpt_tests.cpp
 	editor/session_tests.cpp
 	editor/shared_text_tests.cpp
 	editor/spatial_index_tests.cpp

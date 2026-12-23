@@ -65,15 +65,8 @@ jobs:
           version: latest
           cache: true
 
-      # Core, Gui and Widgets, for the editor, which is built and tested but isn't in a release
-      - uses: jurplel/install-qt-action@v4
-        with:
-          version: "6.10.3"
-          archives: qtbase
-          cache: true
-
       - name: Configure
-        run: cmake --preset windows -DGMX_RELEASE=${{ needs.number.outputs.release }} -DGMX_BUILD_EDITOR=ON "-DCMAKE_PREFIX_PATH=$env:QT_ROOT_DIR"
+        run: cmake --preset windows -DGMX_RELEASE=${{ needs.number.outputs.release }}
 
       - name: Build
         run: cmake --build --preset windows-release
@@ -90,6 +83,46 @@ jobs:
           path: |
             build/windows/packages/*.zip
             build/windows/packages/*.exe
+
+  # On its own: a release doesn't wait for it, and isn't stopped by it
+  editor:
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: lukka/get-cmake@latest
+        with:
+          cmakeVersion: "^4.0.0"
+
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - uses: humbletim/install-vulkan-sdk@v1.2
+        with:
+          version: latest
+          cache: true
+
+      # Core, Gui and Widgets
+      - uses: jurplel/install-qt-action@v4
+        with:
+          version: "6.10.3"
+          archives: qtbase
+          cache: true
+
+      - name: Configure
+        run: cmake --preset windows -DGMX_BUILD_EDITOR=ON "-DCMAKE_PREFIX_PATH=$env:QT_ROOT_DIR"
+
+      - name: Build
+        run: cmake --build --preset windows-release --target gmx_editor_folder gmx_editor_window_tests
+
+      - name: Test
+        run: ctest --preset windows-release -R EditorWindow
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: win64-editor
+          path: build/windows/editor
 
   linux64:
     needs: number

@@ -11884,7 +11884,7 @@ CleanUp:
 CVkSurface* CShaderAPIDx8::GetBackBufferImage( Rect_t *pSrcRect, Rect_t *pDstRect, ImageFormat& format )
 {
 #if !defined( _X360 )
-	if ( !m_pBackBufferSurface || ( m_hFullScreenTexture == INVALID_SHADERAPI_TEXTURE_HANDLE ) )
+	if ( !m_pBackBufferSurface )
 		return NULL;
 
 	HRESULT hr;
@@ -11923,12 +11923,17 @@ CVkSurface* CShaderAPIDx8::GetBackBufferImage( Rect_t *pSrcRect, Rect_t *pDstRec
 	}
 	else
 	{
-		Texture_t *pTex = &GetTexture( m_hFullScreenTexture );
-		CVkTexture* pFullScreenTexture = (CVkTexture*)pTex->GetTexture();
-
 		D3DTEXTUREFILTERTYPE filter = ((pDstRect->width != pSrcRect->width) || (pDstRect->height != pSrcRect->height)) ? D3DTEXF_LINEAR : D3DTEXF_NONE;
 
-		hr = pFullScreenTexture->GetSurfaceLevel( 0, &pTmpSurface ); 
+		if ( m_hFullScreenTexture == INVALID_SHADERAPI_TEXTURE_HANDLE )
+		{
+			// programs that aren't the game may not have one
+			hr = Dx9Device()->CreateRenderTarget( desc.Width, desc.Height, desc.Format, D3DMULTISAMPLE_NONE, 0, TRUE, &pTmpSurface, NULL );
+		}
+		else
+		{
+			hr = ( (CVkTexture*)GetTexture( m_hFullScreenTexture ).GetTexture() )->GetSurfaceLevel( 0, &pTmpSurface );
+		}
 		if ( FAILED(hr) )
 			goto CleanUp;
 

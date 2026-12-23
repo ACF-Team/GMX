@@ -15,6 +15,8 @@ namespace gmx::editor
 	namespace
 	{
 		constexpr const char* Axes[] = {"X", "Y", "Z"};
+		/// How far from the middle a map goes
+		constexpr double Farthest = 1048576.0;
 
 		Property Number(std::string name, double value, double step, std::function<void(double, bool)> set)
 		{
@@ -79,6 +81,9 @@ namespace gmx::editor
 				number.unit = unit;
 				number.atRight = true;
 				number.wholeSteps = editor.snap && which == &Placement::origin;
+				const double most = which == &Placement::origin ? Farthest : which == &Placement::angles ? 36000.0 : 2.0 * Farthest;
+				number.min = -most;
+				number.max = most;
 				if (object.locked)
 					number.set = nullptr;
 				row.fields.push_back(std::move(number));
@@ -112,6 +117,7 @@ namespace gmx::editor
 					editor.ChangeObject("Dimensions", again, id, [&](Object& changed) { changed.placement.scale[axis] = to / size; });
 				});
 				number.min = 0.001;
+				number.max = 2.0 * Farthest;
 				number.atRight = true;
 				number.wholeSteps = editor.snap;
 				if (size <= 0.0 || object.locked)
@@ -317,15 +323,21 @@ namespace gmx::editor
 				if (!mesh || !*mesh)
 					return;
 				auto changed = **mesh;
+				bool any = false;
 				for (std::uint32_t face = 0; face < changed.FaceCount(); ++face)
 				{
 					if (changed.Material(face) != static_cast<std::uint32_t>(slot))
 						continue;
 					auto mapping = changed.Mapping(face);
+					const auto was = mapping;
 					fn(mapping);
+					if (mapping == was)
+						continue;
 					changed.SetMapping(face, mapping);
+					any = true;
 				}
-				object.shape = std::make_shared<const hammermesh::MeshData>(std::move(changed));
+				if (any)
+					object.shape = std::make_shared<const hammermesh::MeshData>(std::move(changed));
 			});
 		}
 
@@ -542,6 +554,8 @@ namespace gmx::editor
 			}));
 			target.fields.back().atRight = true;
 			target.fields.back().decimals = 1;
+			target.fields.back().min = -Farthest;
+			target.fields.back().max = Farthest;
 		}
 		panel.rows.push_back(std::move(target));
 		return {std::move(panel)};
@@ -564,6 +578,8 @@ namespace gmx::editor
 			});
 			number.atRight = true;
 			number.wholeSteps = editor.snap;
+			number.min = -2.0 * Farthest;
+			number.max = 2.0 * Farthest;
 			panel.rows.push_back(Row(axis == 0 ? "Move X" : Axes[axis], {std::move(number)}));
 		}
 		Property orientation;

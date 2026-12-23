@@ -21,6 +21,7 @@ set(logicSources
 	logic/object_tree.cpp
 	logic/pages.cpp
 	logic/properties.cpp
+	logic/sculpt_mode.cpp
 	logic/sample.cpp
 	logic/editor.cpp
 	logic/editor_commands.cpp

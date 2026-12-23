@@ -18,6 +18,7 @@ namespace gmx::editor
 		store.Set("texture_lock", editor.textureLock ? "1" : "0");
 		store.Set("grid", editor.grid);
 		store.Set("speed", editor.speed);
+		store.Set("sculpt", editor.sculpt.Text());
 	}
 
 	void TakeSettings(Editor& editor, const Store& store)
@@ -30,6 +31,7 @@ namespace gmx::editor
 		editor.textureLock = store.Is("texture_lock", editor.textureLock);
 		editor.SetGrid(store.Number("grid", editor.grid));
 		editor.SetSpeed(store.Number("speed", editor.speed));
+		editor.sculpt.Read(store.Get("sculpt"));
 	}
 
 	void SetFgd(Editor& editor, Store& store, std::size_t which, bool on)

@@ -5,6 +5,7 @@
 #include "editor/runs.h"
 #include "editor_qt/logic/navigate.h"
 #include "editor_qt/logic/numbers.h"
+#include "editor_qt/logic/sculpt_mode.h"
 #include "editor_qt/logic/transform.h"
 #include "gmx/math/transform.h"
 
@@ -64,6 +65,7 @@ namespace gmx::editor
 		AddViewCommands();
 		AddMeshCommands();
 		AddMakeCommands();
+		AddSculpting(*this);
 	}
 
 	LoadedMap LoadedMap::New(const std::filesystem::path& unsaved)
@@ -307,7 +309,7 @@ namespace gmx::editor
 		parts_ = to == Mode::Edit && mesh ? std::make_shared<const MeshParts>(MeshParts::Of(*mesh, static_cast<PartKind>(selectMode))) : nullptr;
 		shown_.ids.push_back(editing_);
 		shown_.selection = true;
-		tool = "tool.select_box";
+		tool = to == Mode::Sculpt ? InfoOf(sculpt.kind).id : "tool.select_box";
 		Tell(What::Tools);
 	}
 

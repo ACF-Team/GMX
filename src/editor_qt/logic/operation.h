@@ -32,6 +32,8 @@ namespace gmx::editor
 		bool ctrl = false;
 		bool shift = false;
 		bool alt = false;
+		/// A pen's, 1 for a mouse
+		double pressure = 1.0;
 	};
 
 	struct OperationInput
@@ -128,6 +130,9 @@ namespace gmx::editor
 		/// Over the view. The view may not be the one it runs in
 		virtual void Draw(const Editor&, const ViewState&, const MarkColors&, ViewShapes&) const {}
 
+		/// Whether the mouse comes back in at the other side of the view
+		virtual bool Wraps() const { return true; }
+
 		/// changed( again ) does it again with them. again is true while the same drag goes on
 		using Changed = std::function<void(bool again)>;
 		virtual std::vector<PropertyRow> Settings(const Editor&, Changed) { return {}; }
@@ -144,5 +149,9 @@ namespace gmx::editor
 		virtual bool Hover(const Editor& editor, const Pointer& at) = 0;
 		/// What dragging the one under the mouse does. Null for nothing there
 		virtual OperationPtr Grab(const Editor& editor, const Pointer& at) = 0;
+		/// The mouse went out of the view
+		virtual void Leave() {}
+		/// Whether it's there with the overlays off too
+		virtual bool Always(const Editor&) const { return false; }
 	};
 }

@@ -7,6 +7,7 @@
 #include "editor_qt/logic/entity_info.h"
 #include "editor_qt/logic/object_tree.h"
 #include "editor_qt/logic/operation.h"
+#include "editor_qt/logic/sculpt_settings.h"
 #include "editor_qt/logic/selection.h"
 
 #include <array>
@@ -289,6 +290,7 @@ namespace gmx::editor
 		void SetSelectMode(PartKind kind, bool expand = false);
 		/// Edit Mode shows and picks what's behind faces
 		bool xray = false;
+		SculptSettings sculpt;
 
 		/// What dragging in a view does with a tool, by the tool. Null when it's nothing there
 		std::map<std::string, std::function<OperationPtr(const Pointer& at)>> toolDrags;

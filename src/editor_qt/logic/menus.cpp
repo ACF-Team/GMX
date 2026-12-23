@@ -95,6 +95,8 @@ namespace gmx::editor
 				Sub("Entity", {Run("entity.tie"), Run("entity.to_world")}),
 			};
 		}
+		if (mode == Mode::Sculpt)
+			return {view, Sub("Sculpt", ObjectMenu(mode)), Sub("Mask", {Run("sculpt.mask_invert"), Run("sculpt.mask_clear")})};
 		return {
 			view,
 			Sub("Select", {Run("mesh.select_all"), Run("mesh.select_none"), Run("mesh.select_invert"), Line, Run("mesh.select_more"), Run("mesh.select_less"), Line, Run("mesh.select_linked")}),
@@ -112,6 +114,8 @@ namespace gmx::editor
 	{
 		if (mode == Mode::Edit)
 			return {Run("mesh.extrude"), Run("mesh.inset"), Line, Run("mesh.fill"), Line, Run("mesh.triangulate"), Run("mesh.to_quads"), Line, Run("mesh.flip")};
+		if (mode == Mode::Sculpt)
+			return {Run("sculpt.radius"), Run("sculpt.strength"), Line, Run("sculpt.front_faces"), Line, Run("sculpt.subdivide")};
 		return {Sub("Transform", {Run("object.move"), Run("object.rotate"), Run("object.scale")}), Sub("Apply", ApplyMenu()), Line, Run("object.duplicate"), Run("object.join"), Run("object.rename"), Line,
 			Run("edit.copy"), Run("edit.paste"), Line, Run("object.group"), Run("object.ungroup"), Line,
 			Sub("Show/Hide", {Run("object.show_hidden"), Run("object.hide"), Run("object.hide_unselected")}), Line, Run("object.delete")};
@@ -124,8 +128,18 @@ namespace gmx::editor
 			return {{"tool.select_box", "tool.tweak"}, {"tool.move", "tool.rotate", "tool.scale"}, {"tool.block", "tool.clip", "tool.curve", "tool.entity"},
 				{"tool.material", "tool.measure"}};
 		}
+		if (mode == Mode::Sculpt)
+		{
+			return {{"tool.brush_draw", "tool.brush_clay_strips", "tool.brush_inflate", "tool.brush_crease"}, {"tool.brush_smooth", "tool.brush_flatten"}, {"tool.brush_grab"},
+				{"tool.brush_mask"}};
+		}
 		return {{"tool.select_box", "tool.tweak"}, {"tool.move", "tool.rotate", "tool.scale"}, {"tool.block", "tool.clip"},
 			{"tool.extrude", "tool.inset", "tool.bevel", "tool.loop_cut", "tool.knife", "tool.poly_build", "tool.edge_slide"}, {"tool.material", "tool.measure"}};
+	}
+
+	Menu ModeMenu()
+	{
+		return {Run("mode.object"), Run("mode.edit"), Run("mode.sculpt")};
 	}
 
 	std::vector<std::vector<std::string>> TopBar()

@@ -97,6 +97,8 @@ namespace gmx::editor
 	inline constexpr const char* MaskGroup = ".sculpt_mask";
 	/// Null for none
 	const hammermesh::Array<float>* MaskOf(const hammermesh::MeshData& mesh);
+	/// Vertices with another mask in one of two meshes with as many
+	std::vector<std::uint32_t> ChangedMask(const hammermesh::MeshData& before, const hammermesh::MeshData& after);
 	/// What's hidden keeps its mask. Null when there's nothing to clear
 	MeshPtr WithoutMask(const MeshPtr& mesh);
 	MeshPtr WithMaskInverted(const MeshPtr& mesh);

@@ -2,6 +2,7 @@
 
 #include "editor/bounds.h"
 #include "editor/runs.h"
+#include "editor/sculpt.h"
 #include "gmx/math/transform.h"
 
 #include <algorithm>
@@ -20,6 +21,8 @@ namespace gmx::editor
 		/// Edges, past which what's selected is shown by its box
 		constexpr std::uint32_t MostOutlined = 20000;
 		constexpr std::size_t MostOutlines = 400000;
+		/// How dark all of the mask is
+		constexpr float MaskDark = 160.0f;
 
 		const hammermesh::MeshData* MeshOf(const Object& object)
 		{
@@ -299,7 +302,8 @@ namespace gmx::editor
 			target_.SetPlace(big.place, matrix);
 		const bool edited = editor_.mode != Mode::Object && editor_.Editing() == id;
 		const auto parts = edited ? editor_.Parts() : nullptr;
-		if (big.mesh == mesh && big.parts == parts && big.edited == edited)
+		const bool sculpted = edited && editor_.mode == Mode::Sculpt, wired = sculpted && wires;
+		if (big.mesh == mesh && big.parts == parts && big.edited == edited && big.sculpted == sculpted && big.wired == wired)
 			return;
 		const auto links = LinksOf(*mesh, big.links);
 		const bool same = links == big.links && !big.pieces.empty();
@@ -328,18 +332,30 @@ namespace gmx::editor
 			big.pieces.emplace_back();
 			surfaces.assign(big.pieces.size(), 1);
 			marks = surfaces;
+			big.normals.resize(mesh->FaceCount());
+			ForEach(big.normals.size(), 1024, Threads::All, [&](std::size_t f) { big.normals[f] = FaceNormal(*mesh, static_cast<std::uint32_t>(f)).ToFloat(); });
 		}
 		else
 		{
 			surfaces.assign(big.pieces.size(), 0);
 			if (big.mesh != mesh)
 			{
-				for (const auto face : ChangedFaces(*big.mesh, *mesh, *links))
+				const auto faces = ChangedFaces(*big.mesh, *mesh, *links);
+				ForEach(faces.size(), 1024, ThreadsFor(faces.size()), [&](std::size_t i) { big.normals[faces[i]] = FaceNormal(*mesh, faces[i]).ToFloat(); });
+				for (const auto face : faces)
 					surfaces[big.pieceOf[face]] = 1;
 			}
 			marks = surfaces;
+			if (sculpted && big.mesh != mesh)
+			{
+				for (const auto vertex : ChangedMask(*big.mesh, *mesh))
+				{
+					for (const auto corner : links->CornersOf(vertex))
+						marks[big.pieceOf[links->FaceOf(corner)]] = 1;
+				}
+			}
 			marks.back() = 1;
-			if (big.edited != edited || !big.parts != !parts || (parts && (parts->kind != big.parts->kind || !big.parts->Fits(*mesh))))
+			if (big.edited != edited || big.sculpted != sculpted || big.wired != wired || !big.parts != !parts || (parts && (parts->kind != big.parts->kind || !big.parts->Fits(*mesh))))
 				std::ranges::fill(marks, std::uint8_t(1));
 			else if (parts && parts != big.parts)
 			{
@@ -378,6 +394,8 @@ namespace gmx::editor
 		big.links = links;
 		big.parts = parts;
 		big.edited = edited;
+		big.sculpted = sculpted;
+		big.wired = wired;
 		std::vector<std::uint32_t> both, only;
 		for (std::uint32_t i = 0; i < big.pieces.size(); ++i)
 		{
@@ -410,9 +428,11 @@ namespace gmx::editor
 			Vector3d corner;
 			std::vector<SurfacePart> parts;
 			std::vector<MeshMark> marks[3];
+			std::vector<MeshMark> wires;
 		};
 		const auto& mesh = *big.mesh;
 		const auto* parts = big.parts && big.parts->Fits(mesh) ? big.parts.get() : nullptr;
+		const auto* mask = MaskOf(mesh);
 		std::vector<Work> made(pieces.size());
 		ForEach(pieces.size(), 4, pieces.size() > 4 ? Threads::All : Threads::One, [&](std::size_t i) {
 			const auto& piece = big.pieces[pieces[i]];
@@ -421,10 +441,36 @@ namespace gmx::editor
 			if (!piece.faces.empty())
 				work.corner = PointOf(mesh, mesh.cornerVerts[mesh.FaceStart(piece.faces.front())]);
 			if (surfaces && !loose)
-				work.parts = SurfaceOf(mesh, *big.links, piece.faces, work.corner);
+				work.parts = SurfaceOf(mesh, *big.links, piece.faces, work.corner, nullptr, big.normals);
+			const auto place = [&](std::uint32_t vertex) { return (PointOf(mesh, vertex) - work.corner).ToFloat(); };
+			std::vector<std::uint32_t> triangles;
+			if (big.sculpted)
+			{
+				const auto dark = [&](std::uint32_t vertex) { return static_cast<ShapeColor>((*mask)[vertex] * MaskDark) << 24; };
+				for (const auto face : piece.faces)
+				{
+					if (mesh.FaceHidden(face))
+						continue;
+					const auto first = mesh.FaceStart(face), end = first + mesh.FaceSize(face);
+					bool masked = false;
+					for (auto corner = first; corner < end; ++corner)
+					{
+						masked = masked || (mask && (*mask)[mesh.cornerVerts[corner]] > 0.0f);
+						if (const auto e = mesh.cornerEdges[corner]; big.wired && big.links->CornerOfEdge(e) == corner)
+						{
+							for (const auto vertex : {mesh.edges[e].a, mesh.edges[e].b})
+								work.wires.push_back({place(vertex), colors_.wire});
+						}
+					}
+					if (!masked)
+						continue;
+					hammermesh::Triangulate(mesh, face, triangles);
+					for (const auto corner : triangles)
+						work.marks[0].push_back({place(mesh.cornerVerts[corner]), dark(mesh.cornerVerts[corner])});
+				}
+			}
 			if (!parts)
 				return;
-			const auto place = [&](std::uint32_t vertex) { return (PointOf(mesh, vertex) - work.corner).ToFloat(); };
 			const auto active = [&](PartKind kind, std::uint32_t which) { return parts->kind == kind && parts->active == which; };
 			const auto edge = [&](std::uint32_t e) {
 				for (const auto vertex : {mesh.edges[e].a, mesh.edges[e].b})
@@ -454,7 +500,6 @@ namespace gmx::editor
 				}
 				return;
 			}
-			std::vector<std::uint32_t> triangles;
 			for (const auto face : piece.faces)
 			{
 				if (mesh.FaceHidden(face))
@@ -490,6 +535,8 @@ namespace gmx::editor
 				if (!made[i].marks[k].empty())
 					piece.marks.push_back(target_.MakeMarks(big.place, made[i].corner, kinds[k], layers[k], made[i].marks[k]));
 			}
+			if (!made[i].wires.empty())
+				piece.marks.push_back(target_.MakeMarks(big.place, made[i].corner, MarkKind::Lines, MarkLayer::Wire, made[i].wires));
 		}
 	}
 

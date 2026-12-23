@@ -606,6 +606,8 @@ namespace gmx::editor
 			const auto parts = editor.Parts();
 			texts.push_back(std::string(names[editor.selectMode]) + " " + NumberText(parts ? static_cast<double>(parts->Count()) : 0.0) + "/" + NumberText(count));
 		}
+		else if (editor.mode == Mode::Sculpt && active)
+			texts.push_back("Verts " + NumberText(std::get<MeshPtr>(active->shape)->VertexCount()));
 		else
 			texts.push_back("Objects " + NumberText(static_cast<double>(editor.SelectedObjects())) + "/" + NumberText(static_cast<double>(editor.ObjectCount())));
 		if (const auto box = active ? editor.Places().BoundsOf(active->id) : Box(); !box.Empty() && !std::holds_alternative<std::monostate>(active->shape))

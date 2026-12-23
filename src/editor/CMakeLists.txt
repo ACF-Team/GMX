@@ -26,6 +26,7 @@ add_library(gmx_editor STATIC
 	session.cpp
 	shared_text.cpp
 	spatial_index.cpp
+	subdivide.cpp
 	table.cpp
 	text.cpp
 )

@@ -103,10 +103,14 @@ namespace gmx::editor
 			std::vector<Piece> pieces;
 			/// By face
 			std::vector<std::uint32_t> pieceOf;
+			std::vector<math::Vector3f> normals;
 			std::vector<int> wires;
 			/// Drawn with its parts marked
 			MeshPartsPtr parts;
 			bool edited = false;
+			/// In Sculpt Mode, with its mask over it and edges by piece
+			bool sculpted = false;
+			bool wired = false;
 		};
 		/// What Update makes on other threads
 		struct Made

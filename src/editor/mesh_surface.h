@@ -58,9 +58,10 @@ namespace gmx::editor
 	/// Out of a face's front, as long as twice its area
 	math::Vector3d FaceNormal(const hammermesh::MeshData& mesh, std::uint32_t face);
 	/// Faces that aren't hidden, by material. Places are from corner once matrix has moved them. Smooth where the faces
-	/// at a vertex share a smoothing group, or without any where they're within 25 degrees
+	/// at a vertex share a smoothing group, or without any where they're within 25 degrees. normals are the faces', when
+	/// they're known already
 	std::vector<SurfacePart> SurfaceOf(const hammermesh::MeshData& mesh, const MeshLinks& links, std::span<const std::uint32_t> faces, const math::Vector3d& corner,
-		const math::Matrix3x4d* matrix = nullptr);
+		const math::Matrix3x4d* matrix = nullptr, std::span<const math::Vector3f> normals = {});
 
 	/// Faces that look different in two meshes with the same faces, those next to a moved one with them. In order
 	std::vector<std::uint32_t> ChangedFaces(const hammermesh::MeshData& before, const hammermesh::MeshData& after, const MeshLinks& links);

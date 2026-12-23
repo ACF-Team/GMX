@@ -142,7 +142,8 @@ TEST(EditorCommands, MenusHaveOnlyRealOnes)
 	};
 	check(WindowMenus(editor));
 	check(AreaMenu());
-	for (auto mode : {Mode::Object, Mode::Edit})
+	check(ModeMenu());
+	for (auto mode : {Mode::Object, Mode::Edit, Mode::Sculpt})
 	{
 		check(ViewMenus(mode));
 		check(ObjectMenu(mode));

@@ -26,37 +26,6 @@ namespace gmx::editor
 		/// How much Crease pulls together
 		constexpr double Pinch = 0.5;
 
-		Threads For(std::size_t count)
-		{
-			return count > 2 * Run ? Threads::All : Threads::One;
-		}
-
-		/// True for the first to ask
-		bool Take(std::uint8_t& flag)
-		{
-			std::atomic_ref<std::uint8_t> shared(flag);
-			return !shared.load(std::memory_order_relaxed) && !shared.exchange(1, std::memory_order_relaxed);
-		}
-
-		/// fn(i, list) for each of some, and all the lists together
-		template <class Fn>
-		std::vector<std::uint32_t> Collected(std::size_t count, Fn&& fn)
-		{
-			const std::size_t runs = (count + Run - 1) / Run;
-			std::vector<std::vector<std::uint32_t>> found(runs);
-			ForEach(count, Run, For(count), [&](std::size_t i) { fn(i, found[i / Run]); });
-			if (runs == 1)
-				return std::move(found.front());
-			std::size_t total = 0;
-			for (const auto& some : found)
-				total += some.size();
-			std::vector<std::uint32_t> all;
-			all.reserve(total);
-			for (const auto& some : found)
-				all.insert(all.end(), some.begin(), some.end());
-			return all;
-		}
-
 		Vector3d Of(const Double3& v)
 		{
 			return {v.x, v.y, v.z};
@@ -161,6 +130,29 @@ namespace gmx::editor
 	{
 		const int group = GroupOf(mesh);
 		return group >= 0 ? &mesh.groups[static_cast<std::size_t>(group)].weights : nullptr;
+	}
+
+	std::vector<std::uint32_t> ChangedMask(const MeshData& before, const MeshData& after)
+	{
+		const auto *a = MaskOf(before), *b = MaskOf(after);
+		std::vector<std::uint32_t> changed;
+		if (!a && !b)
+			return changed;
+		const auto& some = b ? *b : *a;
+		for (std::size_t page = 0; page < some.PageCount(); ++page)
+		{
+			if (a && b && b->SharesPage(*a, page))
+				continue;
+			std::size_t count = 0;
+			some.Page(page, count);
+			for (std::size_t i = 0; i < count; ++i)
+			{
+				const auto vertex = (page << Array<float>::PageBits) + i;
+				if ((a ? (*a)[vertex] : 0.0f) != (b ? (*b)[vertex] : 0.0f))
+					changed.push_back(static_cast<std::uint32_t>(vertex));
+			}
+		}
+		return changed;
 	}
 
 	MeshPtr WithoutMask(const MeshPtr& mesh)
@@ -369,7 +361,7 @@ namespace gmx::editor
 
 	bool SculptMesh::SetScale(const Vector3d& scale)
 	{
-		if (!(std::min({std::abs(scale.x), std::abs(scale.y), std::abs(scale.z)}) > 1e-9) || !std::isfinite(LengthSqr(scale)))
+		if (!(std::min({std::abs(scale.x), std::abs(scale.y), std::abs(scale.z)}) >= 1e-6) || !std::isfinite(LengthSqr(scale)))
 			return false;
 		scale_ = scale;
 		return true;
@@ -459,15 +451,15 @@ namespace gmx::editor
 		const auto faces = Collected(stale_.size(), [&](std::size_t i, std::vector<std::uint32_t>& found) {
 			for (const auto corner : links_->CornersOf(stale_[i]))
 			{
-				if (const auto face = links_->FaceOf(corner); editor::Take(marksF_[face]))
+				if (const auto face = links_->FaceOf(corner); First(marksF_[face]))
 					found.push_back(face);
 			}
 		});
-		MakeNormals(faces, For(faces.size()));
+		MakeNormals(faces, ThreadsFor(faces.size()));
 		const auto vertices = Collected(faces.size(), [&](std::size_t i, std::vector<std::uint32_t>& found) {
 			for (auto c = faceFirst_[faces[i]]; c < faceFirst_[faces[i]] + faceSize_[faces[i]]; ++c)
 			{
-				if (const auto vertex = cornerVerts_[c]; editor::Take(marksV_[vertex]))
+				if (const auto vertex = cornerVerts_[c]; First(marksV_[vertex]))
 					found.push_back(vertex);
 			}
 		});
@@ -480,7 +472,7 @@ namespace gmx::editor
 				saved_.emplace_back(vertex, normals_[vertex]);
 			}
 		}
-		ForEach(vertices.size(), Run, For(vertices.size()), [&](std::size_t i) { normals_[vertices[i]] = VertexNormal(vertices[i]); });
+		ForEach(vertices.size(), Run, ThreadsFor(vertices.size()), [&](std::size_t i) { normals_[vertices[i]] = VertexNormal(vertices[i]); });
 		for (const auto face : faces)
 		{
 			marksF_[face] = 0;

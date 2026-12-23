@@ -33,10 +33,12 @@ namespace gmx::editor
 			Color,
 			/// Runs set
 			Button,
+			/// Its points as a curve
+			Graph,
 		};
 
 		Kind kind = Kind::Text;
-		/// Shown inside a stacked number and on a button
+		/// Shown inside a stacked number and on a button, and the tooltip of a check with an icon
 		std::string name;
 		Value value;
 		double min = -std::numeric_limits<double>::infinity();
@@ -48,10 +50,14 @@ namespace gmx::editor
 		int decimals = 4;
 		std::string unit;
 		std::vector<Choice> choices;
-		/// At its right end
+		/// At its right end. A check with one is a button of it, a letter for its text
 		std::string icon;
 		/// A number at the right end of its field
 		bool atRight = false;
+		/// A number's field is filled up to it from min to max, by this power of how far it's filled. 0 for no filling
+		double slider = 0.0;
+		/// From 0 to 1, left to right
+		std::vector<double> points;
 		/// A drag only sets it once it's let go of
 		bool atEnd = false;
 		/// Null for one that can't be changed. again is true while the same drag goes on

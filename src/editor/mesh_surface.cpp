@@ -4,10 +4,12 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cstring>
 #include <map>
 #include <optional>
 #include <ranges>
+#include <utility>
 
 namespace gmx::editor
 {
@@ -53,14 +55,53 @@ namespace gmx::editor
 				std::size_t count = 0;
 				const auto* a = before.Page(page, count);
 				const auto* b = after.Page(page, count);
-				for (std::size_t i = 0; i < count; ++i)
+				constexpr std::size_t some = 64;
+				for (std::size_t run = 0; run < count; run += some)
 				{
-					if (std::memcmp(a + i, b + i, sizeof(T)) != 0)
-						fn(static_cast<std::uint32_t>((page << hammermesh::Array<T>::PageBits) + i));
+					const auto end = std::min(count, run + some);
+					if (std::memcmp(a + run, b + run, (end - run) * sizeof(T)) == 0)
+						continue;
+					for (std::size_t i = run; i < end; ++i)
+					{
+						if (std::memcmp(a + i, b + i, sizeof(T)) != 0)
+							fn(static_cast<std::uint32_t>((page << hammermesh::Array<T>::PageBits) + i));
+					}
 				}
 			}
 			return true;
 		}
+
+		/// The vertices a part has so far, for corners that look the same to share one
+		class Shared
+		{
+		public:
+			explicit Shared(std::size_t corners) : places_(std::bit_ceil(corners * 2 + 16), {None, 0, 0}) {}
+
+			std::uint32_t Of(std::uint32_t part, std::uint32_t vertex, const SurfaceVertex& looks, std::vector<SurfaceVertex>& vertices)
+			{
+				const std::size_t mask = places_.size() - 1;
+				for (std::size_t at = vertex * std::size_t(0x9E3779B1) & mask;; at = (at + 1) & mask)
+				{
+					auto& place = places_[at];
+					if (place.vertex == None)
+					{
+						place = {vertex, part, static_cast<std::uint32_t>(vertices.size())};
+						vertices.push_back(looks);
+						return place.index;
+					}
+					if (place.vertex == vertex && place.part == part && std::memcmp(&vertices[place.index], &looks, sizeof(looks)) == 0)
+						return place.index;
+				}
+			}
+
+		private:
+			static constexpr std::uint32_t None = ~0u;
+			struct Place
+			{
+				std::uint32_t vertex, part, index;
+			};
+			std::vector<Place> places_;
+		};
 	}
 
 	MeshLinks::MeshLinks(const MeshData& mesh, Threads)
@@ -114,7 +155,8 @@ namespace gmx::editor
 		return normal;
 	}
 
-	std::vector<SurfacePart> SurfaceOf(const MeshData& mesh, const MeshLinks& links, std::span<const std::uint32_t> faces, const Vector3d& corner, const math::Matrix3x4d* matrix)
+	std::vector<SurfacePart> SurfaceOf(const MeshData& mesh, const MeshLinks& links, std::span<const std::uint32_t> faces, const Vector3d& corner, const math::Matrix3x4d* matrix,
+		std::span<const math::Vector3f> normals)
 	{
 		std::vector<SurfacePart> parts;
 		std::map<std::uint32_t, std::size_t> byMaterial;
@@ -130,8 +172,12 @@ namespace gmx::editor
 			turned.SetColumn(1, Cross(z, x) * sign);
 			turned.SetColumn(2, Cross(x, y) * sign);
 		}
-		std::vector<Vector3d> around;
-		std::vector<std::uint32_t> triangles;
+		std::vector<std::uint32_t> triangles, places;
+		std::size_t corners = 0;
+		for (const auto face : faces)
+			corners += mesh.FaceSize(face);
+		Shared shared(corners);
+		const auto normalOf = [&](std::uint32_t face) { return normals.empty() ? FaceNormal(mesh, face) : Vector3d(normals[face]); };
 		for (const auto face : faces)
 		{
 			if (mesh.FaceHidden(face))
@@ -142,8 +188,8 @@ namespace gmx::editor
 				parts.push_back({material, {}, {}});
 			auto& part = parts[place->second];
 			const auto first = mesh.FaceStart(face), count = mesh.FaceSize(face);
-			const auto base = static_cast<std::uint32_t>(part.vertices.size());
-			const auto own = FaceNormal(mesh, face);
+			places.resize(count);
+			const auto own = normalOf(face);
 			const double length = Length(own);
 			const auto front = length > 0.0 ? own / length : Vector3d{0.0, 0.0, 1.0};
 			const auto groups = mesh.Smoothing(face);
@@ -151,18 +197,24 @@ namespace gmx::editor
 			for (auto c = first; c < first + count; ++c)
 			{
 				const auto vertex = mesh.cornerVerts[c];
-				auto normal = own;
+				// in the same order for every face there
+				Vector3d normal;
+				bool has = false;
 				for (const auto other : links.CornersOf(vertex))
 				{
 					const auto beside = links.FaceOf(other);
 					if (beside == face)
+					{
+						if (!std::exchange(has, true))
+							normal += own;
 						continue;
-					const auto its = FaceNormal(mesh, beside);
+					}
+					const auto its = normalOf(beside);
 					const auto theirs = mesh.Smoothing(beside);
 					if (groups | theirs ? (groups & theirs) != 0 : Dot(its, front) > SmoothDot * Length(its))
 						normal += its;
 				}
-				auto& out = part.vertices.emplace_back();
+				SurfaceVertex out;
 				const auto& position = mesh.positions[vertex];
 				auto at = At(mesh, vertex);
 				if (matrix)
@@ -182,12 +234,13 @@ namespace gmx::editor
 				const auto color = mesh.Colour(vertex), blend = mesh.Blend(vertex);
 				out.color = std::uint32_t(color.v[3]) << 24 | std::uint32_t(color.v[0]) << 16 | std::uint32_t(color.v[1]) << 8 | color.v[2];
 				out.blend = std::uint32_t(blend.v[2]) << 24 | std::uint32_t(blend.v[0]) << 8 | blend.v[1];
+				places[c - first] = shared.Of(static_cast<std::uint32_t>(place->second), vertex, out, part.vertices);
 			}
 			hammermesh::Triangulate(mesh, face, triangles);
 			for (std::size_t k = 0; k + 2 < triangles.size(); k += 3)
 			{
 				for (std::size_t i = 0; i < 3; ++i)
-					part.indices.push_back(base + triangles[k + (mirrored ? 2 - i : i)] - first);
+					part.indices.push_back(places[triangles[k + (mirrored ? 2 - i : i)] - first]);
 			}
 		}
 		return parts;
@@ -201,16 +254,8 @@ namespace gmx::editor
 			for (const auto corner : links.CornersOf(v))
 				changed[links.FaceOf(corner)] = 1;
 		};
-		// the light on what's next to it changes too
-		auto moved = [&](std::uint32_t v) {
-			for (const auto corner : links.CornersOf(v))
-			{
-				const auto beside = links.FaceOf(corner);
-				const auto first = after.FaceStart(beside);
-				for (auto c = first; c < first + after.FaceSize(beside); ++c)
-					vertex(after.cornerVerts[c]);
-			}
-		};
+		std::vector<std::uint32_t> moves;
+		auto moved = [&](std::uint32_t v) { moves.push_back(v); };
 		auto corner = [&](std::uint32_t c) {
 			if (links.FaceOf(c) != MeshLinks::None)
 				changed[links.FaceOf(c)] = 1;
@@ -227,11 +272,47 @@ namespace gmx::editor
 			!Different(before.faceMaterials, after.faceMaterials, face, std::optional(0u)) || !Different(before.faceMappings, after.faceMappings, face, std::optional(after.defaultMapping)) || !Different(before.hiddenFaces, after.hiddenFaces, face, std::optional(std::uint8_t(0))) ||
 			!Different(before.hiddenVertices, after.hiddenVertices, vertex, std::optional(std::uint8_t(0))) || !Different(before.smoothingGroups, after.smoothingGroups, smooth, std::optional(0u)) || !Different(before.uvs, after.uvs, corner))
 			std::ranges::fill(changed, std::uint8_t(1));
-		std::vector<std::uint32_t> faces;
-		for (std::uint32_t f = 0; f < changed.size(); ++f)
+		else if (!moves.empty())
 		{
-			if (changed[f])
-				faces.push_back(f);
+			// the light on what's next to a moved face changes too
+			std::vector<std::uint8_t> marked(after.FaceCount()), around(after.VertexCount());
+			const auto beside = Collected(moves.size(), [&](std::size_t i, std::vector<std::uint32_t>& found) {
+				for (const auto c : links.CornersOf(moves[i]))
+				{
+					if (First(marked[links.FaceOf(c)]))
+						found.push_back(links.FaceOf(c));
+				}
+			});
+			const auto vertices = Collected(beside.size(), [&](std::size_t i, std::vector<std::uint32_t>& found) {
+				const auto first = after.FaceStart(beside[i]);
+				for (auto c = first; c < first + after.FaceSize(beside[i]); ++c)
+				{
+					if (First(around[after.cornerVerts[c]]))
+						found.push_back(after.cornerVerts[c]);
+				}
+			});
+			ForEach(vertices.size(), 1024, ThreadsFor(vertices.size()), [&](std::size_t i) {
+				for (const auto c : links.CornersOf(vertices[i]))
+					First(changed[links.FaceOf(c)]);
+			});
+		}
+		std::vector<std::uint32_t> faces;
+		for (std::size_t f = 0; f < changed.size();)
+		{
+			// most aren't
+			std::uint64_t eight = 1;
+			if (f + 8 <= changed.size())
+				std::memcpy(&eight, changed.data() + f, 8);
+			if (!eight)
+			{
+				f += 8;
+				continue;
+			}
+			for (const auto end = std::min(changed.size(), f + 8); f < end; ++f)
+			{
+				if (changed[f])
+					faces.push_back(static_cast<std::uint32_t>(f));
+			}
 		}
 		return faces;
 	}

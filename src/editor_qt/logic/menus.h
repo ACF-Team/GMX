@@ -14,6 +14,8 @@ namespace gmx::editor
 	/// Those with a key of their own
 	Menu AddMenu(Mode mode);
 	Menu ApplyMenu();
+	/// Ctrl Tab's and the mode button's
+	Menu ModeMenu();
 
 	/// Commands of the tool panel, in groups
 	std::vector<std::vector<std::string>> Tools(Mode mode);

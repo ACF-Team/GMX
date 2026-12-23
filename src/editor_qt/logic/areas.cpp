@@ -8,10 +8,12 @@
 
 namespace gmx::editor
 {
-	Areas::Areas(std::string kind, std::string state) : root_(std::make_unique<Node>())
+	Areas::Areas(std::string kind, std::string state) : Areas(Area{0, std::move(kind), std::move(state), {}}) {}
+
+	Areas::Areas(Area only) : root_(std::make_unique<Node>())
 	{
-		root_->id = next_++;
-		root_->area = {root_->id, std::move(kind), std::move(state)};
+		root_->id = only.id = next_++;
+		root_->area = std::move(only);
 	}
 
 	Areas::Node* Areas::Node_(Node& from, int id)
@@ -116,24 +118,29 @@ namespace gmx::editor
 		auto* area = Find(id);
 		if (!area)
 			return 0;
-		return Add(id, sideBySide ? Where::Right : Where::Below, area->kind, area->state, 1.0 - std::clamp(at, 0.05, 0.95));
+		return Add(id, sideBySide ? Where::Right : Where::Below, Area(*area), 1.0 - std::clamp(at, 0.05, 0.95));
 	}
 
 	Areas::AreaId Areas::Add(AreaId beside, Where where, std::string kind, std::string state, double share)
+	{
+		return Add(beside, where, Area{0, std::move(kind), std::move(state), {}}, share);
+	}
+
+	Areas::AreaId Areas::Add(AreaId beside, Where where, Area area, double share)
 	{
 		auto* node = Node_(*root_, beside);
 		if (!node || !node->IsArea())
 			return 0;
 		if (where == Where::Over)
 		{
-			node->area.kind = std::move(kind);
-			node->area.state = std::move(state);
+			area.id = node->id;
+			node->area = std::move(area);
 			return node->id;
 		}
 		share = std::clamp(share, 0.05, 0.95);
 		auto added = std::make_unique<Node>();
-		added->id = next_++;
-		added->area = {added->id, std::move(kind), std::move(state)};
+		added->id = area.id = next_++;
+		added->area = std::move(area);
 		added->share = share;
 		auto kept = std::make_unique<Node>();
 		kept->id = node->id;
@@ -192,6 +199,17 @@ namespace gmx::editor
 		return true;
 	}
 
+	void Areas::SetKind(AreaId id, const std::string& kind)
+	{
+		auto* area = Find(id);
+		if (!area || area->kind == kind)
+			return;
+		area->others[area->kind] = std::move(area->state);
+		auto kept = area->others.extract(kind);
+		area->state = kept ? std::move(kept.mapped()) : std::string();
+		area->kind = kind;
+	}
+
 	void Areas::Swap(AreaId a, AreaId b)
 	{
 		auto *first = Node_(*root_, a), *second = Node_(*root_, b);
@@ -208,11 +226,217 @@ namespace gmx::editor
 			return false;
 		auto moved = *area;
 		Close(id);
-		const auto place = Add(to, where, std::move(moved.kind), std::move(moved.state));
+		const auto place = Add(to, where, std::move(moved));
 		// it stays the same area
 		auto* node = Node_(*root_, place);
 		node->id = node->area.id = id;
 		return true;
+	}
+
+	void Areas::Spread(const Node& node, const Part& in, bool uSideways, std::vector<Part>& parts)
+	{
+		if (node.IsArea())
+		{
+			parts.push_back(in);
+			parts.back().area = node.area;
+			return;
+		}
+		const bool acrossU = node.sideBySide == uSideways;
+		const double from = acrossU ? in.u0 : in.v0, length = (acrossU ? in.u1 : in.v1) - from;
+		double share = 0.0;
+		for (const auto& child : node.children)
+		{
+			auto part = in;
+			(acrossU ? part.u0 : part.v0) = from + share * length;
+			share += child->share;
+			if (child != node.children.back())
+				(acrossU ? part.u1 : part.v1) = from + share * length;
+			Spread(*child, part, uSideways, parts);
+		}
+	}
+
+	// null when no straight cut goes through all of them
+	std::unique_ptr<Areas::Node> Areas::Divide(std::vector<Part> parts, bool acrossU, bool uSideways, int depth)
+	{
+		auto node = std::make_unique<Node>();
+		if (parts.size() == 1)
+		{
+			node->id = parts.front().area.id;
+			node->area = std::move(parts.front().area);
+			return node;
+		}
+		if (depth > 1)
+			return nullptr;
+		constexpr double Near = 1.0e-6;
+		const auto from = acrossU ? &Part::u0 : &Part::v0, to = acrossU ? &Part::u1 : &Part::v1;
+		std::ranges::stable_sort(parts, {}, from);
+		const double start = parts.front().*from;
+		double end = start, whole = start;
+		for (const auto& part : parts)
+			whole = std::max(whole, part.*to);
+		std::vector<std::vector<Part>> groups;
+		std::vector<double> shares;
+		for (auto& part : parts)
+		{
+			if (groups.empty() || part.*from >= end - Near)
+			{
+				groups.emplace_back();
+				shares.push_back(0.0);
+			}
+			const double last = std::max(end, part.*to);
+			shares.back() += (last - end) / (whole - start);
+			end = last;
+			groups.back().push_back(std::move(part));
+		}
+		if (groups.size() == 1)
+			return Divide(std::move(groups.front()), !acrossU, uSideways, depth + 1);
+		node->id = next_++;
+		node->sideBySide = acrossU == uSideways;
+		for (std::size_t i = 0; i < groups.size(); ++i)
+		{
+			auto child = Divide(std::move(groups[i]), !acrossU, uSideways);
+			if (!child)
+				return nullptr;
+			child->share = shares[i];
+			node->children.push_back(std::move(child));
+		}
+		return node;
+	}
+
+	bool Areas::Join(AreaId id, AreaId over, const Rect& all)
+	{
+		// the row or column with each of them in another part
+		auto* split = root_.get();
+		std::size_t one = 0, other = 0;
+		while (Find(id) && Find(over) && id != over)
+		{
+			const auto has = [&](AreaId area) {
+				return static_cast<std::size_t>(std::ranges::find_if(split->children, [&](const auto& child) { return Node_(*child, area) != nullptr; }) - split->children.begin());
+			};
+			one = has(id);
+			other = has(over);
+			if (one != other)
+				break;
+			split = split->children[one].get();
+		}
+		if (std::max(one, other) - std::min(one, other) != 1)
+			return false;
+		std::vector<std::pair<int, Rect>> splits;
+		Place(*root_, all, nullptr, nullptr, &splits);
+		const auto rect = std::ranges::find(splits, split->id, &std::pair<int, Rect>::first)->second;
+		const bool wide = split->sideBySide;
+		const auto left = std::min(one, other);
+		const double edge = split->children[left]->share, whole = edge + split->children[left + 1]->share;
+		std::vector<Part> parts;
+		Spread(*split->children[left], {{}, 0.0, edge, 0.0, 1.0}, wide, parts);
+		Spread(*split->children[left + 1], {{}, edge, whole, 0.0, 1.0}, wide, parts);
+
+		// what's nearly in line gets in line
+		const double near = MinHeight / 2.0 / std::max(1, wide ? rect.height : rect.width);
+		std::vector<double> ends{0.0, 1.0};
+		for (const auto& part : parts)
+			ends.insert(ends.end(), {part.v0, part.v1});
+		std::ranges::sort(ends);
+		const auto inLine = [&](double v) {
+			if (v > 1.0 - near)
+				return 1.0;
+			double line = 0.0;
+			for (double end : ends)
+				line = end <= v && end - line > near ? end : line;
+			return line;
+		};
+		for (auto& part : parts)
+		{
+			part.v0 = inLine(part.v0);
+			part.v1 = inLine(part.v1);
+		}
+
+		const auto partOf = [&](AreaId area) { return std::ranges::find_if(parts, [&](const Part& part) { return part.area.id == area; }); };
+		const auto was = *partOf(id), taken = *partOf(over);
+		const bool isLeft = one < other;
+		if ((isLeft ? was.u1 : was.u0) != edge || (isLeft ? taken.u0 : taken.u1) != edge)
+			return false;
+		const double from = std::max(was.v0, taken.v0), to = std::min(was.v1, taken.v1);
+		if (to - from < near)
+			return false;
+		parts.erase(partOf(over));
+		auto& grown = *partOf(id);
+		grown.v0 = from;
+		grown.v1 = to;
+		(isLeft ? grown.u1 : grown.u0) = isLeft ? taken.u1 : taken.u0;
+
+		const auto add = [&](const Part& of, double v0, double v1) {
+			auto part = of;
+			part.v0 = v0;
+			part.v1 = v1;
+			if (std::ranges::any_of(parts, [&](const Part& each) { return each.area.id == of.area.id; }))
+				part.area.id = next_++;
+			parts.push_back(std::move(part));
+		};
+		// what's beside the hole across the edge, then what's in line with it, then the same again
+		const auto fill = [&](double v0, double v1) {
+			std::vector<Part*> beside;
+			for (auto& part : parts)
+			{
+				if ((isLeft ? part.u0 : part.u1) == edge && part.v0 < v1 && part.v1 > v0)
+					beside.push_back(&part);
+			}
+			if (!beside.empty() && std::ranges::all_of(beside, [&](const Part* part) { return part->v0 >= v0 && part->v1 <= v1; }))
+			{
+				for (auto* part : beside)
+					(isLeft ? part->u0 : part->u1) = isLeft ? was.u0 : was.u1;
+				return;
+			}
+			for (auto& part : parts)
+			{
+				if (part.u0 != was.u0 || part.u1 != was.u1 || (part.v1 != v0 && part.v0 != v1))
+					continue;
+				(part.v1 == v0 ? part.v1 : part.v0) = part.v1 == v0 ? v1 : v0;
+				return;
+			}
+			add(was, v0, v1);
+		};
+		if (taken.v0 < from)
+			add(taken, taken.v0, from);
+		if (taken.v1 > to)
+			add(taken, to, taken.v1);
+		if (was.v0 < from)
+			fill(was.v0, from);
+		if (was.v1 > to)
+			fill(to, was.v1);
+
+		auto joined = Divide(std::move(parts), true, wide);
+		if (!joined)
+			return false;
+		joined->share = whole;
+		split->children[left] = std::move(joined);
+		split->children.erase(split->children.begin() + static_cast<std::ptrdiff_t>(left) + 1);
+		Flatten(*root_);
+		return true;
+	}
+
+	std::vector<double> Areas::Shares() const
+	{
+		std::vector<double> shares;
+		auto add = [&](auto& self, const Node& node) -> void {
+			shares.push_back(node.share);
+			for (const auto& child : node.children)
+				self(self, *child);
+		};
+		add(add, *root_);
+		return shares;
+	}
+
+	void Areas::SetShares(const std::vector<double>& shares)
+	{
+		std::size_t at = 0;
+		auto put = [&](auto& self, Node& node) -> void {
+			if (at < shares.size())
+				node.share = shares[at++];
+			for (auto& child : node.children)
+				self(self, *child);
+		};
+		put(put, *root_);
 	}
 
 	int Areas::Shortest(const Node& node, bool wide)
@@ -368,19 +592,28 @@ namespace gmx::editor
 		return groups;
 	}
 
-	// row(0.5 view{state} 0.5 column(...))
-	void Areas::Write(const Node& node, std::string& text)
+	// row(0.5 view{state} 0.5 column(...)). The one shown alone is view!{}, one with other kinds' states view{}browser{}
+	void Areas::Write(const Node& node, std::string& text) const
 	{
-		if (node.IsArea())
-		{
-			text += node.area.kind + "{";
-			for (char c : node.area.state)
+		const auto state = [&](const std::string& of) {
+			text += '{';
+			for (char c : of)
 			{
 				if (c == '}' || c == '\\' || c == '\n')
 					text += '\\';
 				text += c == '\n' ? 'n' : c;
 			}
-			text += "}";
+			text += '}';
+		};
+		if (node.IsArea())
+		{
+			text += node.area.kind + (node.id == full_ ? "!" : "");
+			state(node.area.state);
+			for (const auto& [kind, kept] : node.area.others)
+			{
+				text += kind;
+				state(kept);
+			}
 			return;
 		}
 		text += node.sideBySide ? "row(" : "column(";
@@ -407,25 +640,45 @@ namespace gmx::editor
 		if (end == text.npos || end == 0 || depth > 32)
 			return false;
 		node.id = next_++;
-		const std::string word(text.substr(0, end));
+		std::string word(text.substr(0, end));
 		const bool isArea = text[end] == '{';
 		text.remove_prefix(end + 1);
 		if (isArea)
 		{
-			node.area = {node.id, word, {}};
-			while (!text.empty() && text.front() != '}')
-			{
-				const bool escaped = text.front() == '\\';
-				if (escaped)
+			const auto state = [&](std::string& to) {
+				while (!text.empty() && text.front() != '}')
+				{
+					const bool escaped = text.front() == '\\';
+					if (escaped)
+						text.remove_prefix(1);
+					if (text.empty())
+						return false;
+					to += escaped && text.front() == 'n' ? '\n' : text.front();
 					text.remove_prefix(1);
+				}
 				if (text.empty())
 					return false;
-				node.area.state += escaped && text.front() == 'n' ? '\n' : text.front();
 				text.remove_prefix(1);
+				return true;
+			};
+			if (word.ends_with('!'))
+			{
+				word.pop_back();
+				full_ = node.id;
 			}
-			if (text.empty())
+			node.area = {node.id, word, {}, {}};
+			if (!state(node.area.state))
 				return false;
-			text.remove_prefix(1);
+			while (!text.empty() && text.front() != ' ' && text.front() != ')')
+			{
+				const auto next = text.find('{');
+				if (next == text.npos || next == 0)
+					return false;
+				const std::string kind(text.substr(0, next));
+				text.remove_prefix(next + 1);
+				if (!state(node.area.others[kind]))
+					return false;
+			}
 			return true;
 		}
 

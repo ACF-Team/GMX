@@ -104,6 +104,17 @@ namespace gmx::editor
 		return changes;
 	}
 
+	std::vector<ObjectPtr> Editor::Added() const
+	{
+		std::vector<ObjectPtr> added;
+		for (std::size_t i = 0; running_ && running_->draft && i < running_->draft->Changes().size(); ++i)
+		{
+			if (const auto& change = running_->draft->Changes()[i]; !change.before && change.after)
+				added.push_back(change.after);
+		}
+		return added;
+	}
+
 	ObjectPtr Editor::ShownActive() const
 	{
 		auto object = Shown(selection.Active());

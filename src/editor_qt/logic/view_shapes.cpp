@@ -169,6 +169,11 @@ namespace gmx::editor
 		}
 		else
 			editor.Places().Each(camera.Sees(width, height), add);
+		for (const auto& object : editor.Added())
+		{
+			if (!IsFolder(*object) && (!drawn || !drawn(*object)))
+				add(object, BoundsOf(*object));
+		}
 		if (found.size() > MostBoxes)
 		{
 			std::ranges::nth_element(found, found.begin() + MostBoxes, std::ranges::greater(), &Found::size);

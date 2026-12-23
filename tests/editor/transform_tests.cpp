@@ -245,6 +245,34 @@ namespace gmx::editor
 		EXPECT_EQ(bench.Get(bench.a).placement.scale, (Vector3d{2, 2, 2}));
 	}
 
+	TEST(EditorTransform, ModelsScaleAsAWhole)
+	{
+		Bench bench;
+		auto& editor = bench.editor;
+		EntityInfo info;
+		info.classname = "prop_physics";
+		info.keys.push_back({.name = "modelscale"});
+		editor.entities.Add(std::move(info));
+		Object prop;
+		prop.id = Id::New();
+		prop.entity = std::make_shared<const Entity>(Entity{"prop_physics", {}, {}});
+		editor.Map().Do("Add", [&](Document::Draft& draft) { draft.Put(prop); });
+		editor.Select(prop.id, false);
+		bench.Type("object.scale", {"X", "8"});
+		ExpectNear(bench.Get(prop.id).placement.scale, {2, 2, 2});
+		editor.ChangeObject("Key", false, prop.id, [](Object& object) {
+			object.placement.scale = {1, 1, 1};
+			object.entity = std::make_shared<const Entity>(Entity{"prop_physics", {{"modelscale", "1.5"}}, {}});
+		});
+		bench.Type("object.scale", {"2"});
+		EXPECT_EQ(bench.Get(prop.id).placement.scale, (Vector3d{1, 1, 1}));
+		EXPECT_EQ(bench.Get(prop.id).entity->settings[0].second.Str(), "3");
+		// never quite flat
+		editor.Select(bench.a, false);
+		bench.Type("object.scale", {"Z", "0"});
+		EXPECT_EQ(bench.Get(bench.a).placement.scale.z, 0.001);
+	}
+
 	TEST(EditorTransform, TextureLockInObjectMode)
 	{
 		for (const Vector3d at : {Vector3d{}, Vector3d{1000000, -1000000, 1000}})
@@ -360,6 +388,21 @@ namespace gmx::editor
 		bench.Mouse(Kind::Move, 64, 0);
 		bench.Press("Esc");
 		EXPECT_EQ(editor.Map().State(), state);
+	}
+
+	TEST(EditorTransform, ShowsBothWhileDuplicating)
+	{
+		Bench bench;
+		auto& editor = bench.editor;
+		editor.commands.Run("object.duplicate");
+		bench.Mouse(Kind::Move, 200, 0);
+		auto boxes = BoxesIn(editor, bench.view.camera, Shading::Wireframe, 1000, 1000);
+		ASSERT_EQ(boxes.size(), 2u);
+		std::ranges::sort(boxes, {}, [](const ShapeBox& box) { return box.middle.x; });
+		EXPECT_EQ(boxes[0].middle.x, 0.0);
+		EXPECT_FALSE(boxes[0].selected);
+		EXPECT_EQ(boxes[1].middle.x, 200.0);
+		EXPECT_TRUE(boxes[1].selected);
 	}
 
 	TEST(EditorTransform, DuplicatesParts)

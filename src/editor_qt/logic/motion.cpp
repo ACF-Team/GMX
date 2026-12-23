@@ -72,7 +72,12 @@ namespace gmx::editor
 
 	bool Affine::Mirrors() const
 	{
-		return Volume(turn) < 0.0;
+		return Volume() < 0.0;
+	}
+
+	double Affine::Volume() const
+	{
+		return gmx::editor::Volume(turn);
 	}
 
 	Motion Motion::Move(const Vector3d& by)
@@ -176,6 +181,9 @@ namespace gmx::editor
 		{
 			const auto k = static_cast<std::size_t>(i);
 			moved.scale[k] *= signs[k] * Length(VectorRotate(turned.Column(i), affine.turn));
+			// a flat one couldn't be compiled or picked again
+			if (constexpr double flat = 1e-3; std::abs(moved.scale[k]) < flat)
+				moved.scale[k] = std::copysign(flat, moved.scale[k]);
 			to.SetColumn(i, to.Column(i) * signs[k]);
 		}
 		if (Distance(to.Column(0), turned.Column(0)) + Distance(to.Column(1), turned.Column(1)) + Distance(to.Column(2), turned.Column(2)) > 1e-9)

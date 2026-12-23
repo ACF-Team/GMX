@@ -39,6 +39,22 @@ namespace gmx::editor
 			});
 		}
 
+		/// A model's one size, in its settings when it's there
+		void ScaleModel(Object& object, double by)
+		{
+			const auto key = [](const auto& setting) { return setting.first == "modelscale"; };
+			auto entity = *object.entity;
+			const auto found = std::ranges::find_if(entity.settings, key);
+			const auto was = found != entity.settings.end() ? ParseNumber(found->second.Str()) : std::nullopt;
+			if (!was)
+			{
+				object.placement.scale *= by;
+				return;
+			}
+			found->second = NumberText(*was * by);
+			object.entity = std::make_shared<const Entity>(std::move(entity));
+		}
+
 		/// Whether all of a face's vertices are selected
 		bool IsWhole(const hammermesh::MeshData& mesh, const MeshParts& parts, std::uint32_t face)
 		{
@@ -207,7 +223,15 @@ namespace gmx::editor
 		const auto all = objects_.empty() ? Motion() : motionOf(*objects_.front());
 		const auto moved = [&](const Object& from) {
 			auto object = from;
-			object.placement = (one ? all : motionOf(from)).Of(from.placement, !std::holds_alternative<std::monostate>(from.shape));
+			const auto motion = one ? all : motionOf(from);
+			const bool point = std::holds_alternative<std::monostate>(from.shape);
+			object.placement = motion.Of(from.placement, !point);
+			const auto* info = point && from.entity && way_ == Way::Scale ? stage.editor.entities.Find(from.entity->classname.Str()) : nullptr;
+			if (info && std::ranges::any_of(info->keys, [](const EntityInfo::Key& key) { return key.name == "modelscale"; }))
+			{
+				if (const double size = std::cbrt(std::abs(motion.At().Volume())); size > 0.0)
+					ScaleModel(object, size);
+			}
 			if (!lock)
 				LeaveTexture(object, from.placement);
 			return object;

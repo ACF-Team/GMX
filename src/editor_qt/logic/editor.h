@@ -235,6 +235,8 @@ namespace gmx::editor
 
 		/// An object as the running operation has it. Null for none
 		const ObjectPtr& Shown(Id id) const { return running_ && running_->draft ? running_->draft->Find(id) : Map().Objects().Find(id); }
+		/// Those the running operation puts in
+		std::vector<ObjectPtr> Added() const;
 		/// The active object like that, with the mouse too when it moves as one
 		ObjectPtr ShownActive() const;
 		/// What moves with the mouse as one, and how it's moved. None for nothing

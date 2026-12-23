@@ -24,6 +24,8 @@ namespace gmx::editor
 		math::Matrix3x4d Matrix() const;
 		bool Turns() const { return turn != math::Matrix3x4d::Identity(); }
 		bool Mirrors() const;
+		/// How much bigger it makes something, below 0 when it mirrors it
+		double Volume() const;
 	};
 
 	/// How something's moved, turned or scaled in the world

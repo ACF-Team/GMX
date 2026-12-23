@@ -1,11 +1,15 @@
 #include "editor_qt/browser_panel.h"
 
+#include "editor_qt/drag.h"
+#include "editor_qt/logic/make_paint.h"
 #include "editor_qt/logic/numbers.h"
 #include "editor_qt/logic/properties.h"
 #include "editor_qt/look.h"
 #include "editor_qt/swatch.h"
+#include "editor_qt/view_panel.h"
 #include "editor_qt/widgets.h"
 
+#include <QApplication>
 #include <QHBoxLayout>
 #include <QMenu>
 #include <QMouseEvent>
@@ -204,6 +208,15 @@ namespace gmx::editor
 
 		void mouseMoveEvent(QMouseEvent* event) override
 		{
+			if (!carried_.empty())
+			{
+				if (!carrying_ && (event->position() - pressed_).manhattanLength() < QApplication::startDragDistance())
+					return;
+				carrying_ = true;
+				HideTip();
+				viewport()->setCursor(dynamic_cast<ViewPanel*>(panel_.app.PanelAt(event->globalPosition().toPoint())) ? Qt::DragCopyCursor : Qt::ForbiddenCursor);
+				return;
+			}
 			const int i = At(event->position().toPoint());
 			if (i < 0)
 				HideTip();
@@ -240,13 +253,45 @@ namespace gmx::editor
 				}
 				return;
 			}
-			panel_.app.editor.Pick(static_cast<std::size_t>(panel_.library_), i >= 0 ? items_[static_cast<std::size_t>(i)] : std::string());
+			const auto item = i >= 0 ? items_[static_cast<std::size_t>(i)] : std::string();
+			panel_.app.editor.Pick(static_cast<std::size_t>(panel_.library_), item);
 			viewport()->update();
+			if (event->button() != Qt::LeftButton || item.empty())
+				return;
+			carried_ = item;
+			pressed_ = event->position();
+			MouseDrag::Begin(*this, event->button(), [this] { LetGo(); });
+		}
+
+		void mouseReleaseEvent(QMouseEvent* event) override
+		{
+			if (event->button() != Qt::LeftButton)
+				return;
+			const bool dropped = carrying_;
+			const auto item = carried_;
+			LetGo();
+			const auto at = event->globalPosition().toPoint();
+			if (auto* view = dropped ? dynamic_cast<ViewPanel*>(panel_.app.PanelAt(at)) : nullptr)
+			{
+				panel_.app.SetCurrent(view);
+				Drop(panel_.app.editor, static_cast<std::size_t>(panel_.library_), item, view->Canvas().From(at, event->modifiers()));
+			}
 		}
 
 	private:
+		void LetGo()
+		{
+			carried_.clear();
+			carrying_ = false;
+			viewport()->unsetCursor();
+		}
+
 		BrowserPanel& panel_;
 		std::vector<std::string> items_;
+		/// Held with the mouse, for a view
+		std::string carried_;
+		bool carrying_ = false;
+		QPointF pressed_;
 	};
 
 	BrowserPanel::BrowserPanel(Application& app, AreaHost& host, int area, const std::string& state) : Panel(app, host, area)

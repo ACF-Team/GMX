@@ -173,7 +173,7 @@ namespace gmx::editor
 			}
 			else if (const auto* command = app.editor.commands.Find(item.command))
 			{
-				auto text = Q(command->text);
+				auto text = Q(command->text).replace('&', "&&");
 				if (const auto key = KeyTextOf(app, item.command); !key.isEmpty())
 					text += "\t" + key;
 				auto* action = command->isOn ? AddCheck(menu, text, app.editor.commands.IsOn(item.command)) : menu.addAction(text);

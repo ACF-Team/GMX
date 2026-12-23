@@ -587,11 +587,31 @@ namespace gmx::editor
 				look.Text(painter, {x, 0, std::max(0, end - x), height()}, doing.isEmpty() ? message : doing, color);
 				return;
 			}
+			const bool drawn = app_.editor.commands.CanRun("tool.confirm");
+			if (drawn)
+			{
+				for (const auto* command : {"tool.confirm", "tool.cancel"})
+				{
+					const auto key = KeyTextOf(app_, command), text = Q(app_.editor.commands.Find(command)->text);
+					const int inside = look.TextWidth(key) + look.Px(12), wide = look.TextWidth(text) + 1;
+					if (key.isEmpty() || x + inside + look.Px(8) + wide > end)
+						continue;
+					const QRect box(x, (height() - look.Px(20)) / 2, inside, look.Px(20));
+					painter.fillRect(box, look(Color::Line));
+					painter.fillRect(box.adjusted(1, 1, -1, -1), look(Color::Field));
+					look.Text(painter, box, key, look(Color::Text), Qt::AlignHCenter);
+					x += inside + look.Px(8);
+					look.Text(painter, {x, 0, wide, height()}, text, color);
+					x += wide + look.Px(20);
+				}
+			}
 			const bool edit = app_.editor.mode == Mode::Edit;
 			constexpr const char* menus[] = {"Vertex Menu", "Edge Menu", "Face Menu"};
 			for (const auto& [icon, text] : {std::pair("mouse_left", "Select"), std::pair("mouse_middle", "Rotate View"),
 					 std::pair("mouse_right", edit ? menus[app_.editor.selectMode] : "Object Menu")})
 			{
+				if (drawn && icon != std::string_view("mouse_middle"))
+					continue;
 				const int wide = look.TextWidth(text) + 1;
 				if (x + size + look.Px(6) + wide > end)
 					return;

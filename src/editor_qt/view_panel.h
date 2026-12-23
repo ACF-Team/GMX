@@ -35,6 +35,8 @@ namespace gmx::editor
 		bool Render(QImage* to = nullptr);
 		/// What's in it now
 		QImage Picture();
+		/// A place on the screen
+		Pointer From(const QPoint& global, Qt::KeyboardModifiers modifiers) const { return At(mapFromGlobal(QPointF(global)), modifiers); }
 		/// Moves with the keys and looks around with the mouse until a click or Enter, or Esc to go back
 		void StartFlying();
 

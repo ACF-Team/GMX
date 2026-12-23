@@ -379,10 +379,13 @@ namespace gmx::editor
 		{
 			if (!first)
 				layout.addSpacing(look.Px(10));
-			auto* label = new Label(parent, Q(row.label));
-			label->setFixedHeight(look.Px(13));
-			layout.addWidget(label);
-			layout.addSpacing(look.Px(6));
+			if (!row.label.empty())
+			{
+				auto* label = new Label(parent, Q(row.label));
+				label->setFixedHeight(look.Px(13));
+				layout.addWidget(label);
+				layout.addSpacing(look.Px(6));
+			}
 			auto* stack = new QVBoxLayout;
 			stack->setSpacing(0);
 			for (const auto& property : row.fields)

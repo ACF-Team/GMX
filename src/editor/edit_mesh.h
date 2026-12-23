@@ -89,7 +89,7 @@ namespace gmx::editor
 	/// loops are numbers that stay the same, and aren't given to anything else, until Compact.
 	/// Any number of faces can share an edge, and edges and vertices can be loose. Two edges never have the same two
 	/// vertices, and a face never has a vertex twice. Two faces can have the same vertices.
-	/// What's asked to change with numbers that aren't there, or in a way that can't be, stays as it is
+	/// A change with numbers that aren't there, or that can't be, does nothing. Reading and setting values doesn't check
 	class EditMesh
 	{
 	public:
@@ -115,15 +115,15 @@ namespace gmx::editor
 		{
 			/// One face's after another's
 			InOrder,
-			/// Where they were, with unused ones between them, for sharing more with the mesh before
+			/// Where they were when they can be, with unused ones between them, which are None in the maps. Shares more
 			Kept,
 		};
 
 		EditMesh() = default;
 		/// Faces with fewer than 3 vertices, a vertex twice or one that isn't there are left out. Edges it lacks are made
 		static EditMesh From(const hammermesh::MeshData& mesh, Threads threads = Threads::All);
-		/// Exactly the mesh it came from when nothing changed. The last ones take the places of those removed, the rest keep
-		/// their numbers. Shares what's the same with the mesh it came from and the last one it gave
+		/// Exactly the mesh it came from when nothing changed and it had its edges. The last ones take the places of those
+		/// removed, the rest keep their numbers. Shares what's the same with the mesh it came from and the last one it gave
 		hammermesh::MeshData To(Maps* maps = nullptr, Corners corners = Corners::InOrder, Threads threads = Threads::All);
 		/// Numbers everything as To does, for the next To to be quick
 		Maps Compact(Threads threads = Threads::All);
@@ -150,6 +150,8 @@ namespace gmx::editor
 		{
 			Live = 1,
 			Selected = 2,
+			// while something's being done
+			Marked = 4,
 		};
 		// Round each end's vertex, the other edges
 		struct Edge
@@ -384,7 +386,7 @@ namespace gmx::editor
 		bool IsManifold(std::uint32_t e) const;
 		/// Two faces that agree which side is the front
 		bool IsContinuous(std::uint32_t e) const;
-		/// Has edges, and all with faces are in one fan, open or closed
+		/// Its faces are in one fan, open or closed, and it has no loose edges
 		bool IsVertexManifold(std::uint32_t v) const;
 		/// Has an edge with one face
 		bool IsVertexBoundary(std::uint32_t v) const;
@@ -435,17 +437,20 @@ namespace gmx::editor
 		/// The one it has by that name, or a new one
 		std::uint32_t AddMaterial(const std::string& name);
 		std::uint32_t Material(std::uint32_t f) const { return data_.Material(f); }
-		void SetMaterial(std::uint32_t f, std::uint32_t material);
+		void SetMaterial(std::uint32_t f, std::uint32_t material) { data_.Put(data_.faceMaterials, FaceEnd(), f, material, 0u); }
 		const hammermesh::FaceMapping& Mapping(std::uint32_t f) const { return data_.Mapping(f); }
-		void SetMapping(std::uint32_t f, const hammermesh::FaceMapping& mapping);
+		void SetMapping(std::uint32_t f, const hammermesh::FaceMapping& mapping) { data_.Put(data_.faceMappings, FaceEnd(), f, mapping, data_.defaultMapping); }
 		std::int32_t LightmapScale(std::uint32_t f) const { return data_.LightmapScale(f); }
-		void SetLightmapScale(std::uint32_t f, std::int32_t scale);
+		void SetLightmapScale(std::uint32_t f, std::int32_t scale)
+		{
+			data_.Put(data_.lightmapScales, FaceEnd(), f, scale, hammermesh::DefaultLightmapScale);
+		}
 		std::uint32_t Smoothing(std::uint32_t f) const { return data_.Smoothing(f); }
-		void SetSmoothing(std::uint32_t f, std::uint32_t groups);
+		void SetSmoothing(std::uint32_t f, std::uint32_t groups) { data_.Put(data_.smoothingGroups, FaceEnd(), f, groups, 0u); }
 		bool FaceHidden(std::uint32_t f) const { return data_.FaceHidden(f); }
-		void SetFaceHidden(std::uint32_t f, bool hidden);
+		void SetFaceHidden(std::uint32_t f, bool hidden) { data_.Put(data_.hiddenFaces, FaceEnd(), f, std::uint8_t(hidden), std::uint8_t(0)); }
 		hammermesh::Float2 Uv(std::uint32_t l) const { return data_.Uv(l); }
-		void SetUv(std::uint32_t l, const hammermesh::Float2& uv);
+		void SetUv(std::uint32_t l, const hammermesh::Float2& uv) { data_.Put(data_.uvs, LoopEnd(), l, uv, hammermesh::Float2{}); }
 
 		// Selection isn't in a MeshData. What's made like something is selected as it is
 		bool VertexSelected(std::uint32_t v) const { return vertexFlags_[v] & Selected; }
@@ -538,7 +543,8 @@ namespace gmx::editor
 		/// each other with nothing in between, or when a vertex in between is in the face
 		FaceSplit SplitFace(std::uint32_t a, std::uint32_t b, std::span<const std::uint32_t> between = {});
 		/// A face cut along loose edges in it, all its parts returned, the face the first. Edges have to end on its vertices or each
-		/// other. A closed cut inside gets two edges to the outline. Those that end nowhere stay loose
+		/// other. A closed cut inside gets edges to the outline. Those that end nowhere stay loose. Its loops are new ones.
+		/// Nothing when that doesn't divide it, or edges cross or are outside it
 		std::vector<std::uint32_t> CutFace(std::uint32_t f, std::span<const std::uint32_t> edges);
 
 		/// An edge's two faces made one, over all the edges in a row they share. The edges go, and vertices that leaves loose.
@@ -548,7 +554,7 @@ namespace gmx::editor
 		/// A vertex with exactly two edges taken out, the edges made one. Triangles there are removed. Returns the edge
 		std::uint32_t JoinEdges(std::uint32_t v);
 		/// As Blender's, one vertex, edge or lot of faces. False when it can't be, with nothing changed.
-		/// A vertex: its faces made one without it. One with two edges has them made one, a loose one is removed
+		/// A vertex: its faces made one without it. One with two edges as JoinEdges, one with fewer is removed
 		bool DissolveVertex(std::uint32_t v);
 		/// The edge's faces made one, and its vertices taken out where two edges are left
 		bool DissolveEdge(std::uint32_t e, bool vertices = true);
@@ -599,14 +605,21 @@ namespace gmx::editor
 
 		std::uint32_t NewLoop(std::uint32_t v, std::uint32_t f, const hammermesh::Float2& uv);
 		std::uint32_t NewFace(std::uint32_t like);
+		// what's still on them has to be gone already
 		void DropEdge(std::uint32_t e);
 		void DropVertex(std::uint32_t v);
+		void DropFace(std::uint32_t f);
+		void DropLoop(std::uint32_t l);
 		void DropLoops(std::uint32_t f);
-		void FillFace(std::uint32_t f, std::span<const std::uint32_t> vertices, std::span<const hammermesh::Float2> uvs, std::uint32_t edgeLike = None);
-		void MixVertices(std::uint32_t v, std::uint32_t a, std::uint32_t b, double t);
+		void DropLoose(std::uint32_t v);
+		void FillFace(std::uint32_t f, std::span<const std::uint32_t> vertices, std::span<const hammermesh::Float2> uvs);
+		// the face's other loop with an edge at the vertex
+		std::uint32_t AcrossCorner(std::uint32_t l, std::uint32_t v) const;
+		math::Vector3d AreaNormal(std::uint32_t f) const;
+		// faces turned round to agree with the first, those that were
+		std::vector<std::uint32_t> Agree(std::span<const std::uint32_t> faces);
 		std::uint32_t JoinRegion(std::span<const std::uint32_t> faces, std::uint32_t without);
-		template <class T>
-		void SetFace(hammermesh::Array<T>& array, std::uint32_t f, const T& value, const T& fallback);
+		void TakeOut(std::uint32_t v);
 
 		// any of its edges
 		detail::Flat<std::uint32_t> vertices_;

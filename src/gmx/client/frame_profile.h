@@ -1,10 +1,11 @@
 #pragma once
 
-// What GMX's drawing takes of a frame, for finding slow ones. gmx_profile.request beside gmx.dll starts it for as many
-// seconds as it holds (10 when it's empty) and is deleted. It starts with the memory tally, then once a second gmx.log gets
-// each part's time and count a frame, and the slowest frame's. The GPU's parts are a frame or more behind the others.
-// Words after the seconds leave parts undrawn meanwhile: nomeshes, noground, noprops.
-// gmx_command.request's lines go into the console's command buffer, for test runs, and it's deleted
+#include <span>
+#include <string>
+
+// What GMX's drawing takes of a frame, for finding slow ones. It starts with the memory tally, then once a second the
+// log gets each part's time and count a frame, and the slowest frame's. The GPU's parts are a frame or more behind the
+// others
 
 namespace gmx::client
 {
@@ -60,7 +61,11 @@ namespace gmx::client
 
 	bool Profiling();
 
-	/// Whether the request left out Meshes, Ground or Props
+	/// For so many seconds, unless it's on already. skips leaves parts undrawn meanwhile: nomeshes, noground, noprops.
+	/// Main thread
+	void StartProfile(int seconds, std::span<const std::string> skips);
+
+	/// Whether StartProfile left out Meshes, Ground or Props
 	bool ProfileSkips(ProfilePart part);
 
 	/// Any thread

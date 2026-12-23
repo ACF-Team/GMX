@@ -1,6 +1,7 @@
 #include "gmx/client/game_drawing.h"
 
 #include "gmx/client/draw_host.h"
+#include "gmx/client/frame_requests.h"
 #include "gmx/client/game_drawing_sites.h"
 #include "gmx/client/level_renderer.h"
 #include "gmx/client/sun_shadows_patch.h"
@@ -151,5 +152,6 @@ namespace gmx::client
 	void UpdateGameDrawing()
 	{
 		UpdateLevelRenderer();
+		ReadFrameRequests();
 	}
 }

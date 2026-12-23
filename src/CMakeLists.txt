@@ -160,6 +160,7 @@ if(WIN32)
 		gmx/client/far_entities.cpp
 		gmx/client/far_plane_patch.cpp
 		gmx/client/frame_profile.cpp
+		gmx/client/frame_requests.cpp
 		gmx/client/frame_step_shift.cpp
 		gmx/client/level_renderer.cpp
 		gmx/client/model_lighting_patch.cpp

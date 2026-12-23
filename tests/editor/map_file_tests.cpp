@@ -187,9 +187,17 @@ namespace
 			{
 				hammermesh::CurvePoint point{};
 				point.position[0] = i * 0.1;
-				point.handles[1][2] = -i / 7.0;
+				point.position[2] = -0.0;
 				point.radius = 1.0f;
-				point.handleTypes[1] = 2;
+				if (i % 3 == 0)
+					point.handles[1][2] = -i / 7.0;
+				else
+				{
+					for (auto& handle : point.handles)
+						std::memcpy(handle, point.position, sizeof(handle));
+				}
+				if (i % 4 == 0)
+					point.handleTypes[1] = 2, point.tilt = 0.1f;
 				curve.points.push_back(point);
 			}
 			add("curve").shape = std::make_shared<const hammermesh::CurveData>(std::move(curve));

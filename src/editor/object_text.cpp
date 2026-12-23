@@ -2,7 +2,6 @@
 
 #include "editor/parallel.h"
 
-#include <cmath>
 #include <cstring>
 #include <mutex>
 #include <span>
@@ -14,7 +13,7 @@ namespace gmx::editor
 	{
 		using namespace hammermesh;
 
-		// The numbers of an array's elements, the ones that are mostly 0 last. fn takes each by reference
+		// The numbers of an array's elements. fn takes each by reference
 		template <class Fn, class T>
 			requires std::is_arithmetic_v<std::remove_const_t<T>>
 		void Numbers(T& value, Fn&& fn) { fn(value); }
@@ -44,9 +43,9 @@ namespace gmx::editor
 		void Numbers(auto& v, Fn&& fn) requires std::same_as<std::remove_cvref_t<decltype(v)>, CurvePoint>
 		{
 			for (auto& x : v.position) fn(x);
-			fn(v.radius), fn(v.tilt), fn(v.flags), fn(v.handleTypes[0]), fn(v.handleTypes[1]);
 			for (auto& handle : v.handles)
 				for (auto& x : handle) fn(x);
+			fn(v.radius), fn(v.tilt), fn(v.flags), fn(v.handleTypes[0]), fn(v.handleTypes[1]);
 		}
 		template <class Fn>
 		void Numbers(auto& v, Fn&& fn) requires std::same_as<std::remove_cvref_t<decltype(v)>, BuildingFace>
@@ -67,13 +66,14 @@ namespace gmx::editor
 			fn(v.scale);
 		}
 
-		template <class T>
-		bool IsZero(T number)
+		// what most points have but for their place
+		CurvePoint PointAt(const double (&position)[3])
 		{
-			if constexpr (std::is_floating_point_v<T>)
-				return number == 0 && !std::signbit(number);
-			else
-				return number == 0;
+			CurvePoint point{};
+			for (int i = 0; i < 3; ++i)
+				point.position[i] = point.handles[0][i] = point.handles[1][i] = position[i];
+			point.radius = 1.0f;
+			return point;
 		}
 
 		// what most of an element's bytes are numbers of
@@ -134,21 +134,19 @@ namespace gmx::editor
 				{
 					for (std::size_t i = 0; i < count; ++i)
 					{
-						// the 0s at its end are left out
-						std::size_t used = 1, at = 0;
-						Numbers(list[i], [&](const auto& number) {
-							++at;
-							if (!IsZero(number))
-								used = at;
-						});
-						at = 0;
-						Numbers(list[i], [&](const auto& number) {
-							if (at == 0)
-								text_.LineOf(number);
-							else if (at < used)
-								text_.Number(number);
-							++at;
-						});
+						if constexpr (std::same_as<T, CurvePoint>)
+							PutPoint(list[i]);
+						else
+						{
+							bool first = true;
+							Numbers(list[i], [&](const auto& number) {
+								if (first)
+									text_.LineOf(number);
+								else
+									text_.Number(number);
+								first = false;
+							});
+						}
 					}
 				}
 				text_.Out();
@@ -201,6 +199,32 @@ namespace gmx::editor
 			TextWriter& Text() { return text_; }
 
 		private:
+			// its place alone when the rest is as most have it, and its handles only when they aren't on it
+			void PutPoint(const CurvePoint& point)
+			{
+				for (int i = 0; i < 3; ++i)
+				{
+					if (i)
+						text_.Number(point.position[i]);
+					else
+						text_.LineOf(point.position[i]);
+				}
+				const auto plain = PointAt(point.position);
+				const bool handles = std::memcmp(point.handles, plain.handles, sizeof(point.handles)) != 0;
+				auto rest = point;
+				std::memcpy(rest.handles, plain.handles, sizeof(rest.handles));
+				if (!handles && !std::memcmp(&rest, &plain, sizeof(rest)))
+					return;
+				text_.Number(point.radius).Number(point.tilt).Number(point.flags).Number(point.handleTypes[0]).Number(point.handleTypes[1]);
+				if (!handles)
+					return;
+				for (const auto& handle : point.handles)
+				{
+					for (double x : handle)
+						text_.Number(x);
+				}
+			}
+
 			TextWriter& text_;
 			const Blocks& blocks_;
 			std::vector<std::string>& names_;
@@ -246,12 +270,10 @@ namespace gmx::editor
 					{
 						if (!text_.At(depth + 1))
 							text_.Fail("some are missing");
-						bool first = true;
-						Numbers(element, [&]<class N>(N& number) {
-							if (first || text_.More())
-								number = text_.Number<N>();
-							first = false;
-						});
+						if constexpr (std::same_as<T, CurvePoint>)
+							element = GetPoint();
+						else
+							Numbers(element, [&]<class N>(N& number) { number = text_.Number<N>(); });
 						text_.Next();
 					}
 				}
@@ -311,6 +333,29 @@ namespace gmx::editor
 			TextReader& Text() { return text_; }
 
 		private:
+			CurvePoint GetPoint()
+			{
+				double position[3];
+				for (double& x : position)
+					x = text_.Number<double>();
+				auto point = PointAt(position);
+				if (!text_.More())
+					return point;
+				point.radius = text_.Number<float>();
+				point.tilt = text_.Number<float>();
+				point.flags = text_.Number<std::uint8_t>();
+				for (auto& type : point.handleTypes)
+					type = text_.Number<std::uint8_t>();
+				if (!text_.More())
+					return point;
+				for (auto& handle : point.handles)
+				{
+					for (double& x : handle)
+						x = text_.Number<double>();
+				}
+				return point;
+			}
+
 			TextReader& text_;
 			const Blocks& blocks_;
 			std::vector<std::string>& names_;

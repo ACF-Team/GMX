@@ -5,6 +5,7 @@
 #include "editor/import_text.h"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <charconv>
 #include <cstring>

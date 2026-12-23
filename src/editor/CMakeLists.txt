@@ -4,6 +4,10 @@ add_library(gmx_editor STATIC
 	document.cpp
 	files.cpp
 	id.cpp
+	import_brush.cpp
+	import_map.cpp
+	import_shape.cpp
+	import_text.cpp
 	map_file.cpp
 	object.cpp
 	object_text.cpp

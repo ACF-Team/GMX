@@ -163,11 +163,12 @@ namespace gmx::client
 			if (!materials)
 				return false;
 			auto create = Virtual<void* (*)(void*, const char*, int, int, int, int, int, unsigned, unsigned)>(materials, CreateRenderTargetSlot);
-			state.dummy = create(materials, std::format("_rt_gmx_sun_dummy_{}", resolution).c_str(), resolution, resolution, SizeAsGiven, NullFormat,
+			const auto prefix = state.id ? std::format("_rt_gmx_sun{}", state.id) : std::string("_rt_gmx_sun");
+			state.dummy = create(materials, std::format("{}_dummy_{}", prefix, resolution).c_str(), resolution, resolution, SizeAsGiven, NullFormat,
 				NoDepth, TextureFlags, 0);
 			for (int c = 0; c < SunCascades; ++c)
 			{
-				auto name = std::format("_rt_gmx_sun_{}_{}", resolution, c);
+				auto name = std::format("{}_{}_{}", prefix, resolution, c);
 				HostNow().WatchTexturesMade(
 					[&] {
 						state.depth[c] = create(materials, name.c_str(), resolution, resolution, SizeAsGiven, DepthFormat, NoDepth, TextureFlags, 0);

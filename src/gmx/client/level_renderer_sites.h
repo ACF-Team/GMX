@@ -39,6 +39,9 @@ namespace gmx::client::sites
 	inline constexpr Value<int> TranslateSlot = Value<int>("IMatRenderContext::Translate slot").With(Windows64, 34);
 	inline constexpr Value<int> CreateStaticMeshSlot = Value<int>("IMatRenderContext::CreateStaticMesh slot").With(Windows64, 52);
 	inline constexpr Value<int> DestroyStaticMeshSlot = Value<int>("IMatRenderContext::DestroyStaticMesh slot").With(Windows64, 53);
+	/// PushRenderTargetAndViewport(texture, depth texture, x, y, width, height) and PopRenderTargetAndViewport
+	inline constexpr Value<int> PushRenderTargetSlot = Value<int>("IMatRenderContext::PushRenderTargetAndViewport slot").With(Windows64, 103);
+	inline constexpr Value<int> PopRenderTargetSlot = Value<int>("IMatRenderContext::PopRenderTargetAndViewport slot").With(Windows64, 107);
 	/// Binds the texture as lightmap page -3, the user's
 	inline constexpr Value<int> BindLightmapTextureSlot = Value<int>("IMatRenderContext::BindLightmapTexture slot").With(Windows64, 108);
 	/// PushCustomClipPlane(const float plane[4]) and PopCustomClipPlane, as Lua's render.PushCustomClipPlane calls them

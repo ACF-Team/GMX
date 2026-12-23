@@ -79,6 +79,8 @@ namespace gmx::client
 	/// What the shadows of one view have from one frame to the next
 	struct SunShadows
 	{
+		/// In its textures' names, where there's more than one of these
+		int id = 0;
 		void* dummy = nullptr;
 		std::array<void*, SunCascades> depth{};
 		/// The depth textures on the device, for reading back

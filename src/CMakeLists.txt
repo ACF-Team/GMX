@@ -67,6 +67,7 @@ if(WIN32)
 		gmx/client/frame_profile.cpp
 		gmx/client/game_files.cpp
 		gmx/client/level_renderer.cpp
+		gmx/client/level_view.cpp
 		gmx/client/plants.cpp
 		gmx/client/render_space.cpp
 		gmx/client/render_thread.cpp

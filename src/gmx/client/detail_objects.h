@@ -32,6 +32,10 @@ namespace gmx::client
 	/// view. Main thread
 	void DrawDetailObjects(const math::Vector3d& frame, const math::Vector3d& eye, const std::function<bool(const partition::Bounds&)>& visible);
 
+	/// The view the ones drawn after it are for: each has its own cells around its eye. 0 until then. Main thread
+	void SetDetailView(int id);
+	void ForgetDetailView(int id);
+
 	/// What a ground material's sprites look like from far off: their colour, linear, and how much of the ground they cover.
 	/// Nullopt with none. Main thread
 	struct Growth

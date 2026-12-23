@@ -146,6 +146,13 @@ namespace gmx::client
 			IDirect3DTexture9* sheet = nullptr;
 		};
 
+		/// The cells around a view's eye
+		struct ViewCells
+		{
+			std::map<CellKey, std::shared_ptr<Cell>> cells;
+			std::map<CellKey, std::future<std::shared_ptr<Cell>>> making;
+		};
+
 		struct State
 		{
 			const level::Level* level = nullptr;
@@ -154,8 +161,9 @@ namespace gmx::client
 			std::unordered_map<std::uint32_t, GroundDetails> grounds;
 			double mostDensity = 0.0;
 			std::shared_ptr<world::Texture> sheet;
-			std::map<CellKey, std::shared_ptr<Cell>> cells;
-			std::map<CellKey, std::future<std::shared_ptr<Cell>>> making;
+			/// By SetDetailView's view
+			std::map<int, ViewCells> views;
+			int view = 0;
 			/// Where they start fading and are gone, before the player's gmx_detail_distance
 			double fadeStart = DetailReach * 0.75;
 			double reach = DetailReach;
@@ -192,12 +200,18 @@ namespace gmx::client
 			Retire(gpu);
 		}
 
+		void RetireCells(ViewCells& view)
+		{
+			view.cells.clear();
+			for (auto& [key, future] : view.making)
+				future.wait();
+			view.making.clear();
+		}
+
 		void RetireCells(State& state)
 		{
-			state.cells.clear();
-			for (auto& [key, future] : state.making)
-				future.wait();
-			state.making.clear();
+			for (auto& [id, view] : state.views)
+				RetireCells(view);
 		}
 
 		std::string Lower(std::string_view text)
@@ -946,18 +960,19 @@ float4 Ps(VsOut i, float2 pixel : VPOS) : COLOR
 		/// The cells near the eye there and being made, those far away let go
 		void UpdateCells(State& state, const math::Vector3d& eye, double reach)
 		{
+			auto& view = state.views[state.view];
 			// how far a band's lowest rank is drawn
 			auto bandReach = [reach](int band) { return band + 1 < MostBands ? std::min(reach, std::ldexp(DetailFullDensity * FadePast, band + 1)) : reach; };
-			for (auto it = state.making.begin(); it != state.making.end();)
+			for (auto it = view.making.begin(); it != view.making.end();)
 			{
 				if (it->second.wait_for(std::chrono::seconds(0)) != std::future_status::ready)
 				{
 					++it;
 					continue;
 				}
-				auto& cell = state.cells[it->first] = it->second.get();
+				auto& cell = view.cells[it->first] = it->second.get();
 				cell->since = std::chrono::steady_clock::now();
-				it = state.making.erase(it);
+				it = view.making.erase(it);
 			}
 			auto away = [&](const CellKey& key) {
 				const double size = key.Size();
@@ -965,7 +980,7 @@ float4 Ps(VsOut i, float2 pixel : VPOS) : COLOR
 				double y = std::clamp(eye.y, static_cast<double>(key.y) * size, static_cast<double>(key.y + 1) * size);
 				return std::hypot(x - eye.x, y - eye.y);
 			};
-			std::erase_if(state.cells, [&](const auto& entry) { return away(entry.first) > bandReach(entry.first.band) + entry.first.Size(); });
+			std::erase_if(view.cells, [&](const auto& entry) { return away(entry.first) > bandReach(entry.first.band) + entry.first.Size(); });
 			// nearest first
 			std::vector<std::pair<double, CellKey>> wanted;
 			for (int band = 0; band < MostBands && (band == 0 || bandReach(band - 1) < reach); ++band)
@@ -977,7 +992,7 @@ float4 Ps(VsOut i, float2 pixel : VPOS) : COLOR
 					for (auto x = cellAt(eye.x - bandFar); x <= cellAt(eye.x + bandFar); ++x)
 					{
 						CellKey key{band, x, y};
-						if (double distance = away(key); distance <= bandFar && !state.cells.contains(key) && !state.making.contains(key))
+						if (double distance = away(key); distance <= bandFar && !view.cells.contains(key) && !view.making.contains(key))
 							wanted.push_back({distance / bandFar, key});
 					}
 				}
@@ -985,9 +1000,9 @@ float4 Ps(VsOut i, float2 pixel : VPOS) : COLOR
 			std::ranges::sort(wanted);
 			for (const auto& [distance, key] : wanted)
 			{
-				if (static_cast<int>(state.making.size()) >= CellsInFlight)
+				if (static_cast<int>(view.making.size()) >= CellsInFlight)
 					break;
-				state.making.emplace(key, std::async(std::launch::async, MakeCell, state.held, std::cref(state.types), std::cref(state.grounds),
+				view.making.emplace(key, std::async(std::launch::async, MakeCell, state.held, std::cref(state.types), std::cref(state.grounds),
 					state.mostDensity, key));
 			}
 		}
@@ -1004,6 +1019,21 @@ float4 Ps(VsOut i, float2 pixel : VPOS) : COLOR
 		const float size = found->second.look.detailSize;
 		growth.cover = 1.0f - std::pow(1.0f - std::min(growth.cover, 0.999f), size * size);
 		return growth;
+	}
+
+	void SetDetailView(int id)
+	{
+		Current().view = id;
+	}
+
+	void ForgetDetailView(int id)
+	{
+		auto& state = Current();
+		if (auto found = state.views.find(id); found != state.views.end())
+		{
+			RetireCells(found->second);
+			state.views.erase(found);
+		}
 	}
 
 	void ReleaseDetailObjects()
@@ -1032,7 +1062,7 @@ float4 Ps(VsOut i, float2 pixel : VPOS) : COLOR
 		UpdateCells(state, eye, reach);
 
 		std::vector<std::shared_ptr<Cell>> drawn;
-		for (const auto& [key, cell] : state.cells)
+		for (const auto& [key, cell] : state.views[state.view].cells)
 		{
 			if (!cell->instances.empty() && visible(cell->bounds))
 				drawn.push_back(cell);

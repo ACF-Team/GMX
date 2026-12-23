@@ -40,9 +40,22 @@ namespace gmx::client
 	/// Main thread, once a frame: makes the host's level's graphics when it changes
 	void UpdateLevelRenderer();
 
+	/// Of the engine's DrawWorldLists flags, DRAWWORLDLISTS_DRAW_WATERSURFACE and DRAWWORLDLISTS_DRAW_SHADOWDEPTH
+	inline constexpr unsigned long WaterSurfacePass = 0x8;
+	inline constexpr unsigned long ShadowDepthPass = 0x40;
+
 	/// The level in the render context's view and projection. flags are the engine's DrawWorldLists', view the eye in the
-	/// frame, frustum the view's in the frame, null when it isn't known. Any number of views a frame. Main thread
-	void DrawLevel(unsigned long flags, const math::Vector3d& view, const math::Vector3d& frame, const std::optional<math::Frustum>& frustum);
+	/// frame, frustum the view's in the frame, null when it isn't known. orthographic is for a view of SpaceOf's
+	/// (client/level_view.h) without perspective. Any number of views a frame. Main thread
+	void DrawLevel(unsigned long flags, const math::Vector3d& view, const math::Vector3d& frame, const std::optional<math::Frustum>& frustum,
+		bool orthographic = false);
+
+	/// Takes from the render context's view how much detail its shadows need, for those drawn before it. Main thread
+	void TakeViewDetail(bool orthographic);
+
+	/// 1 / the tangent of half the angle up the game's usual field of view has: a view's detail goes by how much bigger
+	/// than there things are
+	double UsualHeightScale();
 
 	/// HDRType_t: 0 none, 1 integer, 2 float. Main thread
 	int CurrentHdrType();

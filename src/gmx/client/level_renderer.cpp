@@ -198,14 +198,12 @@ namespace gmx::client
 		constexpr std::uint64_t VertexNormal = 0x2;
 		/// VERTEX_TANGENT_S and VERTEX_TANGENT_T
 		constexpr std::uint64_t VertexTangents = 0x30;
-		/// DRAWWORLDLISTS_DRAW_SHADOWDEPTH and DRAWWORLDLISTS_DRAW_REFLECTION
-		constexpr unsigned long ShadowDepthPass = 0x40;
+		/// DRAWWORLDLISTS_DRAW_REFLECTION
 		constexpr unsigned long ReflectionPass = 0x100;
 		/// DRAWWORLDLISTS_DRAW_STRICTLYABOVEWATER and _STRICTLYUNDERWATER
 		constexpr unsigned long AboveWater = 0x1;
 		constexpr unsigned long UnderWater = 0x2;
-		/// DRAWWORLDLISTS_DRAW_WATERSURFACE and DRAWWORLDLISTS_DRAW_REFRACTION
-		constexpr unsigned long WaterSurfacePass = 0x8;
+		/// DRAWWORLDLISTS_DRAW_REFRACTION
 		constexpr unsigned long RefractionPass = 0x80;
 		// ImageFormat
 		constexpr int Rgba8888 = 0;
@@ -623,6 +621,8 @@ namespace gmx::client
 			float plantPixels = 1.0f;
 			/// ViewZoom of the view being drawn, the last one's for its sun shadows
 			double zoom = 1.0;
+			/// The view being drawn has no perspective, and its eye is moved back for that (client/level_view.h)
+			bool orthographic = false;
 			/// By far node: its strips, then its cells in full
 			std::vector<SweepDraws> sweeps;
 			std::vector<SweepFarNode> sweepFar;
@@ -2632,9 +2632,7 @@ namespace gmx::client
 			// one with no perspective has no w
 			if (length(12) < 0.5)
 				return 1.0;
-			// fov_desired 75, across a 4:3 screen
-			static const double usual = 4.0 / 3.0 / std::tan(75.0 * std::numbers::pi / 360.0);
-			return std::clamp(length(4) / usual, 1.0, MostZoom);
+			return std::clamp(length(4) / UsualHeightScale(), 1.0, MostZoom);
 		}
 
 		/// -gmx_lod_scale: how many times further than built for the LOD's nodes switch to their children. 1 by default
@@ -4142,6 +4140,14 @@ namespace gmx::client
 			return toClip;
 		}
 
+		/// How high a unit is one away, over the view's height, from rows taking a place to clip space
+		float PlantPixels(std::span<const float> toClip, bool orthographic)
+		{
+			if (orthographic)
+				return static_cast<float>(0.5 * UsualHeightScale());
+			return 0.5f * std::sqrt(toClip[4] * toClip[4] + toClip[5] * toClip[5] + toClip[6] * toClip[6]);
+		}
+
 		/// How far plants throw shadows from the eye: past the third cascade one is less than a texel
 		constexpr double PlantShadowReach = 98304.0;
 
@@ -4159,11 +4165,11 @@ namespace gmx::client
 			view.eye = eye;
 			view.toClip = *toClip;
 			if (!shadow)
-				graphics.plantPixels = 0.5f * std::sqrt((*toClip)[4] * (*toClip)[4] + (*toClip)[5] * (*toClip)[5] + (*toClip)[6] * (*toClip)[6]);
+				graphics.plantPixels = PlantPixels(*toClip, graphics.orthographic);
 			view.pixels = graphics.plantPixels;
 			view.zoom = shadow ? 1.0 : graphics.zoom;
 			view.shadow = shadow;
-			view.hides = !shadow;
+			view.hides = !shadow && !graphics.orthographic;
 			if (shadow)
 				view.reach = PlantShadowReach;
 			if (!graphics.plants->Pick(view, visible))
@@ -4227,7 +4233,7 @@ namespace gmx::client
 			{
 				auto* api = HostNow().ShaderApi();
 				auto fromEye = ClipFrom(eye_, frame_);
-				if (!api || !api->CullsWorld() || !fromEye || !depth_.empty())
+				if (!api || !api->CullsWorld() || !fromEye || !depth_.empty() || state_.graphics->orthographic)
 				{
 					Flush();
 					between();
@@ -4439,7 +4445,26 @@ namespace gmx::client
 		}
 	}
 
-	void DrawLevel(unsigned long flags, const math::Vector3d& view, const math::Vector3d& frame, const std::optional<math::Frustum>& frustum)
+	double UsualHeightScale()
+	{
+		// fov_desired 75, across a 4:3 screen
+		static const double usual = 4.0 / 3.0 / std::tan(75.0 * std::numbers::pi / 360.0);
+		return usual;
+	}
+
+	void TakeViewDetail(bool orthographic)
+	{
+		auto& state = Current();
+		auto toClip = CurrentViewProjection();
+		if (!state.graphics || !toClip)
+			return;
+		state.graphics->zoom = ViewZoom();
+		state.graphics->orthographic = orthographic;
+		state.graphics->plantPixels = PlantPixels(*toClip, orthographic);
+	}
+
+	void DrawLevel(unsigned long flags, const math::Vector3d& view, const math::Vector3d& frame, const std::optional<math::Frustum>& frustum,
+		bool orthographic)
 	{
 		auto& state = Current();
 		// the sun's shadow maps are GMX's own: a flashlight's shadow views leave the world out
@@ -4458,7 +4483,10 @@ namespace gmx::client
 		// a sun pass picks its detail by the main view's eye
 		auto eye = (sunEye ? *sunEye : view) + frame;
 		if (!sunEye)
+		{
 			state.graphics->zoom = ViewZoom();
+			state.graphics->orthographic = orthographic;
+		}
 		if (!(flags & (ReflectionPass | RefractionPass)) && !sunEye)
 		{
 			state.view = ViewClearance{view.ToFloat(), Clearance(state, eye, ViewClearanceReach)};

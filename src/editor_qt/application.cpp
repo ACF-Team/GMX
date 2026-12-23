@@ -110,6 +110,9 @@ namespace gmx::editor
 		flush_ = new QTimer(this);
 		flush_->setSingleShot(true);
 		QObject::connect(flush_, &QTimer::timeout, this, [this] { Flush(); });
+		cameras_ = new QTimer(this);
+		cameras_->setSingleShot(true);
+		QObject::connect(cameras_, &QTimer::timeout, this, [this] { KeepCameras(); });
 		Hook();
 		main_ = std::make_unique<MainWindow>(*this);
 		main_->Tell(Editor::What::Map);
@@ -336,6 +339,31 @@ namespace gmx::editor
 		}
 		if (told & ~(1u << static_cast<unsigned>(Editor::What::View)))
 			main_->Tell(Editor::What::Tools);
+		if (told & (1u << static_cast<unsigned>(Editor::What::View)) && !cameras_->isActive())
+			cameras_->start(5000);
+	}
+
+	void Application::KeepCameras()
+	{
+		cameras_->stop();
+		// the views may still be about the map before
+		if (!editor.File() || editor.File()->Path().empty() || told_ & (1u << static_cast<unsigned>(Editor::What::Map)))
+			return;
+		std::vector<Camera> cameras;
+		for (const auto* host : hosts_)
+		{
+			for (const auto& placed : host->All().Place({0, 0, 1000, 1000}))
+			{
+				const auto* view = dynamic_cast<ViewPanel*>(host->PanelOf(placed.id));
+				if (!view)
+					continue;
+				cameras.push_back(view->state.camera);
+				if (editor.view == &view->state)
+					std::swap(cameras.front(), cameras.back());
+			}
+		}
+		if (!cameras.empty())
+			MapFile::WriteViews(editor.File()->Path(), TextOf(cameras));
 	}
 
 	bool Application::PressKey(const QWidget& widget, QKeyEvent& event)
@@ -464,6 +492,7 @@ namespace gmx::editor
 
 	void Application::Replace(LoadedMap map)
 	{
+		KeepCameras();
 		const bool unwanted = IsUnwanted();
 		unwanted_.reset();
 		passed_ = true;
@@ -661,6 +690,7 @@ namespace gmx::editor
 					if (error.empty())
 					{
 						AddRecent(path);
+						KeepCameras();
 						ShowMessage("Saved \"" + Shown(path.filename()) + "\"");
 						if (after)
 							after();
@@ -726,6 +756,7 @@ namespace gmx::editor
 		AskToSave([this] {
 			leaving_ = true;
 			SavePreferences();
+			KeepCameras();
 			for (auto* window : QApplication::topLevelWidgets())
 				window->hide();
 			if (IsUnwanted() && editor.File())

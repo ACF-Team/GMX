@@ -5,6 +5,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace gmx::editor
 {
@@ -81,6 +82,10 @@ namespace gmx::editor
 
 		bool operator==(const Camera&) const = default;
 	};
+
+	/// A line each. What can't be read is left out
+	std::string TextOf(const std::vector<Camera>& cameras);
+	std::vector<Camera> ParseCameras(std::string_view text);
 
 	/// Part of the way from one to the other
 	Camera Between(const Camera& from, const Camera& to, double part);

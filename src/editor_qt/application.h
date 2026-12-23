@@ -143,6 +143,8 @@ namespace gmx::editor
 		std::filesystem::path UnsavedFolder() const;
 
 		void ShowLevel();
+		/// Beside the map, for when it's opened again
+		void KeepCameras();
 
 		QString folder_;
 		std::unique_ptr<GameViews> game_;
@@ -152,6 +154,8 @@ namespace gmx::editor
 		Panel* current_ = nullptr;
 		unsigned told_ = 0;
 		QTimer* flush_ = nullptr;
+		/// Until the cameras are kept, once one moved
+		QTimer* cameras_ = nullptr;
 		std::vector<std::jthread> threads_;
 		/// Of maps let go of, until nothing of theirs is written any more
 		std::vector<std::shared_future<void>> closing_;

@@ -18,6 +18,24 @@ namespace gmx::editor
 {
 	namespace
 	{
+		constexpr const char* ViewsName = "views";
+
+		std::filesystem::path FolderOf(const std::filesystem::path& path)
+		{
+			return std::filesystem::path(LongPath(path)).replace_extension();
+		}
+
+		/// For git: what isn't part of the map. One of ours without all of it is made again
+		void WriteIgnored(const std::filesystem::path& folder)
+		{
+			constexpr std::string_view ignored = "autosave*\n*.new\nsaving\nlock\nviews\n";
+			constexpr std::string_view before[] = {"autosave\n*.new\nsaving\n", "autosave*\n*.new\nsaving\nlock\n"};
+			const auto file = folder / ".gitignore";
+			std::error_code error;
+			if (!std::filesystem::exists(file, error) || std::ranges::find(before, ReadFile(file)) != std::end(before))
+				WriteFile(file, ignored);
+		}
+
 		constexpr unsigned MostBits = Table::BucketBits;
 		constexpr std::string_view Unready = ".new";
 		constexpr std::uint64_t SmallAutosave = 64 << 20;
@@ -87,7 +105,7 @@ namespace gmx::editor
 	}
 
 	MapFile::MapFile(const std::filesystem::path& path)
-		: path_(path), disk_(LongPath(path)), folder_(std::filesystem::path(disk_).replace_extension()), blocks_(folder_ / "data"), names_(1), stale_(1, true)
+		: path_(path), disk_(LongPath(path)), folder_(FolderOf(path)), blocks_(folder_ / "data"), names_(1), stale_(1, true)
 	{
 	}
 
@@ -381,19 +399,48 @@ namespace gmx::editor
 
 	void MapFile::WriteGitFiles()
 	{
-		constexpr std::string_view attributes = "objects/* text eol=lf\ndata/** binary\n";
-		constexpr std::string_view ignored = "autosave*\n*.new\nsaving\nlock\n", withoutLock = "autosave\n*.new\nsaving\n";
 		try
 		{
 			std::error_code error;
 			if (!std::filesystem::exists(folder_ / ".gitattributes", error))
-				WriteFile(folder_ / ".gitattributes", attributes);
-			if (!std::filesystem::exists(folder_ / ".gitignore", error) || ReadFile(folder_ / ".gitignore") == withoutLock)
-				WriteFile(folder_ / ".gitignore", ignored);
+				WriteFile(folder_ / ".gitattributes", std::string_view("objects/* text eol=lf\ndata/** binary\n"));
+			WriteIgnored(folder_);
 		}
 		catch (const FileProblem&)
 		{
 			// the map's fine without them
+		}
+	}
+
+	std::string MapFile::ReadViews(const std::filesystem::path& path)
+	{
+		try
+		{
+			std::error_code error;
+			const auto file = FolderOf(path) / ViewsName;
+			return std::filesystem::exists(file, error) ? ReadFile(file) : std::string();
+		}
+		catch (const FileProblem&)
+		{
+			return {};
+		}
+	}
+
+	void MapFile::WriteViews(const std::filesystem::path& path, std::string_view text)
+	{
+		try
+		{
+			std::error_code error;
+			const auto folder = FolderOf(path);
+			if (!std::filesystem::exists(folder, error))
+				return;
+			// before git can see it
+			WriteIgnored(folder);
+			WriteFile(folder / ViewsName, text);
+		}
+		catch (const FileProblem&)
+		{
+			// it starts somewhere else then
 		}
 	}
 

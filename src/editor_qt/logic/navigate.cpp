@@ -162,6 +162,17 @@ namespace gmx::editor
 
 	Camera StartOf(const Editor& editor, Camera camera)
 	{
+		if (const auto& last = editor.LastCameras(); !last.empty())
+		{
+			// the one that looked the same way, or this one goes where the current one was
+			const auto same = std::ranges::find_if(last, [&](const Camera& each) { return each.orthographic == camera.orthographic && (!camera.orthographic || each.LooksFrom() == camera.LooksFrom()); });
+			if (same != last.end())
+				return *same;
+			camera.target = last.front().target;
+			camera.distance = last.front().distance;
+			camera.cut.reset();
+			return camera;
+		}
 		const Camera fresh;
 		if (!camera.orthographic)
 		{

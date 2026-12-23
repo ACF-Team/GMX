@@ -254,6 +254,27 @@ namespace gmx::editor
 		return camera;
 	}
 
+	std::string TextOf(const std::vector<Camera>& cameras)
+	{
+		std::string text;
+		for (const auto& camera : cameras)
+			text += camera.Text() + '\n';
+		return text;
+	}
+
+	std::vector<Camera> ParseCameras(std::string_view text)
+	{
+		std::vector<Camera> cameras;
+		while (!text.empty())
+		{
+			const auto line = text.substr(0, text.find('\n'));
+			text.remove_prefix(std::min(text.size(), line.size() + 1));
+			if (auto camera = Camera::Parse(line))
+				cameras.push_back(*camera);
+		}
+		return cameras;
+	}
+
 	Camera Between(const Camera& from, const Camera& to, double part)
 	{
 		if (part >= 1.0)

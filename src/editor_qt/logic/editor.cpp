@@ -98,6 +98,7 @@ namespace gmx::editor
 			return std::unexpected(opened.error());
 		LoadedMap map;
 		map.session = std::move(*opened);
+		map.cameras = ParseCameras(MapFile::ReadViews(path));
 		map.Prepare();
 		return map;
 	}

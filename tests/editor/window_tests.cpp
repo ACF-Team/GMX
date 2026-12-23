@@ -1442,6 +1442,8 @@ namespace
 		});
 		app.NewMap();
 		CHECK(editor.Name() == "Untitled");
+		// as on another computer
+		std::filesystem::remove(at("street") / "views");
 		app.OpenMap(street);
 		CHECK(app.Doing() == "Opening \"street.gmxmap\"");
 		CHECK(opened("street.gmxmap"));
@@ -1510,6 +1512,24 @@ namespace
 		app.OpenMap(at("copy.gmxmap"));
 		CHECK(opened("copy.gmxmap"));
 		CHECK(editor.ObjectCount() == objects);
+
+		// looked at from where it was
+		{
+			auto* view = PanelOfKind<ViewPanel>(app);
+			const auto there = Camera{{100, 200, 300}, 500.0, 10.0, 20.0, false, 50.0, {}};
+			view->state.camera = there;
+			editor.view = &view->state;
+			editor.Tell(Editor::What::View);
+			Settle(app);
+			app.OpenMap(town);
+			CHECK(opened("town.gmxmap"));
+			Settle(app);
+			CHECK(PanelOfKind<ViewPanel>(app)->state.camera != there);
+			app.OpenMap(at("copy.gmxmap"));
+			CHECK(opened("copy.gmxmap"));
+			Settle(app);
+			CHECK(PanelOfKind<ViewPanel>(app)->state.camera == there);
+		}
 
 		// itself again, as it was saved
 		app.OpenMap(town);

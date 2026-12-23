@@ -80,6 +80,8 @@ namespace gmx::editor
 		std::size_t objects = 0;
 		/// Where a player starts, if there's a place for one
 		std::optional<math::Vector3d> start;
+		/// Where its views were when it was last open here, the current one first
+		std::vector<Camera> cameras;
 
 		/// unsaved is where a map not saved yet has its autosave, empty for nowhere
 		static LoadedMap New(const std::filesystem::path& unsaved = {});
@@ -166,6 +168,7 @@ namespace gmx::editor
 		std::vector<ObjectPtr> SendersTo(const SharedText& name) const;
 		std::size_t ObjectCount() const { return map_.objects; }
 		const std::optional<math::Vector3d>& PlayerStart() const { return map_.start; }
+		const std::vector<Camera>& LastCameras() const { return map_.cameras; }
 		/// Without folders, but with what's in the selected ones
 		std::size_t SelectedObjects() const;
 		/// Itself or a folder it's in

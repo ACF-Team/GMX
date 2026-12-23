@@ -48,6 +48,10 @@ namespace gmx::editor
 		/// One that isn't there yet. Nothing's written before it's saved
 		explicit MapFile(const std::filesystem::path& path);
 
+		/// What only this computer keeps with a map, never in git: how it was looked at. Empty for none
+		static std::string ReadViews(const std::filesystem::path& path);
+		static void WriteViews(const std::filesystem::path& path, std::string_view text);
+
 		/// For the autosave of a map that's saved nowhere. It goes when it's forgotten
 		static std::unique_ptr<MapFile> Unsaved(const std::filesystem::path& path);
 		/// What one of those was left with

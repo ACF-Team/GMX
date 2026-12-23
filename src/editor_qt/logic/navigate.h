@@ -20,6 +20,7 @@ namespace gmx::editor
 	void ReachMiddle(const Editor& editor, ViewState& view);
 	/// Cuts an orthographic view farther in, by what's in it
 	void CutThrough(const Editor& editor, ViewState& view, int steps);
-	/// Where a map that was just opened is looked at from: where the player starts, or all of it, or its middle when it's huge
+	/// Where a map that was just opened is looked at from: where it was the last time, or where the player starts, or all of
+	/// it, or its middle when it's huge
 	Camera StartOf(const Editor& editor, Camera camera);
 }

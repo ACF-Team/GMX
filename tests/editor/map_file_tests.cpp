@@ -1050,6 +1050,24 @@ TEST_F(EditorMapFile, LongPaths)
 		fs::remove_all(LongPath(inside));
 }
 
+TEST_F(EditorMapFile, ViewsStayOutOfGit)
+{
+	EXPECT_EQ(MapFile::ReadViews(path), "");
+	MapFile::WriteViews(path, "not without a map\n");
+	EXPECT_FALSE(fs::exists(folder / "town"));
+	ASSERT_TRUE(MapFile(path).Save({}, {}));
+	// saved before there were any
+	WriteFile(folder / "town" / ".gitignore", "autosave*\n*.new\nsaving\nlock\n");
+	MapFile::WriteViews(path, "1 2 3\n");
+	EXPECT_EQ(MapFile::ReadViews(path), "1 2 3\n");
+	EXPECT_NE(ReadFile(folder / "town" / ".gitignore").find("\nviews\n"), std::string::npos);
+	// somebody's own is left alone
+	WriteFile(folder / "town" / ".gitignore", "mine\n");
+	MapFile::WriteViews(path, "4\n");
+	EXPECT_EQ(ReadFile(folder / "town" / ".gitignore"), "mine\n");
+	EXPECT_TRUE(MapFile::Open(path));
+}
+
 TEST_F(EditorMapFile, WhatErrorsSay)
 {
 	auto error = [&](std::string_view text) {

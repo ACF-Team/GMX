@@ -561,11 +561,11 @@ namespace gmx::editor
 		}
 		Changed();
 		// a real mouse comes back in at the other side
-		if (event->spontaneous() && !rect().contains(at.toPoint()))
+		if (!rect().contains(at.toPoint()))
 		{
-			QPoint to(((static_cast<int>(at.x()) % width()) + width()) % width(), ((static_cast<int>(at.y()) % height()) + height()) % height());
-			QCursor::setPos(mapToGlobal(to));
-			last_ = mapToGlobal(QPointF(to));
+			const QPoint to(((static_cast<int>(at.x()) % width()) + width()) % width(), ((static_cast<int>(at.y()) % height()) + height()) % height());
+			if (MoveMouse(*event, mapToGlobal(to)))
+				last_ = mapToGlobal(QPointF(to));
 		}
 	}
 

@@ -23,6 +23,8 @@ namespace gmx::editor
 {
 	namespace
 	{
+		bool mouseLeft = false;
+
 		class Tip : public QWidget
 		{
 		public:
@@ -410,6 +412,19 @@ namespace gmx::editor
 		return tip && tip->isVisible() ? tip.data() : nullptr;
 	}
 
+	bool MoveMouse(const QMouseEvent& event, const QPoint& to)
+	{
+		if (mouseLeft || !event.spontaneous())
+			return false;
+		QCursor::setPos(to);
+		return true;
+	}
+
+	void LeaveMouse()
+	{
+		mouseLeft = true;
+	}
+
 	Button::Button(QWidget* parent, QString icon, QString text, bool arrow, Style style)
 		: QWidget(parent), icon_(std::move(icon)), text_(std::move(text)), arrow_(arrow), style_(style)
 	{
@@ -699,11 +714,8 @@ namespace gmx::editor
 			setCursor(Qt::BlankCursor);
 		}
 		// a real mouse stays where it is and never reaches the screen's edge
-		if (const auto middle = mapToGlobal(rect().center()); event->spontaneous() && std::abs(at.x() - middle.x()) > 200.0)
-		{
-			QCursor::setPos(middle);
+		if (const auto middle = mapToGlobal(rect().center()); std::abs(at.x() - middle.x()) > 200.0 && MoveMouse(*event, middle))
 			last_ = middle;
-		}
 		const double steps = moved_ / 10.0;
 		const double to = start_ + (property_.wholeSteps || event->modifiers() & Qt::ControlModifier ? std::round(steps) : steps) * property_.step;
 		if (std::clamp(to, property_.min, property_.max) == property_.Number())

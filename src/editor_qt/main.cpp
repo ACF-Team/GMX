@@ -1,5 +1,6 @@
 #include "editor_qt/application.h"
 #include "editor_qt/logic/sample.h"
+#include "editor_qt/widgets.h"
 #include "editor_qt/windows.h"
 
 #include <QApplication>
@@ -16,6 +17,8 @@ int main(int argc, char** argv)
 	// gmx_editor [map], or -sample [crates] for a made up one
 	const auto arguments = QApplication::arguments();
 	app.background = arguments.contains("-background");
+	if (app.background)
+		gmx::editor::LeaveMouse();
 	if (const auto sample = arguments.indexOf("-sample"); sample >= 0)
 		gmx::editor::OpenSample(app.editor, arguments.value(sample + 1).toULongLong());
 	else if (arguments.size() > 1 && !arguments[1].startsWith('-'))

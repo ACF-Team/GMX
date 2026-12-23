@@ -19,6 +19,11 @@ namespace gmx::editor
 	/// Null when none is shown
 	QWidget* TipShown();
 
+	/// Moves the mouse in a drag, as at the screen's edge. False when it stays where it is
+	bool MoveMouse(const QMouseEvent& event, const QPoint& to);
+	/// MoveMouse does nothing from then on
+	void LeaveMouse();
+
 	/// Something to click: an icon, text or both, with an arrow when it opens a menu
 	class Button : public QWidget
 	{

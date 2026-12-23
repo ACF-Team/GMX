@@ -12,6 +12,7 @@ set(logicSources
 	logic/sample.cpp
 	logic/editor.cpp
 	logic/editor_commands.cpp
+	logic/settings.cpp
 	logic/store.cpp
 	logic/theme.cpp
 	logic/view_shapes.cpp

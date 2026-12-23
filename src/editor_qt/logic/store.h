@@ -3,6 +3,7 @@
 #include <map>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace gmx::editor
 {
@@ -16,6 +17,8 @@ namespace gmx::editor
 		void Set(std::string_view name, std::string_view value);
 		void Set(std::string_view name, double value);
 		void Remove(std::string_view name);
+		/// What's after start in the names that have it
+		std::vector<std::string> Under(std::string_view start) const;
 
 		std::string Text() const;
 		static Store Parse(std::string_view text);

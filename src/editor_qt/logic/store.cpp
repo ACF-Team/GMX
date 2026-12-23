@@ -38,18 +38,32 @@ namespace gmx::editor
 			values_.erase(value);
 	}
 
+	std::vector<std::string> Store::Under(std::string_view start) const
+	{
+		std::vector<std::string> names;
+		for (auto value = values_.lower_bound(start); value != values_.end() && value->first.starts_with(start); ++value)
+			names.push_back(value->first.substr(start.size()));
+		return names;
+	}
+
 	std::string Store::Text() const
 	{
 		std::string text;
+		// the first space is where the value starts
+		const auto write = [&](const std::string& from, bool isName) {
+			for (char c : from)
+			{
+				const bool space = isName && c == ' ';
+				if (c == '\\' || c == '\n' || space)
+					text += '\\';
+				text += c == '\n' ? 'n' : space ? 's' : c;
+			}
+		};
 		for (const auto& [name, value] : values_)
 		{
-			text += name + " ";
-			for (char c : value)
-			{
-				if (c == '\\' || c == '\n')
-					text += '\\';
-				text += c == '\n' ? 'n' : c;
-			}
+			write(name, true);
+			text += ' ';
+			write(value, false);
 			text += '\n';
 		}
 		return text;
@@ -67,15 +81,18 @@ namespace gmx::editor
 			const auto space = line.find(' ');
 			if (space == line.npos || space == 0)
 				continue;
-			std::string value;
-			for (std::size_t i = space + 1; i < line.size(); ++i)
-			{
-				if (line[i] == '\\' && i + 1 < line.size())
-					value += line[++i] == 'n' ? '\n' : line[i];
-				else
-					value += line[i];
-			}
-			store.Set(line.substr(0, space), value);
+			const auto read = [](std::string_view from) {
+				std::string to;
+				for (std::size_t i = 0; i < from.size(); ++i)
+				{
+					if (from[i] == '\\' && i + 1 < from.size())
+						to += from[++i] == 'n' ? '\n' : from[i] == 's' ? ' ' : from[i];
+					else
+						to += from[i];
+				}
+				return to;
+			};
+			store.Set(read(line.substr(0, space)), read(line.substr(space + 1)));
 		}
 		return store;
 	}

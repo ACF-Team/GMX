@@ -2,10 +2,13 @@
 
 #include "editor/parallel.h"
 
+#include <algorithm>
 #include <cstring>
 #include <mutex>
 #include <span>
 #include <type_traits>
+#include <utility>
+#include <vector>
 
 namespace gmx::editor
 {
@@ -424,6 +427,61 @@ namespace gmx::editor
 			return copy;
 		}
 
+		/// Two vertices for each edge no face has, in order
+		std::vector<std::uint32_t> LooseEdges(const MeshData& mesh)
+		{
+			std::vector<std::uint32_t> loose;
+			// buildings have none of their edges
+			if (mesh.edges.empty() || mesh.cornerEdges.size() != mesh.cornerVerts.size())
+				return loose;
+			std::vector<bool> used(mesh.EdgeCount());
+			for (std::uint32_t f = 0; f < mesh.FaceCount(); ++f)
+			{
+				for (auto c = mesh.FaceStart(f); c < mesh.FaceStart(f) + mesh.FaceSize(f); ++c)
+					used[mesh.cornerEdges[c]] = true;
+			}
+			std::vector<std::pair<std::uint32_t, std::uint32_t>> found;
+			for (std::uint32_t e = 0; e < mesh.EdgeCount(); ++e)
+			{
+				if (!used[e])
+					found.emplace_back(mesh.edges[e].a, mesh.edges[e].b);
+			}
+			std::ranges::sort(found);
+			for (const auto& [a, b] : found)
+				loose.insert(loose.end(), {a, b});
+			return loose;
+		}
+
+		/// After those the faces have, which are in order
+		void AddLooseEdges(const TextReader& text, MeshData& data, std::vector<hammermesh::EdgeVerts> loose)
+		{
+			const auto pair = [](const hammermesh::EdgeVerts& edge) { return std::pair(edge.a, edge.b); };
+			for (auto& edge : loose)
+			{
+				if (edge.a == edge.b || std::max(edge.a, edge.b) >= data.VertexCount())
+					text.Fail("a mesh over this has an edge between vertices it doesn't have");
+				edge = {std::min(edge.a, edge.b), std::max(edge.a, edge.b)};
+			}
+			std::ranges::sort(loose, {}, pair);
+			const auto again = std::ranges::unique(loose, {}, pair);
+			loose.erase(again.begin(), again.end());
+			const auto made = data.EdgeCount();
+			for (const auto& edge : loose)
+			{
+				std::uint32_t low = 0, high = made;
+				while (low < high)
+				{
+					const auto middle = low + (high - low) / 2;
+					if (pair(data.edges[middle]) < pair(edge))
+						low = middle + 1;
+					else
+						high = middle;
+				}
+				if (low == made || pair(data.edges[low]) != pair(edge))
+					data.edges.push_back(edge);
+			}
+		}
+
 		void PutMesh(Writer& out, const MeshData& original)
 		{
 			const MeshData* mesh = &original;
@@ -471,6 +529,9 @@ namespace gmx::editor
 				out.Put("facesizes", data.faceSize);
 				out.Put("corners", data.cornerVerts);
 			}
+			hammermesh::Array<std::uint32_t> loose;
+			loose.assign(LooseEdges(original));
+			out.Put("edges", loose);
 			out.Put("colors", data.colours);
 			out.Put("blends", data.blends);
 			out.Put("hiddenvertices", data.hiddenVertices);
@@ -546,6 +607,17 @@ namespace gmx::editor
 			}
 			else if (word == "corners")
 				in.Get(data.cornerVerts);
+			else if (word == "edges")
+			{
+				// only the loose ones, until FinishMesh makes the others
+				const auto ends = in.Get<std::uint32_t>();
+				if (ends.size() % 2)
+					text.Fail("half an edge is missing");
+				std::vector<hammermesh::EdgeVerts> loose(ends.size() / 2);
+				for (std::size_t e = 0; e < loose.size(); ++e)
+					loose[e] = {ends[e * 2], ends[e * 2 + 1]};
+				data.edges.assign(loose);
+			}
 			else if (word == "colors")
 				in.Get(data.colours);
 			else if (word == "blends")
@@ -598,8 +670,12 @@ namespace gmx::editor
 				good = data.cornerVerts[c] < vertices;
 			if (!good)
 				text.Fail("a mesh over this doesn't fit together");
-			if (edges)
-				RebuildEdges(data);
+			auto loose = data.edges.ToVector();
+			data.edges.clear();
+			if (!edges)
+				return;
+			RebuildEdges(data);
+			AddLooseEdges(text, data, std::move(loose));
 		}
 
 		constexpr std::size_t TilesPerBlock = 16;

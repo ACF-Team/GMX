@@ -293,6 +293,115 @@ TEST_F(EditorMapFile, EverythingComesBack)
 	}
 }
 
+TEST_F(EditorMapFile, LooseEdgesComeBack)
+{
+	const auto ends = [](const hammermesh::MeshData& mesh) {
+		std::vector<std::pair<std::uint32_t, std::uint32_t>> all;
+		for (const auto& edge : mesh.edges.ToVector())
+			all.emplace_back(edge.a, edge.b);
+		std::ranges::sort(all);
+		return all;
+	};
+	std::mt19937 random(5);
+	std::map<Id, std::shared_ptr<const hammermesh::MeshData>> meshes;
+	Table table;
+	auto add = [&](hammermesh::MeshData mesh) {
+		Object object;
+		object.id = Id::New();
+		meshes[object.id] = std::make_shared<const hammermesh::MeshData>(std::move(mesh));
+		object.shape = meshes[object.id];
+		table.Put(std::make_shared<const Object>(std::move(object)));
+		return object.id;
+	};
+	const auto closed = add(Sheet(4, random));
+	// lines in the text, a packed word and a block
+	for (int side : {4, 90, 300})
+	{
+		auto mesh = Sheet(side, random);
+		hammermesh::RebuildEdges(mesh);
+		const auto vertices = mesh.VertexCount();
+		for (std::uint32_t v = side * 2u; v < vertices; v += 2)
+			mesh.edges.push_back({v - side * 2u, v});
+		// the first face gone but for its edges, with its corners still between the others
+		auto apart = mesh;
+		apart.faceFirst.clear();
+		apart.faceSize.clear();
+		for (std::uint32_t f = 1; f < mesh.FaceCount(); ++f)
+		{
+			apart.faceFirst.push_back(mesh.faceFirst[f]);
+			apart.faceSize.push_back(mesh.faceSize[f]);
+		}
+		apart.faceMaterials.clear();
+		add(std::move(mesh));
+		add(std::move(apart));
+	}
+	// no faces at all
+	hammermesh::MeshData wire;
+	for (int i = 0; i < 5; ++i)
+		wire.positions.push_back({i * 1.0, 0.0, 0.0});
+	for (std::uint32_t i = 0; i < 4; ++i)
+		wire.edges.push_back({i, i + 1});
+	add(std::move(wire));
+
+	MapFile file(path);
+	ASSERT_TRUE(file.Save(table, {}));
+	const auto files = Files();
+	auto opened = MapFile::Open(path);
+	ASSERT_TRUE(opened) << opened.error();
+	for (const auto& [id, mesh] : meshes)
+	{
+		const auto& back = *std::get<MeshPtr>(opened->objects.Find(id)->shape);
+		auto expected = *mesh;
+		if (id == closed)
+			hammermesh::RebuildEdges(expected);
+		EXPECT_EQ(ends(back), ends(expected));
+		// each corner still has the edge it starts
+		for (std::uint32_t f = 0; f < back.FaceCount(); ++f)
+		{
+			const auto first = back.FaceStart(f), size = back.FaceSize(f);
+			for (std::uint32_t k = 0; k < size; ++k)
+			{
+				const auto a = back.cornerVerts[first + k], b = back.cornerVerts[first + (k + 1) % size];
+				const auto& edge = back.edges[back.cornerEdges[first + k]];
+				ASSERT_EQ(std::pair(edge.a, edge.b), std::pair(std::min(a, b), std::max(a, b)));
+			}
+		}
+	}
+	// the same bytes when it's saved again
+	const auto again = folder / "again";
+	fs::create_directories(again);
+	MapFile second(again / "town.gmxmap");
+	ASSERT_TRUE(second.Save(opened->objects, {}));
+	for (const auto& [name, bytes] : files)
+	{
+		if (name.starts_with("town/objects/"))
+		{
+			EXPECT_EQ(ReadFile(again / name), bytes) << name;
+		}
+	}
+}
+
+TEST_F(EditorMapFile, OnlyLooseEdgesAreWritten)
+{
+	std::mt19937 random(6);
+	Object object;
+	object.id = Id::New();
+	auto mesh = Sheet(4, random);
+	hammermesh::RebuildEdges(mesh);
+	object.shape = std::make_shared<const hammermesh::MeshData>(mesh);
+	Table table;
+	table.Put(std::make_shared<const Object>(object));
+	MapFile file(path);
+	ASSERT_TRUE(file.Save(table, {}));
+	const auto has = [&] { return std::ranges::any_of(Files(), [](const auto& each) { return each.second.find("\tedges ") != std::string::npos; }); };
+	EXPECT_FALSE(has());
+	mesh.edges.push_back({0, 15});
+	object.shape = std::make_shared<const hammermesh::MeshData>(mesh);
+	table.Put(std::make_shared<const Object>(object));
+	ASSERT_TRUE(file.Save(table, {}));
+	EXPECT_TRUE(has());
+}
+
 TEST_F(EditorMapFile, SavingWritesOnlyWhatChanged)
 {
 	std::vector<Id> ids;

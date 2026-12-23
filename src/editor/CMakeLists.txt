@@ -1,10 +1,18 @@
 # The editor's core: maps and what's done to them. Nothing of the window, the renderer or the game is in it
 add_library(gmx_editor STATIC
+	blocks.cpp
 	document.cpp
+	files.cpp
 	id.cpp
+	map_file.cpp
 	object.cpp
+	object_text.cpp
+	shared_text.cpp
 	table.cpp
+	text.cpp
 )
 target_include_directories(gmx_editor PUBLIC ${PROJECT_SOURCE_DIR}/src)
 target_include_directories(gmx_editor SYSTEM PUBLIC ${PROJECT_SOURCE_DIR}/third_party/hammer-retooled/public ${GMX_ZSTD_DIR})
+# zstd is in it
+target_link_libraries(gmx_editor PUBLIC gmx_bsp)
 gmx_configure_target(gmx_editor)

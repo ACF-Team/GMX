@@ -48,10 +48,7 @@ namespace gmx::editor
 
 		std::size_t CostOf(const Settings& settings)
 		{
-			std::size_t bytes = sizeof(settings);
-			for (const auto& [key, value] : settings)
-				bytes += sizeof(settings[0]) + key.size() + value.size();
-			return bytes;
+			return sizeof(settings) + settings.size() * sizeof(settings[0]);
 		}
 
 		std::size_t CostOf(const hammermesh::CurveData& curve, const hammermesh::CurveData*)
@@ -97,7 +94,7 @@ namespace gmx::editor
 
 	std::size_t Cost(const Object& object, const Object* before)
 	{
-		auto bytes = sizeof(object) + object.name.size();
+		auto bytes = sizeof(object);
 		if (!before || object.shape != before->shape)
 		{
 			std::visit([&]<class T>(const T& shape) {

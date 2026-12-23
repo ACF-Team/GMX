@@ -14,14 +14,14 @@ namespace
 	{
 		Object object;
 		object.id = id;
-		object.name = std::move(name);
+		object.name = name;
 		return object;
 	}
 
 	std::map<Id, std::string> NamesOf(const Table& objects)
 	{
 		std::map<Id, std::string> names;
-		objects.ForEach([&](const ObjectPtr& object) { names[object->id] = object->name; });
+		objects.ForEach([&](const ObjectPtr& object) { names[object->id] = object->name.Str(); });
 		return names;
 	}
 
@@ -110,7 +110,7 @@ TEST(EditorDocument, AgainStartsFromBefore)
 	auto lengthen = [&](int times) {
 		return [&, times](Document::Draft& draft) {
 			auto object = *draft.Find(id);
-			object.name += std::string(times, 'b');
+			object.name = object.name.Str() + std::string(times, 'b');
 			draft.Put(std::move(object));
 		};
 	};
@@ -234,7 +234,11 @@ TEST(EditorDocument, UndoStaysUnderItsLimit)
 	document.SetUndoLimit(1000000);
 	auto id = Id::New();
 	for (int i = 0; i < 50; ++i)
-		document.Do("Change", [&](auto& draft) { draft.Put(Named(std::string(100000, 'a' + i % 26), id)); });
+		document.Do("Change", [&](auto& draft) {
+			auto object = Grid(64);
+			object.id = id;
+			draft.Put(std::move(object));
+		});
 	EXPECT_LE(document.UndoBytes(), 1000000u);
 	int steps = 0;
 	while (document.Undo())

@@ -20,6 +20,10 @@ namespace gmx::editor
 		/// In order of their ids
 		using Bucket = std::vector<ObjectPtr>;
 
+		Table() = default;
+		/// BucketCount of them, each with its own objects in order
+		explicit Table(std::vector<Bucket> buckets);
+
 		static constexpr std::size_t BucketOf(Id id) { return static_cast<std::size_t>(id.value >> (64 - BucketBits)); }
 
 		/// Null for none

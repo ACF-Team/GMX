@@ -1,12 +1,12 @@
 #pragma once
 
 #include "editor/id.h"
+#include "editor/shared_text.h"
 #include "gmx/math/vector.h"
 
 #include "hammer/hammermesh.h"
 
 #include <memory>
-#include <string>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -14,14 +14,14 @@
 namespace gmx::editor
 {
 	/// Keys and values, in the order they're in
-	using Settings = std::vector<std::pair<std::string, std::string>>;
+	using Settings = std::vector<std::pair<SharedText, SharedText>>;
 
 	struct Output
 	{
-		std::string name;
-		std::string target;
-		std::string input;
-		std::string parameter;
+		SharedText name;
+		SharedText target;
+		SharedText input;
+		SharedText parameter;
 		double delay = 0.0;
 		/// How often it fires, -1 for always
 		int times = -1;
@@ -31,7 +31,7 @@ namespace gmx::editor
 
 	struct Entity
 	{
-		std::string classname;
+		SharedText classname;
 		Settings settings;
 		std::vector<Output> outputs;
 
@@ -91,7 +91,7 @@ namespace gmx::editor
 		Id id;
 		/// The folder it's in, or none. A folder is an object with nothing else in it
 		Id folder;
-		std::string name;
+		SharedText name;
 		Placement placement;
 		bool hidden = false;
 		bool locked = false;

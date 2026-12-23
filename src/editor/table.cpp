@@ -14,6 +14,17 @@ namespace gmx::editor
 		}
 	}
 
+	Table::Table(std::vector<Bucket> buckets)
+	{
+		for (std::size_t i = 0; i < buckets.size(); ++i)
+		{
+			if (buckets[i].empty())
+				continue;
+			size_ += buckets[i].size();
+			buckets_[i] = std::make_shared<Bucket>(std::move(buckets[i]));
+		}
+	}
+
 	const Table::Bucket& Table::At(std::size_t bucket) const
 	{
 		static const Bucket none;

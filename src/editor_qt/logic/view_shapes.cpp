@@ -132,9 +132,17 @@ namespace gmx::editor
 			auto world = before;
 			if (carried && editor.IsSelected(*object))
 			{
-				world = {};
-				for (int i = 0; i < 8; ++i)
-					world.Add(math::VectorTransform(before.Corner(i), *carried));
+				if (IsPoint(*object))
+				{
+					const auto by = math::VectorTransform(object->placement.origin, *carried) - object->placement.origin;
+					world = {before.low + by, before.high + by};
+				}
+				else
+				{
+					world = {};
+					for (int i = 0; i < 8; ++i)
+						world.Add(math::VectorTransform(before.Corner(i), *carried));
+				}
 			}
 			else if (object != was)
 				world = BoundsOf(*object);

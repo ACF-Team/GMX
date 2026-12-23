@@ -101,7 +101,7 @@ namespace gmx::editor
 			view,
 			Sub("Select", {Run("mesh.select_all"), Run("mesh.select_none"), Run("mesh.select_invert"), Line, Run("mesh.select_more"), Run("mesh.select_less"), Line, Run("mesh.select_linked")}),
 			Sub("Add", AddMenu(mode)),
-			Sub("Mesh", {Run("mesh.duplicate"), Run("mesh.extrude"), Line, Run("mesh.merge"), Run("mesh.split"), Run("mesh.separate"), Run("mesh.knife"), Line, Run("mesh.reveal"),
+			Sub("Mesh", {Sub("Transform", {Run("object.move"), Run("object.rotate"), Run("object.scale"), Run("object.mirror")}), Run("mesh.duplicate"), Run("mesh.extrude"), Line, Run("mesh.merge"), Run("mesh.split"), Run("mesh.separate"), Run("mesh.knife"), Line, Run("mesh.reveal"),
 						 Run("mesh.hide"), Run("mesh.hide_unselected"), Line, Run("mesh.delete")}),
 			Sub("Vertex", {Run("mesh.extrude_vertices"), Run("mesh.bevel_vertices"), Line, Run("mesh.connect"), Run("mesh.vertex_slide")}),
 			Sub("Edge", {Run("mesh.extrude_edges"), Run("mesh.bevel_edges"), Line, Run("mesh.loop_cut"), Run("mesh.edge_slide")}),
@@ -116,7 +116,7 @@ namespace gmx::editor
 			return {Run("mesh.extrude"), Run("mesh.inset"), Line, Run("mesh.fill"), Line, Run("mesh.triangulate"), Run("mesh.to_quads"), Line, Run("mesh.flip")};
 		if (mode == Mode::Sculpt)
 			return {Run("sculpt.radius"), Run("sculpt.strength"), Line, Run("sculpt.front_faces"), Line, Run("sculpt.subdivide")};
-		return {Sub("Transform", {Run("object.move"), Run("object.rotate"), Run("object.scale")}), Sub("Apply", ApplyMenu()), Line, Run("object.duplicate"), Run("object.join"), Run("object.rename"), Line,
+		return {Sub("Transform", {Run("object.move"), Run("object.rotate"), Run("object.scale"), Run("object.mirror")}), Sub("Apply", ApplyMenu()), Line, Run("object.duplicate"), Run("object.join"), Run("object.rename"), Line,
 			Run("edit.copy"), Run("edit.paste"), Line, Run("object.group"), Run("object.ungroup"), Line,
 			Sub("Show/Hide", {Run("object.show_hidden"), Run("object.hide"), Run("object.hide_unselected")}), Line, Run("object.delete")};
 	}

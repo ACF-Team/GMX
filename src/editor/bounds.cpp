@@ -21,9 +21,9 @@ namespace gmx::editor
 
 		Matrix3x4d Turned(const Vector3d& angles)
 		{
-			const double sp = std::sin(math::DegToRad(angles.x)), cp = std::cos(math::DegToRad(angles.x));
-			const double sy = std::sin(math::DegToRad(angles.y)), cy = std::cos(math::DegToRad(angles.y));
-			const double sr = std::sin(math::DegToRad(angles.z)), cr = std::cos(math::DegToRad(angles.z));
+			const auto [sp, cp] = SinCos(angles.x);
+			const auto [sy, cy] = SinCos(angles.y);
+			const auto [sr, cr] = SinCos(angles.z);
 			Matrix3x4d m;
 			// as math::AngleMatrix, whose angles are float
 			m.SetColumn(0, {cp * cy, cp * sy, -sp});
@@ -154,6 +154,47 @@ namespace gmx::editor
 				object.shape);
 			return box;
 		}
+	}
+
+	std::pair<double, double> SinCos(double degrees)
+	{
+		const double turns = std::round(degrees / 90.0);
+		const double rest = math::DegToRad(degrees - turns * 90.0);
+		const double sine = std::sin(rest), cosine = std::cos(rest);
+		switch (static_cast<int>(std::fmod(turns, 4.0) + 4.0) % 4)
+		{
+		case 1:
+			return {cosine, -sine};
+		case 2:
+			return {-sine, -cosine};
+		case 3:
+			return {-cosine, sine};
+		default:
+			return {sine, cosine};
+		}
+	}
+
+	Vector3d AnglesOf(const Matrix3x4d& turned)
+	{
+		const auto& m = turned.m;
+		const double flat = std::hypot(m[0][0], m[1][0]);
+		Vector3d angles{std::atan2(-m[2][0], flat), 0.0, 0.0};
+		if (flat > 1e-7)
+		{
+			angles.y = std::atan2(m[1][0], m[0][0]);
+			angles.z = std::atan2(m[2][1], m[2][2]);
+		}
+		else
+			// straight up or down, where yaw and roll are the same
+			angles.y = std::atan2(-m[0][1], m[1][1]);
+		for (std::size_t i = 0; i < 3; ++i)
+		{
+			angles[i] = math::RadToDeg(angles[i]);
+			// 90, not 89.99999999999999
+			if (const double near = std::round(angles[i] * 1e6) / 1e6; std::abs(near - angles[i]) < 1e-9)
+				angles[i] = near + 0.0;
+		}
+		return angles;
 	}
 
 	Matrix3x4d MatrixOf(const Placement& placement)

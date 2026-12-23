@@ -432,6 +432,16 @@ namespace gmx::editor
 				input.key = *key;
 				editor.Input(input);
 			}
+			else if (event.key() == Qt::Key_Control || event.key() == Qt::Key_Shift || event.key() == Qt::Key_Alt)
+			{
+				// the same place with these held or let go of
+				OperationInput input;
+				input.at = editor.pointer;
+				input.at.ctrl = event.modifiers() & Qt::ControlModifier;
+				input.at.shift = event.modifiers() & Qt::ShiftModifier;
+				input.at.alt = event.modifiers() & Qt::AltModifier;
+				editor.Input(input);
+			}
 			return true;
 		}
 		if (!key || event.type() == QEvent::KeyRelease)

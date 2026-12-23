@@ -6,7 +6,7 @@
 #include "editor_qt/logic/navigate.h"
 #include "editor_qt/logic/numbers.h"
 #include "editor_qt/logic/sculpt_mode.h"
-#include "editor_qt/logic/transform.h"
+#include "editor_qt/logic/transform_commands.h"
 #include "gmx/math/transform.h"
 
 #include <algorithm>
@@ -66,6 +66,7 @@ namespace gmx::editor
 		AddMeshCommands();
 		AddMakeCommands();
 		AddSculpting(*this);
+		AddTransforms(*this);
 	}
 
 	LoadedMap LoadedMap::New(const std::filesystem::path& unsaved)
@@ -135,6 +136,7 @@ namespace gmx::editor
 		changed_ = false;
 		senders_.reset();
 		clicked_.reset();
+		cursor = {};
 		before_.clear();
 		after_.clear();
 		partsBefore_.clear();
@@ -642,41 +644,46 @@ namespace gmx::editor
 		Map().Do(editName, std::move(changes));
 	}
 
-	void Editor::Put(std::string_view editName, const std::vector<ObjectPtr>& objects)
+	Copies CopiesOf(const std::vector<ObjectPtr>& objects, Id active, const Table& map)
 	{
 		std::unordered_map<Id, Id> ids;
 		for (const auto& object : objects)
 			ids.emplace(object->id, Id::New());
-		IdSet added;
-		Map().Do(editName, [&](Document::Draft& draft) {
-			for (const auto& object : objects)
+		Copies copies;
+		for (const auto& object : objects)
+		{
+			auto& copy = copies.objects.emplace_back(*object);
+			copy.id = ids.at(object->id);
+			if (const auto folder = ids.find(copy.folder); folder != ids.end())
+				copy.folder = folder->second;
+			else
 			{
-				auto copy = *object;
-				copy.id = ids.at(object->id);
-				if (auto folder = ids.find(copy.folder); folder != ids.end())
-					copy.folder = folder->second;
-				else
-					added.insert(copy.id);
-				if (copy.folder && !ids.contains(object->folder) && !draft.Find(copy.folder))
+				copies.outer.insert(copy.id);
+				if (copy.folder && !map.Find(copy.folder))
 					copy.folder = {};
-				draft.Put(std::move(copy));
 			}
+		}
+		if (const auto found = ids.find(active); found != ids.end() && copies.outer.contains(found->second))
+			copies.active = found->second;
+		return copies;
+	}
+
+	void Editor::Put(std::string_view editName, const std::vector<ObjectPtr>& objects)
+	{
+		auto copies = CopiesOf(objects, selection.Active(), Map().Objects());
+		Map().Do(editName, [&](Document::Draft& draft) {
+			for (auto& copy : copies.objects)
+				draft.Put(std::move(copy));
 		});
-		const auto active = ids.find(selection.Active());
-		selection.Set(std::move(added));
-		if (active != ids.end() && selection.Has(active->second))
-			selection.Add(active->second);
+		selection.Set(std::move(copies.outer));
+		if (copies.active)
+			selection.Add(copies.active);
 		Tell(What::Selection);
 	}
 
 	void Editor::Paste()
 	{
 		Put("Paste", clipboard_);
-	}
-
-	void Editor::Duplicate()
-	{
-		Put("Duplicate Objects", SelectedWithInside());
 	}
 
 	void Editor::Group()

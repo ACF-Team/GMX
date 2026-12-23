@@ -2,6 +2,7 @@
 
 #include "editor_qt/area_host.h"
 #include "editor_qt/drag.h"
+#include "editor_qt/logic/gizmo.h"
 #include "editor_qt/logic/live_meshes.h"
 #include "editor_qt/logic/menus.h"
 #include "editor_qt/logic/navigate.h"
@@ -202,6 +203,7 @@ namespace gmx::editor
 		still_.start();
 		panel_.state.width = std::max(1, width());
 		panel_.state.height = std::max(1, height());
+		panel_.state.scale = Look::Get().Scale();
 	}
 
 	std::vector<ShapeLine> ViewCanvas::Grid() const
@@ -287,6 +289,8 @@ namespace gmx::editor
 	{
 		const auto& editor = panel_.app.editor;
 		const auto colors = MarkColorsOf(Look::Get());
+		if (panel_.state.overlays)
+			DrawCursor(editor, panel_.state, shapes);
 		if (const auto* running = editor.Running())
 			return running->Draw(editor, panel_.state, colors, shapes);
 		for (const auto& handles : editor.handles)

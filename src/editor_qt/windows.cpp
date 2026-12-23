@@ -587,20 +587,42 @@ namespace gmx::editor
 				look.Text(painter, {x, 0, std::max(0, end - x), height()}, doing.isEmpty() ? message : doing, color);
 				return;
 			}
-			// a key in its box and what it does. False when there's no room
-			auto keyed = [&](const QString& key, const QString& text) {
-				const int inside = look.TextWidth(key) + look.Px(12), wide = look.TextWidth(text) + 1;
-				if (x + inside + look.Px(8) + wide > end)
-					return false;
-				const QRect box(x, (height() - look.Px(20)) / 2, inside, look.Px(20));
-				painter.fillRect(box, look(Color::Line));
-				painter.fillRect(box.adjusted(1, 1, -1, -1), look(Color::Field));
-				look.Text(painter, box, key, look(Color::Text), Qt::AlignHCenter);
-				x += inside + look.Px(8);
+			const auto widthOf = [&](const QString& key) { return std::max(look.Px(20), look.TextWidth(key) + look.Px(12)); };
+			auto say = [&](const QString& text) {
+				const int wide = look.TextWidth(text) + 1;
 				look.Text(painter, {x, 0, wide, height()}, text, color);
 				x += wide + look.Px(20);
+			};
+			auto box = [&](const QString& key) {
+				const QRect place(x, (height() - look.Px(20)) / 2, widthOf(key), look.Px(20));
+				painter.fillRect(place, look(Color::Line));
+				painter.fillRect(place.adjusted(1, 1, -1, -1), look(Color::Field));
+				look.Text(painter, place, key, look(Color::Text), Qt::AlignHCenter);
+				x += place.width() + look.Px(6);
+			};
+			// a key and what it does. False when there's no room
+			auto keyed = [&](const QString& key, const QString& text) {
+				if (x + widthOf(key) + look.Px(6) + look.TextWidth(text) + 1 > end)
+					return false;
+				box(key);
+				say(text);
 				return true;
 			};
+			if (const auto* running = app_.editor.Running())
+			{
+				for (const auto& hint : running->Hints())
+				{
+					if (!hint.icon.empty())
+					{
+						look.Icon(painter, Q(hint.icon), QRect(x, top, size, size), color);
+						x += size + look.Px(6);
+					}
+					for (const auto& key : Q(hint.keys).split(' ', Qt::SkipEmptyParts))
+						box(key);
+					say(Q(hint.text));
+				}
+				return;
+			}
 			const bool drawn = app_.editor.commands.CanRun("tool.confirm");
 			if (drawn)
 			{

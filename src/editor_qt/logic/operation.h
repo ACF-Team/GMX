@@ -127,6 +127,15 @@ namespace gmx::editor
 		virtual Step On(const Editor&, const OperationInput&) { return Step::Same; }
 		/// In the view's header while it runs
 		virtual std::string Status(const Editor&) const { return {}; }
+		/// What the mouse and keys do, at the bottom of the window
+		struct Hint
+		{
+			/// An icon's name, or keys with spaces between them
+			std::string icon;
+			std::string keys;
+			std::string text;
+		};
+		virtual std::vector<Hint> Hints() const { return {{"mouse_left", {}, "Confirm"}, {"mouse_right", {}, "Cancel"}}; }
 		/// Over the view. The view may not be the one it runs in
 		virtual void Draw(const Editor&, const ViewState&, const MarkColors&, ViewShapes&) const {}
 

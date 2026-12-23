@@ -5,6 +5,7 @@ set(logicSources
 	logic/commands.cpp
 	logic/keys.cpp
 	logic/fly.cpp
+	logic/gizmo.cpp
 	logic/make_block.cpp
 	logic/make_clip.cpp
 	logic/make_commands.cpp
@@ -15,12 +16,14 @@ set(logicSources
 	logic/make_shapes.cpp
 	logic/make_view.cpp
 	logic/menus.cpp
+	logic/motion.cpp
 	logic/mesh_tool.cpp
 	logic/navigate.cpp
 	logic/numbers.cpp
 	logic/object_tree.cpp
 	logic/pages.cpp
 	logic/properties.cpp
+	logic/proportional.cpp
 	logic/sculpt_mode.cpp
 	logic/sample.cpp
 	logic/editor.cpp
@@ -29,8 +32,11 @@ set(logicSources
 	logic/live_meshes.cpp
 	logic/settings.cpp
 	logic/store.cpp
+	logic/texture_lock.cpp
 	logic/theme.cpp
 	logic/transform.cpp
+	logic/transform_commands.cpp
+	logic/transform_frame.cpp
 	logic/typed_numbers.cpp
 	logic/view_shapes.cpp
 )

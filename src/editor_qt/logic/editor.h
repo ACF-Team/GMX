@@ -7,6 +7,7 @@
 #include "editor_qt/logic/entity_info.h"
 #include "editor_qt/logic/object_tree.h"
 #include "editor_qt/logic/operation.h"
+#include "editor_qt/logic/proportional.h"
 #include "editor_qt/logic/sculpt_settings.h"
 #include "editor_qt/logic/selection.h"
 
@@ -54,6 +55,8 @@ namespace gmx::editor
 		/// In pixels, set by whatever draws it
 		int width = 1;
 		int height = 1;
+		/// How big what's over it is drawn
+		double scale = 1.0;
 		/// The camera is moved there over a moment, not at once
 		bool smooth = false;
 
@@ -100,6 +103,17 @@ namespace gmx::editor
 	private:
 		void Prepare();
 	};
+
+	/// Copies of some objects with ids of their own, in the folders that were copied with them
+	struct Copies
+	{
+		std::vector<Object> objects;
+		/// Those that aren't in a copied folder, to select
+		IdSet outer;
+		/// None when it wasn't copied
+		Id active;
+	};
+	Copies CopiesOf(const std::vector<ObjectPtr>& objects, Id active, const Table& map);
 
 	/// An open map and how it's being worked on. A window shows it and gives it input
 	class Editor
@@ -221,11 +235,15 @@ namespace gmx::editor
 
 		/// An object as the running operation has it. Null for none
 		const ObjectPtr& Shown(Id id) const { return running_ && running_->draft ? running_->draft->Find(id) : Map().Objects().Find(id); }
+		/// The active object like that, with the mouse too when it moves as one
+		ObjectPtr ShownActive() const;
 		/// What moves with the mouse as one, and how it's moved. None for nothing
 		std::optional<math::Matrix3x4d> Carried() const { return running_ ? running_->carry : std::nullopt; }
 		std::vector<ObjectPtr> CarriedObjects() const { return SelectedToChange(); }
 		/// What's selected without folders and what's locked, but with what's in selected folders
 		std::vector<ObjectPtr> SelectedToChange() const;
+		/// With folders and what's in them, locked ones too
+		std::vector<ObjectPtr> SelectedWithInside() const;
 		/// Of all that's selected, or in Edit Mode of the parts that are
 		Box SelectedBounds() const;
 
@@ -310,6 +328,9 @@ namespace gmx::editor
 		/// As the view's header has them
 		std::string orientation = "Global";
 		std::string pivot = "Bounding Box Center";
+		/// The 3D cursor
+		math::Vector3d cursor;
+		Proportional proportional;
 		bool snap = true;
 		bool textureLock = true;
 		double grid = 8.0;
@@ -330,7 +351,6 @@ namespace gmx::editor
 		using SelectionPtr = std::shared_ptr<const Selection>;
 		SelectionPtr KeepSelection();
 		const std::vector<Id>& SelectedFolders() const;
-		std::vector<ObjectPtr> SelectedWithInside() const;
 		/// Each object that which gives true for, changed by fn. Both are called on several threads
 		void ChangeEach(std::string_view name, const std::function<bool(const Object&)>& which, const std::function<void(Object&)>& fn);
 		void SelectAll(bool invert);
@@ -339,7 +359,6 @@ namespace gmx::editor
 		void Paste();
 		void Group();
 		void Ungroup();
-		void Duplicate();
 		void Put(std::string_view name, const std::vector<ObjectPtr>& objects);
 		struct RunningOperation
 		{

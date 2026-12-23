@@ -1,6 +1,7 @@
 #include "editor_qt/logic/editor.h"
 
 #include "editor/bounds.h"
+#include "editor_qt/logic/motion.h"
 #include "editor_qt/logic/transform.h"
 #include "gmx/math/transform.h"
 
@@ -10,6 +11,15 @@
 namespace gmx::editor
 {
 	using math::Vector3d;
+
+	namespace
+	{
+		/// Whether both look the same, without going into what they hold
+		bool Alike(const ObjectPtr& a, const ObjectPtr& b)
+		{
+			return a == b || (a && b && a->shape == b->shape && a->placement == b->placement && a->hidden == b->hidden && a->folder == b->folder && a->entity == b->entity);
+		}
+	}
 
 	MeshPtr Stage::Mesh() const
 	{
@@ -94,6 +104,16 @@ namespace gmx::editor
 		return changes;
 	}
 
+	ObjectPtr Editor::ShownActive() const
+	{
+		auto object = Shown(selection.Active());
+		if (!object || !running_ || !running_->carry || object->locked || IsFolder(*object))
+			return object;
+		auto carried = *object;
+		carried.placement = gmx::editor::Carried(object->placement, *running_->carry, !std::holds_alternative<std::monostate>(object->shape));
+		return std::make_shared<const Object>(std::move(carried));
+	}
+
 	void Editor::MoveSelected(const Vector3d& by, bool local)
 	{
 		const auto was = std::exchange(pointer, {});
@@ -149,13 +169,8 @@ namespace gmx::editor
 		if (!running_ || !std::exchange(running_->stale, false))
 			return;
 		auto& running = *running_;
-		if (running.draft)
-		{
-			for (const auto& change : running.draft->Changes())
-				shown_.ids.push_back(change.Of());
-		}
+		const auto before = std::exchange(running.draft, std::nullopt);
 		// reads the map, not what it showed before
-		running.draft.reset();
 		Document::Draft draft(Map().Objects());
 		Stage stage(*this, draft, running.before, running.partsBefore, editing_);
 		running.operation->Do(stage, false);
@@ -165,7 +180,16 @@ namespace gmx::editor
 			running.parts = std::make_shared<const MeshParts>(MeshParts::Of(*mesh, running.partsBefore->kind));
 		running.draft.emplace(std::move(draft));
 		for (const auto& change : running.draft->Changes())
-			shown_.ids.push_back(change.Of());
+		{
+			if (!before || !Alike(before->Find(change.Of()), change.after))
+				shown_.ids.push_back(change.Of());
+		}
+		for (std::size_t i = 0; before && i < before->Changes().size(); ++i)
+		{
+			const auto& change = before->Changes()[i];
+			if (!Alike(change.after, running.draft->Find(change.Of())))
+				shown_.ids.push_back(change.Of());
+		}
 	}
 
 	void Editor::Cancel()

@@ -6,6 +6,7 @@
 #include "gmx/math/matrix.h"
 
 #include <functional>
+#include <utility>
 
 namespace gmx::editor
 {
@@ -17,6 +18,10 @@ namespace gmx::editor
 	math::Matrix3x4d MatrixOf(const Placement& placement);
 	/// The other way. What's scaled to nothing comes out a millionth its size
 	math::Matrix3x4d InverseOf(const Placement& placement);
+	/// Sine and cosine of degrees, exact for right angles
+	std::pair<double, double> SinCos(double degrees);
+	/// Pitch, yaw and roll of a matrix that only turns
+	math::Vector3d AnglesOf(const math::Matrix3x4d& turned);
 
 	Box SizeFor(const Object& object, const SizeOf& sizeOf);
 

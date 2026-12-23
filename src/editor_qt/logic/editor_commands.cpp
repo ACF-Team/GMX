@@ -1,7 +1,6 @@
 #include "editor_qt/logic/editor.h"
 
 #include "editor_qt/logic/navigate.h"
-#include "editor_qt/logic/transform.h"
 
 #include <algorithm>
 #include <cmath>
@@ -99,13 +98,7 @@ namespace gmx::editor
 		auto active = [this] { return Active() != nullptr; };
 		add("object.rename", "Rename", window_, "F2", "", [this] { window.rename(); }, [this, active] { return window.rename && active(); });
 		add("outliner.show_active", "Show Active", "Outliner", "Numpad .", "", [this] { window.showActive(); }, [this, active] { return window.showActive && active(); });
-		add("object.duplicate", "Duplicate Objects", objects, "Shift D", "", [this] { Duplicate(); }, selected);
-		add("object.move", "Move", "3D View", "G", "", [this] { Start(std::make_unique<MoveOperation>()); }, [this] {
-			return pointer.view && view && (mode == Mode::Object ? !selection.Empty() : parts_ && !parts_->Empty());
-		});
 		AddUnusable(objects, {
-			{"object.rotate", "Rotate", "R"},
-			{"object.scale", "Scale", "S"},
 			{"add.curve", "Curve", ""},
 		});
 
@@ -121,8 +114,8 @@ namespace gmx::editor
 			bool made = false;
 			const char* keys = "";
 		};
-		for (const auto& each : {Tool{"tool.select_box", "Select Box", "select_box", true}, Tool{"tool.tweak", "Tweak", "cursor", true}, Tool{"tool.move", "Move", "move"},
-				 Tool{"tool.rotate", "Rotate", "rotate"}, Tool{"tool.scale", "Scale", "scale"}, Tool{"tool.block", "Block Tool", "box", true, "Shift B"},
+		for (const auto& each : {Tool{"tool.select_box", "Select Box", "select_box", true}, Tool{"tool.tweak", "Tweak", "cursor", true}, Tool{"tool.move", "Move", "move", true},
+				 Tool{"tool.rotate", "Rotate", "rotate", true}, Tool{"tool.scale", "Scale", "scale", true}, Tool{"tool.block", "Block Tool", "box", true, "Shift B"},
 				 Tool{"tool.clip", "Clipping Tool", "clip", true, "Shift X"}, Tool{"tool.curve", "Curve", "curve"}, Tool{"tool.entity", "Entity Tool", "entity", true, "Shift E"},
 				 Tool{"tool.material", "Texture Application", "paint", true, "Shift T"}, Tool{"tool.measure", "Measure", "measure", true, "Shift M"},
 				 Tool{"tool.extrude", "Extrude Region", "extrude"}, Tool{"tool.inset", "Inset Faces", "inset"}, Tool{"tool.bevel", "Bevel", "bevel"},
@@ -257,7 +250,6 @@ namespace gmx::editor
 			{"mesh.select_linked", "Select Linked", "Ctrl L"},
 			{"mesh.select_more", "More", "Ctrl Numpad +"},
 			{"mesh.select_less", "Less", "Ctrl Numpad -"},
-			{"mesh.duplicate", "Duplicate", "Shift D"},
 			{"mesh.delete", "Delete", "X, Delete"},
 			{"mesh.merge", "Merge", "M"},
 			{"mesh.split", "Split", "Y"},

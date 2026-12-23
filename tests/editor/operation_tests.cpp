@@ -1,3 +1,4 @@
+#include "bench.h"
 #include "editor/bounds.h"
 #include "editor/mesh_parts.h"
 #include "editor/mesh_surface.h"
@@ -15,81 +16,6 @@
 
 namespace gmx::editor
 {
-	namespace
-	{
-		using math::Vector3d;
-		using Kind = OperationInput::Kind;
-		using Button = OperationInput::Button;
-
-		Object BoxAt(const Vector3d& at, const char* name)
-		{
-			Object object;
-			object.id = Id::New();
-			object.name = name;
-			object.placement.origin = at;
-			object.shape = BoxMesh({-32, -32, -32}, {32, 32, 32}, {"dev/dev_measuregeneric01"});
-			return object;
-		}
-
-		/// Two boxes and a view from the front, a unit a pixel
-		struct Bench
-		{
-			Editor editor;
-			ViewState view;
-			Id a, b;
-
-			Bench()
-			{
-				auto one = BoxAt({0, 0, 0}, "a"), two = BoxAt({4096, 0, 0}, "b");
-				a = one.id;
-				b = two.id;
-				editor.Map().Do("Add", [&](Document::Draft& draft) {
-					draft.Put(one);
-					draft.Put(two);
-				});
-				view.width = view.height = 1000;
-				view.camera.LookFrom(Viewpoint::Front);
-				view.camera.orthographic = true;
-				view.camera.distance = view.camera.distance / view.camera.UnitsPerPixel(1000);
-				editor.view = &view;
-				editor.pointer = {&view, 0.0, 0.0};
-				editor.Select(a, false);
-			}
-
-			Vector3d At(Id id) const { return editor.Map().Objects().Find(id)->placement.origin; }
-			Vector3d ShownAt(Id id) const
-			{
-				const auto at = editor.Shown(id)->placement.origin;
-				return editor.Carried() ? math::VectorTransform(at, *editor.Carried()) : at;
-			}
-			void Mouse(Kind kind, double x, double y, Button button = Button::None, bool ctrl = false)
-			{
-				OperationInput input;
-				input.kind = kind;
-				input.at = {&view, x, y, ctrl};
-				input.button = button;
-				editor.Input(input);
-				editor.UpdateStage();
-			}
-			void Press(const char* key)
-			{
-				OperationInput input;
-				input.kind = Kind::Key;
-				input.at = editor.pointer;
-				input.key = *Key::Parse(key);
-				editor.Input(input);
-				editor.UpdateStage();
-			}
-		};
-
-		void ExpectNear(const Vector3d& a, const Vector3d& b)
-		{
-			EXPECT_NEAR(a.x, b.x, 1.0e-6);
-			EXPECT_NEAR(a.y, b.y, 1.0e-6);
-			EXPECT_NEAR(a.z, b.z, 1.0e-6);
-		}
-	}
-
 	TEST(EditorOperation, MovesWithTheMouse)
 	{
 		Bench bench;

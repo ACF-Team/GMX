@@ -2,6 +2,7 @@
 
 #include "editor/bounds.h"
 #include "editor_qt/logic/numbers.h"
+#include "editor_qt/logic/transform.h"
 
 #include <algorithm>
 #include <cmath>
@@ -122,6 +123,36 @@ namespace gmx::editor
 				number.wholeSteps = editor.snap;
 				if (size <= 0.0 || object.locked)
 					number.set = nullptr;
+				row.fields.push_back(std::move(number));
+			}
+			return row;
+		}
+
+		/// Of the vertices selected in Edit Mode, which move with it
+		PropertyRow MedianRow(Editor& editor, const Object& object)
+		{
+			auto row = Row("Median", {}, PropertyRow::Form::Stack);
+			const auto mesh = editor.EditedMesh();
+			const auto parts = editor.Parts();
+			if (!mesh || !parts || !parts->Fits(*mesh) || parts->Empty())
+				return row;
+			const auto middle = MedianOf(*mesh, *parts, MatrixOf(object.placement));
+			for (std::size_t axis = 0; axis < 3; ++axis)
+			{
+				auto number = Number(Axes[axis], middle[axis], editor.snap ? editor.grid : 1.0, [&editor, axis, parts](double to, bool again) {
+					editor.ChangeObject("Move", again, editor.Editing(), [&](Object& changed) {
+						const auto& was = std::get<MeshPtr>(changed.shape);
+						if (!parts->Fits(*was))
+							return;
+						Vector3d by;
+						by[axis] = to - MedianOf(*was, *parts, MatrixOf(changed.placement))[axis];
+						changed.shape = MoveParts(*was, *parts, changed.placement, Motion::Move(by), editor.textureLock);
+					});
+				});
+				number.atRight = true;
+				number.wholeSteps = editor.snap;
+				number.min = -Farthest;
+				number.max = Farthest;
 				row.fields.push_back(std::move(number));
 			}
 			return row;
@@ -517,18 +548,16 @@ namespace gmx::editor
 	{
 		if (tab == 0)
 		{
-			const auto* object = editor.Active();
+			// as it's being changed
+			editor.UpdateStage();
+			const auto object = editor.ShownActive();
 			if (!object || IsFolder(*object))
 				return {};
 			if (editor.mode == Mode::Edit)
 			{
-				const auto middle = editor.Places().BoundsOf(object->id).Centre();
-				auto row = Row("Median", {}, PropertyRow::Form::Stack);
-				for (std::size_t axis = 0; axis < 3; ++axis)
-				{
-					row.fields.push_back(Number(Axes[axis], middle[axis], 1.0, nullptr));
-					row.fields.back().atRight = true;
-				}
+				auto row = MedianRow(editor, *object);
+				if (row.fields.empty())
+					return {};
 				return {{"Transform", {std::move(row)}, true, nullptr, nullptr}};
 			}
 			auto rows = TransformRows(editor, *object, false);

@@ -115,6 +115,7 @@ add_executable(gmx_editor_tests
 	editor/spatial_speed_tests.cpp
 	editor/subdivide_tests.cpp
 	editor/text_tests.cpp
+	editor/transform_tests.cpp
 	editor/window_logic_tests.cpp
 )
 target_compile_definitions(gmx_editor_tests PRIVATE GMX_EDITOR_THEMES_DIR="${PROJECT_SOURCE_DIR}/src/editor_qt/themes")

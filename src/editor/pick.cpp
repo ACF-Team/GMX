@@ -265,6 +265,25 @@ namespace gmx::editor
 			double rank;
 		};
 
+		// fn(a, b, corner it starts at) for each edge of a mesh's faces
+		template <class Fn>
+		void ForEachEdge(const hammermesh::MeshData& mesh, const Matrix3x4d& matrix, Fn&& fn)
+		{
+			std::vector<Vector3d> points;
+			for (std::uint32_t f = 0; f < mesh.FaceCount(); ++f)
+			{
+				const auto first = mesh.FaceStart(f), count = mesh.FaceSize(f);
+				points.clear();
+				for (std::uint32_t k = 0; k < count; ++k)
+				{
+					const auto& point = mesh.positions[mesh.cornerVerts[first + k]];
+					points.push_back(math::VectorTransform({point.x, point.y, point.z}, matrix));
+				}
+				for (std::uint32_t k = 0; k < count; ++k)
+					fn(points[k], points[(k + 1) % count], first + k);
+			}
+		}
+
 		// rank is under most
 		std::optional<Ranked> HitOn(const ObjectPtr& object, const Ray& ray, double most, const PickChoice& choice, const SizeOf& sizeOf)
 		{
@@ -296,6 +315,18 @@ namespace gmx::editor
 				});
 				return best;
 			};
+			// the nearest line within reach
+			std::optional<Ranked> onLine;
+			const double length = math::Length(ray.along);
+			auto tryLine = [&](const Vector3d& a, const Vector3d& b, std::uint32_t part) {
+				double along;
+				Vector3d point;
+				const double apart = Approach(ray, a, b, along, point), reach = choice.reach + choice.slope * along * length;
+				const double rank = along + (apart - reach) / length;
+				if (apart <= reach && rank <= most && (!onLine || rank < onLine->rank))
+					onLine = Ranked{{object, along, point, math::Normalized(-ray.along), part, std::nullopt}, rank};
+				return true;
+			};
 			return std::visit(
 				[&]<class T>(const T& data) -> std::optional<Ranked> {
 					if constexpr (std::is_same_v<T, std::monostate>)
@@ -304,6 +335,11 @@ namespace gmx::editor
 						return std::nullopt;
 					else if constexpr (std::is_same_v<T, MeshPtr>)
 					{
+						if (choice.lines && choice.lines(*object))
+						{
+							ForEachEdge(*data, space.matrix, tryLine);
+							return onLine;
+						}
 						auto mesh = TreeOf(*data)->Cast(own, {nullptr, choice.backs}, object->placement.scale);
 						if (!mesh)
 							return std::nullopt;
@@ -313,18 +349,8 @@ namespace gmx::editor
 					}
 					else if constexpr (std::is_same_v<T, CurvePtr>)
 					{
-						std::optional<Ranked> best;
-						const double length = math::Length(ray.along);
-						ForEachLine(*data, space.matrix, [&](const Vector3d& a, const Vector3d& b, std::uint32_t part) {
-							double along;
-							Vector3d point;
-							const double apart = Approach(ray, a, b, along, point), reach = choice.reach + choice.slope * along * length;
-							const double rank = along + (apart - reach) / length;
-							if (apart <= reach && rank <= most && (!best || rank < best->rank))
-								best = Ranked{{object, along, point, math::Normalized(-ray.along), part, std::nullopt}, rank};
-							return true;
-						});
-						return best;
+						ForEachLine(*data, space.matrix, tryLine);
+						return onLine;
 					}
 					else if constexpr (std::is_same_v<T, HeightmapPtr>)
 					{

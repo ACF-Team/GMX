@@ -18,6 +18,11 @@ namespace gmx::editor
 		{
 			return std::lower_bound(bucket.begin(), bucket.end(), id, [](const auto& place, Id than) { return place.id < than; });
 		}
+
+		bool SameBox(const Object& a, const Object& b)
+		{
+			return a.placement == b.placement && a.shape == b.shape && a.entity == b.entity && a.settings == b.settings;
+		}
 	}
 
 	SpatialIndex::SpatialIndex(Document& document, SizeOf sizeOf, Threads threads) : SpatialIndex(std::move(sizeOf), threads)
@@ -103,7 +108,7 @@ namespace gmx::editor
 		changes.reserve(edit.changes.size());
 		for (const auto& change : edit.changes)
 			changes.emplace_back(change.Of(), change.after);
-		Change(changes);
+		Change(changes, false);
 	}
 
 	void SpatialIndex::Measure(std::span<const Id> ids)
@@ -118,10 +123,10 @@ namespace gmx::editor
 			if (const auto slot = Find(id); slot != None)
 				changes.emplace_back(id, slots_[slot].object);
 		}
-		Change(changes);
+		Change(changes, true);
 	}
 
-	void SpatialIndex::Change(std::span<const std::pair<Id, ObjectPtr>> changes)
+	void SpatialIndex::Change(std::span<const std::pair<Id, ObjectPtr>> changes, bool measure)
 	{
 		enum : std::uint8_t
 		{
@@ -150,6 +155,12 @@ namespace gmx::editor
 		ForEach(changes.size(), Run, changes.size() < Few ? Threads::One : threads_, [&](std::size_t i) {
 			const auto& [id, object] = changes[i];
 			slots[i] = Find(id);
+			// hidden, renamed or moved to a folder
+			if (!measure && object && slots[i] != None && SameBox(*slots_[slots[i]].object, *object))
+			{
+				slots_[slots[i]].object = object;
+				return;
+			}
 			if (object)
 				fresh[i] = Measured(*object);
 			if (slots[i] == None)
@@ -424,6 +435,59 @@ namespace gmx::editor
 			std::sort(all.begin() + starts[b], all.begin() + starts[b + 1], [](const Found& x, const Found& y) { return x.object->id < y.object->id; });
 		});
 		return all;
+	}
+
+	void SpatialIndex::Each(const Region& region, const std::function<void(const ObjectPtr&, const Box&)>& fn) const
+	{
+		tree_.Walk(region, [&](std::uint32_t slot, std::uint32_t, std::uint32_t, bool inside) {
+			const auto& at = slots_[slot];
+			if (inside || region.Roughly(at.box) != Side::Out)
+				fn(at.object, at.box);
+			return true;
+		});
+	}
+
+	std::optional<SpatialIndex::Span> SpatialIndex::SpanOf(const Region& region, const math::Vector3d& along, const std::function<bool(const Object&)>& counts) const
+	{
+		auto spanOf = [&](const Box& box) {
+			const auto size = box.Size();
+			const double middle = math::Dot(box.Centre(), along);
+			const double reach = (std::abs(along.x) * size.x + std::abs(along.y) * size.y + std::abs(along.z) * size.z) * 0.5;
+			return Span{middle - reach, middle + reach};
+		};
+		struct Part
+		{
+			BoxTree::Cut cut;
+			Span span;
+		};
+		std::vector<Part> parts;
+		for (const auto& cut : tree_.CutBy(region))
+			parts.push_back({cut, spanOf(tree_.Pieces()[cut.piece]->box)});
+		Span span{Box::Infinity, -Box::Infinity};
+		auto look = [&](const Part& part) {
+			tree_.Walk(region, part.cut, [&](std::uint32_t slot, std::uint32_t, std::uint32_t, bool inside) {
+				const auto own = spanOf(slots_[slot].box);
+				if ((own.low < span.low || own.high > span.high) && (inside || region.Roughly(slots_[slot].box) != Side::Out) && counts(*slots_[slot].object))
+					span = {std::min(span.low, own.low), std::max(span.high, own.high)};
+				return true;
+			});
+		};
+		// from both ends, up to the pieces that can't add to it
+		std::ranges::sort(parts, {}, [](const Part& part) { return part.span.low; });
+		for (const auto& part : parts)
+		{
+			if (part.span.low >= span.low)
+				break;
+			look(part);
+		}
+		std::ranges::sort(parts, std::ranges::greater(), [](const Part& part) { return part.span.high; });
+		for (const auto& part : parts)
+		{
+			if (part.span.high <= span.high)
+				break;
+			look(part);
+		}
+		return span.low <= span.high ? std::optional(span) : std::nullopt;
 	}
 
 	std::vector<SpatialIndex::Near> SpatialIndex::NearestTo(const math::Vector3d& point, std::size_t count, double most) const

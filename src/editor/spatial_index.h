@@ -10,6 +10,7 @@
 #include <functional>
 #include <limits>
 #include <memory>
+#include <optional>
 #include <span>
 #include <vector>
 
@@ -61,6 +62,16 @@ namespace gmx::editor
 		/// Boxes the region touches, in order of their ids. One near the region's corners may be just outside
 		std::vector<Found> In(const Region& region) const;
 		std::vector<Found> In(const Box& box) const { return In(Region(box)); }
+		/// The same ones in no order, without a list of them
+		void Each(const Region& region, const std::function<void(const ObjectPtr&, const Box&)>& fn) const;
+
+		struct Span
+		{
+			double low = 0.0;
+			double high = 0.0;
+		};
+		/// Where the boxes a region touches start and end along a direction, of the objects that count. Nothing for none
+		std::optional<Span> SpanOf(const Region& region, const math::Vector3d& along, const std::function<bool(const Object&)>& counts) const;
 
 		struct Near
 		{
@@ -89,7 +100,8 @@ namespace gmx::editor
 
 		std::uint32_t Find(Id id) const;
 		Box Measured(const Object& object) const;
-		void Change(std::span<const std::pair<Id, ObjectPtr>> changes);
+		/// measured when what isn't in the objects may have changed too
+		void Change(std::span<const std::pair<Id, ObjectPtr>> changes, bool measure);
 		void Rebuild();
 		void Replace(std::vector<std::uint32_t> loose, std::vector<std::uint8_t> touched);
 

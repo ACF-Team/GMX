@@ -216,6 +216,36 @@ namespace
 					++k;
 				}
 				ASSERT_EQ(k, found.size());
+
+				std::vector<Id> each;
+				index.Each(region, [&](const ObjectPtr& object, const Box& box) {
+					EXPECT_EQ(box, all[object->id].second);
+					each.push_back(object->id);
+				});
+				std::ranges::sort(each);
+				ASSERT_TRUE(std::ranges::equal(each, found, {}, {}, [](const SpatialIndex::Found& one) { return one.object->id; }));
+
+				// a third of them don't count
+				const auto way = gmx::math::Normalized(ray.along);
+				double low = Box::Infinity, high = -Box::Infinity;
+				for (const auto& one : found)
+				{
+					if (one.object->id.value % 3 == 0)
+						continue;
+					const auto& box = all[one.object->id].second;
+					for (int corner = 0; corner < 8; ++corner)
+					{
+						low = std::min(low, Dot(box.Corner(corner), way));
+						high = std::max(high, Dot(box.Corner(corner), way));
+					}
+				}
+				const auto span = index.SpanOf(region, way, [](const Object& object) { return object.id.value % 3 != 0; });
+				ASSERT_EQ(span.has_value(), low <= high);
+				if (span)
+				{
+					ASSERT_NEAR(span->low, low, 1e-6);
+					ASSERT_NEAR(span->high, high, 1e-6);
+				}
 			}
 
 			std::vector<std::pair<double, Id>> away;

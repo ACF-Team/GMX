@@ -22,6 +22,8 @@ namespace gmx::editor
 		/// How near a ray has to pass to a curve, in units, and how much that grows for each unit away: a few pixels
 		double reach = 0.0;
 		double slope = 0.004;
+		/// Meshes drawn as only lines. A ray has to pass as near to one of its edges as to a curve
+		std::function<bool(const Object&)> lines;
 		/// Others that can't be picked, when there's one. Called from several threads at once by PickIn
 		std::function<bool(const Object&)> skip;
 	};
@@ -35,7 +37,7 @@ namespace gmx::editor
 		math::Vector3d point;
 		/// In the world, out of what was hit. Towards the ray for a curve
 		math::Vector3d normal;
-		/// What of the object was hit: a mesh's face, a curve's point the span starts at, a heightmap's cell (y * points
+		/// What of the object was hit: a mesh's face, or the corner its edge starts at, a curve's point the span starts at, a heightmap's cell (y * points
 		/// across + x), a building's face, a plant or a copy. 0 for an entity
 		std::uint32_t part = 0;
 		/// For a mesh, in its own space

@@ -239,7 +239,7 @@ namespace gmx::editor
 		const auto forward = shown_.Forward(), from = shown_.Position();
 		const auto boxes = BoxesIn(panel_.app.editor, shown_, panel_.state.shading, width(), height());
 		const auto line = look(Color::ViewObject), selected = look(Color::ViewSelected);
-		const QColor fill = look(Color::ViewBack);
+		const QColor fill = look(Color::ViewSolid);
 		QList<QLineF> marked;
 		QList<QLineF> lines;
 		// smooth lines take too long for thousands
@@ -328,11 +328,11 @@ namespace gmx::editor
 		};
 		if (level)
 			shapes.level = panel_.state.shading;
-		shapes.plain = look(panel_.state.shading == Shading::Wireframe ? Color::ViewObject : Color::ViewBack).rgba();
+		shapes.plain = look(panel_.state.shading == Shading::Wireframe ? Color::ViewObject : Color::ViewSolid).rgba();
 		shapes.back = look(Color::ViewBack).rgba();
 		shapes.lines = Grid();
 		const auto line = look(Color::ViewObject).rgba(), selected = look(Color::ViewSelected).rgba(), trigger = look(Color::ViewTrigger).rgba();
-		const QColor fill = look(Color::ViewBack);
+		const QColor fill = look(Color::ViewSolid);
 		for (const auto& box : BoxesIn(editor, shown_, panel_.state.shading, width(), height(), level, drawn))
 		{
 			auto& to = box.selected ? shapes.over : shapes.lines;

@@ -9,7 +9,7 @@ namespace gmx::editor
 		constexpr std::array<std::string_view, static_cast<std::size_t>(Color::Count)> Names{
 			"window", "panel", "header", "section", "field", "field_hover", "line", "text", "label", "dim", "button", "button_hover", "selected",
 			"selected_text", "selected_dim", "slider", "check", "tabs", "tab_text", "rows", "folder", "overlay", "view_header", "view_back",
-			"view_line", "view_line_fine", "view_object", "view_selected", "view_trigger", "view_text", "axis_x", "axis_y", "axis_z", "axis_back", "tip",
+			"view_line", "view_line_fine", "view_object", "view_solid", "view_selected", "view_trigger", "view_text", "axis_x", "axis_y", "axis_z", "axis_back", "tip",
 			"tip_text", "tip_key",
 		};
 		static_assert(!Names.back().empty());

@@ -27,6 +27,7 @@ view_back #3d3d3d
 view_line #ffffff2a
 view_line_fine #ffffff10
 view_object #b9b9b9
+view_solid #8c8c8c
 view_selected #ff8c14
 view_trigger #dc1edc
 view_text #ffffff

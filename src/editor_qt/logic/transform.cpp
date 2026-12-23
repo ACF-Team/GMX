@@ -208,8 +208,46 @@ namespace gmx::editor
 			DoObjects(stage, last);
 	}
 
+	void TransformOperation::KeepInside(const Box& reach)
+	{
+		if ((way_ != Way::Move && way_ != Way::Scale) || reach.Empty())
+			return;
+		const auto wanted = values_, still = way_ == Way::Scale ? One : Vector3d{};
+		const auto fits = [&](double part) {
+			values_ = still + (wanted - still) * part;
+			const auto motion = MotionIn({pivot_, AxesNow()}).At();
+			for (int i = 0; i < 8; ++i)
+			{
+				const auto at = motion.Of(reach.Corner(i));
+				// not a number isn't either
+				if (!(std::abs(at.x) <= Farthest && std::abs(at.y) <= Farthest && std::abs(at.z) <= Farthest))
+					return false;
+			}
+			return true;
+		};
+		if (fits(1.0))
+			return;
+		// one that's past it already can come back
+		if (!fits(0.0))
+		{
+			values_ = wanted;
+			return;
+		}
+		double low = 0.0, high = 1.0;
+		for (int i = 0; i < 60; ++i)
+		{
+			const double middle = (low + high) * 0.5;
+			(fits(middle) ? low : high) = middle;
+		}
+		fits(low);
+	}
+
 	void TransformOperation::DoObjects(Stage& stage, bool last)
 	{
+		Box places;
+		for (const auto& object : objects_)
+			places.Add(object->placement.origin);
+		KeepInside(places);
 		const bool still = Still();
 		if (copies_ && last)
 			stage.SetSelection(copiedSelection_);
@@ -226,6 +264,12 @@ namespace gmx::editor
 			const auto motion = one ? all : motionOf(from);
 			const bool point = std::holds_alternative<std::monostate>(from.shape);
 			object.placement = motion.Of(from.placement, !point);
+			// each may go its own way
+			for (std::size_t axis = 0; axis < 3; ++axis)
+			{
+				object.placement.origin[axis] = std::clamp(object.placement.origin[axis], -Farthest, Farthest);
+				object.placement.scale[axis] = std::clamp(object.placement.scale[axis], -2.0 * Farthest, 2.0 * Farthest);
+			}
 			const auto* info = point && from.entity && way_ == Way::Scale ? stage.editor.entities.Find(from.entity->classname.Str()) : nullptr;
 			if (info && std::ranges::any_of(info->keys, [](const EntityInfo::Key& key) { return key.name == "modelscale"; }))
 			{
@@ -336,11 +380,22 @@ namespace gmx::editor
 		{
 			before_ = mesh;
 			placement_ = stage.draft.Find(stage.editing)->placement;
+			around_.reset();
 			MakeBase(*mesh, stage.partsBefore);
 		}
 		if (vertices_.empty() || (Still() && !copies_))
 			return;
 		const auto world = MatrixOf(placement_), inverse = InverseOf(placement_);
+		if (!around_)
+		{
+			around_.emplace();
+			for (const auto vertex : vertices_)
+			{
+				const auto& at = base_->positions[vertex];
+				around_->Add(VectorTransform(Vector3d{at.x, at.y, at.z}, world));
+			}
+		}
+		KeepInside(*around_);
 		const auto axes = AxesNow();
 		std::vector<Motion> motions;
 		std::vector<Affine> affines;

@@ -720,4 +720,31 @@ namespace gmx::editor
 		EXPECT_NEAR(to.x, 100.0, 0.1);
 		EXPECT_LT(Length(editor.Carried()->Origin()), 1000.0);
 	}
+
+	TEST(EditorTransform, StaysInsideTheMap)
+	{
+		constexpr double farthest = 16777216.0;
+		Bench bench;
+		auto& editor = bench.editor;
+		editor.Select(bench.b, true);
+		// both stop where the first one ends, as far apart as before
+		editor.MoveSelected({3.0e7, 0, 0}, false);
+		EXPECT_NEAR(bench.At(bench.b).x, farthest, 1.0e-3);
+		EXPECT_NEAR(bench.At(bench.b).x - bench.At(bench.a).x, 4096.0, 1.0e-6);
+		editor.commands.Run("edit.undo");
+		editor.commands.Run("object.scale");
+		for (const char* key : {"9", "9", "9", "9", "9", "9"})
+			bench.Press(key);
+		bench.Press("Enter");
+		for (const auto id : {bench.a, bench.b})
+			EXPECT_LE(std::abs(bench.At(id).x), farthest);
+		editor.commands.Run("edit.undo");
+
+		editor.Select(bench.a, false);
+		editor.SetMode(Mode::Edit);
+		editor.commands.Run("mesh.select_all");
+		editor.MoveSelected({0, -1.0e9, 0}, false);
+		EXPECT_GE(BoundsOf(bench.Get(bench.a)).low.y, -farthest - 1.0e-3);
+		EXPECT_NEAR(BoundsOf(bench.Get(bench.a)).Size().y, 64.0, 1.0e-3);
+	}
 }

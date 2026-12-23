@@ -104,6 +104,8 @@ namespace gmx::editor
 		/// Whether what's around goes along
 		bool Spreads() const;
 
+		/// Moves or scales less when it would take something past where a map ends. reach is around all of it
+		void KeepInside(const Box& reach);
 		void DoObjects(Stage& stage, bool last);
 		void DoParts(Stage& stage, bool last);
 		void MakeBase(const hammermesh::MeshData& mesh, MeshPartsPtr parts);
@@ -149,6 +151,8 @@ namespace gmx::editor
 		/// base_ with whole_ looking the other way
 		MeshPtr turned_;
 		std::vector<std::uint32_t> vertices_;
+		/// Around them in the world, made when it's needed
+		std::optional<Box> around_;
 		/// Faces all of whose vertices are selected, by island
 		std::vector<std::vector<std::uint32_t>> whole_;
 		Islands islands_;

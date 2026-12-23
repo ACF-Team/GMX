@@ -64,6 +64,10 @@ namespace gmx::editor
 		bool Changed(std::string_view id) const { return own_.contains(id); }
 		/// The first command that can run in the first place that has one. Null for none
 		const Command* Find(const Key& key, std::span<const std::string_view> places) const;
+		/// Whether it's a command's there, one that can run or not
+		bool Has(const Key& key, std::span<const std::string_view> places) const;
+		/// Other commands with that key where this one works
+		std::vector<const Command*> Clashes(std::string_view id, const Key& key) const;
 
 		/// Only the user's own, a line a command
 		std::string Text() const;

@@ -18,6 +18,8 @@
 #include <QVBoxLayout>
 
 #include <algorithm>
+#include <cstring>
+#include <ranges>
 
 namespace gmx::editor
 {
@@ -73,10 +75,22 @@ namespace gmx::editor
 			bool heading = false;
 			std::function<void(bool atRight)> clicked;
 			std::function<void()> reset;
+			struct KeyCell
+			{
+				QString text;
+				/// The commands it's the key of too
+				QString clash;
+				std::function<void(const QRect& at)> change;
+				std::function<void()> remove;
+			};
+			std::vector<KeyCell> keys;
+			/// For rows with keys
+			std::function<void(const QRect& at)> add;
 		};
 
 		explicit Rows(QWidget* parent) : QAbstractScrollArea(parent)
 		{
+			viewport()->setMouseTracking(true);
 			setFrameShape(QFrame::NoFrame);
 			setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
 		}
@@ -91,6 +105,44 @@ namespace gmx::editor
 
 	protected:
 		static int RowHeight() { return Look::Get().Px(30); }
+
+		/// Something at a row's right end that can be clicked
+		struct Part
+		{
+			QRect rect;
+			const char* icon = nullptr;
+			const Row::KeyCell* key = nullptr;
+			QString tip;
+			std::function<void()> run;
+		};
+
+		std::vector<Part> PartsOf(int i) const
+		{
+			const auto& look = Look::Get();
+			const auto& row = rows_[static_cast<std::size_t>(i)];
+			const QRect line(1, 1 + i * RowHeight() - verticalScrollBar()->value(), viewport()->width() - 2, RowHeight());
+			std::vector<Part> parts;
+			const int tall = look.Px(22), top = line.y() + (line.height() - tall) / 2;
+			int end = line.right() + 1 - look.Px(8);
+			auto part = [&](int wide, const char* icon, const char* tip, std::function<void()> run) { parts.push_back({QRect(end -= wide, top, wide, tall), icon, nullptr, tip, std::move(run)}); };
+			if (row.reset)
+				part(tall, "undo", "Restore", row.reset);
+			else
+				end -= tall;
+			if (!row.add)
+				return parts;
+			part(tall, "plus", "Add", [add = row.add, at = QRect(end - tall, top, tall, tall)] { add(at); });
+			for (const auto& key : std::views::reverse(row.keys))
+			{
+				end -= look.Px(4);
+				const int right = end;
+				part(tall, "close", "Remove", key.remove);
+				end -= look.TextWidth(key.text) + look.Px(9);
+				const QRect cell(end, top, right - end, tall);
+				parts.push_back({cell, nullptr, &key, key.clash, [change = key.change, cell] { change(cell); }});
+			}
+			return parts;
+		}
 
 		void Range()
 		{
@@ -134,12 +186,29 @@ namespace gmx::editor
 						painter.fillRect(place.adjusted(1, 1, -1, -1), look(Color::Field));
 					x += size + look.Px(10);
 				}
+				const auto parts = PartsOf(i);
+				int end = line.right() - look.Px(12);
+				for (const auto& part : parts)
+					end = std::min(end, part.rect.x());
 				const int right = look.TextWidth(row.right) + 1;
-				const int end = line.right() - look.Px(12) - (row.reset ? look.Px(22) : 0);
 				look.Text(painter, {x, line.y(), std::max(0, end - right - look.Px(10) - x), line.height()}, row.name, look(row.on ? Color::SelectedText : Color::Text), Qt::AlignLeft, row.heading);
 				look.Text(painter, {end - right, line.y(), right, line.height()}, row.right, look(row.on ? Color::SelectedDim : Color::Dim));
-				if (row.reset)
-					look.Icon(painter, "undo", QRect(end + look.Px(6), line.y() + look.Px(7), look.Px(16), look.Px(16)), look(row.on ? Color::SelectedText : Color::Dim));
+				for (const auto& part : parts)
+				{
+					if (part.key)
+						painter.fillRect(part.rect, look(Color::Section));
+				}
+				for (const auto& part : parts)
+				{
+					const bool hot = part.rect.contains(mouse_);
+					if (part.key)
+						look.Text(painter, part.rect.adjusted(look.Px(8), 0, 0, 0), part.key->text, look(!part.key->clash.isEmpty() ? Color::AxisX : hot ? Color::Text : Color::Label));
+					else
+					{
+						const int size = look.Px(!std::strcmp(part.icon, "close") ? 12 : 16);
+						look.Icon(painter, part.icon, QRectF(QRectF(part.rect).center() - QPointF(size, size) / 2.0, QSizeF(size, size)), look(hot ? Color::Text : Color::Dim));
+					}
+				}
 			}
 		}
 
@@ -149,14 +218,49 @@ namespace gmx::editor
 			if (event->button() != Qt::LeftButton || i < 0 || i >= static_cast<int>(rows_.size()))
 				return;
 			// it can fill these again
-			const auto row = rows_[static_cast<std::size_t>(i)];
-			if (row.reset && event->position().x() > viewport()->width() - Look::Get().Px(36))
-				row.reset();
-			else if (row.clicked)
-				row.clicked(event->position().x() > viewport()->width() / 2);
+			HideTip();
+			for (const auto& part : PartsOf(i))
+			{
+				// a key's own cross is over it
+				if (part.rect.contains(event->position().toPoint()))
+				{
+					const auto run = part.run;
+					return run();
+				}
+			}
+			if (const auto clicked = rows_[static_cast<std::size_t>(i)].clicked)
+				clicked(event->position().x() > viewport()->width() / 2);
+		}
+
+		void mouseMoveEvent(QMouseEvent* event) override
+		{
+			mouse_ = event->position().toPoint();
+			viewport()->update();
+			const int i = (mouse_.y() + verticalScrollBar()->value()) / RowHeight();
+			if (i >= 0 && i < static_cast<int>(rows_.size()))
+			{
+				for (const auto& part : PartsOf(i))
+				{
+					if (part.rect.contains(mouse_))
+						return ShowTip({viewport()->mapToGlobal(part.rect.topLeft()), part.rect.size()}, part.tip, {});
+				}
+			}
+			HideTip();
+		}
+
+		bool viewportEvent(QEvent* event) override
+		{
+			if (event->type() == QEvent::Leave)
+			{
+				mouse_ = {-1, -1};
+				HideTip();
+				viewport()->update();
+			}
+			return QAbstractScrollArea::viewportEvent(event);
 		}
 
 	private:
+		QPoint mouse_{-1, -1};
 		std::vector<Row> rows_;
 	};
 
@@ -234,7 +338,7 @@ namespace gmx::editor
 		public:
 			KeyBox(QWidget* parent, std::function<void(std::optional<Key>)> done) : QWidget(parent), done_(std::move(done))
 			{
-				setFocusPolicy(Qt::StrongFocus);
+				setFocusPolicy(Qt::ClickFocus);
 				setProperty("takesKeys", true);
 			}
 
@@ -347,7 +451,7 @@ namespace gmx::editor
 			{
 				rows.push_back({Q(theme.name), {}, {}, theme.name == look.Current().name, false, [this, name = theme.name](bool) {
 					QMetaObject::invokeMethod(&app_, [&app = app_, name] { app.UseLook(name, Look::Get().Scale()); }, Qt::QueuedConnection);
-				}, nullptr});
+				}, nullptr, {}, nullptr});
 			}
 			heading("Themes", [this] { app_.AddTheme(); });
 			list(std::move(rows), false);
@@ -366,41 +470,55 @@ namespace gmx::editor
 				std::vector<Rows::Row> shown;
 				const auto text = Lowered(search->text().toStdString());
 				auto& editor = app_.editor;
-				for (const char* place : {"Window", "3D View", "Object Mode", "Mesh"})
+				for (const char* place : {"Window", "3D View", "Object Mode", "Mesh", "Outliner"})
 				{
 					const auto first = shown.size();
 					for (const auto& command : editor.commands.All())
 					{
-						const auto keys = KeysText(editor.keymap.Of(command.id));
-						if (command.place != place || (!HasText(command.text, text) && !HasText(keys, text)))
+						const auto keys = editor.keymap.Of(command.id);
+						if (command.place != place || (!HasText(command.text, text) && !HasText(KeysText(keys), text)))
 							continue;
 						if (shown.size() == first)
-							shown.push_back({place, {}, {}, false, true, nullptr, nullptr});
-						const auto row = static_cast<int>(shown.size());
-						Rows::Row made{Q(command.text), Q(keys), {}, false, false, nullptr, nullptr};
-						made.clicked = [this, rows, search, row, id = command.id](bool) {
-							const auto& at = Look::Get();
-							auto* box = new KeyBox(rows->viewport(), [this, search, id](std::optional<Key> key) {
-								if (key)
-								{
-									app_.editor.keymap.Set(id, {*key});
-									app_.SavePreferences();
-								}
-								emit search->textChanged(search->text());
+							shown.push_back({place, {}, {}, false, true, nullptr, nullptr, {}, nullptr});
+						Rows::Row made;
+						made.name = Q(command.text);
+						auto put = [this, search, id = command.id](const std::optional<Keys>& to) {
+							if (to)
+								app_.editor.keymap.Set(id, *to);
+							else
+								app_.editor.keymap.Reset(id);
+							app_.SavePreferences();
+							emit search->textChanged(search->text());
+						};
+						// in place of one it has, or one more
+						auto ask = [rows, keys, put](std::size_t which, const QRect& at) {
+							auto* box = new KeyBox(rows->viewport(), [keys, put, which](std::optional<Key> key) {
+								if (!key || std::ranges::find(keys, *key) != keys.end())
+									return;
+								auto changed = keys;
+								changed.resize(std::max(changed.size(), which + 1));
+								changed[which] = *key;
+								put(changed);
 							});
-							const int wide = at.Px(160);
-							box->setGeometry(rows->viewport()->width() - wide - 1, 1 + row * at.Px(30) - rows->verticalScrollBar()->value(), wide, at.Px(30));
+							const int wide = std::max(at.width(), Look::Get().Px(110));
+							box->setGeometry(at.right() + 1 - wide, at.y(), wide, at.height());
 							box->show();
 							box->setFocus();
 						};
-						if (editor.keymap.Changed(command.id))
+						for (std::size_t i = 0; i < keys.size(); ++i)
 						{
-							made.reset = [this, search, id = command.id] {
-								app_.editor.keymap.Reset(id);
-								app_.SavePreferences();
-								emit search->textChanged(search->text());
-							};
+							QStringList clash;
+							for (const auto* other : editor.keymap.Clashes(command.id, keys[i]))
+								clash.push_back(Q(other->text));
+							made.keys.push_back({Q(keys[i].Text()), clash.join(", "), [ask, i](const QRect& at) { ask(i, at); }, [put, keys, i] {
+								auto changed = keys;
+								changed.erase(changed.begin() + static_cast<std::ptrdiff_t>(i));
+								put(changed);
+							}});
 						}
+						made.add = [ask, count = keys.size()](const QRect& at) { ask(count, at); };
+						if (editor.keymap.Changed(command.id))
+							made.reset = [put] { put(std::nullopt); };
 						shown.push_back(std::move(made));
 					}
 				}
@@ -426,7 +544,7 @@ namespace gmx::editor
 					SetFgd(app_.editor, app_.store, i, !app_.editor.fgds[i].on);
 					app_.SavePreferences();
 					Fill();
-				}, nullptr});
+				}, nullptr, {}, nullptr});
 			}
 			if (!rows.empty())
 				list(std::move(rows), false);

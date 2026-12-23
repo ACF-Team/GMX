@@ -80,6 +80,32 @@ namespace gmx::editor
 		return nullptr;
 	}
 
+	bool Keymap::Has(const Key& key, std::span<const std::string_view> places) const
+	{
+		return std::ranges::any_of(commands_.All(), [&](const Command& command) {
+			return std::ranges::find(places, command.place) != places.end() && std::ranges::find(Of(command.id), key) != Of(command.id).end();
+		});
+	}
+
+	std::vector<const Command*> Keymap::Clashes(std::string_view id, const Key& key) const
+	{
+		std::vector<const Command*> found;
+		const auto* command = commands_.Find(id);
+		if (!command)
+			return found;
+		// never over the same panel, or never in the same mode
+		constexpr std::pair<std::string_view, std::string_view> apart[] = {{"Outliner", "3D View"}, {"Outliner", "Mesh"}, {"Object Mode", "Mesh"}};
+		for (const auto& other : commands_.All())
+		{
+			const bool meet = std::ranges::none_of(apart, [&](const auto& pair) {
+				return (command->place == pair.first && other.place == pair.second) || (command->place == pair.second && other.place == pair.first);
+			});
+			if (other.id != id && meet && std::ranges::find(Of(other.id), key) != Of(other.id).end())
+				found.push_back(&other);
+		}
+		return found;
+	}
+
 	std::string Keymap::Text() const
 	{
 		std::string text;

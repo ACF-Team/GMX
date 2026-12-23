@@ -64,6 +64,8 @@ namespace gmx::editor
 		const Bucket& At(std::size_t bucket) const;
 		/// Whether both have the very same bucket
 		bool Shares(const Table& other, std::size_t bucket) const { return buckets_[bucket] == other.buckets_[bucket]; }
+		/// Or one with the very same objects, as undo makes
+		bool Same(const Table& other, std::size_t bucket) const { return Shares(other, bucket) || At(bucket) == other.At(bucket); }
 
 		template <class Fn>
 		void ForEach(Fn&& fn) const

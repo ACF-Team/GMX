@@ -170,8 +170,7 @@ namespace gmx::editor
 	{
 		auto name = NameOf(bytes);
 		auto path = PathOf(name);
-		std::error_code ignored;
-		if (std::filesystem::exists(path, ignored))
+		if (Has(name))
 			return name;
 
 		thread_local std::vector<std::uint8_t> planes, packed;
@@ -197,9 +196,17 @@ namespace gmx::editor
 		static std::atomic<unsigned> count = 0;
 		auto unfinished = path;
 		unfinished += std::format(".{}.new", count++);
-		std::filesystem::create_directories(path.parent_path());
-		WriteFile(unfinished, std::as_bytes(std::span(packed.data(), sizeof(header) + size)));
-		MoveFileOver(unfinished, path);
+		MakeFolder(path.parent_path());
+		try
+		{
+			WriteFile(unfinished, std::as_bytes(std::span(packed.data(), sizeof(header) + size)));
+			MoveFileOver(unfinished, path);
+		}
+		catch (...)
+		{
+			DropFile(unfinished);
+			throw;
+		}
 		return name;
 	}
 
@@ -230,10 +237,15 @@ namespace gmx::editor
 			throw std::runtime_error(std::format("data {} is broken", name));
 	}
 
+	bool Blocks::Has(std::string_view name) const
+	{
+		std::error_code error;
+		return std::filesystem::exists(PathOf(name), error);
+	}
+
 	void Blocks::Remove(std::string_view name) const
 	{
-		std::error_code ignored;
-		std::filesystem::remove(PathOf(name), ignored);
+		DropFile(PathOf(name));
 	}
 
 	std::vector<std::string> Blocks::All() const

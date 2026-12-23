@@ -36,6 +36,7 @@ namespace gmx::editor
 		/// How many bytes are in it. Throws as Load does
 		std::size_t SizeOf(std::string_view name) const;
 
+		bool Has(std::string_view name) const;
 		void Remove(std::string_view name) const;
 		std::vector<std::string> All() const;
 

@@ -140,6 +140,7 @@ namespace gmx::editor
 
 	void TextReader::Fail(std::string_view what) const
 	{
-		throw TextError(std::format("line {}: {}", line_, what));
+		// 0 for a file with nothing in it
+		throw TextError(line_ ? std::format("line {}: {}", line_, what) : std::string(what));
 	}
 }

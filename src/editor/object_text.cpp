@@ -1100,7 +1100,8 @@ namespace gmx::editor
 			{
 				if (!shape)
 					return;
-				if (auto kept = texts.Find(shape.get()))
+				// its blocks go when a save has no object with them, and undo can bring it back
+				if (auto kept = texts.Find(shape.get()); kept && std::ranges::all_of(kept->names, [&](const auto& name) { return blocks.Has(name); }))
 				{
 					text.Append(kept->text);
 					names.insert(names.end(), kept->names.begin(), kept->names.end());

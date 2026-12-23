@@ -156,8 +156,9 @@ protected:
 	void RemoveThreadOwner();
 	bool ThreadOwnsDevice();
 
-	// Finds a child window
-	int  FindView( void* hWnd ) const;
+	// The device's part of adding and removing a window
+	virtual bool AddViewWindow( void* hWnd ) { return false; }
+	virtual void RemoveViewWindow( void* hWnd ) {}
 
 	int m_nAdapter;
 	void *m_hWnd;

@@ -440,6 +440,9 @@ public:
 	HRESULT TestCooperativeLevel() { return D3D_OK; }
 	HRESULT Reset( D3DPRESENT_PARAMETERS *pParams );
 	HRESULT Present( const RECT *pSourceRect, const RECT *pDestRect, HWND hDestWindowOverride, const RGNDATA *pDirtyRegion );
+	// more windows Present can go to
+	bool AddWindow( HWND hWnd );
+	void RemoveWindow( HWND hWnd );
 	HRESULT BeginScene() { return D3D_OK; }
 	HRESULT EndScene() { return D3D_OK; }
 	HRESULT EvictManagedResources() { return D3D_OK; }
@@ -788,7 +791,6 @@ private:
 	int m_nShadowNext = 0;
 
 	D3DPRESENT_PARAMETERS m_Params;
-	HWND m_hWnd;
 	CVkSurface *m_pBackBuffer;
 	CVkSurface *m_pAutoDepth;
 
@@ -887,22 +889,48 @@ private:
 	uint64_t m_nGpuDoneSubmission;
 
 	// window output, in vkpresent.cpp
-	bool CreateSwapchain();
-	void DestroySwapchain( bool bSurfaceToo );
+	struct Swapchain_t
+	{
+		VkSwapchainKHR swapchain;
+		VkFormat format;
+		VkPresentModeKHR mode;
+		VkExtent2D extent;
+		CUtlVector<VkImage> images;
+		CUtlVector<VkImageView> views;			// made when the gamma pass first needs them
+		CUtlVector<VkSemaphore> renderDone;		// one per image
+		CUtlVector<VkSemaphore> acquired;		// a ring, one more than the images
+		int nAcquire;
+		uint64_t lastUse;
+	};
+	struct Window_t
+	{
+		HWND hWnd = nullptr;
+		HWND hOutput = nullptr;					// a child of hWnd that can be bigger than it, or hWnd itself
+		VkSurfaceKHR surface = VK_NULL_HANDLE;
+		Swapchain_t *pChain = nullptr;
+		bool bOutdated = false;					// pChain has to be made again
+		uint64_t nFrame = 0;					// the last it was shown in
+		uint64_t submissions[2] = {};			// how far the cpu may run ahead
+	};
+	bool CreateSurface( Window_t &window );
+	void GrowOutput( Window_t &window );
+	bool CreateSwapchain( Window_t &window );
+	void DestroySwapchain( Window_t &window, bool bSurfaceToo );
+	void DestroySwapchains();
+	void FreeSwapchain( Swapchain_t *pChain );
+	void FreeOldSwapchains();
+	Window_t &FindWindowFor( HWND hWnd );
+	VkPresentModeKHR PresentMode( const Window_t &window );
 
-	VkSurfaceKHR m_Surface;
-	VkSwapchainKHR m_Swapchain;
-	VkFormat m_SwapFormat;
-	VkExtent2D m_SwapExtent;
-	CUtlVector<VkImage> m_SwapImages;
-	CUtlVector<VkImageView> m_SwapViews;		// made when the gamma pass first needs them
-	CUtlVector<VkSemaphore> m_RenderDone;		// one per swapchain image
-	CUtlVector<VkSemaphore> m_Acquired;			// a ring, one more than the images
-	int m_nAcquire;
+	Window_t m_Window;							// the device's own
+	CUtlVector<Window_t *> m_Windows;			// the others
+	CUtlVector<Swapchain_t *> m_OldSwapchains;	// replaced, freed once the gpu and the display are through with them
+	uint64_t m_nWindowFrame;					// a new one starts when a window is shown again
+	Window_t *m_pVSyncWindow;					// the one that waits for the monitor
 	bool m_bVSync;
 
 	// d3d9's gamma ramp, only shown in fullscreen like d3d9
-	bool PresentGamma( VkCommandBuffer cmd, CVkTexture *pBB, uint32_t index, const RECT &src, const RECT &dst );
+	bool PresentGamma( VkCommandBuffer cmd, CVkTexture *pBB, Swapchain_t &chain, uint32_t index, const RECT &src, const RECT &dst );
 	void DestroyGamma();
 	float m_GammaRamp[256][4];
 	bool m_bGammaIdentity;
@@ -914,7 +942,6 @@ private:
 
 	bool m_bBresenhamLines;
 	bool m_bNonSeamlessCube;
-	uint64_t m_PresentSubmissions[2];			// how far the cpu may run ahead
 
 	// draws, in vkdraw.cpp
 public:

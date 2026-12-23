@@ -1,5 +1,5 @@
-// The swapchain. The backbuffer stays our own image, Present blits it to the window
-// stretched like d3d9's Present does when the client size differs.
+// The swapchains, one a window. The backbuffer stays our own image, Present blits it to the window
+// stretched like d3d9's Present does when the client size differs
 
 #include "vkdevice.h"
 
@@ -9,36 +9,120 @@
 
 #include "tier0/memdbgon.h"
 
-bool CVkDevice::CreateSwapchain()
-{
-	VK_LOCK();
-	if ( !m_hWnd || !IsWindow( m_hWnd ) )
-		return false;
+static const char *OUTPUT_CLASS = "gmx_view";
 
-	if ( !m_Surface )
+static LRESULT CALLBACK OutputProc( HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam )
+{
+	if ( msg == WM_NCHITTEST )
+		return HTTRANSPARENT;
+	if ( msg == WM_ERASEBKGND )
+		return 1;
+	return DefWindowProc( hWnd, msg, wParam, lParam );
+}
+
+static HMODULE ThisModule()
+{
+	HMODULE hModule = nullptr;
+	GetModuleHandleEx( GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, (LPCSTR)&OutputProc, &hModule );
+	return hModule;
+}
+
+bool CVkDevice::CreateSurface( Window_t &window )
+{
+	window.hOutput = window.hWnd;
+	// programs with several windows resize them a lot, and a new swapchain is slow to make.
+	// Only the thread that has the window can give it a child
+	if ( m_Params.SwapEffect == D3DSWAPEFFECT_COPY && GetWindowThreadProcessId( window.hWnd, nullptr ) == GetCurrentThreadId() )
 	{
-		VkWin32SurfaceCreateInfoKHR sci = { VK_STRUCTURE_TYPE_WIN32_SURFACE_CREATE_INFO_KHR };
-		sci.hinstance = GetModuleHandle( nullptr );
-		sci.hwnd = m_hWnd;
-		if ( vkCreateWin32SurfaceKHR( m_pAdapters->Instance(), &sci, nullptr, &m_Surface ) != VK_SUCCESS )
-			return false;
-		VkBool32 supported = VK_FALSE;
-		vkGetPhysicalDeviceSurfaceSupportKHR( m_Physical, m_QueueFamily, m_Surface, &supported );
-		if ( !supported )
-		{
-			Warning( "vk13: the graphics queue can't present to this window\n" );
-			return false;
-		}
+		WNDCLASS wc = {};
+		wc.lpfnWndProc = OutputProc;
+		wc.hInstance = ThisModule();
+		wc.lpszClassName = OUTPUT_CLASS;
+		RegisterClass( &wc );
+		HWND hChild = CreateWindowEx( WS_EX_NOPARENTNOTIFY, OUTPUT_CLASS, "", WS_CHILD | WS_DISABLED | WS_VISIBLE, 0, 0, 1, 1, window.hWnd, nullptr, wc.hInstance, nullptr );
+		if ( hChild )
+			window.hOutput = hChild;
 	}
 
-	VkSurfaceCapabilitiesKHR caps;
-	if ( vkGetPhysicalDeviceSurfaceCapabilitiesKHR( m_Physical, m_Surface, &caps ) != VK_SUCCESS )
+	VkWin32SurfaceCreateInfoKHR sci = { VK_STRUCTURE_TYPE_WIN32_SURFACE_CREATE_INFO_KHR };
+	sci.hinstance = GetModuleHandle( nullptr );
+	sci.hwnd = window.hOutput;
+	if ( vkCreateWin32SurfaceKHR( m_pAdapters->Instance(), &sci, nullptr, &window.surface ) != VK_SUCCESS )
+	{
+		window.surface = VK_NULL_HANDLE;
 		return false;
+	}
+	VkBool32 supported = VK_FALSE;
+	vkGetPhysicalDeviceSurfaceSupportKHR( m_Physical, m_QueueFamily, window.surface, &supported );
+	if ( !supported )
+	{
+		Warning( "vk13: the graphics queue can't present to this window\n" );
+		return false;
+	}
+	return true;
+}
+
+// Makes the child big enough for its window, the second time as big as a view can be
+void CVkDevice::GrowOutput( Window_t &window )
+{
+	RECT client = {}, output = {};
+	GetClientRect( window.hWnd, &client );
+	GetClientRect( window.hOutput, &output );
+	if ( !client.right || !client.bottom || ( output.right >= client.right && output.bottom >= client.bottom ) )
+		return;
+	int width = ( client.right + 255 ) & ~255, height = ( client.bottom + 255 ) & ~255;
+	if ( window.pChain )
+	{
+		width = MAX( width, (int)m_Params.BackBufferWidth );
+		height = MAX( height, (int)m_Params.BackBufferHeight );
+	}
+	SetWindowPos( window.hOutput, nullptr, 0, 0, width, height, SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOMOVE );
+}
+
+VkPresentModeKHR CVkDevice::PresentMode( const Window_t &window )
+{
+	if ( m_bVSync && &window == m_pVSyncWindow )
+		return VK_PRESENT_MODE_FIFO_KHR;
+
+	uint32_t nModes = 0;
+	vkGetPhysicalDeviceSurfacePresentModesKHR( m_Physical, window.surface, &nModes, nullptr );
+	CUtlVector<VkPresentModeKHR> modes;
+	modes.SetCount( nModes );
+	vkGetPhysicalDeviceSurfacePresentModesKHR( m_Physical, window.surface, &nModes, modes.Base() );
+	// immediate ones can tear
+	VkPresentModeKHR first = m_bVSync ? VK_PRESENT_MODE_MAILBOX_KHR : VK_PRESENT_MODE_IMMEDIATE_KHR;
+	VkPresentModeKHR second = m_bVSync ? VK_PRESENT_MODE_IMMEDIATE_KHR : VK_PRESENT_MODE_MAILBOX_KHR;
+	if ( modes.Find( first ) != modes.InvalidIndex() )
+		return first;
+	return modes.Find( second ) != modes.InvalidIndex() ? second : VK_PRESENT_MODE_FIFO_KHR;
+}
+
+bool CVkDevice::CreateSwapchain( Window_t &window )
+{
+	VK_LOCK();
+	if ( !window.hWnd || !IsWindow( window.hWnd ) )
+		return false;
+	// its window went and another has the handle
+	if ( window.surface && !IsWindow( window.hOutput ) )
+		DestroySwapchain( window, true );
+	if ( !window.surface && !CreateSurface( window ) )
+		return false;
+	if ( window.hOutput != window.hWnd )
+		GrowOutput( window );
+
+	VkSurfaceCapabilitiesKHR caps;
+	VkResult res = vkGetPhysicalDeviceSurfaceCapabilitiesKHR( m_Physical, window.surface, &caps );
+	if ( res != VK_SUCCESS )
+	{
+		if ( res == VK_ERROR_SURFACE_LOST_KHR )
+			DestroySwapchain( window, true );
+		return false;
+	}
 	VkExtent2D extent = caps.currentExtent;
 	if ( extent.width == UINT32_MAX )
 	{
 		RECT r;
-		GetClientRect( m_hWnd, &r );
+		GetClientRect( window.hOutput, &r );
 		extent = { (uint32_t)( r.right - r.left ), (uint32_t)( r.bottom - r.top ) };
 	}
 	// minimized, nothing to show
@@ -46,10 +130,10 @@ bool CVkDevice::CreateSwapchain()
 		return false;
 
 	uint32_t nFormats = 0;
-	vkGetPhysicalDeviceSurfaceFormatsKHR( m_Physical, m_Surface, &nFormats, nullptr );
+	vkGetPhysicalDeviceSurfaceFormatsKHR( m_Physical, window.surface, &nFormats, nullptr );
 	CUtlVector<VkSurfaceFormatKHR> formats;
 	formats.SetCount( nFormats );
-	vkGetPhysicalDeviceSurfaceFormatsKHR( m_Physical, m_Surface, &nFormats, formats.Base() );
+	vkGetPhysicalDeviceSurfaceFormatsKHR( m_Physical, window.surface, &nFormats, formats.Base() );
 	VkSurfaceFormatKHR fmt = formats.Count() ? formats[0] : VkSurfaceFormatKHR{ VK_FORMAT_B8G8R8A8_UNORM, VK_COLOR_SPACE_SRGB_NONLINEAR_KHR };
 	for ( const VkSurfaceFormatKHR &f : formats )
 	{
@@ -58,25 +142,10 @@ bool CVkDevice::CreateSwapchain()
 			fmt = f;
 	}
 
-	uint32_t nModes = 0;
-	vkGetPhysicalDeviceSurfacePresentModesKHR( m_Physical, m_Surface, &nModes, nullptr );
-	CUtlVector<VkPresentModeKHR> modes;
-	modes.SetCount( nModes );
-	vkGetPhysicalDeviceSurfacePresentModesKHR( m_Physical, m_Surface, &nModes, modes.Base() );
-	VkPresentModeKHR mode = VK_PRESENT_MODE_FIFO_KHR;
-	if ( !m_bVSync )
-	{
-		for ( VkPresentModeKHR m : modes )
-		{
-			if ( m == VK_PRESENT_MODE_IMMEDIATE_KHR )
-				mode = m;
-			else if ( m == VK_PRESENT_MODE_MAILBOX_KHR && mode == VK_PRESENT_MODE_FIFO_KHR )
-				mode = m;
-		}
-	}
-
+	VkPresentModeKHR mode = PresentMode( window );
+	Swapchain_t *pOld = window.pChain;
 	VkSwapchainCreateInfoKHR ci = { VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR };
-	ci.surface = m_Surface;
+	ci.surface = window.surface;
 	ci.minImageCount = MAX( caps.minImageCount, 3u );
 	if ( caps.maxImageCount )
 		ci.minImageCount = MIN( ci.minImageCount, caps.maxImageCount );
@@ -90,65 +159,161 @@ bool CVkDevice::CreateSwapchain()
 	ci.compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
 	ci.presentMode = mode;
 	ci.clipped = VK_TRUE;
-	ci.oldSwapchain = m_Swapchain;
+	ci.oldSwapchain = pOld ? pOld->swapchain : VK_NULL_HANDLE;
 
 	VkSwapchainKHR swapchain;
-	VkResult res = vkCreateSwapchainKHR( m_Device, &ci, nullptr, &swapchain );
-	DestroySwapchain( false );
+	res = vkCreateSwapchainKHR( m_Device, &ci, nullptr, &swapchain );
 	if ( res != VK_SUCCESS )
 	{
+		DestroySwapchain( window, res == VK_ERROR_SURFACE_LOST_KHR );
 		Warning( "vk13: vkCreateSwapchainKHR failed (%d)\n", res );
 		return false;
 	}
-	m_Swapchain = swapchain;
-	m_SwapFormat = fmt.format;
-	m_SwapExtent = extent;
+	if ( pOld )
+	{
+		// the submission after its last present
+		pOld->lastUse = m_nSubmission;
+		m_OldSwapchains.AddToTail( pOld );
+	}
+
+	Swapchain_t *pChain = window.pChain = new Swapchain_t;
+	window.bOutdated = false;
+	pChain->swapchain = swapchain;
+	pChain->format = fmt.format;
+	pChain->mode = mode;
+	pChain->extent = extent;
+	pChain->nAcquire = 0;
+	pChain->lastUse = 0;
 
 	uint32_t nImages = 0;
-	vkGetSwapchainImagesKHR( m_Device, m_Swapchain, &nImages, nullptr );
-	m_SwapImages.SetCount( nImages );
-	vkGetSwapchainImagesKHR( m_Device, m_Swapchain, &nImages, m_SwapImages.Base() );
-	m_SwapViews.SetCount( nImages );
-	for ( VkImageView &v : m_SwapViews )
+	vkGetSwapchainImagesKHR( m_Device, swapchain, &nImages, nullptr );
+	pChain->images.SetCount( nImages );
+	vkGetSwapchainImagesKHR( m_Device, swapchain, &nImages, pChain->images.Base() );
+	pChain->views.SetCount( nImages );
+	for ( VkImageView &v : pChain->views )
 		v = VK_NULL_HANDLE;
 
 	VkSemaphoreCreateInfo semci = { VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO };
-	m_RenderDone.SetCount( nImages );
-	for ( VkSemaphore &s : m_RenderDone )
+	pChain->renderDone.SetCount( nImages );
+	for ( VkSemaphore &s : pChain->renderDone )
 		vkCreateSemaphore( m_Device, &semci, nullptr, &s );
-	m_Acquired.SetCount( nImages + 1 );
-	for ( VkSemaphore &s : m_Acquired )
+	pChain->acquired.SetCount( nImages + 1 );
+	for ( VkSemaphore &s : pChain->acquired )
 		vkCreateSemaphore( m_Device, &semci, nullptr, &s );
-	m_nAcquire = 0;
 	return true;
 }
 
-void CVkDevice::DestroySwapchain( bool bSurfaceToo )
+void CVkDevice::FreeSwapchain( Swapchain_t *pChain )
 {
-	VK_LOCK();
-	if ( m_Swapchain || bSurfaceToo )
-		vkDeviceWaitIdle( m_Device );
-	for ( VkSemaphore s : m_RenderDone )
+	for ( VkSemaphore s : pChain->renderDone )
 		vkDestroySemaphore( m_Device, s, nullptr );
-	for ( VkSemaphore s : m_Acquired )
+	for ( VkSemaphore s : pChain->acquired )
 		vkDestroySemaphore( m_Device, s, nullptr );
-	for ( VkImageView v : m_SwapViews )
+	for ( VkImageView v : pChain->views )
 	{
 		if ( v )
 			vkDestroyImageView( m_Device, v, nullptr );
 	}
-	m_RenderDone.RemoveAll();
-	m_Acquired.RemoveAll();
-	m_SwapImages.RemoveAll();
-	m_SwapViews.RemoveAll();
-	if ( m_Swapchain )
-		vkDestroySwapchainKHR( m_Device, m_Swapchain, nullptr );
-	m_Swapchain = VK_NULL_HANDLE;
-	if ( bSurfaceToo && m_Surface )
+	vkDestroySwapchainKHR( m_Device, pChain->swapchain, nullptr );
+	delete pChain;
+}
+
+void CVkDevice::FreeOldSwapchains()
+{
+	for ( int i = 0; i < m_OldSwapchains.Count(); )
 	{
-		vkDestroySurfaceKHR( m_pAdapters->Instance(), m_Surface, nullptr );
-		m_Surface = VK_NULL_HANDLE;
+		Swapchain_t *pChain = m_OldSwapchains[i];
+		if ( !IsSubmissionDone( pChain->lastUse ) )
+		{
+			i++;
+			continue;
+		}
+		m_OldSwapchains.Remove( i );
+		FreeSwapchain( pChain );
 	}
+}
+
+void CVkDevice::DestroySwapchain( Window_t &window, bool bSurfaceToo )
+{
+	VK_LOCK();
+	if ( window.pChain )
+		m_OldSwapchains.AddToTail( window.pChain );
+	window.pChain = nullptr;
+	window.bOutdated = false;
+	if ( m_OldSwapchains.Count() || bSurfaceToo )
+		vkDeviceWaitIdle( m_Device );
+	for ( Swapchain_t *pChain : m_OldSwapchains )
+		FreeSwapchain( pChain );
+	m_OldSwapchains.RemoveAll();
+	if ( bSurfaceToo && window.surface )
+	{
+		vkDestroySurfaceKHR( m_pAdapters->Instance(), window.surface, nullptr );
+		window.surface = VK_NULL_HANDLE;
+		if ( window.hOutput != window.hWnd )
+		{
+			// only its own thread can
+			if ( !DestroyWindow( window.hOutput ) )
+				PostMessage( window.hOutput, WM_CLOSE, 0, 0 );
+		}
+		window.hOutput = nullptr;
+	}
+}
+
+void CVkDevice::DestroySwapchains()
+{
+	DestroySwapchain( m_Window, false );
+	for ( Window_t *p : m_Windows )
+		DestroySwapchain( *p, false );
+}
+
+bool CVkDevice::AddWindow( HWND hWnd )
+{
+	VK_LOCK();
+	if ( !IsWindow( hWnd ) )
+		return false;
+	Window_t &window = FindWindowFor( hWnd );
+	if ( window.surface || CreateSurface( window ) )
+		return true;
+	RemoveWindow( hWnd );
+	return false;
+}
+
+void CVkDevice::RemoveWindow( HWND hWnd )
+{
+	VK_LOCK();
+	// it's made again if something's presented to it
+	if ( hWnd == m_Window.hWnd )
+	{
+		DestroySwapchain( m_Window, true );
+		return;
+	}
+	for ( int i = 0; i < m_Windows.Count(); i++ )
+	{
+		Window_t *p = m_Windows[i];
+		if ( p->hWnd != hWnd )
+			continue;
+		DestroySwapchain( *p, true );
+		if ( m_pVSyncWindow == p )
+			m_pVSyncWindow = &m_Window;
+		m_Windows.Remove( i );
+		delete p;
+		return;
+	}
+}
+
+CVkDevice::Window_t &CVkDevice::FindWindowFor( HWND hWnd )
+{
+	if ( !hWnd || hWnd == m_Window.hWnd )
+		return m_Window;
+	for ( Window_t *p : m_Windows )
+	{
+		if ( p->hWnd == hWnd )
+			return *p;
+	}
+	Window_t *p = new Window_t;
+	p->hWnd = hWnd;
+	m_Windows.AddToTail( p );
+	return *p;
 }
 
 HRESULT CVkDevice::Present( const RECT *pSourceRect, const RECT *pDestRect, HWND hDestWindowOverride, const RGNDATA *pDirtyRegion )
@@ -156,36 +321,76 @@ HRESULT CVkDevice::Present( const RECT *pSourceRect, const RECT *pDestRect, HWND
 	VK_LOCK();
 	GmxBeforePresent( this );
 	FreeOldShadows();
+	FreeOldSwapchains();
 
-	// like d3d9, don't let the cpu get more than a couple of frames ahead
-	if ( m_PresentSubmissions[0] )
-		WaitSubmission( m_PresentSubmissions[0] );
-	m_PresentSubmissions[0] = m_PresentSubmissions[1];
-
-	// the window changed size, or there wasn't one we could use yet
-	RECT client = {};
-	if ( m_hWnd )
-		GetClientRect( m_hWnd, &client );
-	bool bSizeChanged = m_Swapchain && ( (uint32_t)( client.right - client.left ) != m_SwapExtent.width || (uint32_t)( client.bottom - client.top ) != m_SwapExtent.height );
-	if ( ( !m_Swapchain || bSizeChanged ) && !CreateSwapchain() )
+	Window_t &window = FindWindowFor( hDestWindowOverride );
+	bool bShown = true;
+	if ( m_Windows.Count() )
 	{
-		m_PresentSubmissions[1] = Submit();
-		return D3D_OK;
+		for ( int i = m_Windows.Count(); --i >= 0; )
+		{
+			if ( m_Windows[i] != &window && !IsWindow( m_Windows[i]->hWnd ) )
+				RemoveWindow( m_Windows[i]->hWnd );
+		}
+		if ( m_Window.surface && !IsWindow( m_Window.hWnd ) )
+			DestroySwapchain( m_Window, true );
+		bShown = !IsIconic( GetAncestor( window.hWnd, GA_ROOT ) );
 	}
 
-	VkSemaphore acquired = m_Acquired[m_nAcquire];
-	m_nAcquire = ( m_nAcquire + 1 ) % m_Acquired.Count();
-	uint32_t index;
-	VkResult res = vkAcquireNextImageKHR( m_Device, m_Swapchain, UINT64_MAX, acquired, VK_NULL_HANDLE, &index );
-	if ( res == VK_ERROR_OUT_OF_DATE_KHR )
+	// like d3d9, don't let the cpu get more than a couple of frames ahead
+	if ( window.submissions[0] )
+		WaitSubmission( window.submissions[0] );
+	window.submissions[0] = window.submissions[1];
+
+	RECT client = {};
+	if ( window.hWnd )
+		GetClientRect( window.hWnd, &client );
+	VkExtent2D size = { (uint32_t)( client.right - client.left ), (uint32_t)( client.bottom - client.top ) };
+	bShown = bShown && size.width && size.height;
+	if ( bShown )
 	{
-		DestroySwapchain( false );
-		m_PresentSubmissions[1] = Submit();
+		// once a frame, however many windows it has
+		if ( window.nFrame == m_nWindowFrame )
+		{
+			if ( m_pVSyncWindow->nFrame != m_nWindowFrame )
+				m_pVSyncWindow = &window;
+			m_nWindowFrame++;
+		}
+		window.nFrame = m_nWindowFrame;
+	}
+
+	// the window changed size, or there wasn't one we could use yet
+	Swapchain_t *pChain = window.pChain;
+	bool bRemake = !pChain || window.bOutdated;
+	if ( pChain && window.hOutput != window.hWnd )
+		bRemake = bRemake || size.width > pChain->extent.width || size.height > pChain->extent.height;
+	else if ( pChain )
+		bRemake = bRemake || size.width != pChain->extent.width || size.height != pChain->extent.height;
+	// more than one window, and this one's turn to wait for the monitor came or went
+	if ( pChain && m_bVSync && m_Windows.Count() )
+		bRemake = bRemake || ( &window == m_pVSyncWindow ) != ( pChain->mode == VK_PRESENT_MODE_FIFO_KHR );
+	if ( !bShown || ( bRemake && !CreateSwapchain( window ) ) )
+	{
+		window.submissions[1] = Submit();
+		return D3D_OK;
+	}
+	pChain = window.pChain;
+
+	VkSemaphore acquired = pChain->acquired[pChain->nAcquire];
+	pChain->nAcquire = ( pChain->nAcquire + 1 ) % pChain->acquired.Count();
+	uint32_t index;
+	VkResult res = vkAcquireNextImageKHR( m_Device, pChain->swapchain, UINT64_MAX, acquired, VK_NULL_HANDLE, &index );
+	if ( res == VK_ERROR_OUT_OF_DATE_KHR || res == VK_ERROR_SURFACE_LOST_KHR )
+	{
+		window.bOutdated = true;
+		if ( res == VK_ERROR_SURFACE_LOST_KHR )
+			DestroySwapchain( window, true );
+		window.submissions[1] = Submit();
 		return D3D_OK;
 	}
 	if ( res != VK_SUCCESS && res != VK_SUBOPTIMAL_KHR )
 	{
-		m_PresentSubmissions[1] = Submit();
+		window.submissions[1] = Submit();
 		return D3DERR_DEVICELOST;
 	}
 
@@ -199,11 +404,16 @@ HRESULT CVkDevice::Present( const RECT *pSourceRect, const RECT *pDestRect, HWND
 	RECT src = { 0, 0, (LONG)pBB->Width(), (LONG)pBB->Height() };
 	if ( pSourceRect )
 		src = *pSourceRect;
-	RECT dst = { 0, 0, (LONG)m_SwapExtent.width, (LONG)m_SwapExtent.height };
+	RECT dst = { 0, 0, (LONG)pChain->extent.width, (LONG)pChain->extent.height };
+	if ( window.hOutput != window.hWnd )
+		dst = client;
 	if ( pDestRect )
 		dst = *pDestRect;
+	// the window may have grown after the caller asked its size
+	dst.right = MIN( dst.right, (LONG)pChain->extent.width );
+	dst.bottom = MIN( dst.bottom, (LONG)pChain->extent.height );
 
-	VkImage swapImage = m_SwapImages[index];
+	VkImage swapImage = pChain->images[index];
 	VkImageMemoryBarrier2 b = { VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2 };
 	b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
 	b.image = swapImage;
@@ -213,7 +423,7 @@ HRESULT CVkDevice::Present( const RECT *pSourceRect, const RECT *pDestRect, HWND
 	dep.pImageMemoryBarriers = &b;
 
 	// d3d9 ignores the ramp in a window
-	if ( !m_bGammaIdentity && !m_Params.Windowed && PresentGamma( cmd, pBB, index, src, dst ) )
+	if ( !m_bGammaIdentity && !m_Params.Windowed && PresentGamma( cmd, pBB, *pChain, index, src, dst ) )
 	{
 		b.srcStageMask = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
 		b.srcAccessMask = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT;
@@ -229,6 +439,17 @@ HRESULT CVkDevice::Present( const RECT *pSourceRect, const RECT *pDestRect, HWND
 		b.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
 		b.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
 		vkCmdPipelineBarrier2( cmd, &dep );
+
+		// what's past the window's edge shows for a moment when it grows
+		if ( window.hOutput != window.hWnd )
+		{
+			VkClearColorValue black = {};
+			vkCmdClearColorImage( cmd, swapImage, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &black, 1, &b.subresourceRange );
+			b.srcStageMask = VK_PIPELINE_STAGE_2_TRANSFER_BIT;
+			b.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+			b.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+			vkCmdPipelineBarrier2( cmd, &dep );
+		}
 
 		VkImageBlit blit = {};
 		blit.srcSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
@@ -249,19 +470,19 @@ HRESULT CVkDevice::Present( const RECT *pSourceRect, const RECT *pDestRect, HWND
 	b.newLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
 	vkCmdPipelineBarrier2( cmd, &dep );
 
-	VkSemaphore done = m_RenderDone[index];
+	VkSemaphore done = pChain->renderDone[index];
 	GpuFrameEnd();
-	m_PresentSubmissions[1] = Submit( acquired, done );
+	window.submissions[1] = Submit( acquired, done );
 
 	VkPresentInfoKHR pi = { VK_STRUCTURE_TYPE_PRESENT_INFO_KHR };
 	pi.waitSemaphoreCount = 1;
 	pi.pWaitSemaphores = &done;
 	pi.swapchainCount = 1;
-	pi.pSwapchains = &m_Swapchain;
+	pi.pSwapchains = &pChain->swapchain;
 	pi.pImageIndices = &index;
 	res = vkQueuePresentKHR( m_Queue, &pi );
 	if ( res == VK_ERROR_OUT_OF_DATE_KHR || res == VK_SUBOPTIMAL_KHR )
-		DestroySwapchain( false );
+		window.bOutdated = true;
 	GpuFrameStart();
 	return D3D_OK;
 }
@@ -272,7 +493,7 @@ HRESULT CVkDevice::Present( const RECT *pSourceRect, const RECT *pDestRect, HWND
 #include "gamma_vert.h"
 #include "gamma_frag.h"
 
-bool CVkDevice::PresentGamma( VkCommandBuffer cmd, CVkTexture *pBB, uint32_t index, const RECT &src, const RECT &dst )
+bool CVkDevice::PresentGamma( VkCommandBuffer cmd, CVkTexture *pBB, Swapchain_t &chain, uint32_t index, const RECT &src, const RECT &dst )
 {
 	VK_LOCK();
 	if ( !m_GammaLayout )
@@ -312,7 +533,7 @@ bool CVkDevice::PresentGamma( VkCommandBuffer cmd, CVkTexture *pBB, uint32_t ind
 	}
 
 	// the pipeline is made for the swapchain's format
-	if ( m_GammaFormat != m_SwapFormat )
+	if ( m_GammaFormat != chain.format )
 	{
 		if ( m_GammaPipeline )
 		{
@@ -359,7 +580,7 @@ bool CVkDevice::PresentGamma( VkCommandBuffer cmd, CVkTexture *pBB, uint32_t ind
 		ds.pDynamicStates = dyn;
 		VkPipelineRenderingCreateInfo ri = { VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO };
 		ri.colorAttachmentCount = 1;
-		ri.pColorAttachmentFormats = &m_SwapFormat;
+		ri.pColorAttachmentFormats = &chain.format;
 
 		VkGraphicsPipelineCreateInfo gci = { VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO };
 		gci.pNext = &ri;
@@ -385,16 +606,16 @@ bool CVkDevice::PresentGamma( VkCommandBuffer cmd, CVkTexture *pBB, uint32_t ind
 			m_GammaPipeline = VK_NULL_HANDLE;
 			return false;
 		}
-		m_GammaFormat = m_SwapFormat;
+		m_GammaFormat = chain.format;
 	}
 
-	VkImageView &view = m_SwapViews[index];
+	VkImageView &view = chain.views[index];
 	if ( !view )
 	{
 		VkImageViewCreateInfo vci = { VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO };
-		vci.image = m_SwapImages[index];
+		vci.image = chain.images[index];
 		vci.viewType = VK_IMAGE_VIEW_TYPE_2D;
-		vci.format = m_SwapFormat;
+		vci.format = chain.format;
 		vci.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
 		if ( vkCreateImageView( m_Device, &vci, nullptr, &view ) != VK_SUCCESS )
 		{
@@ -412,7 +633,7 @@ bool CVkDevice::PresentGamma( VkCommandBuffer cmd, CVkTexture *pBB, uint32_t ind
 	b.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
 	b.newLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
 	b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-	b.image = m_SwapImages[index];
+	b.image = chain.images[index];
 	b.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
 	VkDependencyInfo dep = { VK_STRUCTURE_TYPE_DEPENDENCY_INFO };
 	dep.imageMemoryBarrierCount = 1;
@@ -428,7 +649,7 @@ bool CVkDevice::PresentGamma( VkCommandBuffer cmd, CVkTexture *pBB, uint32_t ind
 	ca.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
 	ca.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
 	VkRenderingInfo ri = { VK_STRUCTURE_TYPE_RENDERING_INFO };
-	ri.renderArea.extent = m_SwapExtent;
+	ri.renderArea.extent = chain.extent;
 	ri.layerCount = 1;
 	ri.colorAttachmentCount = 1;
 	ri.pColorAttachments = &ca;
@@ -457,7 +678,7 @@ bool CVkDevice::PresentGamma( VkCommandBuffer cmd, CVkTexture *pBB, uint32_t ind
 	VkViewport viewport = { (float)dst.left, (float)dst.top, (float)( dst.right - dst.left ), (float)( dst.bottom - dst.top ), 0.0f, 1.0f };
 	vkCmdSetViewport( cmd, 0, 1, &viewport );
 	LONG x0 = MAX( dst.left, 0L ), y0 = MAX( dst.top, 0L );
-	LONG x1 = MIN( dst.right, (LONG)m_SwapExtent.width ), y1 = MIN( dst.bottom, (LONG)m_SwapExtent.height );
+	LONG x1 = MIN( dst.right, (LONG)chain.extent.width ), y1 = MIN( dst.bottom, (LONG)chain.extent.height );
 	VkRect2D scissor = { { x0, y0 }, { (uint32_t)MAX( x1 - x0, 0L ), (uint32_t)MAX( y1 - y0, 0L ) } };
 	vkCmdSetScissor( cmd, 0, 1, &scissor );
 	vkCmdDraw( cmd, 3, 1, 0, 0 );

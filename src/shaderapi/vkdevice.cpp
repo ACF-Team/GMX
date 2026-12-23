@@ -46,7 +46,6 @@ CVkDevice::CVkDevice()
 	m_UploadCmd = VK_NULL_HANDLE;
 	m_nSubmission = 1;
 	m_nCompleted = 0;
-	m_hWnd = nullptr;
 	m_pBackBuffer = nullptr;
 	m_pAutoDepth = nullptr;
 	memset( m_pRenderTargets, 0, sizeof( m_pRenderTargets ) );
@@ -95,11 +94,8 @@ CVkDevice::CVkDevice()
 	m_nUPStride = 0;
 	m_bVSConstsDirty = m_bPSConstsDirty = true;
 	m_nVSConstSubmission = m_nPSConstSubmission = 0;
-	m_Surface = VK_NULL_HANDLE;
-	m_Swapchain = VK_NULL_HANDLE;
-	m_SwapFormat = VK_FORMAT_UNDEFINED;
-	m_SwapExtent = { 0, 0 };
-	m_nAcquire = 0;
+	m_nWindowFrame = 1;
+	m_pVSyncWindow = &m_Window;
 	m_bVSync = true;
 	for ( int i = 0; i < 256; i++ )
 		m_GammaRamp[i][0] = m_GammaRamp[i][1] = m_GammaRamp[i][2] = m_GammaRamp[i][3] = i / 255.0f;
@@ -109,7 +105,6 @@ CVkDevice::CVkDevice()
 	m_GammaPipeline = VK_NULL_HANDLE;
 	m_GammaFormat = VK_FORMAT_UNDEFINED;
 	m_GammaSamplers[0] = m_GammaSamplers[1] = VK_NULL_HANDLE;
-	m_PresentSubmissions[0] = m_PresentSubmissions[1] = 0;
 	m_OcclusionPool = VK_NULL_HANDLE;
 	m_nNextQuerySlot = 0;
 	m_pActiveOcclusion = nullptr;
@@ -185,7 +180,7 @@ bool CVkDevice::Init( CVkAdapters *pAdapters, UINT adapter, HWND hWnd, D3DPRESEN
 	m_Physical = pAdapters->PhysicalDevice( adapter );
 	m_Props = pAdapters->Props( adapter );
 	m_QueueFamily = pAdapters->QueueFamily( adapter );
-	m_hWnd = hWnd;
+	m_Window.hWnd = hWnd;
 
 	VkPhysicalDeviceFeatures avail;
 	vkGetPhysicalDeviceFeatures( m_Physical, &avail );
@@ -335,20 +330,18 @@ bool CVkDevice::CreateBackBuffer( D3DPRESENT_PARAMETERS *pParams )
 
 	m_Params = *pParams;
 	m_bVSync = m_Params.PresentationInterval != D3DPRESENT_INTERVAL_IMMEDIATE;
-	if ( m_Params.hDeviceWindow && m_Params.hDeviceWindow != m_hWnd )
+	// made again at the next present with the new size and vsync
+	DestroySwapchains();
+	if ( m_Params.hDeviceWindow && m_Params.hDeviceWindow != m_Window.hWnd )
 	{
-		DestroySwapchain( true );
-		m_hWnd = m_Params.hDeviceWindow;
-	}
-	else
-	{
-		// made again at the next present with the new size and vsync
-		DestroySwapchain( false );
+		RemoveWindow( m_Params.hDeviceWindow );
+		DestroySwapchain( m_Window, true );
+		m_Window.hWnd = m_Params.hDeviceWindow;
 	}
 	if ( !m_Params.BackBufferWidth || !m_Params.BackBufferHeight )
 	{
 		RECT r;
-		GetClientRect( m_hWnd, &r );
+		GetClientRect( m_Window.hWnd, &r );
 		m_Params.BackBufferWidth = MAX( 1, r.right - r.left );
 		m_Params.BackBufferHeight = MAX( 1, r.bottom - r.top );
 	}
@@ -392,7 +385,9 @@ ULONG CVkDevice::Release()
 	ShutdownQueries();
 	if ( m_Device )
 	{
-		DestroySwapchain( true );
+		while ( m_Windows.Count() )
+			RemoveWindow( m_Windows.Tail()->hWnd );
+		DestroySwapchain( m_Window, true );
 		DestroyGamma();
 	}
 

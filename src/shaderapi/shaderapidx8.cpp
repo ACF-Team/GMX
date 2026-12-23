@@ -11275,7 +11275,7 @@ void CShaderAPIDx8::SetViewports( int nCount, const ShaderViewport_t* pViewports
 		GetBackBufferDimensions( nMaxWidth, nMaxHeight );
 		if ( IsPC() && m_IsResizing )
 		{
-			RECT viewRect;
+			RECT viewRect = {};
 #if !defined( DX_TO_GL_ABSTRACTION )
 			GetClientRect( ( HWND )m_ViewHWnd, &viewRect );
 #else

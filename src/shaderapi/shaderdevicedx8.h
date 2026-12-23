@@ -196,6 +196,8 @@ public:
 public:
 	virtual bool InitDevice( void* hWnd, int nAdapter, const ShaderDeviceInfo_t &info );
 	virtual void ShutdownDevice();
+	virtual bool AddViewWindow( void* hWnd );
+	virtual void RemoveViewWindow( void* hWnd );
 	virtual bool IsDeactivated() const;
 
 	// Other public methods

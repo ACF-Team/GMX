@@ -1702,6 +1702,10 @@ void CShaderDeviceDx8::SetPresentParameters( void* hWnd, int nAdapter, const Sha
 	{
 		// NJS: We are seeing a lot of time spent in present in some cases when this isn't set.
 		m_PresentParameters.PresentationInterval = D3DPRESENT_INTERVAL_IMMEDIATE;
+		if ( info.m_bUsingMultipleWindows && info.m_bWaitForVSync && !CommandLine()->FindParm( "-forcenovsync" ) )
+		{
+			m_PresentParameters.PresentationInterval = D3DPRESENT_INTERVAL_ONE;
+		}
 		if ( info.m_bResizing )
 		{
 			if ( info.m_bLimitWindowedSize &&
@@ -1809,6 +1813,19 @@ void CShaderDeviceDx8::ShutdownDevice()
 		g_pD3DDevice = NULL;
 
 		m_hWnd = 0;
+	}
+}
+
+bool CShaderDeviceDx8::AddViewWindow( void* hWnd )
+{
+	return IsActive() && Dx9Device()->AddWindow( (HWND)hWnd );
+}
+
+void CShaderDeviceDx8::RemoveViewWindow( void* hWnd )
+{
+	if ( IsActive() )
+	{
+		Dx9Device()->RemoveWindow( (HWND)hWnd );
 	}
 }
 
@@ -3319,14 +3336,14 @@ void CShaderDeviceDx8::Present()
 
 	// If we're not iconified, try to present (without this check, we can flicker when Alt-Tabbed away)
 #ifdef _WIN32
-	if ( IsX360() || (IsIconic( ( HWND )m_hWnd ) == 0 && bValidPresent) )
+	if ( IsX360() || (IsIconic( ( HWND )m_ViewHWnd ) == 0 && bValidPresent) )
 #else
 	if ( IsX360() || (IsIconic( (VD3DHWND)m_hWnd ) == 0 && bValidPresent) )
 #endif
 	{
 		if ( IsPC() && ( m_IsResizing || ( m_ViewHWnd != (VD3DHWND)m_hWnd ) ) )
 		{
-			RECT destRect;
+			RECT destRect = {};
 			#ifndef DX_TO_GL_ABSTRACTION
 					GetClientRect( ( HWND )m_ViewHWnd, &destRect );
 			#else

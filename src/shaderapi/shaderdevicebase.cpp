@@ -941,64 +941,24 @@ bool CShaderDeviceBase::IsAAEnabled() const
 
 
 //-----------------------------------------------------------------------------
-// Find view
-//-----------------------------------------------------------------------------
-int CShaderDeviceBase::FindView( void* hWnd ) const
-{
-	/* FIXME: Is this necessary?
-	// Look for the view in the list of views
-	for (int i = m_Views.Count(); --i >= 0; )
-	{
-	if (m_Views[i].m_HWnd == (VD3DHWND)hwnd)
-	return i;
-	}
-	*/
-	return -1;
-}
-
-//-----------------------------------------------------------------------------
 // Creates a child window
 //-----------------------------------------------------------------------------
 bool CShaderDeviceBase::AddView( void* hWnd )
 {
 	LOCK_SHADERAPI();
-	/*
-	// If we haven't created a device yet
-	if (!Dx9Device())
-		return false;
 
-	// Make sure no duplicate hwnds...
-	if (FindView(hwnd) >= 0)
-		return false;
-
-	// In this case, we need to create the device; this is our
-	// default swap chain. This here says we're gonna use a part of the
-	// existing buffer and just grab that.
-	int view = m_Views.AddToTail();
-	m_Views[view].m_HWnd = (VD3DHWND)hwnd;
-	//	memcpy( &m_Views[view].m_PresentParamters, m_PresentParameters, sizeof(m_PresentParamters) );
-
-	HRESULT hr;
-	hr = Dx9Device()->CreateAdditionalSwapChain( &m_PresentParameters,
-	&m_Views[view].m_pSwapChain );
-	return !FAILED(hr);
-	*/
-
-	return true;
+	return hWnd == m_hWnd || AddViewWindow( hWnd );
 }
 
 void CShaderDeviceBase::RemoveView( void* hWnd )
 {
 	LOCK_SHADERAPI();
-	/*
-	// Look for the view in the list of views
-	int i = FindView(hwnd);
-	if (i >= 0)
+
+	RemoveViewWindow( hWnd );
+	if ( m_ViewHWnd == hWnd )
 	{
-	// FIXME		m_Views[i].m_pSwapChain->Release();
-	m_Views.FastRemove(i);
+		m_ViewHWnd = m_hWnd;
 	}
-	*/
 }
 
 //-----------------------------------------------------------------------------
@@ -1036,13 +996,13 @@ void CShaderDeviceBase::GetWindowSize( int& nWidth, int& nHeight ) const
 	// If the window was minimized last time swap buffers happened, or if it's iconic now, 
 	// return 0 size
 #ifdef _WIN32
-	if ( !m_bIsMinimized && !IsIconic( ( HWND )m_hWnd ) )
+	if ( !m_bIsMinimized && !IsIconic( ( HWND )m_ViewHWnd ) )
 #else
 	if ( !m_bIsMinimized && !IsIconic( (VD3DHWND)m_hWnd ) )
 #endif
 	{
 		// NOTE: Use the 'current view' (which may be the same as the main window) 
-		RECT rect;
+		RECT rect = {};
 #ifdef _WIN32
 		GetClientRect( ( HWND )m_ViewHWnd, &rect );
 #else

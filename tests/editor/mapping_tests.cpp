@@ -246,6 +246,15 @@ TEST(Unwrap, ABoxComesApartIntoSquares)
 	EXPECT_GT(area, 512.0 * 256.0 * 0.3);
 }
 
+TEST(Unwrap, GoesByTheScale)
+{
+	auto mesh = EditMesh::From(Block());
+	Unwrap(mesh, Six, {.scale = 0.25}, Sizes);
+	// four texels to a unit
+	for (const auto f : mesh.Faces())
+		EXPECT_NEAR(UvArea(mesh, f) / mesh.FaceArea(f), 16.0, 0.02);
+}
+
 TEST(Unwrap, RoundThingsKeepTheirAngles)
 {
 	for (const double angle : {0.3, 1.1519, 3.2})

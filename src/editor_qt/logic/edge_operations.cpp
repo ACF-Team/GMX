@@ -1009,15 +1009,24 @@ namespace gmx::editor
 			{
 				double degrees = 66.0;
 				double margin = 0.01;
+				double scale = 0.25;
+				bool fill = false;
 			};
 			auto values = std::make_shared<Values>();
 			return MakeSure(
 				"Unwrap",
 				[values](EditMesh& mesh, const MeshParts& parts, const Stage& stage) {
-					Unwrap(mesh, parts.Faces(), {values->degrees * std::numbers::pi / 180.0, values->margin}, SizesIn(stage.editor));
+					// in the world's units
+					const auto& size = stage.draft.Find(stage.editing)->placement.scale;
+					const double bigger = std::cbrt(std::abs(size.x * size.y * size.z));
+					Unwrap(mesh, parts.Faces(), {values->degrees * std::numbers::pi / 180.0, values->margin, values->fill || !(bigger > 0.0) ? 0.0 : values->scale / bigger}, SizesIn(stage.editor));
 				},
 				[values](const Operation::Changed& changed) {
-					return std::vector{NumberSetting("Angle Limit", values->degrees, 0.0, 180.0, 1.0, changed, "\u00b0"), NumberSetting("Margin", values->margin, 0.0, 0.2, 0.001, changed)};
+					auto rows = std::vector{NumberSetting("Angle Limit", values->degrees, 0.0, 180.0, 1.0, changed, "\u00b0"), NumberSetting("Margin", values->margin, 0.0, 0.2, 0.001, changed)};
+					if (!values->fill)
+						rows.push_back(NumberSetting("Scale", values->scale, 0.001, 1024.0, 0.01, changed));
+					rows.push_back(CheckSetting("To Bounds", values->fill, changed));
+					return rows;
 				});
 		}
 

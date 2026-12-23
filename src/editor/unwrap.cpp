@@ -509,7 +509,8 @@ namespace gmx::editor
 		{
 			const auto size = SizeOf(mesh, charts[0]->faces[0], sizes);
 			std::vector<Flat> places;
-			const double texels = size.width / Pack(charts, places, size.width / size.height, std::clamp(how.margin, 0.0, 0.2));
+			const double filled = size.width / Pack(charts, places, size.width / size.height, std::clamp(how.margin, 0.0, 0.2));
+			const double texels = how.scale > 0.0 ? 1.0 / how.scale : filled;
 			for (std::size_t i = 0; i < charts.size(); ++i)
 			{
 				for (const auto f : charts[i]->faces)

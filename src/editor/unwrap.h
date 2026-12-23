@@ -18,6 +18,8 @@ namespace gmx::editor
 		double angle = 1.1519;
 		/// Between the pieces, as a part of the texture
 		double margin = 0.01;
+		/// Units to a texel, over as many of the texture as that takes. 0 for all of it once
+		double scale = 0.0;
 	};
 	/// Flat pieces that keep angles as well as they can, beside each other in the texture, each material's in its own. Apart
 	/// at sharp and open edges, other materials and faces that aren't in it

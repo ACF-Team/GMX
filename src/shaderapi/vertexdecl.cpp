@@ -572,5 +572,6 @@ void ReleaseAllVertexDecl()
 			s_VertexDeclDict[i].m_pDecl->Release();
 		i = s_VertexDeclDict.NextInorder( i );
 	}
+	s_VertexDeclDict.RemoveAll();
 }
 

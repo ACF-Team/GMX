@@ -1,0 +1,111 @@
+#pragma once
+
+#include "editor_qt/logic/areas.h"
+#include "editor_qt/panel.h"
+
+#include <QWidget>
+
+#include <map>
+#include <optional>
+#include <string>
+#include <vector>
+
+namespace gmx::editor
+{
+	class Sidebar;
+
+	/// A window's areas. They're resized by their edges, and from their corners split, joined, moved to another place or
+	/// window and pulled out into one of their own, as Blender's
+	class AreaHost : public QWidget
+	{
+	public:
+		/// A pulled out one's window closes with its last area
+		AreaHost(QWidget* parent, Application& app, Areas areas, bool pulledOut);
+		~AreaHost() override;
+
+		const Areas& All() const { return areas_; }
+		bool PulledOut() const { return pulledOut_; }
+		/// With what its panels keep
+		std::string Text();
+		void Set(Areas areas);
+		/// Makes every panel again
+		void Again();
+		void Tell(Editor::What what);
+
+		Panel* PanelOf(int area) const;
+		Panel* PanelAt(const QPoint& local) const;
+		QRect RectOf(int area) const;
+
+		void SetKind(int area, const std::string& kind);
+		int Split(int area, bool sideBySide, double at = 0.5);
+		void Close(int area);
+		void Swap(int a, int b);
+		void Move(int area, int to, Areas::Where where);
+		/// One view to four and back
+		void ToggleQuad(int area);
+		/// Shows one area alone, or all of them again
+		void Maximize(int area);
+		/// Into a window of its own, with a copy left behind or not
+		void PullOut(int area, const QPoint& global, bool copy);
+		int Add(int beside, Areas::Where where, const std::string& kind, const std::string& state);
+
+		/// What letting go of a corner would do
+		struct Plan
+		{
+			enum class What
+			{
+				Nothing,
+				Split,
+				Move,
+				Swap,
+				PullOut,
+			};
+			What what = What::Nothing;
+			AreaHost* host = nullptr;
+			int area = 0;
+			Areas::Where where = Areas::Where::Over;
+			bool sideBySide = false;
+			double at = 0.5;
+		};
+		Plan PlanFor(int area, const QPoint& from, const QPoint& to, Qt::KeyboardModifiers keys) const;
+		void Do(int area, const Plan& plan, const QPoint& at);
+		/// The area one of whose corners is there, or 0
+		int CornerAt(const QPoint& at) const;
+		/// Before anything in the window gets it. True when it was for a corner
+		bool HandleCorner(const QMouseEvent& event);
+		bool HoldsCorner() const { return held_ != 0; }
+
+	protected:
+		void paintEvent(QPaintEvent*) override;
+		void resizeEvent(QResizeEvent*) override;
+		void mousePressEvent(QMouseEvent*) override;
+		void mouseMoveEvent(QMouseEvent*) override;
+		void mouseReleaseEvent(QMouseEvent*) override;
+		void contextMenuEvent(QContextMenuEvent*) override;
+		void leaveEvent(QEvent*) override;
+
+	private:
+		class Preview;
+
+		Rect Whole() const { return {0, 0, width(), height()}; }
+		std::optional<Areas::Edge> EdgeAt(const QPoint& at) const;
+		void Keep();
+		void Arrange();
+		void ArrangeSidebars();
+		void ShowPlan(int area, const Plan& plan);
+		void HidePreviews();
+
+		Application& app_;
+		Areas areas_;
+		bool pulledOut_;
+		std::map<int, Panel*> panels_;
+		std::vector<Sidebar*> sidebars_;
+		Preview* preview_;
+		int full_ = 0;
+		std::optional<Areas::Edge> dragged_;
+		int grabbed_ = 0;
+		/// The area whose corner is dragged
+		int held_ = 0;
+		QPoint heldFrom_;
+	};
+}

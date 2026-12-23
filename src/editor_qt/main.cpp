@@ -1,0 +1,25 @@
+#include "editor_qt/application.h"
+#include "editor_qt/logic/sample.h"
+#include "editor_qt/windows.h"
+
+#include <QApplication>
+#include <QStandardPaths>
+
+int main(int argc, char** argv)
+{
+	QApplication qt(argc, argv);
+	QApplication::setApplicationName("gmx_editor");
+	QApplication::setOrganizationName("GMX");
+	QApplication::setStyle("Fusion");
+	gmx::editor::Application app(QStandardPaths::writableLocation(QStandardPaths::AppConfigLocation));
+
+	// gmx_editor [map], or -sample [crates] for a made up one
+	const auto arguments = QApplication::arguments();
+	app.background = arguments.contains("-background");
+	if (const auto sample = arguments.indexOf("-sample"); sample >= 0)
+		gmx::editor::OpenSample(app.editor, arguments.value(sample + 1).toULongLong());
+	else if (arguments.size() > 1 && !arguments[1].startsWith('-'))
+		app.OpenMap(arguments[1].toStdU16String());
+	app.Show(app.Main());
+	return QApplication::exec();
+}

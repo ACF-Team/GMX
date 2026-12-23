@@ -104,3 +104,13 @@ target_compile_definitions(gmx_tests PRIVATE GMX_TEST_MODULE_PATH="$<TARGET_FILE
 
 include(GoogleTest)
 gtest_discover_tests(gmx_tests)
+
+# The editor's window, on its own: Qt has another C++ runtime than gtest here
+if(GMX_BUILD_EDITOR)
+	add_executable(gmx_editor_window_tests editor/window_tests.cpp)
+	target_link_libraries(gmx_editor_window_tests PRIVATE gmx_editor_window)
+	gmx_configure_target(gmx_editor_window_tests)
+	set_target_properties(gmx_editor_window_tests PROPERTIES MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>DLL" INTERPROCEDURAL_OPTIMIZATION_RELWITHDEBINFO OFF)
+	add_test(NAME EditorWindow COMMAND gmx_editor_window_tests)
+	set_tests_properties(EditorWindow PROPERTIES TIMEOUT 300 ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
+endif()

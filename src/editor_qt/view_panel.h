@@ -1,0 +1,141 @@
+#pragma once
+
+#include "editor_qt/logic/view_picture.h"
+#include "editor_qt/panel.h"
+
+#include <QImage>
+
+#include <memory>
+
+class QScrollArea;
+class QVariantAnimation;
+
+namespace gmx::editor
+{
+	class PropertyView;
+
+	/// Where a view is drawn, with its name and axes over it, and what moves its camera
+	class ViewCanvas : public QWidget
+	{
+	public:
+		ViewCanvas(class ViewPanel& panel);
+		~ViewCanvas() override;
+
+		/// The camera changed
+		void Go();
+		/// Pixels at the right something else covers
+		void SetInset(int inset);
+		void SetShort(bool isShort) { short_ = isShort; }
+		QPaintEngine* paintEngine() const override;
+
+	protected:
+		void paintEvent(QPaintEvent*) override;
+		void resizeEvent(QResizeEvent*) override;
+		void mousePressEvent(QMouseEvent*) override;
+		void mouseMoveEvent(QMouseEvent*) override;
+		void mouseReleaseEvent(QMouseEvent*) override;
+		void wheelEvent(QWheelEvent*) override;
+		void leaveEvent(QEvent*) override;
+
+	private:
+		enum class Drag
+		{
+			None,
+			Turn,
+			Pan,
+			Zoom,
+			/// The axes, until it's a click
+			Axes,
+			Click,
+		};
+		struct Ball
+		{
+			QPointF at;
+			double depth = 0.0;
+			int axis = 0;
+			bool front = false;
+		};
+
+		void DrawObjects(QPainter& painter) const;
+		void DrawGrid(QPainter& painter) const;
+		void DrawOverlay(QPainter& painter) const;
+		std::vector<Ball> Balls() const;
+		QPointF AxesMiddle() const;
+		/// Zoom, pan and perspective, under the axes when there's room
+		QRect ToolAt(int i) const;
+		int ToolCount() const;
+		void Changed();
+		void Pick(const QPointF& at, bool add);
+
+		ViewPanel& panel_;
+		std::unique_ptr<ViewPicture> picture_;
+		QImage overlay_;
+		unsigned version_ = 0;
+		Camera shown_;
+		QVariantAnimation* moving_;
+		int inset_ = 0;
+		bool short_ = false;
+		Drag drag_ = Drag::None;
+		QPointF last_;
+		QPointF pressed_;
+		int over_ = -1;
+	};
+
+	/// A view of the map, and its menus
+	class ViewPanel : public Panel
+	{
+	public:
+		ViewPanel(Application& app, AreaHost& host, int area, const std::string& state);
+		~ViewPanel() override;
+
+		std::string State() const override { return state.Text(); }
+		void Tell(Editor::What what) override;
+		std::vector<std::string_view> Places() const override;
+
+		ViewCanvas& Canvas() { return *canvas_; }
+		/// Shows the last operation's settings
+		void SetOperation(bool shown);
+		static int HeaderHeight();
+
+		ViewState state;
+
+	protected:
+		void resizeEvent(QResizeEvent*) override;
+		void enterEvent(QEnterEvent*) override;
+
+	private:
+		class Header;
+		class Operation;
+
+		ViewCanvas* canvas_;
+		Header* header_;
+		Operation* operation_;
+	};
+
+	/// Over the right edge of the views that fill a rectangle together
+	class Sidebar : public QWidget
+	{
+	public:
+		Sidebar(Application& app, AreaHost& host);
+
+		/// top is the view it's at the top of
+		void Show(ViewPanel& top, const QRect& group);
+		void Fill();
+		std::vector<ViewPanel*> views;
+
+	protected:
+		void paintEvent(QPaintEvent*) override;
+		void mousePressEvent(QMouseEvent*) override;
+		void enterEvent(QEnterEvent*) override;
+
+	private:
+		QRect TabAt(int i) const;
+		void Fit();
+
+		Application& app_;
+		ViewPanel* top_ = nullptr;
+		QRect group_;
+		QScrollArea* scroll_;
+		PropertyView* view_;
+	};
+}

@@ -1,0 +1,312 @@
+#include "editor_qt/property_view.h"
+
+#include "editor_qt/look.h"
+#include "editor_qt/swatch.h"
+#include "editor_qt/widgets.h"
+
+#include <QHBoxLayout>
+#include <QMouseEvent>
+#include <QPainter>
+#include <QVBoxLayout>
+
+#include <algorithm>
+
+namespace gmx::editor
+{
+	Label::Label(QWidget* parent, QString text, Qt::Alignment align, bool heading) : QWidget(parent), text_(std::move(text)), align_(align), heading_(heading)
+	{
+		setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
+	}
+
+	void Label::SetText(const QString& text)
+	{
+		if (text == text_)
+			return;
+		text_ = text;
+		updateGeometry();
+		update();
+	}
+
+	QSize Label::sizeHint() const
+	{
+		return {Look::Get().TextWidth(text_, heading_) + 1, Look::Get().Px(18)};
+	}
+
+	void Label::paintEvent(QPaintEvent*)
+	{
+		QPainter painter(this);
+		Look::Get().Text(painter, rect(), text_, Look::Get()(align_ == Qt::AlignRight ? Color::Label : Color::Text), align_, heading_);
+	}
+
+	/// A panel's name with its arrow and plus
+	class PropertyView::Heading : public QWidget
+	{
+	public:
+		Heading(QWidget* parent, QString name, bool open, int height) : QWidget(parent), name_(std::move(name)), open_(open) { setFixedHeight(height); }
+
+		std::function<void()> toggle;
+		std::function<void()> add;
+
+	protected:
+		void paintEvent(QPaintEvent*) override
+		{
+			const auto& look = Look::Get();
+			QPainter painter(this);
+			const int icon = look.Px(16), top = (height() - icon) / 2;
+			look.Icon(painter, open_ ? "down" : "right", QRect(0, top, icon, icon), look(Color::Text));
+			look.Text(painter, rect().adjusted(icon + look.Px(6), 0, add ? -icon : 0, 0), name_, look(Color::Text), Qt::AlignLeft, true);
+			if (add)
+				look.Icon(painter, "plus", QRect(width() - icon, top, icon, icon), look(Color::Text));
+		}
+
+		void mousePressEvent(QMouseEvent* event) override
+		{
+			if (event->button() != Qt::LeftButton)
+				return;
+			auto run = add && event->position().x() > width() - Look::Get().Px(22) ? add : toggle;
+			run();
+		}
+
+	private:
+		QString name_;
+		bool open_;
+	};
+
+	/// Lines of text in columns, or of a picture and a name
+	class PropertyView::Lines : public QWidget
+	{
+	public:
+		Lines(QWidget* parent, const PropertyRow& row) : QWidget(parent) { Set(row); }
+
+		void Set(const PropertyRow& row)
+		{
+			row_ = row;
+			setFixedHeight(static_cast<int>(row.lines.size()) * LineHeight() + (row.pictures ? 2 : 0));
+			update();
+		}
+
+	protected:
+		int LineHeight() const { return Look::Get().Px(row_.pictures ? 34 : 24); }
+
+		void paintEvent(QPaintEvent*) override
+		{
+			const auto& look = Look::Get();
+			QPainter painter(this);
+			painter.fillRect(rect(), look(Color::Line));
+			const int count = static_cast<int>(row_.lines.size());
+			for (int i = 0; i < count; ++i)
+			{
+				const bool on = i == row_.picked;
+				QRect line(1, i * LineHeight() + 1, width() - 2, LineHeight() - 1);
+				if (row_.pictures)
+					line.setHeight(LineHeight());
+				painter.fillRect(line, look(on ? Color::Selected : Color::Field));
+				const auto color = look(on ? Color::SelectedText : Color::Text);
+				const auto& texts = row_.lines[static_cast<std::size_t>(i)];
+				if (row_.pictures)
+				{
+					const int size = look.Px(26);
+					DrawSwatch(painter, {line.x() + look.Px(4), line.y() + (line.height() - size) / 2, size, size}, texts[0]);
+					look.Text(painter, line.adjusted(look.Px(36), 0, -look.Px(8), 0), Q(texts[0]), color);
+					continue;
+				}
+				// spread out, the first at the left and the last at the right
+				line.adjust(look.Px(8), 0, -look.Px(8), 0);
+				int taken = 0;
+				for (const auto& text : texts)
+					taken += look.TextWidth(Q(text));
+				const int gap = std::max(look.Px(6), texts.size() > 1 ? (line.width() - taken) / static_cast<int>(texts.size() - 1) : 0);
+				int x = line.x();
+				for (const auto& text : texts)
+				{
+					const int room = std::max(0, line.right() - x + 1);
+					look.Text(painter, {x, line.y(), std::min(room, look.TextWidth(Q(text)) + 1), line.height()}, Q(text), color);
+					x += look.TextWidth(Q(text)) + gap;
+				}
+			}
+			if (!row_.pictures)
+				painter.fillRect(0, height() - 1, width(), 1, look(Color::Line));
+		}
+
+		void mousePressEvent(QMouseEvent* event) override
+		{
+			const int line = static_cast<int>(event->position().y()) / LineHeight();
+			if (event->button() == Qt::LeftButton && row_.pick && line < static_cast<int>(row_.lines.size()))
+			{
+				auto pick = row_.pick;
+				pick(line);
+			}
+		}
+
+	private:
+		PropertyRow row_;
+	};
+
+	PropertyView::PropertyView(QWidget* parent, bool boxed, int labelWidth) : QWidget(parent), boxed_(boxed), labelWidth_(labelWidth)
+	{
+		auto* layout = new QVBoxLayout(this);
+		layout->setContentsMargins(0, 0, 0, 0);
+		layout->setSpacing(0);
+	}
+
+	bool PropertyView::IsOpen(const PropertyPanel& panel) const
+	{
+		auto open = open_.find(panel.name);
+		return open != open_.end() ? open->second : panel.open;
+	}
+
+	void PropertyView::SetOpen(const std::string& panel, bool open)
+	{
+		open_[panel] = open;
+		auto given = given_;
+		if (!given.empty())
+		{
+			auto top = std::move(given.front().rows);
+			given.erase(given.begin());
+			Show(std::move(top), std::move(given));
+		}
+	}
+
+	void PropertyView::Show(std::vector<PropertyRow> top, PropertyPanels panels)
+	{
+		panels.insert(panels.begin(), PropertyPanel{{}, std::move(top), true, nullptr, nullptr});
+		given_ = panels;
+		bool same = panels.size() == shown_.size();
+		for (std::size_t i = 0; i < panels.size(); ++i)
+		{
+			auto& panel = panels[i];
+			panel.open = IsOpen(panel);
+			if (!panel.open)
+				panel.rows.clear();
+			else if (panel.fill)
+				panel.rows = panel.fill();
+			same = same && panel.open == shown_[i].open;
+		}
+		same = same && SameFields(panels, shown_);
+		shown_ = std::move(panels);
+		if (!same || !body_)
+			return Make();
+		for (std::size_t i = 0; i < shown_.size(); ++i)
+		{
+			if (headings_[i])
+				headings_[i]->add = shown_[i].add;
+			for (std::size_t row = 0; row < shown_[i].rows.size(); ++row)
+			{
+				const auto& from = shown_[i].rows[row];
+				auto& to = rows_[i][row];
+				for (std::size_t field = 0; field < from.fields.size(); ++field)
+					to.fields[field]->Set(from.fields[field]);
+				if (to.lines)
+					to.lines->Set(from);
+			}
+		}
+	}
+
+	void PropertyView::MakeRow(QVBoxLayout& layout, QWidget* parent, const PropertyRow& row, bool first, Row& made)
+	{
+		const auto& look = Look::Get();
+		if (row.form == PropertyRow::Form::List)
+		{
+			made.lines = new Lines(parent, row);
+			layout.addWidget(made.lines);
+			layout.addSpacing(look.Px(4));
+			return;
+		}
+		if (row.form == PropertyRow::Form::Stack)
+		{
+			if (!first)
+				layout.addSpacing(look.Px(10));
+			auto* label = new Label(parent, Q(row.label));
+			label->setFixedHeight(look.Px(13));
+			layout.addWidget(label);
+			layout.addSpacing(look.Px(6));
+			auto* stack = new QVBoxLayout;
+			stack->setSpacing(0);
+			for (const auto& property : row.fields)
+			{
+				made.fields.push_back(MakeField(parent, property));
+				made.fields.back()->Join(false, stack->count() > 0);
+				stack->addWidget(made.fields.back());
+			}
+			layout.addLayout(stack);
+			return;
+		}
+		auto* line = new QHBoxLayout;
+		line->setSpacing(look.Px(8));
+		if (row.form == PropertyRow::Form::Labelled)
+		{
+			auto* label = new Label(parent, Q(row.label), Qt::AlignRight);
+			label->setFixedWidth(look.Px(labelWidth_));
+			line->addWidget(label);
+		}
+		auto* fields = new QHBoxLayout;
+		fields->setSpacing(0);
+		for (const auto& property : row.fields)
+		{
+			made.fields.push_back(MakeField(parent, property));
+			made.fields.back()->Join(fields->count() > 0, false);
+			fields->addWidget(made.fields.back(), property.kind == Property::Kind::Check ? 0 : 1);
+		}
+		if (!row.fields.empty() && row.fields.back().kind == Property::Kind::Check)
+			fields->addStretch(1);
+		line->addLayout(fields, 1);
+		layout.addLayout(line);
+		layout.addSpacing(look.Px(4));
+	}
+
+	void PropertyView::Make()
+	{
+		const auto& look = Look::Get();
+		if (body_)
+		{
+			// one of its fields may be what changed it
+			body_->hide();
+			layout()->removeWidget(body_);
+			body_->deleteLater();
+		}
+		rows_.assign(shown_.size(), {});
+		headings_.assign(shown_.size(), nullptr);
+		body_ = new QWidget(this);
+		auto* all = new QVBoxLayout(body_);
+		all->setContentsMargins(0, 0, 0, 0);
+		all->setSpacing(0);
+		for (std::size_t i = 0; i < shown_.size(); ++i)
+		{
+			const auto& panel = shown_[i];
+			const bool named = !panel.name.empty();
+			if (!named && panel.rows.empty())
+				continue;
+			auto* section = new QWidget(body_);
+			auto* inside = new QVBoxLayout(section);
+			inside->setSpacing(0);
+			const int edge = named && boxed_ ? look.Px(8) : 0;
+			inside->setContentsMargins(edge, 0, edge, named && boxed_ && !panel.rows.empty() ? look.Px(panel.rows.back().form == PropertyRow::Form::Stack ? 8 : 2) : 0);
+			if (named)
+			{
+				if (boxed_)
+				{
+					auto palette = section->palette();
+					palette.setColor(QPalette::Window, look(Color::Section));
+					section->setPalette(palette);
+					section->setAutoFillBackground(true);
+				}
+				auto* heading = new Heading(section, Q(panel.name), panel.open, look.Px(boxed_ ? 32 : 28));
+				heading->toggle = [this, name = panel.name, open = panel.open] { SetOpen(name, !open); };
+				heading->add = panel.add;
+				headings_[i] = heading;
+				inside->addWidget(heading);
+			}
+			for (std::size_t row = 0; row < panel.rows.size(); ++row)
+				MakeRow(*inside, section, panel.rows[row], row == 0, rows_[i].emplace_back());
+			all->addWidget(section);
+			if (i + 1 < shown_.size())
+				all->addSpacing(look.Px(named ? 6 : 4));
+		}
+		all->addStretch(1);
+		layout()->addWidget(body_);
+		if (isVisible())
+			body_->show();
+		if (resized)
+			resized();
+	}
+}

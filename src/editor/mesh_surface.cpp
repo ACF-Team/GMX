@@ -6,6 +6,8 @@
 #include <array>
 #include <cstring>
 #include <map>
+#include <optional>
+#include <ranges>
 
 namespace gmx::editor
 {
@@ -23,10 +25,25 @@ namespace gmx::editor
 			return {at.x, at.y, at.z};
 		}
 
-		/// fn(i) for each value that isn't the same in both. False when they aren't as long
+		/// fn(i) for each value that isn't the same in both. False when they aren't as long. An empty one has all fallback
 		template <class T, class Fn>
-		bool Different(const hammermesh::Array<T>& before, const hammermesh::Array<T>& after, Fn&& fn)
+		bool Different(const hammermesh::Array<T>& before, const hammermesh::Array<T>& after, Fn&& fn, const std::optional<T>& fallback = std::nullopt)
 		{
+			if (fallback && before.empty() != after.empty())
+			{
+				const auto& has = before.empty() ? after : before;
+				for (std::size_t page = 0; page < has.PageCount(); ++page)
+				{
+					std::size_t count = 0;
+					const auto* values = has.Page(page, count);
+					for (std::size_t i = 0; i < count; ++i)
+					{
+						if (std::memcmp(values + i, &*fallback, sizeof(T)) != 0)
+							fn(static_cast<std::uint32_t>((page << hammermesh::Array<T>::PageBits) + i));
+					}
+				}
+				return true;
+			}
 			if (before.size() != after.size())
 				return false;
 			for (std::size_t page = 0; page < after.PageCount(); ++page)
@@ -203,10 +220,12 @@ namespace gmx::editor
 			for (auto c = first; c < first + after.FaceSize(f); ++c)
 				vertex(after.cornerVerts[c]);
 		};
-		if (before.materials != after.materials || std::memcmp(&before.defaultMapping, &after.defaultMapping, sizeof(after.defaultMapping)) != 0 ||
-			!Different(before.positions, after.positions, moved) || !Different(before.colours, after.colours, vertex) || !Different(before.blends, after.blends, vertex) ||
-			!Different(before.faceMaterials, after.faceMaterials, face) || !Different(before.faceMappings, after.faceMappings, face) || !Different(before.hiddenFaces, after.hiddenFaces, face) ||
-			!Different(before.hiddenVertices, after.hiddenVertices, vertex) || !Different(before.smoothingGroups, after.smoothingGroups, smooth) || !Different(before.uvs, after.uvs, corner))
+		// more of them at the end change nothing
+		const bool sameMaterials = std::ranges::equal(before.materials | std::views::take(after.materials.size()), after.materials | std::views::take(before.materials.size()));
+		if (!sameMaterials || std::memcmp(&before.defaultMapping, &after.defaultMapping, sizeof(after.defaultMapping)) != 0 ||
+			!Different(before.positions, after.positions, moved) || !Different(before.colours, after.colours, vertex, std::optional(hammermesh::DefaultColour)) || !Different(before.blends, after.blends, vertex, std::optional(hammermesh::Byte4{})) ||
+			!Different(before.faceMaterials, after.faceMaterials, face, std::optional(0u)) || !Different(before.faceMappings, after.faceMappings, face, std::optional(after.defaultMapping)) || !Different(before.hiddenFaces, after.hiddenFaces, face, std::optional(std::uint8_t(0))) ||
+			!Different(before.hiddenVertices, after.hiddenVertices, vertex, std::optional(std::uint8_t(0))) || !Different(before.smoothingGroups, after.smoothingGroups, smooth, std::optional(0u)) || !Different(before.uvs, after.uvs, corner))
 			std::ranges::fill(changed, std::uint8_t(1));
 		std::vector<std::uint32_t> faces;
 		for (std::uint32_t f = 0; f < changed.size(); ++f)

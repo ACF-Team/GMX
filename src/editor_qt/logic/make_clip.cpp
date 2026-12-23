@@ -713,30 +713,48 @@ namespace gmx::editor
 			}
 			if (whole)
 				continue;
-			for (std::uint32_t face = 0; face < mesh.FaceCount() && section.cut.size() < mostLines; ++face)
+			std::vector<double> above(mesh.VertexCount());
+			constexpr std::size_t run = 16384;
+			ForEach(above.size(), run, Threads::All, [&](std::size_t v) { above[v] = plane.Above(place(static_cast<std::uint32_t>(v))); });
+			const std::size_t runs = (mesh.FaceCount() + run - 1) / run;
+			std::vector<std::vector<std::uint32_t>> crossed(runs);
+			ForEach(runs, 1, Threads::All, [&](std::size_t r) {
+				const auto end = std::min<std::size_t>(mesh.FaceCount(), (r + 1) * run);
+				for (auto face = static_cast<std::uint32_t>(r * run); face < end; ++face)
+				{
+					const auto first = mesh.FaceStart(face), count = mesh.FaceSize(face);
+					const bool front = above[mesh.cornerVerts[first]] > 0.0;
+					bool both = false;
+					for (auto corner = first + 1; corner < first + count && !both; ++corner)
+						both = (above[mesh.cornerVerts[corner]] > 0.0) != front;
+					if (both && !mesh.FaceHidden(face) && (!parts || parts->faces[face]))
+						crossed[r].push_back(face);
+				}
+			});
+			for (const auto& faces : crossed)
 			{
-				if (mesh.FaceHidden(face) || (parts && !parts->faces[face]))
-					continue;
-				const auto first = mesh.FaceStart(face), count = mesh.FaceSize(face);
-				std::vector<Vector3d> on;
-				auto last = place(mesh.cornerVerts[first + count - 1]);
-				double lastAbove = plane.Above(last);
-				for (auto corner = first; corner < first + count; ++corner)
+				for (const auto face : faces)
 				{
-					const auto at = place(mesh.cornerVerts[corner]);
-					const double above = plane.Above(at);
-					if ((above > 0.0) != (lastAbove > 0.0))
-						on.push_back(last + (at - last) * (lastAbove / (lastAbove - above)));
-					last = at;
-					lastAbove = above;
+					if (section.cut.size() >= mostLines)
+						break;
+					const auto first = mesh.FaceStart(face), count = mesh.FaceSize(face);
+					std::vector<Vector3d> on;
+					auto last = mesh.cornerVerts[first + count - 1];
+					for (auto corner = first; corner < first + count; ++corner)
+					{
+						const auto at = mesh.cornerVerts[corner];
+						if ((above[at] > 0.0) != (above[last] > 0.0))
+							on.push_back(place(last) + (place(at) - place(last)) * (above[last] / (above[last] - above[at])));
+						last = at;
+					}
+					if (on.size() > 2)
+					{
+						const auto along = on[1] - on[0];
+						std::ranges::sort(on, {}, [&](const Vector3d& at) { return Dot(at, along); });
+					}
+					for (std::size_t i = 0; i + 1 < on.size(); i += 2)
+						section.cut.emplace_back(on[i], on[i + 1]);
 				}
-				if (on.size() > 2)
-				{
-					const auto along = Cross(plane.normal, on.back() - on.front() == Vector3d{} ? Vector3d{0, 0, 1} : Cross(on.back() - on.front(), plane.normal));
-					std::ranges::sort(on, {}, [&](const Vector3d& at) { return Dot(at, along); });
-				}
-				for (std::size_t i = 0; i + 1 < on.size(); i += 2)
-					section.cut.emplace_back(on[i], on[i + 1]);
 			}
 		}
 		return section;

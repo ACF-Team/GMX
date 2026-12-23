@@ -107,7 +107,7 @@ namespace gmx::editor
 		Table table;
 		Maker make(table);
 		const auto street = make.Folder("Street");
-		make.Box(street, "Road", {-1024, -768, -8}, {1536, -384, 0}, {"nature/blendroad"});
+		make.Box(street, "Road", {-1024, -768, -8}, {1536, -384, 0}, {"concrete/concretefloor001a"});
 		make.Box(street, "Sidewalk", {-1024, -384, 0}, {1536, -64, 8}, {"concrete/concretefloor023a"});
 		make.Point(street, "info_player_start", {-420, -420, 8}, {"info_player_start", {}, {}});
 		make.Point(street, "light_environment", {-500, 0, 700}, {"light_environment", {{"_light", "255 244 214 400"}, {"pitch", "-45"}}, {}});
@@ -189,7 +189,7 @@ namespace gmx::editor
 		editor.entities.Add({"info_player_start", {}, {}, {}, {}});
 
 		editor.libraries[0].items = {"metal/metaldoor061a", "brick/brickwall017a", "brick/brickwall003a", "brick/brickwall031a", "concrete/concretefloor023a", "concrete/concretewall004a",
-			"plaster/plasterwall034a", "metal/metalroof005a", "wood/woodwall030a", "brick/brickwall045i", "nature/grassfloor002a", "nature/blendroad", "tools/toolstrigger", "tools/toolsnodraw",
+			"plaster/plasterwall034a", "metal/metalroof005a", "wood/woodwall030a", "brick/brickwall045i", "nature/grassfloor002a", "concrete/concretefloor001a", "tools/toolstrigger", "tools/toolsnodraw",
 			"dev/dev_measuregeneric01", "concrete/concretefloor019a", "stone/stonewall025a", "wood/woodfloor006a", "metal/metaldoor028a", "concrete/concretewall071a", "plaster/plasterwall003a",
 			"metal/metaldoor013a", "building_template/building_template002a", "tools/toolsclip", "tools/toolsskybox", "glass/glasswindow007a", "tile/tilefloor001a"};
 		editor.libraries[1].items = {"props_c17/oildrum001.mdl", "props_junk/wood_crate001a.mdl", "props_junk/wood_crate002a.mdl", "props_wasteland/barricade001a.mdl"};

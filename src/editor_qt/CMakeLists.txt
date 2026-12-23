@@ -91,6 +91,7 @@ add_library(gmx_editor_window STATIC
 	browser_panel.cpp
 	drag.cpp
 	game_views.cpp
+	level_maker.cpp
 	look.cpp
 	object_panel.cpp
 	panel.cpp
@@ -123,6 +124,13 @@ qt_add_resources(gmx_editor_window editor_font PREFIX /editor/fonts FILES ${inte
 if(WIN32)
 	set(CMAKE_INSTALL_SYSTEM_RUNTIME_LIBS_SKIP TRUE)
 	include(InstallRequiredSystemLibraries)
+	# makes what the views show of a map that isn't compiled
+	set(mapCompiler)
+	set(mapCompilerTarget)
+	if(GMX_BUILD_MAP_TOOLS)
+		set(mapCompiler COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_FILE:gmxbsp> ${CMAKE_BINARY_DIR}/editor)
+		set(mapCompilerTarget gmxbsp)
+	endif()
 	add_custom_target(gmx_editor_folder
 		COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_BINARY_DIR}/editor
 		COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_FILE:gmx_editor_qt> ${CMAKE_BINARY_DIR}/editor
@@ -133,8 +141,9 @@ if(WIN32)
 		COMMAND ${CMAKE_COMMAND} -E rm -f ${CMAKE_BINARY_DIR}/editor/icuuc.dll
 		COMMAND ${CMAKE_COMMAND} -E copy_if_different ${CMAKE_INSTALL_SYSTEM_RUNTIME_LIBS} ${CMAKE_BINARY_DIR}/editor
 		# what draws the views, with the game's shader API and shaders on Vulkan
+		${mapCompiler}
 		COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_FILE:gmx_editor_view> $<TARGET_FILE:gmx_shaderapi> $<TARGET_FILE:gmx_stdshader> ${GMX_SHADERC_DLL} ${CMAKE_BINARY_DIR}/editor
-		DEPENDS gmx_editor_qt gmx_editor_view gmx_shaderapi gmx_stdshader
+		DEPENDS gmx_editor_qt ${mapCompilerTarget} gmx_editor_view gmx_shaderapi gmx_stdshader
 		VERBATIM
 	)
 endif()

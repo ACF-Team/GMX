@@ -4,6 +4,7 @@
 #include "editor_qt/area_host.h"
 #include "editor_qt/drag.h"
 #include "editor_qt/game_views.h"
+#include "editor_qt/level_maker.h"
 #include "editor_qt/logic/settings.h"
 #include "editor_qt/logic/view_picture.h"
 #include "editor_qt/look.h"
@@ -148,6 +149,15 @@ namespace gmx::editor
 		if (!game_)
 			return ShowMessage(error);
 		makePicture = [this] { return game_->Make(); };
+		levels_ = LevelMaker::Make(editor, game);
+		if (levels_)
+		{
+			levels_->made = [this](const std::filesystem::path& file) {
+				game_->SetLevel(file, true);
+				ShowViews();
+			};
+			levels_->failed = [this](const QString& text) { ShowMessage(text); };
+		}
 		ShowLevel();
 		main_->Again();
 		main_->Tell(Editor::What::Map);
@@ -157,7 +167,9 @@ namespace gmx::editor
 	{
 		if (!game_)
 			return;
-		// the map compiled, beside it
+		if (levels_ && levels_->Want())
+			return game_->SetLevel({});
+		// a big one compiled before, beside it
 		auto file = editor.File() ? editor.File()->Path() : std::filesystem::path();
 		std::error_code error;
 		if (!file.empty() && !std::filesystem::exists(file.replace_extension(".bsp"), error))
@@ -334,6 +346,8 @@ namespace gmx::editor
 				main_->ForgetCameras();
 				TakeFgds(editor, store);
 			}
+			if (what == Editor::What::Objects && levels_)
+				levels_->Want();
 			for (auto* host : std::vector(hosts_))
 				host->Tell(what);
 		}
@@ -341,6 +355,12 @@ namespace gmx::editor
 			main_->Tell(Editor::What::Tools);
 		if (told & (1u << static_cast<unsigned>(Editor::What::View)) && !cameras_->isActive())
 			cameras_->start(5000);
+	}
+
+	void Application::ShowViews()
+	{
+		for (auto* host : hosts_)
+			host->Tell(Editor::What::View);
 	}
 
 	void Application::KeepCameras()

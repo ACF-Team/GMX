@@ -82,8 +82,10 @@ namespace gmx::editor_view
 		virtual bool Start(void* window, const char* game, const char* log) = 0;
 		virtual const char* Error() = 0;
 
-		/// On another thread. Null for no level
-		virtual void LoadLevel(const wchar_t* file) = 0;
+		/// On another thread, the one there stays until then. Null for no level. ours: the file is removed once another level's
+		/// there
+		virtual void LoadLevel(const wchar_t* file, bool ours) = 0;
+		virtual bool HasLevel() = 0;
 		/// Whether LoadLevel is still at it
 		virtual bool Loading() = 0;
 
@@ -97,7 +99,7 @@ namespace gmx::editor_view
 	};
 
 	/// Another number with every change here
-	inline constexpr int Version = 2;
+	inline constexpr int Version = 3;
 	/// gmx_editor_view.dll's export. Null for another version
 	using GetRendererFn = Renderer* (*)(int version);
 	inline constexpr const char* GetRendererName = "GmxEditorRenderer";

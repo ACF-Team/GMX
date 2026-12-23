@@ -31,6 +31,7 @@ namespace gmx::editor
 
 	class AreaHost;
 	class GameViews;
+	class LevelMaker;
 	class MainWindow;
 	class ObjectPanel;
 	class Panel;
@@ -143,11 +144,14 @@ namespace gmx::editor
 		std::filesystem::path UnsavedFolder() const;
 
 		void ShowLevel();
+		/// Again, what they show changed on its own
+		void ShowViews();
 		/// Beside the map, for when it's opened again
 		void KeepCameras();
 
 		QString folder_;
 		std::unique_ptr<GameViews> game_;
+		std::unique_ptr<LevelMaker> levels_;
 		std::unique_ptr<MainWindow> main_;
 		std::vector<AreaHost*> hosts_;
 		QPointer<QWidget> preferences_;

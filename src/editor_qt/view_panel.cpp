@@ -248,7 +248,7 @@ namespace gmx::editor
 			auto& to = box.selected ? shapes.over : shapes.lines;
 			for (const auto& edge : BoxEdges)
 				to.push_back({box.corners[edge[0]], box.corners[edge[1]], box.selected ? selected : box.trigger ? trigger : line, box.selected ? 2.0f : 1.0f});
-			if (level || !box.solid)
+			if (!box.solid)
 				continue;
 			for (const auto& face : BoxFaces)
 			{

@@ -443,6 +443,12 @@ namespace gmx::editor_view
 		files->AddSearchPath(path.c_str(), "MOD");
 	}
 
+	void RemoveFiles(const std::string& path)
+	{
+		files->RemoveSearchPath(path.c_str(), "GAME");
+		files->RemoveSearchPath(path.c_str(), "MOD");
+	}
+
 	void AddWindow(void* window)
 	{
 		materials->AddView(window);

@@ -27,8 +27,8 @@ namespace gmx::editor
 		~GameViews();
 
 		std::unique_ptr<ViewPicture> Make();
-		/// The compiled map the views draw, empty for none
-		void SetLevel(const std::filesystem::path& file);
+		/// The compiled map the views draw, empty for none. ours: it's removed once there's another
+		void SetLevel(const std::filesystem::path& file, bool ours = false);
 
 	private:
 		explicit GameViews(editor_view::Renderer& renderer);
@@ -36,6 +36,5 @@ namespace gmx::editor
 		editor_view::Renderer& renderer_;
 		/// The renderer's own, never shown
 		std::unique_ptr<QWindow> window_;
-		std::shared_ptr<bool> level_;
 	};
 }

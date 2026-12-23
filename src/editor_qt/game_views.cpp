@@ -38,14 +38,14 @@ namespace gmx::editor
 		class GamePicture final : public ViewPicture
 		{
 		public:
-			GamePicture(editor_view::Renderer& renderer, std::shared_ptr<bool> level) : renderer_(renderer), level_(std::move(level)) {}
+			explicit GamePicture(editor_view::Renderer& renderer) : renderer_(renderer) {}
 			~GamePicture() override
 			{
 				if (window_)
 					renderer_.RemoveView(window_);
 			}
 
-			bool HasLevel() const override { return *level_; }
+			bool HasLevel() const override { return renderer_.HasLevel(); }
 
 			bool Draw(const ViewFrame& frame) override
 			{
@@ -107,7 +107,6 @@ namespace gmx::editor
 
 		private:
 			editor_view::Renderer& renderer_;
-			std::shared_ptr<bool> level_;
 			void* window_ = nullptr;
 		};
 	}
@@ -156,7 +155,7 @@ namespace gmx::editor
 		return views;
 	}
 
-	GameViews::GameViews(editor_view::Renderer& renderer) : renderer_(renderer), window_(std::make_unique<QWindow>()), level_(std::make_shared<bool>(false))
+	GameViews::GameViews(editor_view::Renderer& renderer) : renderer_(renderer), window_(std::make_unique<QWindow>())
 	{
 		window_->setSurfaceType(QSurface::VulkanSurface);
 		window_->resize(64, 64);
@@ -167,12 +166,11 @@ namespace gmx::editor
 
 	std::unique_ptr<ViewPicture> GameViews::Make()
 	{
-		return std::make_unique<GamePicture>(renderer_, level_);
+		return std::make_unique<GamePicture>(renderer_);
 	}
 
-	void GameViews::SetLevel(const std::filesystem::path& file)
+	void GameViews::SetLevel(const std::filesystem::path& file, bool ours)
 	{
-		*level_ = !file.empty();
-		renderer_.LoadLevel(file.empty() ? nullptr : file.wstring().c_str());
+		renderer_.LoadLevel(file.empty() ? nullptr : file.wstring().c_str(), ours);
 	}
 }

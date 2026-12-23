@@ -21,6 +21,11 @@ namespace gmx::editor
 		/// How far from a camera its entities show over a compiled map, or from what an orthographic one looks at
 		constexpr double EntitiesWithin = 4096.0;
 
+		/// A door and the like: the compiled map's world is without it
+		bool IsBrushEntity(const Object& object)
+		{
+			return object.entity && !std::holds_alternative<std::monostate>(object.shape) && object.entity->classname != SharedText("func_detail");
+		}
 		bool IsPoint(const Object& object)
 		{
 			return std::holds_alternative<std::monostate>(object.shape);
@@ -132,7 +137,7 @@ namespace gmx::editor
 			near.Add(middle - Vector3d{EntitiesWithin, EntitiesWithin, EntitiesWithin});
 			near.Add(middle + Vector3d{EntitiesWithin, EntitiesWithin, EntitiesWithin});
 			editor.Places().Each(Region(near), [&](const ObjectPtr& object, const Box& world) {
-				if ((IsPoint(*object) || IsTrigger(*object)) && !editor.IsSelected(*object))
+				if ((IsPoint(*object) || IsBrushEntity(*object)) && !editor.IsSelected(*object))
 					add(object, world);
 			});
 			for (const auto& object : editor.SomeSelected(MostBoxes))
@@ -178,7 +183,7 @@ namespace gmx::editor
 			box.point = IsPoint(*each.object);
 			box.selected = editor.IsSelected(*each.object);
 			box.trigger = IsTrigger(*each.object);
-			box.solid = solid && !box.point && !box.trigger;
+			box.solid = solid && !box.point && !box.trigger && (!level || IsBrushEntity(*each.object));
 		}
 		return boxes;
 	}

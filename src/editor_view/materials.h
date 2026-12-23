@@ -23,6 +23,7 @@ namespace gmx::editor_view
 	bool ReadGameFile(const std::string& name, std::vector<std::uint8_t>& out);
 	/// The game's look for more files in these: folders, .vpk and .bsp
 	void AddFiles(const std::string& path);
+	void RemoveFiles(const std::string& path);
 
 	void AddWindow(void* window);
 	void RemoveWindow(void* window);

@@ -23,6 +23,7 @@
 #include <optional>
 #include <thread>
 #include <utility>
+#include <vector>
 
 namespace gmx::editor_view
 {
@@ -248,17 +249,17 @@ namespace gmx::editor_view
 
 			const char* Error() override { return error_.c_str(); }
 
-			void LoadLevel(const wchar_t* file) override
+			void LoadLevel(const wchar_t* file, bool ours) override
 			{
 				// one it's still reading is let go of when it's read
 				const int load = ++load_;
 				if (!file)
 				{
-					Take(nullptr, {});
+					Take({});
 					return;
 				}
 				loading_ = true;
-				std::thread([this, load, path = std::filesystem::path(file)]() mutable {
+				std::thread([this, load, ours, path = std::filesystem::path(file)]() mutable {
 					// what it's made of can be in one of them
 					workshop_.wait();
 					// the game's file system doesn't follow links, and what a map packs has its name in it
@@ -270,12 +271,20 @@ namespace gmx::editor_view
 						Log::Error("{}: {}", path.string(), level.error());
 					std::scoped_lock lock(mutex_);
 					if (load != load_)
+					{
+						if (ours)
+							spent_.push_back(path);
 						return;
-					loaded_ = Loaded{level ? *level : nullptr, path.string()};
+					}
+					// one that never got drawn
+					if (loaded_ && loaded_->ours)
+						spent_.push_back(loaded_->file);
+					loaded_ = Loaded{level ? *level : nullptr, path, ours};
 				}).detach();
 			}
 
 			bool Loading() override { return loading_; }
+			bool HasLevel() override { return host_.level != nullptr; }
 
 			void AddView(void* window) override
 			{
@@ -342,7 +351,8 @@ namespace gmx::editor_view
 			struct Loaded
 			{
 				std::shared_ptr<const level::Level> level;
-				std::string file;
+				std::filesystem::path file;
+				bool ours = false;
 			};
 
 			static const double (&Rows(const client::LevelMatrix& matrix))[16] { return *reinterpret_cast<const double(*)[16]>(matrix.data()); }
@@ -368,18 +378,30 @@ namespace gmx::editor_view
 					loaded = std::exchange(loaded_, std::nullopt);
 				}
 				if (loaded)
-					Take(std::move(loaded->level), loaded->file);
+					Take(std::move(*loaded));
 			}
 
-			void Take(std::shared_ptr<const level::Level> level, const std::string& file)
+			void Take(Loaded next)
 			{
 				loading_ = false;
+				if (!shown_.file.empty())
+					RemoveFiles(shown_.file.string());
 				// what's packed in the map
-				if (level)
-					AddFiles(file);
-				sky_ = level ? SkyOf(level->entities) : Sky();
+				if (next.level)
+					AddFiles(next.file.string());
+				sky_ = next.level ? SkyOf(next.level->entities) : Sky();
 				host_.sun = sky_.sun;
-				host_.level = std::move(level);
+				host_.level = next.level;
+				std::scoped_lock lock(mutex_);
+				if (shown_.ours)
+					spent_.push_back(shown_.file);
+				shown_ = std::move(next);
+				// one is still read for as long as anything has its level
+				std::erase_if(spent_, [](const std::filesystem::path& file) {
+					std::error_code error;
+					std::filesystem::remove(file, error);
+					return !error;
+				});
 			}
 
 			std::string error_;
@@ -391,6 +413,9 @@ namespace gmx::editor_view
 			std::atomic<bool> loading_ = false;
 			std::mutex mutex_;
 			std::optional<Loaded> loaded_;
+			Loaded shown_;
+			/// Ours, to be removed
+			std::vector<std::filesystem::path> spent_;
 		};
 	}
 }

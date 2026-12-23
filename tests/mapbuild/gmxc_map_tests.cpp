@@ -427,7 +427,7 @@ TEST_F(GmxcMap, SaysWhyItCantBeRead)
 	Open(TableOf({With(Pointer(Box({8, 8, 8})))}));
 	std::filesystem::remove_all(folder_ / "m1");
 	EXPECT_FALSE(MapSource::Open((folder_ / "m1.gmxmap").string(), error));
-	EXPECT_EQ(error, "m1.gmxmap has no objects beside it");
+	EXPECT_EQ(error, "m1 is missing");
 }
 
 TEST(GmxcConvex, TurnedAndScaledBrushKeepsItsTexture)

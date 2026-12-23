@@ -1,5 +1,6 @@
 #pragma once
 
+#include "editor_qt/logic/fly.h"
 #include "editor_qt/logic/view_picture.h"
 #include "editor_qt/panel.h"
 
@@ -7,8 +8,10 @@
 #include <QImage>
 
 #include <memory>
+#include <optional>
 
 class QScrollArea;
+class QTimer;
 class QVariantAnimation;
 
 namespace gmx::editor
@@ -32,6 +35,8 @@ namespace gmx::editor
 		bool Render(QImage* to = nullptr);
 		/// What's in it now
 		QImage Picture();
+		/// Moves with the keys and looks around with the mouse until a click or Enter, or Esc to go back
+		void StartFlying();
 
 	protected:
 		void paintEvent(QPaintEvent*) override;
@@ -41,6 +46,9 @@ namespace gmx::editor
 		void mouseReleaseEvent(QMouseEvent*) override;
 		void wheelEvent(QWheelEvent*) override;
 		void leaveEvent(QEvent*) override;
+		void keyPressEvent(QKeyEvent*) override;
+		void keyReleaseEvent(QKeyEvent*) override;
+		void focusOutEvent(QFocusEvent*) override;
 
 	private:
 		enum class Drag
@@ -78,6 +86,10 @@ namespace gmx::editor
 		/// From the middle, as the camera has it
 		QPointF FromMiddle(const QPointF& at) const { return at - QPointF(width() / 2.0, height() / 2.0); }
 		void Start(Drag drag, Qt::MouseButton button);
+		void EndFlying(bool keep);
+		/// Whether it was one of the keys that go somewhere
+		bool HoldKey(const QKeyEvent& event, bool held);
+		void FlyOn();
 
 		ViewPanel& panel_;
 		std::unique_ptr<ViewPicture> picture_;
@@ -94,6 +106,9 @@ namespace gmx::editor
 		Camera zoomFrom_;
 		double zoomed_ = 0.0;
 		bool menu_ = false;
+		std::optional<Fly> fly_;
+		QTimer* flying_;
+		QElapsedTimer flown_;
 		QPointF last_;
 		QPointF pressed_;
 		int over_ = -1;

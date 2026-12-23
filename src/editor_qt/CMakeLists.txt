@@ -4,6 +4,7 @@ set(logicSources
 	logic/camera.cpp
 	logic/commands.cpp
 	logic/keys.cpp
+	logic/fly.cpp
 	logic/menus.cpp
 	logic/navigate.cpp
 	logic/numbers.cpp

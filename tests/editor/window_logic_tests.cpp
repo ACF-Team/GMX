@@ -1,4 +1,5 @@
 #include "editor_qt/logic/areas.h"
+#include "editor_qt/logic/fly.h"
 #include "editor_qt/logic/menus.h"
 #include "editor_qt/logic/navigate.h"
 #include "editor_qt/logic/numbers.h"
@@ -500,6 +501,48 @@ TEST(EditorNavigation, AMapOpensWithSomethingToSee)
 	boxes.Add("Crate", {200000, 0, 0}, {200100, 100, 100});
 	boxes.Add("Crate", {100000, 0, 0}, {100100, 100, 100});
 	Near(StartOf(boxes.editor, moved).target, {100050, 50, 50});
+}
+
+TEST(EditorFly, TheSameAtAnyFrameRate)
+{
+	const Camera from{{100, 200, 300}, 512.0, 0.0, 0.0, false, 50.0, {}};
+	for (int frames : {1, 7, 240})
+	{
+		Fly fly(from);
+		EXPECT_FALSE(fly.Moving());
+		fly.Hold(Fly::Forward, true);
+		fly.Hold(Fly::Up, true);
+		EXPECT_TRUE(fly.Moving());
+		for (int i = 0; i < frames; ++i)
+			fly.Move(0.5 / frames, 1000.0, false);
+		const double each = 500.0 / std::sqrt(2.0);
+		Near(fly.Now().Position(), from.Position() + Vector3d{each, 0.0, each});
+	}
+	Fly fly(from);
+	fly.Hold(Fly::Left, true);
+	fly.Move(0.5, 1000.0, true);
+	Near(fly.Now().Position(), from.Position() + Vector3d{0.0, 500.0 * Fly::FastTimes, 0.0});
+	fly.Hold(Fly::Right, true);
+	EXPECT_FALSE(fly.Moving());
+	fly.LetGo();
+	EXPECT_FALSE(fly.Moving());
+}
+
+TEST(EditorFly, LooksAroundFromWhereItIs)
+{
+	Camera from{{100, 200, 300}, 512.0, 10.0, 40.0, true, 50.0, 30.0};
+	Fly fly(from);
+	EXPECT_FALSE(fly.Now().orthographic);
+	EXPECT_FALSE(fly.Now().cut);
+	fly.Look(200.0, -70.0);
+	Near(fly.Now().Position(), from.Position());
+	EXPECT_LT(fly.Now().yaw, from.yaw);
+	EXPECT_LT(fly.Now().pitch, from.pitch);
+	EXPECT_EQ(fly.Before(), from);
+	// up is the map's, however it looks
+	fly.Hold(Fly::Up, true);
+	fly.Move(1.0, 100.0, false);
+	Near(fly.Now().Position(), from.Position() + Vector3d{0, 0, 100});
 }
 
 TEST(EditorSelection, IdsLikeASet)

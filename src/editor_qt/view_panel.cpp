@@ -10,11 +10,13 @@
 #include "editor_qt/widgets.h"
 
 #include <QEasingCurve>
+#include <QKeyEvent>
 #include <QMenu>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QScrollArea>
 #include <QScrollBar>
+#include <QTimer>
 #include <QVBoxLayout>
 #include <QVariantAnimation>
 
@@ -91,6 +93,10 @@ namespace gmx::editor
 		moving_->setStartValue(0.0);
 		moving_->setEndValue(1.0);
 		moving_->setEasingCurve(QEasingCurve::InOutQuad);
+		flying_ = new QTimer(this);
+		flying_->setTimerType(Qt::PreciseTimer);
+		flying_->setInterval(4);
+		QObject::connect(flying_, &QTimer::timeout, this, [this] { FlyOn(); });
 	}
 
 	ViewCanvas::~ViewCanvas() = default;
@@ -440,8 +446,104 @@ namespace gmx::editor
 		zoomFrom_ = panel_.state.camera;
 	}
 
+	void ViewCanvas::StartFlying()
+	{
+		if (fly_)
+			return;
+		drag_ = Drag::None;
+		HideTip();
+		over_ = -1;
+		fly_.emplace(panel_.state.camera);
+		panel_.state.camera = fly_->Now();
+		Changed();
+		last_ = QCursor::pos();
+		setProperty("takesKeys", true);
+		setFocus();
+		setCursor(Qt::BlankCursor);
+		grabMouse();
+	}
+
+	void ViewCanvas::EndFlying(bool keep)
+	{
+		if (!fly_)
+			return;
+		flying_->stop();
+		panel_.state.camera = keep ? fly_->Now() : fly_->Before();
+		fly_.reset();
+		setProperty("takesKeys", false);
+		releaseMouse();
+		unsetCursor();
+		Changed();
+	}
+
+	bool ViewCanvas::HoldKey(const QKeyEvent& event, bool held)
+	{
+		constexpr std::pair<int, Fly::Way> ways[] = {{Qt::Key_W, Fly::Forward}, {Qt::Key_S, Fly::Back}, {Qt::Key_A, Fly::Left}, {Qt::Key_D, Fly::Right}, {Qt::Key_E, Fly::Up}, {Qt::Key_Q, Fly::Down},
+			{Qt::Key_Up, Fly::Forward}, {Qt::Key_Down, Fly::Back}, {Qt::Key_Left, Fly::Left}, {Qt::Key_Right, Fly::Right}};
+		const auto way = std::ranges::find(ways, event.key(), &std::pair<int, Fly::Way>::first);
+		if (way == std::end(ways))
+			return false;
+		if (event.isAutoRepeat())
+			return true;
+		// up to now with the keys as they were
+		FlyOn();
+		fly_->Hold(way->second, held);
+		if (!fly_->Moving())
+			flying_->stop();
+		else if (!flying_->isActive())
+		{
+			flown_.start();
+			flying_->start();
+		}
+		return true;
+	}
+
+	void ViewCanvas::FlyOn()
+	{
+		if (!fly_ || !flying_->isActive())
+			return;
+		const double seconds = static_cast<double>(flown_.nsecsElapsed()) / 1.0e9;
+		flown_.restart();
+		fly_->Move(seconds, panel_.app.editor.speed, QGuiApplication::keyboardModifiers() & Qt::ShiftModifier);
+		panel_.state.camera = fly_->Now();
+		Changed();
+	}
+
+	void ViewCanvas::keyPressEvent(QKeyEvent* event)
+	{
+		if (fly_)
+		{
+			if (event->key() == Qt::Key_Escape)
+				EndFlying(false);
+			else if (event->key() == Qt::Key_Return || event->key() == Qt::Key_Enter)
+				EndFlying(true);
+			else
+				HoldKey(*event, true);
+			return;
+		}
+		QWidget::keyPressEvent(event);
+	}
+
+	void ViewCanvas::keyReleaseEvent(QKeyEvent* event)
+	{
+		if (!fly_ || !HoldKey(*event, false))
+			QWidget::keyReleaseEvent(event);
+	}
+
+	void ViewCanvas::focusOutEvent(QFocusEvent* event)
+	{
+		EndFlying(true);
+		QWidget::focusOutEvent(event);
+	}
+
 	void ViewCanvas::mousePressEvent(QMouseEvent* event)
 	{
+		if (fly_)
+		{
+			if (event->button() == Qt::LeftButton || event->button() == Qt::RightButton)
+				EndFlying(event->button() == Qt::LeftButton);
+			return;
+		}
 		panel_.app.SetCurrent(&panel_);
 		setFocus(Qt::MouseFocusReason);
 		const auto at = event->position();
@@ -464,6 +566,21 @@ namespace gmx::editor
 	void ViewCanvas::mouseMoveEvent(QMouseEvent* event)
 	{
 		const auto at = event->position();
+		if (fly_)
+		{
+			const auto global = event->globalPosition();
+			const auto by = global - last_;
+			last_ = global;
+			if (by.isNull())
+				return;
+			fly_->Look(by.x(), by.y());
+			panel_.state.camera = fly_->Now();
+			Changed();
+			const auto middle = mapToGlobal(rect().center());
+			if ((global - middle).manhattanLength() > 100.0 && MoveMouse(*event, middle))
+				last_ = middle;
+			return;
+		}
 		panel_.app.SetCurrent(&panel_);
 		if (event->buttons() == Qt::NoButton)
 		{
@@ -572,6 +689,11 @@ namespace gmx::editor
 		if (notches == 0.0)
 			return;
 		auto& editor = panel_.app.editor;
+		if (fly_)
+		{
+			FlyOn();
+			return editor.SetSpeed(editor.speed * std::pow(1.2, notches));
+		}
 		panel_.app.SetCurrent(&panel_);
 		auto& view = panel_.state;
 		const auto at = FromMiddle(event->position());

@@ -132,6 +132,7 @@ namespace gmx::editor
 			std::function<void()> maximizeArea;
 			std::function<void()> closeArea;
 			std::function<void()> areaToWindow;
+			std::function<void()> fly;
 		};
 
 		Editor();

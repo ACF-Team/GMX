@@ -287,6 +287,50 @@ namespace
 		Settle(app);
 	}
 
+	void FlyTests(Application& app)
+	{
+		auto* view = PanelOfKind<ViewPanel>(app);
+		auto& canvas = view->Canvas();
+		auto& camera = view->state.camera;
+		const auto start = camera;
+		const double speed = app.editor.speed;
+		const QPointF middle(canvas.width() / 2.0, canvas.height() / 2.0);
+		auto release = [&](int key) {
+			QKeyEvent event(QEvent::KeyRelease, key, Qt::NoModifier);
+			QCoreApplication::sendEvent(&canvas, &event);
+		};
+		auto fly = [&](int time) {
+			Press(canvas, Qt::Key_QuoteLeft, Qt::ShiftModifier);
+			QElapsedTimer clock;
+			clock.start();
+			Press(canvas, Qt::Key_W);
+			while (clock.elapsed() < time)
+				QCoreApplication::processEvents(QEventLoop::AllEvents, 5);
+			release(Qt::Key_W);
+			return static_cast<double>(clock.nsecsElapsed()) / 1.0e9;
+		};
+		app.SetCurrent(view);
+		double took = fly(150);
+		CHECK(std::abs(Length(camera.Position() - start.Position()) - speed * took) < speed * 0.02);
+		Wheel(canvas, middle, {0, 120});
+		CHECK(app.editor.speed > speed);
+		// the view's own keys wait
+		Press(canvas, Qt::Key_N);
+		Press(canvas, Qt::Key_Escape);
+		CHECK(camera == start);
+		took = fly(50);
+		const auto there = camera;
+		Click(canvas, middle);
+		CHECK(camera == there && camera.Position() != start.Position());
+		// nothing goes on after it
+		Press(canvas, Qt::Key_W);
+		Settle(app);
+		CHECK(camera == there);
+		app.editor.SetSpeed(speed);
+		camera = start;
+		Settle(app);
+	}
+
 	void NumberTests(Application& app)
 	{
 		double value = 10.0;
@@ -1511,6 +1555,7 @@ int main(int argc, char** argv)
 		Settle(app);
 
 		ViewTests(app);
+		FlyTests(app);
 		NumberTests(app);
 		TypingTests(app);
 		NextMenuTests(app);

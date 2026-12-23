@@ -208,7 +208,7 @@ namespace gmx::editor
 		add("view.sidebar", "Sidebar", "N", "", [this] { view->sidebar = !view->sidebar; Tell(What::View); }, [this] { return view && view->sidebar; });
 		commands.Add({"view.toolbar", "Toolbar", place, ParseKeys("T"), {}, [this] { window.toolbar(); }, Has(window.toolbar)});
 		commands.Add({"view.quad", "Toggle Quad View", place, ParseKeys("Ctrl Alt Q"), {}, [this] { window.quadView(); }, [this] { return view && window.quadView; }});
-		commands.Add({"view.walk", "Walk Navigation", place, ParseKeys("Shift `"), "walk", nullptr});
+		commands.Add({"view.walk", "Walk Navigation", place, ParseKeys("Shift `"), "walk", [this] { window.fly(); }, [this] { return view && window.fly; }});
 
 		auto flag = [&](const char* id, const char* text, bool ViewState::*which) {
 			add(id, text, "", "", [this, which] { view->*which = !(view->*which); Tell(What::View); }, [this, which] { return view && view->*which; });

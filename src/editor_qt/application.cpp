@@ -173,6 +173,10 @@ namespace gmx::editor
 			const auto count = static_cast<std::ptrdiff_t>(layouts.size());
 			main_->SetLayout(layouts[static_cast<std::size_t>((now + by + count) % count)]);
 		};
+		window.fly = [this] {
+			if (auto* view = dynamic_cast<ViewPanel*>(Current()))
+				view->Canvas().StartFlying();
+		};
 		window.resetLayout = [this] { main_->ResetLayout(); };
 		window.toolbar = [this] { main_->ToggleTools(); };
 		window.rename = [this] {

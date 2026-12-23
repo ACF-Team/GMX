@@ -119,6 +119,7 @@ add_library(gmx_shaderapi SHARED
 	vkdraw.cpp
 	vkpresent.cpp
 	vkquery.cpp
+	vkmarks.cpp
 	vkworld.cpp
 	vkcull.cpp
 	vkplants.cpp
@@ -183,6 +184,10 @@ shaderapi_compute(plants_comp plants.comp g_PlantsCS)
 shaderapi_compute(pyramid_comp pyramid.comp g_PyramidCS)
 shaderapi_compute(pyramid_samples_comp pyramid.comp g_PyramidSamplesCS -DFROM_SAMPLES)
 shaderapi_compute(plain_frag plain.frag g_PlainPS)
+foreach(kind FACES LINES DOTS)
+	shaderapi_compute(marks_${kind}_vert marks.vert g_Marks${kind}VS -D${kind})
+	shaderapi_compute(marks_${kind}_frag marks.frag g_Marks${kind}PS -D${kind})
+endforeach()
 
 target_include_directories(gmx_shaderapi PRIVATE ${SHADERAPI_GEN})
 

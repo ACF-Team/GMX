@@ -161,6 +161,44 @@ struct GmxPlainLook
 	float range;				// how far an orthographic view's depth reaches, 0 for perspective
 };
 
+// A corner of what an editor marks: three for a triangle, two for a line, one for a dot
+struct GmxMark
+{
+	float position[3];
+	unsigned int color;			// 0xAARRGGBB, as shown on screen
+};
+
+enum GmxMarkKind
+{
+	GMX_MARK_FACES,
+	GMX_MARK_LINES,
+	GMX_MARK_DOTS,
+	GMX_MARK_KINDS
+};
+
+// Marks in video memory
+struct GmxMarks
+{
+	int block;
+	unsigned long long place;	// 0 for none
+	unsigned int first;
+	int count;
+};
+
+struct GmxMarkDraw
+{
+	int block;
+	unsigned int first;
+	int count;
+	GmxMarkKind kind;
+	float toClip[16];			// rows, taking a place to clip space with depth 1 near and 0 far
+	float size;					// a line's or dot's, in pixels
+	float nearer;				// a share of the depth it comes nearer by
+	float push;					// and this much of an orthographic view's
+	float fade;					// what its alpha is multiplied by
+	bool over;					// nothing is in front of it
+};
+
 class IGmxShaderApi
 {
 public:
@@ -238,4 +276,11 @@ public:
 
 	// Render thread, in order with the drawing: the draws after it are plain, or not with null. What's blended isn't drawn
 	virtual void SetPlainLook( const GmxPlainLook *look ) = 0;
+
+	// Any thread: false without a device or room
+	virtual bool MakeMarks( const GmxMark *marks, int count, GmxMarks &made ) = 0;
+	// Render thread, in order with the drawing, once nothing draws them any more
+	virtual void FreeMarks( const GmxMarks &marks ) = 0;
+	// Render thread, in order with the drawing, into the target and viewport there are
+	virtual void DrawMarks( const GmxMarkDraw *draws, int count ) = 0;
 };

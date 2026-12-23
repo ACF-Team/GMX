@@ -844,6 +844,24 @@ public:
 			s_pDevice->SetWorldDraws( draws, count );
 	}
 
+	bool MakeMarks( const GmxMark *marks, int count, GmxMarks &made ) override
+	{
+		made = {};
+		return s_pDevice && s_pDevice->MakeMarks( marks, count, made );
+	}
+
+	void FreeMarks( const GmxMarks &marks ) override
+	{
+		if ( s_pDevice )
+			s_pDevice->FreeMarks( marks );
+	}
+
+	void DrawMarks( const GmxMarkDraw *draws, int count ) override
+	{
+		if ( s_pDevice )
+			s_pDevice->DrawMarks( draws, count );
+	}
+
 	void SetPlainLook( const GmxPlainLook *look ) override
 	{
 		if ( s_pDevice )

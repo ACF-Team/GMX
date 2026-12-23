@@ -10,45 +10,42 @@
 
 // a material's draws are an indirect call for each block they're in, so there are few
 static const VkDeviceSize WORLD_BLOCK = 128 << 20;
+static const VkDeviceSize WORLD_STAGING = 8 << 20;
 
 static_assert( sizeof( GmxWorldVertex ) == 28 && sizeof( GmxWorldBumpVertex ) == 36, "they're what PrepareDraw's attributes take them for" );
 
-bool CVkDevice::MakeWorldMesh( const void *pVertices, int nVertices, bool bBump, const unsigned int *pIndices, int nIndices, const GmxWorldPiece *pPieces, int nPieces, GmxWorldMesh &mesh )
+template <class Fill>
+bool CVkDevice::PlaceInWorld( VkDeviceSize bytes, VkDeviceSize stride, Fill &&fill, int &nBlock, unsigned long long &nPlace, VkDeviceSize &first )
 {
-	mesh = {};
-	if ( nVertices <= 0 || nIndices <= 0 )
-		return false;
-	mesh.wide = nVertices > 65536;
-	mesh.bump = bBump;
-	const VkDeviceSize indexSize = mesh.wide ? 4 : 2, stride = bBump ? sizeof( GmxWorldBumpVertex ) : sizeof( GmxWorldVertex );
-	const VkDeviceSize vertexBytes = nVertices * stride, piecesAt = ( vertexBytes + nIndices * indexSize + 3 ) & ~(VkDeviceSize)3;
-	const VkDeviceSize bytes = piecesAt + nPieces * sizeof( GmxWorldPiece );
-
 	VkBufferCreateInfo bi = { VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO };
 	VmaAllocationCreateInfo ai = {};
-	WorldStaging_t staging = {};
 	int nStaging = -1;
+	VkDeviceSize from = 0;
+	auto take = [&]( int i ) {
+		WorldStaging_t &s = m_WorldStaging[i];
+		if ( !s.filling && s.lastUse <= m_nCompleted )
+			s.used = 0;
+		if ( s.size - s.used < bytes )
+			return false;
+		nStaging = i;
+		from = s.used;
+		s.used += ( bytes + 15 ) & ~(VkDeviceSize)15;
+		s.used = MIN( s.used, s.size );
+		s.filling++;
+		return true;
+	};
+	unsigned char *pOut = nullptr;
 	{
 		VK_LOCK();
-		for ( int i = 0; i < m_WorldStaging.Count(); i++ )
-		{
-			const WorldStaging_t &s = m_WorldStaging[i];
-			// the smallest it fits
-			if ( s.size >= bytes && s.lastUse <= m_nCompleted && ( nStaging < 0 || s.size < m_WorldStaging[nStaging].size ) )
-				nStaging = i;
-		}
+		for ( int i = 0; i < m_WorldStaging.Count() && !take( i ); i++ )
+			;
 		if ( nStaging >= 0 )
-		{
-			m_WorldStaging[nStaging].lastUse = ~0ull;
-			staging = m_WorldStaging[nStaging];
-		}
+			pOut = m_WorldStaging[nStaging].ptr + from;
 	}
 	if ( nStaging < 0 )
 	{
-		staging.size = 1 << 20;
-		while ( staging.size < bytes )
-			staging.size *= 2;
-		staging.lastUse = ~0ull;
+		WorldStaging_t staging = {};
+		staging.size = MAX( WORLD_STAGING, bytes );
 		bi.size = staging.size;
 		bi.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
 		ai.usage = VMA_MEMORY_USAGE_AUTO_PREFER_HOST;
@@ -58,32 +55,24 @@ bool CVkDevice::MakeWorldMesh( const void *pVertices, int nVertices, bool bBump,
 			return false;
 		staging.ptr = (unsigned char *)info.pMappedData;
 		VK_LOCK();
-		nStaging = m_WorldStaging.AddToTail( staging );
+		take( m_WorldStaging.AddToTail( staging ) );
+		pOut = staging.ptr + from;
 	}
 
 	// filled outside the lock
-	unsigned char *pOut = staging.ptr;
-	memcpy( pOut, pVertices, (size_t)vertexBytes );
-	pOut += vertexBytes;
-	if ( mesh.wide )
-		memcpy( pOut, pIndices, nIndices * sizeof( unsigned int ) );
-	else
-	{
-		unsigned short *pShorts = (unsigned short *)pOut;
-		for ( int i = 0; i < nIndices; i++ )
-			pShorts[i] = (unsigned short)pIndices[i];
-	}
-	memcpy( staging.ptr + piecesAt, pPieces, nPieces * sizeof( GmxWorldPiece ) );
-	vmaFlushAllocation( m_Allocator, staging.alloc, 0, bytes );
+	fill( pOut );
 
 	VK_LOCK();
+	vmaFlushAllocation( m_Allocator, m_WorldStaging[nStaging].alloc, from, bytes );
+	m_WorldStaging[nStaging].filling--;
 	// room to start on a whole vertex
 	VmaVirtualAllocationCreateInfo vai = {};
 	vai.size = bytes + stride;
 	vai.alignment = 4;
 	VmaVirtualAllocation place = VK_NULL_HANDLE;
 	VkDeviceSize at = 0;
-	int nBlock = -1, nFree = -1;
+	int nFree = -1;
+	nBlock = -1;
 	for ( int i = 0; i < m_WorldBlocks.Count() && nBlock < 0; i++ )
 	{
 		if ( !m_WorldBlocks[i].buffer )
@@ -103,10 +92,7 @@ bool CVkDevice::MakeWorldMesh( const void *pVertices, int nVertices, bool bBump,
 		VmaVirtualBlockCreateInfo vbi = {};
 		vbi.size = bi.size;
 		if ( vmaCreateBuffer( m_Allocator, &bi, &ai, &block.buffer, &block.alloc, nullptr ) != VK_SUCCESS )
-		{
-			m_WorldStaging[nStaging].lastUse = 0;
 			return false;
-		}
 		if ( m_bCullFeatures )
 		{
 			VkBufferDeviceAddressInfo info = { VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO };
@@ -123,14 +109,8 @@ bool CVkDevice::MakeWorldMesh( const void *pVertices, int nVertices, bool bBump,
 		else
 			nBlock = m_WorldBlocks.AddToTail( block );
 	}
-	const VkDeviceSize first = ( at + stride - 1 ) / stride;
-	mesh.block = nBlock;
-	mesh.place = (unsigned long long)place;
-	mesh.vertexOffset = (int)first;
-	// the indices follow, on a whole one of theirs
-	mesh.firstIndex = (unsigned int)( ( first * stride + vertexBytes ) / indexSize );
-	if ( nPieces && m_WorldBlocks[nBlock].address )
-		mesh.pieces = m_WorldBlocks[nBlock].address + first * stride + piecesAt;
+	first = ( at + stride - 1 ) / stride;
+	nPlace = (unsigned long long)place;
 
 	if ( !m_UploadCmd )
 		m_UploadCmd = NewCmd();
@@ -143,10 +123,68 @@ bool CVkDevice::MakeWorldMesh( const void *pVertices, int nVertices, bool bBump,
 	dep.memoryBarrierCount = 1;
 	dep.pMemoryBarriers = &b;
 	vkCmdPipelineBarrier2( m_UploadCmd, &dep );
-	VkBufferCopy copy = { 0, first * stride, bytes };
-	vkCmdCopyBuffer( m_UploadCmd, staging.buffer, m_WorldBlocks[nBlock].buffer, 1, &copy );
+	VkBufferCopy copy = { from, first * stride, bytes };
+	vkCmdCopyBuffer( m_UploadCmd, m_WorldStaging[nStaging].buffer, m_WorldBlocks[nBlock].buffer, 1, &copy );
 	m_WorldStaging[nStaging].lastUse = m_nSubmission;
 	return true;
+}
+
+bool CVkDevice::MakeWorldMesh( const void *pVertices, int nVertices, bool bBump, const unsigned int *pIndices, int nIndices, const GmxWorldPiece *pPieces, int nPieces, GmxWorldMesh &mesh )
+{
+	mesh = {};
+	if ( nVertices <= 0 || nIndices <= 0 )
+		return false;
+	const bool bWide = nVertices > 65536;
+	const VkDeviceSize indexSize = bWide ? 4 : 2, stride = bBump ? sizeof( GmxWorldBumpVertex ) : sizeof( GmxWorldVertex );
+	const VkDeviceSize vertexBytes = nVertices * stride, piecesAt = ( vertexBytes + nIndices * indexSize + 3 ) & ~(VkDeviceSize)3;
+	const VkDeviceSize bytes = piecesAt + nPieces * sizeof( GmxWorldPiece );
+	auto fill = [&]( unsigned char *pOut ) {
+		memcpy( pOut, pVertices, (size_t)vertexBytes );
+		if ( bWide )
+			memcpy( pOut + vertexBytes, pIndices, nIndices * sizeof( unsigned int ) );
+		else
+		{
+			unsigned short *pShorts = (unsigned short *)( pOut + vertexBytes );
+			for ( int i = 0; i < nIndices; i++ )
+				pShorts[i] = (unsigned short)pIndices[i];
+		}
+		if ( nPieces )
+			memcpy( pOut + piecesAt, pPieces, nPieces * sizeof( GmxWorldPiece ) );
+	};
+	VkDeviceSize first = 0;
+	if ( !PlaceInWorld( bytes, stride, fill, mesh.block, mesh.place, first ) )
+		return false;
+	VK_LOCK();
+	mesh.wide = bWide;
+	mesh.bump = bBump;
+	mesh.vertexOffset = (int)first;
+	// the indices follow, on a whole one of theirs
+	mesh.firstIndex = (unsigned int)( ( first * stride + vertexBytes ) / indexSize );
+	if ( nPieces && m_WorldBlocks[mesh.block].address )
+		mesh.pieces = m_WorldBlocks[mesh.block].address + first * stride + piecesAt;
+	return true;
+}
+
+bool CVkDevice::MakeMarks( const GmxMark *pMarks, int nMarks, GmxMarks &made )
+{
+	made = {};
+	if ( nMarks <= 0 )
+		return false;
+	VkDeviceSize first = 0;
+	const VkDeviceSize bytes = nMarks * sizeof( GmxMark );
+	// a line's two are read as one
+	if ( !PlaceInWorld( bytes, 2 * sizeof( GmxMark ), [&]( unsigned char *pOut ) { memcpy( pOut, pMarks, (size_t)bytes ); }, made.block, made.place, first ) )
+		return false;
+	made.first = (unsigned int)first * 2;
+	made.count = nMarks;
+	return true;
+}
+
+void CVkDevice::FreeMarks( const GmxMarks &marks )
+{
+	VK_LOCK();
+	if ( marks.place )
+		m_WorldGarbage.AddToTail( { m_nSubmission, marks.block, (VmaVirtualAllocation)marks.place } );
 }
 
 void CVkDevice::FreeWorldMesh( const GmxWorldMesh &mesh )

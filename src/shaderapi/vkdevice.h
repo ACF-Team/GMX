@@ -608,6 +608,11 @@ public:
 	// GMX's world meshes (vkworld.cpp)
 	bool MakeWorldMesh( const void *pVertices, int nVertices, bool bBump, const unsigned int *pIndices, int nIndices, const GmxWorldPiece *pPieces, int nPieces, GmxWorldMesh &mesh );
 	void FreeWorldMesh( const GmxWorldMesh &mesh );
+	bool MakeMarks( const GmxMark *pMarks, int nMarks, GmxMarks &made );
+	void FreeMarks( const GmxMarks &marks );
+	void DrawMarks( const GmxMarkDraw *pDraws, int nDraws );
+	void DestroyMarks();
+	VkPipeline MarkPipeline( int nKind, VkFormat color, VkFormat depth, bool bStencil, uint32_t nSamples );
 	void SetWorldDraws( const GmxWorldDraw *pDraws, int nDraws );
 	void DrawWorld();
 	void RetireWorld( bool bAll );
@@ -702,9 +707,14 @@ private:
 		VmaAllocation alloc;
 		unsigned char *ptr;
 		VkDeviceSize size;
-		uint64_t lastUse;		// ~0 while a thread fills it
+		VkDeviceSize used;		// from its start, for one mesh after another
+		int filling;			// threads that are at it
+		uint64_t lastUse;
 	};
 	CUtlVector<WorldStaging_t> m_WorldStaging;
+	// Room for bytes in a world block, starting on a whole stride, filled by fill and copied there with the frame's uploads
+	template <class Fill>
+	bool PlaceInWorld( VkDeviceSize bytes, VkDeviceSize stride, Fill &&fill, int &nBlock, unsigned long long &nPlace, VkDeviceSize &first );
 	const GmxWorldDraw *m_pWorldDraws = nullptr;
 	int m_nWorldDraws = 0;
 	// culling (vkcull.cpp)
@@ -832,6 +842,17 @@ private:
 	bool m_bPlain = false;
 	GmxPlainLook m_PlainLook = {};
 	VkShaderModule m_PlainModule = VK_NULL_HANDLE;	// made when it's first needed
+	// an editor's marks (vkmarks.cpp), made when they're first drawn
+	struct MarkPipeline_t
+	{
+		int kind;
+		VkFormat color, depth;
+		uint32_t samples;
+		VkPipeline pipeline;
+	};
+	CUtlVector<MarkPipeline_t> m_MarkPipelines;
+	VkPipelineLayout m_MarkLayout = VK_NULL_HANDLE;
+	VkShaderModule m_MarkModules[GMX_MARK_KINDS][2] = {};
 	D3DMATRIX m_Transforms[512];
 	D3DLIGHT9 m_Lights[8];
 	BOOL m_LightEnabled[8];

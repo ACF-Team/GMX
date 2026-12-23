@@ -286,6 +286,7 @@ void CVkDevice::ShutdownDraw()
 	if ( m_PlainModule )
 		vkDestroyShaderModule( m_Device, m_PlainModule, nullptr );
 	m_PlainModule = VK_NULL_HANDLE;
+	DestroyMarks();
 	if ( m_PipelineLayout )
 		vkDestroyPipelineLayout( m_Device, m_PipelineLayout, nullptr );
 	if ( m_SetLayout )

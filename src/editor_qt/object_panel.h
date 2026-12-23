@@ -6,11 +6,12 @@
 
 #include <array>
 #include <optional>
-
-class QLineEdit;
+#include <unordered_set>
+#include <vector>
 
 namespace gmx::editor
 {
+	class Line;
 	class SearchField;
 
 	/// The map's objects in their folders. Only the rows that show are ever looked at
@@ -21,6 +22,8 @@ namespace gmx::editor
 
 		void Update();
 		void ScrollTo(Id id);
+		/// Scrolls to an object that was selected somewhere else
+		void Follow();
 		void Rename(Id id);
 
 	protected:
@@ -32,21 +35,44 @@ namespace gmx::editor
 		void mouseDoubleClickEvent(QMouseEvent*) override;
 		void contextMenuEvent(QContextMenuEvent*) override;
 		void keyPressEvent(QKeyEvent*) override;
+		void scrollContentsBy(int x, int y) override;
+		bool viewportEvent(QEvent*) override;
 
 	private:
 		int RowHeight() const;
+		/// The one drawn there, wherever it is since
 		std::optional<std::size_t> RowAt(int y) const;
-		void Click(std::size_t row, int x, Qt::KeyboardModifiers keys);
-		void MoveInto(const ObjectTree::Row& row);
-		void FinishRename(bool apply);
+		void Select(Id id, Qt::KeyboardModifiers keys);
+		/// Hides or shows the ones from the last row dragged over to this one
+		void DragEyes(std::size_t row);
+		void MoveInto(Id folder);
+		void DragTo(const QPoint& at);
+		void Release();
+		void PlaceName();
+		void ShowName(const QPoint& at);
 
 		Application& app_;
-		std::optional<std::size_t> last_;
-		std::optional<std::size_t> pressed_;
-		std::optional<std::size_t> over_;
+		std::vector<Id> drawn_;
+		/// Where Shift selects from
+		Id last_;
+		/// Pressed and may be dragged. Null for none
+		Id pressed_;
 		QPoint pressedAt_;
 		bool dragging_ = false;
-		QLineEdit* name_ = nullptr;
+		/// The folder it'd be let go of in, none for the top. Nothing outside of the list
+		std::optional<Id> over_;
+		/// The row the mouse is on then
+		Id overRow_;
+		/// Dragged over the eyes
+		std::unordered_set<Id> eyes_;
+		std::size_t lastEye_ = 0;
+		bool hide_ = false;
+		/// The active object and how many were selected when the list last looked
+		Id active_;
+		std::size_t selected_ = 0;
+		Id tipped_;
+		bool onEye_ = false;
+		Line* name_ = nullptr;
 		Id renamed_;
 	};
 
@@ -58,6 +84,8 @@ namespace gmx::editor
 		std::string State() const override;
 		void Tell(Editor::What what) override;
 		std::vector<std::string_view> Places() const override;
+		void Rename(Id id);
+		void ShowActive();
 
 	private:
 		/// Shows only the kinds that are on with the search in them

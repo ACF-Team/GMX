@@ -186,7 +186,7 @@ namespace gmx::editor
 		button->clicked = [&app, command] { app.Run(command); };
 		// not one that isn't made yet
 		button->setEnabled(found->run != nullptr);
-		SetTip(*button, Q(found->text), KeyTextOf(app, command));
+		SetTip(*button, Q(found->text), [&app, command] { return KeyTextOf(app, command); });
 		return button;
 	}
 }

@@ -1,10 +1,12 @@
 #include "editor_qt/application.h"
 
 #include "editor_qt/area_host.h"
+#include "editor_qt/drag.h"
 #include "editor_qt/game_views.h"
 #include "editor_qt/logic/settings.h"
 #include "editor_qt/logic/view_picture.h"
 #include "editor_qt/look.h"
+#include "editor_qt/object_panel.h"
 #include "editor_qt/preferences.h"
 #include "editor_qt/view_panel.h"
 #include "editor_qt/widgets.h"
@@ -17,6 +19,7 @@
 #include <QFileDialog>
 #include <QKeyEvent>
 #include <QLineEdit>
+#include <QMenu>
 #include <QMessageBox>
 #include <QMouseEvent>
 #include <QSaveFile>
@@ -109,6 +112,7 @@ namespace gmx::editor
 			if (!flush_->isActive())
 				flush_->start(0);
 		});
+		QObject::connect(qApp, &QApplication::focusChanged, this, &Line::FocusMoved);
 		qApp->installEventFilter(this);
 	}
 
@@ -171,6 +175,14 @@ namespace gmx::editor
 		};
 		window.resetLayout = [this] { main_->ResetLayout(); };
 		window.toolbar = [this] { main_->ToggleTools(); };
+		window.rename = [this] {
+			if (auto* objects = Objects())
+				objects->Rename(editor.selection.Active());
+		};
+		window.showActive = [this] {
+			if (auto* objects = Objects())
+				objects->ShowActive();
+		};
 		// on the area the mouse is over
 		auto area = [this](auto fn) {
 			return [this, fn] {
@@ -193,6 +205,8 @@ namespace gmx::editor
 		window.setAttribute(Qt::WA_ShowWithoutActivating, background);
 		if (background)
 			window.setWindowFlag(Qt::WindowDoesNotAcceptFocus);
+		// a click on nothing ends typing too
+		window.setFocusPolicy(Qt::ClickFocus);
 		window.show();
 		if (background)
 			window.lower();
@@ -256,6 +270,21 @@ namespace gmx::editor
 			editor.view = &view->state;
 	}
 
+	ObjectPanel* Application::Objects() const
+	{
+		if (auto* objects = dynamic_cast<ObjectPanel*>(Current()))
+			return objects;
+		for (auto* host : hosts_)
+		{
+			for (const auto& placed : host->All().Place({0, 0, 1, 1}))
+			{
+				if (auto* objects = dynamic_cast<ObjectPanel*>(host->PanelOf(placed.id)); objects && objects->isVisible())
+					return objects;
+			}
+		}
+		return nullptr;
+	}
+
 	void Application::Run(std::string_view command)
 	{
 		editor.commands.Run(command);
@@ -294,8 +323,9 @@ namespace gmx::editor
 		auto* panel = Current();
 		const auto places = panel ? panel->Places() : std::vector<std::string_view>{"Window"};
 		const auto* command = editor.keymap.Find(*key, places);
+		// what can't run now still has its key
 		if (!command)
-			return false;
+			return editor.keymap.Has(*key, places);
 		if (!event.isAutoRepeat() || command->repeats)
 			Run(command->id);
 		return true;
@@ -337,20 +367,25 @@ namespace gmx::editor
 
 	bool Application::eventFilter(QObject* watched, QEvent* event)
 	{
+		if (MouseDrag::Handle(*watched, *event))
+			return true;
 		if (watched->isWindowType())
-		{
-			if (event->type() == QEvent::KeyPress && static_cast<QKeyEvent*>(event)->key() == Qt::Key_Escape && CancelDrags())
-				return true;
 			return HandleCorners(*watched, *event);
-		}
+		if (event->type() == QEvent::Show && watched->isWidgetType())
+			Prepare(*static_cast<QWidget*>(watched));
 		if (event->type() != QEvent::KeyPress || !watched->isWidgetType())
 			return false;
 		return PressKey(*static_cast<QWidget*>(watched), *static_cast<QKeyEvent*>(event));
 	}
 
-	bool Application::CancelDrags()
+	void Application::Prepare(QWidget& widget)
 	{
-		return main_->CancelDrag() || std::ranges::any_of(hosts_, &AreaHost::CancelDrag);
+		if (qobject_cast<QMenu*>(&widget))
+			// a click beside it only closes it
+			widget.setAttribute(Qt::WA_NoMouseReplay);
+		else if (widget.focusPolicy() & Qt::TabFocus && !qobject_cast<QDialog*>(widget.window()))
+			// Qt gives the keyboard to the next one with it when something's hidden or a window opens
+			widget.setFocusPolicy(Qt::ClickFocus);
 	}
 
 	void Application::Later(std::function<void()> fn)

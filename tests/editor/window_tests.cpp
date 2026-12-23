@@ -7,6 +7,7 @@
 #include "editor_qt/object_panel.h"
 #include "editor_qt/preferences.h"
 #include "editor_qt/properties_panel.h"
+#include "editor_qt/property_view.h"
 #include "editor_qt/view_panel.h"
 #include "editor_qt/widgets.h"
 #include "editor_qt/windows.h"
@@ -18,6 +19,7 @@
 #include <QLineEdit>
 #include <QMenu>
 #include <QMouseEvent>
+#include <QScrollArea>
 #include <QScrollBar>
 #include <QTemporaryDir>
 #include <QTimer>
@@ -57,6 +59,15 @@ namespace
 
 	void Mouse(QWidget& widget, QEvent::Type type, QPointF at, Qt::MouseButton button, Qt::MouseButtons buttons, Qt::KeyboardModifiers keys = {})
 	{
+		// Qt does it only for the system's own presses
+		for (auto* each = type == QEvent::MouseButtonPress ? &widget : nullptr; each; each = each->isWindow() ? nullptr : each->parentWidget())
+		{
+			if (each->focusPolicy() & Qt::ClickFocus)
+			{
+				each->setFocus(Qt::MouseFocusReason);
+				break;
+			}
+		}
 		QMouseEvent event(type, at, widget.mapToGlobal(at), button, buttons, keys);
 		QCoreApplication::sendEvent(&widget, &event);
 	}
@@ -158,6 +169,13 @@ namespace
 		send(QEvent::MouseButtonRelease, to, Qt::LeftButton, Qt::NoButton);
 	}
 
+	Id Named(Application& app, const char* name)
+	{
+		Id found;
+		app.editor.Map().Objects().ForEach([&](const ObjectPtr& object) { found = object->name == name ? object->id : found; });
+		return found;
+	}
+
 	void ViewTests(Application& app)
 	{
 		auto* view = PanelOfKind<ViewPanel>(app);
@@ -172,6 +190,26 @@ namespace
 		CHECK(camera.target == start.target);
 		Drag(canvas, middle, middle + QPointF(50, 20), Qt::MiddleButton, Qt::ShiftModifier);
 		CHECK(camera.target != start.target);
+		// Esc and the right button give it back, another click does nothing
+		for (const bool byKey : {true, false})
+		{
+			const auto was = camera;
+			const auto active = app.editor.selection.Active();
+			Mouse(canvas, QEvent::MouseButtonPress, middle, Qt::MiddleButton, Qt::MiddleButton);
+			Mouse(canvas, QEvent::MouseMove, middle + QPointF(50, 0), Qt::NoButton, Qt::MiddleButton);
+			const auto turned = camera;
+			Mouse(canvas, QEvent::MouseButtonPress, middle, Qt::LeftButton, Qt::MiddleButton | Qt::LeftButton);
+			Mouse(canvas, QEvent::MouseButtonRelease, middle, Qt::LeftButton, Qt::MiddleButton);
+			CHECK(camera == turned && camera != was && app.editor.selection.Active() == active);
+			if (byKey)
+				Press(canvas, Qt::Key_Escape);
+			else
+				Mouse(canvas, QEvent::MouseButtonPress, middle, Qt::RightButton, Qt::MiddleButton | Qt::RightButton);
+			CHECK(camera == was);
+			Mouse(canvas, QEvent::MouseMove, middle + QPointF(90, 0), Qt::NoButton, Qt::MiddleButton);
+			Mouse(canvas, QEvent::MouseButtonRelease, middle, Qt::MiddleButton, Qt::NoButton);
+			CHECK(camera == was);
+		}
 		Wheel(canvas, middle + QPointF(100, 50), {0, 120});
 		CHECK(camera.distance < start.distance);
 
@@ -239,14 +277,14 @@ namespace
 			drags += again;
 			++sets;
 		};
-		QWidget window;
-		window.setAttribute(Qt::WA_DontShowOnScreen);
+		PropertyRow row;
+		row.fields = {property, property};
+		PropertyView window(nullptr, false, 100);
 		window.resize(300, 100);
-		auto* first = new NumberField(&window, property);
-		auto* second = new NumberField(&window, property);
-		first->setGeometry(0, 0, 100, 24);
-		second->setGeometry(0, 30, 100, 24);
+		window.Show({row}, {});
 		window.show();
+		auto* first = InsideOf<NumberField>(window)[0];
+		auto* second = InsideOf<NumberField>(window)[1];
 		Drag(*first, {50, 12}, {90, 12});
 		CHECK(std::abs(value - 14.0) < 1e-9);
 		CHECK(drags == sets - 1);
@@ -281,6 +319,250 @@ namespace
 		type(*first, "500", Qt::Key_Tab);
 		CHECK(value == 100.0);
 		CHECK(second->Typing());
+
+		// back to what it was, and nothing until the button is up
+		const auto held = [&](QEvent::Type event, double x, Qt::MouseButton button, Qt::MouseButtons buttons) { Mouse(*first, event, {x, 12}, button, buttons); };
+		for (const bool byKey : {true, false})
+		{
+			held(QEvent::MouseButtonPress, 50, Qt::LeftButton, Qt::LeftButton);
+			held(QEvent::MouseMove, 10, Qt::NoButton, Qt::LeftButton);
+			CHECK(value == 96.0);
+			if (byKey)
+				Press(*first, Qt::Key_Escape);
+			else
+				held(QEvent::MouseButtonPress, 10, Qt::RightButton, Qt::LeftButton | Qt::RightButton);
+			CHECK(value == 100.0);
+			held(QEvent::MouseMove, 0, Qt::NoButton, Qt::LeftButton);
+			held(QEvent::MouseButtonRelease, 0, Qt::LeftButton, Qt::NoButton);
+			CHECK(value == 100.0 && !first->Typing());
+		}
+		Settle(app);
+	}
+
+	/// The keyboard is where the typing is, and goes back to where it was
+	void TypingTests(Application& app)
+	{
+		auto& editor = app.editor;
+		auto& main = app.Main();
+		main.activateWindow();
+		Settle(app);
+		CHECK(QApplication::activeWindow() == &main);
+		auto* view = PanelOfKind<ViewPanel>(app);
+		app.SetCurrent(view);
+		const auto type = [&](const char* text) {
+			for (const char* c = text; *c; ++c)
+				Press(*QApplication::focusWidget(), 0, {}, QString(*c));
+		};
+		const auto numbers = [&] { return InsideOf<NumberField>(*InsideOf<Sidebar>(main).front()); };
+		Click(view->Canvas(), {60, 300});
+		editor.Select(Named(app, "Roll-up door"), false);
+		Settle(app);
+		CHECK(QApplication::focusWidget() == &view->Canvas());
+		const double speed = editor.speed;
+		Click(*numbers()[0], {50, 12});
+		type("200");
+		Press(*QApplication::focusWidget(), Qt::Key_Return);
+		CHECK(editor.Active()->placement.origin.x == 200.0);
+		CHECK(!dynamic_cast<QLineEdit*>(QApplication::focusWidget()));
+		const auto camera = view->state.camera;
+		Press(*QApplication::focusWidget(), Qt::Key_7, Qt::KeypadModifier, "7");
+		CHECK(view->state.camera.Name() == "Top Orthographic");
+		CHECK(editor.speed == speed);
+		view->state.camera = camera;
+		// more than a map can have
+		Click(*numbers()[0], {50, 12});
+		type("1e30");
+		Press(*QApplication::focusWidget(), Qt::Key_Return);
+		CHECK(editor.Active()->placement.origin.x == 1048576.0);
+		editor.commands.Run("edit.undo");
+		editor.commands.Run("edit.undo");
+		Settle(app);
+
+		// nothing gets the keyboard by being next
+		for (auto* window : QApplication::topLevelWidgets())
+		{
+			for (auto* widget : window->findChildren<QWidget*>())
+				CHECK(!widget->isVisible() || !(widget->focusPolicy() & Qt::TabFocus));
+		}
+		CHECK(!std::holds_alternative<MeshPtr>(editor.Map().Objects().Find(Named(app, "Awning light"))->shape));
+		editor.Select(Named(app, "Awning light"), false);
+		view->Canvas().setFocus();
+		Press(view->Canvas(), Qt::Key_Tab);
+		CHECK(editor.mode == Mode::Object && QApplication::focusWidget() == &view->Canvas());
+		app.Run("view.quad");
+		Settle(app);
+		view->Canvas().setFocus();
+		app.SetCurrent(view);
+		app.Run("view.quad");
+		Settle(app);
+		CHECK(!dynamic_cast<QLineEdit*>(QApplication::focusWidget()));
+
+		// Tab goes through text and numbers and around. What's typed stays when another panel changes with it
+		editor.Select(Named(app, "Roll-up door"), false);
+		auto* properties = PanelOfKind<PropertiesPanel>(app);
+		properties->Pick(Tab::Entity);
+		Settle(app);
+		auto* propertyView = InsideOf<PropertyView>(*properties).front();
+		propertyView->SetOpen("Inputs", true);
+		Settle(app);
+		const auto keyOf = [&](const char* key) {
+			for (const auto& [name, value] : editor.Active()->entity->settings)
+			{
+				if (name == key)
+					return value.Str();
+			}
+			return std::string();
+		};
+		const auto typedIn = [&] {
+			std::vector<Field*> fields = InsideOf<Field>(*properties);
+			return std::ranges::find_if(fields, [](const Field* field) { return field->isVisible() && field->Typing(); }) - fields.begin();
+		};
+		for (auto* field : InsideOf<Field>(*properties))
+		{
+			if (field->isVisible() && field->CanType())
+			{
+				field->Type();
+				break;
+			}
+		}
+		const auto first = typedIn();
+		type("renamed");
+		Press(*QApplication::focusWidget(), Qt::Key_Tab);
+		CHECK(keyOf("targetname") == "renamed");
+		type("25");
+		// nothing opens the door by that name, its list goes
+		Settle(app);
+		type("0");
+		CHECK(typedIn() == first + 1);
+		Press(*QApplication::focusWidget(), Qt::Key_Tab, Qt::ShiftModifier);
+		CHECK(keyOf("speed") == "250");
+		Press(*QApplication::focusWidget(), Qt::Key_Escape);
+		CHECK(!dynamic_cast<QLineEdit*>(QApplication::focusWidget()));
+		// a command's key is the command's
+		app.SetCurrent(view);
+		for (auto* field : InsideOf<Field>(*properties))
+		{
+			if (field->isVisible() && field->CanType())
+			{
+				field->Type();
+				break;
+			}
+		}
+		type("door3");
+		const bool snap = editor.snap;
+		editor.keymap.Set("snap.toggle", ParseKeys("Ctrl K"));
+		Press(*QApplication::focusWidget(), Qt::Key_K, Qt::ControlModifier);
+		CHECK(keyOf("targetname") == "door3" && editor.snap != snap);
+		editor.keymap.Reset("snap.toggle");
+		editor.snap = snap;
+		while (editor.commands.Run("edit.undo"))
+			;
+		propertyView->SetOpen("Inputs", false);
+
+		// what's added shows
+		const auto place = main.size();
+		main.resize(1200, 640);
+		Settle(app);
+		const auto panels = PageFor(editor, Tab::Entity).panels;
+		std::ranges::find(panels, "Outputs", &PropertyPanel::name)->add();
+		Settle(app);
+		auto* scroll = InsideOf<QScrollArea>(*properties).front();
+		CHECK(scroll->verticalScrollBar()->value() > 0);
+		const auto fields = InsideOf<Field>(*propertyView);
+		const auto* last = *std::ranges::find_if(fields.rbegin(), fields.rend(), [](const Field* field) { return field->isVisible(); });
+		CHECK(last->visibleRegion().boundingRect().height() == last->height());
+		editor.commands.Run("edit.undo");
+		main.resize(place);
+		Settle(app);
+	}
+
+	void NextMenuTests(Application& app)
+	{
+		std::vector<Button*> buttons;
+		for (auto* button : InsideOf<Button>(app.Main()))
+		{
+			if (button->isVisible() && button->menu && button->mapTo(&app.Main(), QPoint()).y() < 10 && button->x() < 200)
+				buttons.push_back(button);
+		}
+		CHECK(buttons.size() >= 3);
+		std::vector<QPoint> places;
+		const auto shown = [] { return QApplication::activePopupWidget(); };
+		const auto on = [&](std::size_t i) { return buttons[i]->mapToGlobal(buttons[i]->rect().center()); };
+		const auto send = [&](QEvent::Type type, const QPoint& at, Qt::MouseButton button) {
+			auto* menu = shown();
+			QMouseEvent event(type, menu->mapFromGlobal(at), at, button, button, {});
+			QCoreApplication::sendEvent(menu, &event);
+		};
+		// they're open until something closes them
+		QTimer steps;
+		int step = 0;
+		QObject::connect(&steps, &QTimer::timeout, [&] {
+			if (!shown())
+				return;
+			places.push_back(shown()->pos());
+			switch (step++)
+			{
+			case 0:
+				return send(QEvent::MouseMove, on(1), Qt::NoButton);
+			case 1:
+				return send(QEvent::MouseButtonPress, on(2), Qt::LeftButton);
+			default:
+				shown()->close();
+			}
+		});
+		steps.start(20);
+		Mouse(*buttons[0], QEvent::MouseButtonPress, QPointF(buttons[0]->rect().center()), Qt::LeftButton, Qt::LeftButton);
+		steps.stop();
+		CHECK(places.size() == 3);
+		for (std::size_t i = 0; i < places.size(); ++i)
+			CHECK(places[i].x() == buttons[i]->mapToGlobal(QPoint()).x());
+
+		// Esc picks nothing
+		std::string picked;
+		QTimer::singleShot(20, [&] { Press(*shown(), Qt::Key_Escape); });
+		ChooseFrom(*buttons[0], {{"a", "A"}, {"b", "B"}}, "b", [&](const std::string& to) { picked = to; });
+		CHECK(picked.empty());
+		Settle(app);
+	}
+
+	void KeymapTests(Application& app)
+	{
+		auto& keymap = app.editor.keymap;
+		app.OpenPreferences("Keymap");
+		auto* window = app.Preferences();
+		window->activateWindow();
+		Settle(app);
+		auto* search = InsideOf<SearchField>(*window).front();
+		search->setText("texture lock");
+		Settle(app);
+		auto* rows = InsideOf<QAbstractScrollArea>(*window).front()->viewport();
+		const auto& look = Look::Get();
+		// under its place's name
+		const double y = 1 + look.Px(30) * 1.5;
+		const auto fromRight = [&](double x) { return QPointF(rows->width() - 1 - x, y); };
+		const auto ask = [&](QPointF at, int key) {
+			Click(*rows, at);
+			CHECK(QApplication::focusWidget() && QApplication::focusWidget()->property("takesKeys").toBool());
+			Press(*QApplication::focusWidget(), key, Qt::ControlModifier);
+			Settle(app);
+		};
+		ask(fromRight(look.Px(8 + 22 + 11)), Qt::Key_G);
+		CHECK(KeysText(keymap.Of("texture.lock")) == "Shift L, Ctrl G");
+		CHECK(keymap.Clashes("texture.lock", *Key::Parse("Ctrl G")).size() == 1);
+		// the last one's cross, then the one that's left
+		Click(*rows, fromRight(look.Px(8 + 44 + 4 + 11)));
+		CHECK(KeysText(keymap.Of("texture.lock")) == "Shift L");
+		ask(fromRight(look.Px(8 + 44 + 4 + 22 + 10)), Qt::Key_K);
+		CHECK(KeysText(keymap.Of("texture.lock")) == "Ctrl K");
+		for (auto* button : InsideOf<Button>(app.Main()))
+		{
+			if (button->property("tipName").toString() == "Texture Lock")
+				CHECK(button->property("tipKey").value<std::function<QString()>>()() == "Ctrl K");
+		}
+		Click(*rows, fromRight(look.Px(8 + 11)));
+		CHECK(!keymap.Changed("texture.lock"));
+		delete window;
+		app.Main().activateWindow();
 		Settle(app);
 	}
 
@@ -322,6 +604,30 @@ namespace
 		const auto before = host.RectOf(host.PanelAt({5, 60})->area).width();
 		Drag(host, at, at - QPointF(100, 0));
 		CHECK(host.RectOf(host.PanelAt({5, 60})->area).width() == before - 100);
+		Mouse(host, QEvent::MouseButtonPress, at - QPointF(100, 0), Qt::LeftButton, Qt::LeftButton);
+		Mouse(host, QEvent::MouseMove, at, Qt::NoButton, Qt::LeftButton);
+		CHECK(host.RectOf(host.PanelAt({5, 60})->area).width() == before);
+		Press(host, Qt::Key_Escape);
+		CHECK(host.RectOf(host.PanelAt({5, 60})->area).width() == before - 100);
+		Mouse(host, QEvent::MouseButtonRelease, at, Qt::LeftButton, Qt::NoButton);
+
+		// a corner let go of after Esc
+		{
+			auto* window = host.window()->windowHandle();
+			const auto areas = host.All().Count();
+			auto send = [&](QEvent::Type type, QPoint to, Qt::MouseButton button, Qt::MouseButtons buttons) {
+				const QPointF global = host.mapToGlobal(place.topLeft() + to);
+				QMouseEvent event(type, window->mapFromGlobal(global), global, button, buttons, {});
+				QCoreApplication::sendEvent(window, &event);
+			};
+			send(QEvent::MouseButtonPress, {2, 2}, Qt::LeftButton, Qt::LeftButton);
+			send(QEvent::MouseMove, {300, 40}, Qt::NoButton, Qt::LeftButton);
+			CHECK(host.HoldsCorner());
+			Press(host, Qt::Key_Escape);
+			CHECK(!host.HoldsCorner());
+			send(QEvent::MouseButtonRelease, {300, 40}, Qt::LeftButton, Qt::NoButton);
+			CHECK(host.All().Count() == areas);
+		}
 
 		// out of the window, and back
 		const auto windows = app.Hosts().size();
@@ -774,6 +1080,15 @@ namespace
 		auto* tools = app.Main().findChild<QWidget*>("tools");
 		const auto right = app.Main().mapToGlobal(QPoint(app.Main().width() - 5, 200));
 		CHECK(!tools->isWindow());
+		Mouse(*tools, QEvent::MouseButtonPress, {20, 6}, Qt::LeftButton, Qt::LeftButton);
+		Mouse(*tools, QEvent::MouseMove, {400, 300}, Qt::NoButton, Qt::LeftButton);
+		CHECK(tools->isWindow());
+		Press(*tools, Qt::Key_Escape);
+		CHECK(!tools->isWindow() && tools->isVisible());
+		Mouse(*tools, QEvent::MouseButtonRelease, {400, 300}, Qt::LeftButton, Qt::NoButton);
+		CHECK(!tools->isWindow());
+		Settle(app);
+		CHECK(tools->x() == 0);
 		Drag(*tools, {20, 6}, {400, 300});
 		CHECK(tools->isWindow());
 		Drag(*tools, {20, 6}, tools->mapFromGlobal(right));
@@ -831,7 +1146,12 @@ namespace
 		auto* port = list->viewport();
 		auto& editor = app.editor;
 		const int row = Look::Get().Px(24);
-		auto at = [&](int i, int x) { return QPointF(x, i * row + row / 2.0); };
+		auto at = [&](int i, int x) { return QPointF(x, (i - list->verticalScrollBar()->value()) * row + row / 2.0); };
+		// clicks are for what's drawn
+		const auto draw = [&] {
+			Settle(app);
+			list->grab();
+		};
 		const auto name = [&](std::size_t i) { return editor.Tree().At(i).object->name.Str(); };
 		const auto find = [&](const char* text) {
 			for (int i = 0; i < static_cast<int>(editor.Tree().RowCount()); ++i)
@@ -842,6 +1162,8 @@ namespace
 			return -1;
 		};
 		const auto door = editor.selection.Active();
+		list->verticalScrollBar()->setValue(0);
+		draw();
 		Click(*port, at(find("Walls"), 90));
 		CHECK(editor.Active()->name == "Walls");
 		Click(*port, at(find("Walls") - 2, 90), Qt::ShiftModifier);
@@ -849,7 +1171,9 @@ namespace
 		const auto rows = editor.Tree().RowCount();
 		Click(*port, at(find("Street"), 16));
 		CHECK(editor.Tree().RowCount() == rows - 4);
+		draw();
 		Click(*port, at(find("Street"), 16));
+		draw();
 		const int walls = find("Walls");
 		const auto id = editor.Tree().At(static_cast<std::size_t>(walls)).object->id;
 		Click(*port, at(walls, port->width() - 16));
@@ -860,6 +1184,76 @@ namespace
 		Drag(*port, at(find("Walls"), 90), at(find("Street"), 90));
 		CHECK(editor.Map().Objects().Find(editor.Map().Objects().Find(id)->folder)->name == "Street");
 		editor.commands.Run("edit.undo");
+		draw();
+
+		const auto step = [&] { return editor.Map().State(); };
+		auto state = step();
+		// nowhere, or not after all
+		Drag(*port, at(find("Walls"), 90), QPointF(-200, at(find("Street"), 0).y()));
+		CHECK(step() == state);
+		for (const bool byKey : {true, false})
+		{
+			Mouse(*port, QEvent::MouseButtonPress, at(find("Walls"), 90), Qt::LeftButton, Qt::LeftButton);
+			Mouse(*port, QEvent::MouseMove, at(find("Street"), 90), Qt::NoButton, Qt::LeftButton);
+			if (byKey)
+				Press(*port, Qt::Key_Escape);
+			else
+				Mouse(*port, QEvent::MouseButtonPress, at(find("Street"), 90), Qt::RightButton, Qt::LeftButton | Qt::RightButton);
+			Mouse(*port, QEvent::MouseButtonRelease, at(find("Street"), 90), Qt::LeftButton, Qt::NoButton);
+			CHECK(step() == state);
+		}
+
+		// over the eyes, one undo
+		const double eye = port->width() - 16;
+		const auto hidden = [&](const char* text) { return editor.Map().Objects().Find(Named(app, text))->hidden; };
+		Drag(*port, at(find("Awning light"), static_cast<int>(eye)), at(find("Door trigger"), static_cast<int>(eye)));
+		CHECK(hidden("Awning light") && hidden("Door relay") && hidden("Door trigger") && !hidden("Walls"));
+		editor.commands.Run("edit.undo");
+		CHECK(!hidden("Awning light") && !hidden("Door relay") && !hidden("Door trigger") && step() == state);
+		Mouse(*port, QEvent::MouseButtonPress, at(find("Awning light"), static_cast<int>(eye)), Qt::LeftButton, Qt::LeftButton);
+		Press(*port, Qt::Key_Escape);
+		Mouse(*port, QEvent::MouseButtonRelease, at(find("Awning light"), static_cast<int>(eye)), Qt::LeftButton, Qt::NoButton);
+		CHECK(!hidden("Awning light") && step() == state);
+
+		// renamed, by F2 from anywhere
+		app.Main().activateWindow();
+		editor.Select(id, false);
+		draw();
+		app.SetCurrent(PanelOfKind<ViewPanel>(app));
+		Press(PanelOfKind<ViewPanel>(app)->Canvas(), Qt::Key_F2);
+		auto* line = dynamic_cast<QLineEdit*>(QApplication::focusWidget());
+		CHECK(line && line->text() == "Walls");
+		line->setText("Other");
+		Press(*line, Qt::Key_Escape);
+		CHECK(editor.Active()->name == "Walls" && step() == state && !dynamic_cast<QLineEdit*>(QApplication::focusWidget()));
+		Settle(app);
+		// it goes above the others then, what was under the mouse is what's clicked
+		list->Rename(id);
+		draw();
+		const auto relay = at(find("Door relay"), 90);
+		dynamic_cast<QLineEdit*>(QApplication::focusWidget())->setText("Aaa");
+		Click(*port, relay);
+		CHECK(editor.Map().Objects().Find(id)->name == "Aaa");
+		CHECK(editor.Active()->name == "Door relay");
+		editor.commands.Run("edit.undo");
+
+		// what's selected elsewhere shows here
+		editor.Tree().SetOpen(Named(app, "Apartments"), false);
+		Settle(app);
+		editor.Select(Named(app, "Window 150"), false);
+		Settle(app);
+		const auto shows = [&] {
+			const auto place = editor.Tree().RowOf(editor.selection.Active());
+			const int top = list->verticalScrollBar()->value();
+			return place && static_cast<int>(*place) >= top && static_cast<int>(*place) < top + list->verticalScrollBar()->pageStep();
+		};
+		CHECK(shows());
+		list->verticalScrollBar()->setValue(0);
+		CHECK(!shows());
+		app.SetCurrent(panel);
+		Press(*list, Qt::Key_Period, Qt::KeypadModifier);
+		CHECK(shows());
+		editor.Tree().SetOpen(Named(app, "Apartments"), false);
 		editor.Select(door, false);
 		Settle(app);
 	}
@@ -968,14 +1362,23 @@ namespace
 int main(int argc, char** argv)
 {
 	std::setvbuf(stdout, nullptr, _IONBF, 0);
+	// a screen of its own, where its windows can have the keyboard. The path can't have a colon in it
+	const QTemporaryDir folder;
+	const auto was = QDir::currentPath();
+	QDir::setCurrent(folder.path());
+	if (QFile screen("screen.json"); screen.open(QIODevice::WriteOnly))
+		screen.write(R"({"screens": [{"name": "test", "x": 0, "y": 0, "width": 2560, "height": 1440, "logicalDpi": 96, "logicalBaseDpi": 96, "dpr": 1}]})");
+	qputenv("QT_QPA_PLATFORM", "offscreen:configfile=screen.json");
 	QApplication qt(argc, argv);
+	QDir::setCurrent(was);
 	QApplication::setStyle("Fusion");
 	{
 		Application app{QString()};
 		app.background = true;
-		app.Main().setAttribute(Qt::WA_DontShowOnScreen);
 		app.Main().resize(1920, 1052);
 		app.Show(app.Main());
+		app.Main().setWindowFlag(Qt::WindowDoesNotAcceptFocus, false);
+		app.Main().show();
 		OpenSample(app.editor);
 		Settle(app);
 		if (qt.arguments().value(1) == "-speed")
@@ -1005,7 +1408,7 @@ int main(int argc, char** argv)
 		for (auto* button : InsideOf<Button>(app.Main()))
 		{
 			if (button->property("tipName").toString() == "Hide Unselected" && button->isVisible())
-				ShowTip({button->mapToGlobal(QPoint()), button->size()}, "Hide Unselected", button->property("tipKey").toString());
+				ShowTip({button->mapToGlobal(QPoint()), button->size()}, "Hide Unselected", "Shift H");
 		}
 		pictures.Take(app, "light_moved");
 		HideTip();
@@ -1042,6 +1445,9 @@ int main(int argc, char** argv)
 
 		ViewTests(app);
 		NumberTests(app);
+		TypingTests(app);
+		NextMenuTests(app);
+		KeymapTests(app);
 		AreaTests(app);
 		ToolTests(app);
 		OpenSample(app.editor);

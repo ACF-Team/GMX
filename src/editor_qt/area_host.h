@@ -80,8 +80,6 @@ namespace gmx::editor
 		/// Before anything in the window gets it. True when it was for a corner
 		bool HandleCorner(const QMouseEvent& event);
 		bool HoldsCorner() const { return held_ != 0; }
-		/// Back to how it was. False when no corner or edge is dragged
-		bool CancelDrag();
 
 	protected:
 		void paintEvent(QPaintEvent*) override;
@@ -101,6 +99,8 @@ namespace gmx::editor
 		/// Takes a panel away, once nothing uses it
 		void Drop(Panel& panel);
 		void Arrange();
+		/// Back to how it was
+		void CancelDrag();
 		void ArrangeSidebars();
 		void ShowPlan(int area, const Plan& plan);
 		void HidePreviews();

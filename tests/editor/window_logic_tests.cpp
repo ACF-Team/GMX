@@ -96,6 +96,12 @@ TEST(EditorCommands, KeymapFindsByPlace)
 	EXPECT_EQ(keymap.Find(*Key::Parse("A"), places)->id, "global");
 	EXPECT_EQ(keymap.Find(*Key::Parse("Home"), places), nullptr);
 
+	EXPECT_TRUE(keymap.Has(*Key::Parse("Home"), places));
+	EXPECT_FALSE(keymap.Has(*Key::Parse("End"), places));
+	ASSERT_EQ(keymap.Clashes("global", *Key::Parse("A")).size(), 1u);
+	EXPECT_EQ(keymap.Clashes("global", *Key::Parse("A"))[0]->id, "view");
+	EXPECT_TRUE(keymap.Clashes("global", *Key::Parse("Home")).size() == 1 && keymap.Clashes("view", *Key::Parse("Home")).empty());
+
 	keymap.Set("global", ParseKeys("Ctrl K"));
 	EXPECT_EQ(keymap.Find(*Key::Parse("A"), places), nullptr);
 	EXPECT_EQ(keymap.Find(*Key::Parse("Ctrl K"), places)->id, "global");
@@ -110,14 +116,13 @@ TEST(EditorCommands, KeymapFindsByPlace)
 TEST(EditorCommands, DefaultsDontClash)
 {
 	Editor editor;
-	std::map<std::string, std::string> keys;
 	for (const auto& command : editor.commands.All())
 	{
 		EXPECT_FALSE(command.text.empty()) << command.id;
 		for (const auto& key : command.keys)
 		{
-			auto [place, added] = keys.emplace(command.place + ": " + key.Text(), command.id);
-			EXPECT_TRUE(added) << command.id << " and " << place->second << " are both " << place->first;
+			for (const auto* other : editor.keymap.Clashes(command.id, key))
+				ADD_FAILURE() << command.id << " and " << other->id << " are both " << key.Text();
 		}
 	}
 }
@@ -757,6 +762,32 @@ TEST(EditorState, ADragIsOneUndo)
 	EXPECT_EQ(dimensions.fields[0].Number(), 160.0);
 	dimensions.fields[0].set(320.0, false);
 	EXPECT_EQ(editor.Active()->placement.scale.x, 2.0);
+}
+
+TEST(EditorState, ADragPutBackIsNoUndo)
+{
+	Editor editor;
+	OpenSample(editor);
+	ViewState view;
+	const auto origin = SidebarPanels(editor, view, 0)[0].rows[0].fields[0];
+	EXPECT_EQ(origin.max, 1048576.0);
+	EXPECT_EQ(origin.min, -1048576.0);
+	origin.set(origin.Number() + 8.0, false);
+	origin.set(origin.Number(), true);
+	EXPECT_FALSE(editor.commands.CanRun("edit.undo"));
+	EXPECT_FALSE(editor.commands.CanRun("edit.redo"));
+
+	const auto page = PageFor(editor, Tab::Material);
+	for (const auto& row : page.panels[0].rows)
+	{
+		if (row.label != "Shift" && row.label != "Scale" && row.label != "Rotation")
+			continue;
+		const auto& field = row.fields[0];
+		field.set(field.Number() + 5.0, false);
+		EXPECT_TRUE(editor.commands.CanRun("edit.undo")) << row.label;
+		field.set(field.Number(), true);
+		EXPECT_FALSE(editor.commands.CanRun("edit.undo")) << row.label;
+	}
 }
 
 TEST(EditorState, GroupHideCopyAndDelete)

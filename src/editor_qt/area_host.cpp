@@ -1,5 +1,6 @@
 #include "editor_qt/area_host.h"
 
+#include "editor_qt/drag.h"
 #include "editor_qt/look.h"
 #include "editor_qt/view_panel.h"
 #include "editor_qt/widgets.h"
@@ -549,12 +550,14 @@ namespace gmx::editor
 				PullOut(std::exchange(held_, 0), to, true);
 			else if (!held_)
 				return false;
+			else
+			{
+				MouseDrag::Begin(*this, Qt::LeftButton, [this] { CancelDrag(); });
+			}
 			return true;
 		}
 		if (event.type() == QEvent::MouseMove)
 			ShowPlan(held_, PlanFor(held_, heldFrom_, to, event.modifiers()));
-		else if (event.type() == QEvent::MouseButtonPress && event.button() == Qt::RightButton)
-			CancelDrag();
 		else if (event.type() == QEvent::MouseButtonRelease && event.button() == Qt::LeftButton)
 		{
 			HidePreviews();
@@ -564,20 +567,14 @@ namespace gmx::editor
 		return true;
 	}
 
-	bool AreaHost::CancelDrag()
+	void AreaHost::CancelDrag()
 	{
 		if (std::exchange(held_, 0))
-		{
-			HidePreviews();
-			return true;
-		}
-		if (!dragged_)
-			return false;
+			return HidePreviews();
 		dragged_.reset();
 		unsetCursor();
 		areas_.SetShares(before_);
 		Arrange();
-		return true;
 	}
 
 	std::optional<Areas::Edge> AreaHost::EdgeAt(const QPoint& at) const
@@ -605,12 +602,11 @@ namespace gmx::editor
 	void AreaHost::mousePressEvent(QMouseEvent* event)
 	{
 		const auto at = event->position().toPoint();
-		if (event->button() == Qt::RightButton && CancelDrag())
-			return;
 		if (event->button() != Qt::LeftButton || !(dragged_ = EdgeAt(at)))
 			return;
 		before_ = areas_.Shares();
 		grabbed_ = dragged_->sideways ? at.y() - dragged_->rect.y : at.x() - dragged_->rect.x;
+		MouseDrag::Begin(*this, Qt::LeftButton, [this] { CancelDrag(); });
 	}
 
 	void AreaHost::mouseMoveEvent(QMouseEvent* event)

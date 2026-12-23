@@ -155,6 +155,14 @@ namespace gmx::editor
 		title_ = new Title(body);
 		inside->addWidget(title_);
 		view_ = new PropertyView(body, true, 118);
+		view_->picked = [this](const QRect& at) {
+			// once the scroll area knows how tall it is
+			QMetaObject::invokeMethod(this, [this, at] {
+				const int top = view_->y() + at.top();
+				scroll_->ensureVisible(0, top + at.height() - 1, 0, Look::Get().Px(8));
+				scroll_->ensureVisible(0, top, 0, Look::Get().Px(8));
+			}, Qt::QueuedConnection);
+		};
 		inside->addWidget(view_);
 		inside->addStretch(1);
 		scroll_->setWidget(body);

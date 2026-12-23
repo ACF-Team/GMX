@@ -1,5 +1,6 @@
 #include "editor_qt/widgets.h"
 
+#include "editor_qt/drag.h"
 #include "editor_qt/logic/numbers.h"
 #include "editor_qt/look.h"
 
@@ -13,11 +14,11 @@
 #include <QMenu>
 #include <QMouseEvent>
 #include <QPainter>
-#include <QPointer>
 #include <QScreen>
 
 #include <algorithm>
 #include <cmath>
+#include <optional>
 
 namespace gmx::editor
 {
@@ -92,7 +93,8 @@ namespace gmx::editor
 				if (event->type() == QEvent::Enter && !QApplication::activePopupWidget())
 				{
 					const auto name = widget->property("tipName").toString();
-					ShowTip({widget->mapToGlobal(QPoint()), widget->size()}, name, widget->property("tipKey").toString(), static_cast<TipPlace>(widget->property("tipPlace").toInt()));
+					const auto key = widget->property("tipKey").value<std::function<QString()>>();
+					ShowTip({widget->mapToGlobal(QPoint()), widget->size()}, name, key ? key() : QString(), static_cast<TipPlace>(widget->property("tipPlace").toInt()));
 				}
 				else if (event->type() == QEvent::Leave || event->type() == QEvent::MouseButtonPress || event->type() == QEvent::Hide)
 					HideTip();
@@ -119,20 +121,24 @@ namespace gmx::editor
 			{
 				auto* layout = new QHBoxLayout(this);
 				layout->setContentsMargins(0, 0, 0, 0);
-				line_ = new QLineEdit(this);
+				line_ = new Line(this);
 				line_->setFixedHeight(Look::Get().Px(24));
 				line_->setMinimumWidth(1);
 				layout->addWidget(line_);
-				setFocusProxy(line_);
-				QObject::connect(line_, &QLineEdit::editingFinished, this, [this] {
+				line_->next = [this](bool back) { next ? next(back) : line_->End(true); };
+				line_->done = [this](bool apply) {
 					const auto text = line_->text().toStdString();
-					if (text == std::get<std::string>(property_.value) || !property_.set)
+					line_->setModified(false);
+					if (!apply || !property_.set)
+						line_->setText(Q(std::get<std::string>(property_.value)));
+					line_->setCursorPosition(0);
+					if (!apply || !property_.set || text == std::get<std::string>(property_.value))
 						return;
 					property_.value = text;
 					// what it changes may be this
 					auto set = property_.set;
 					set(text, false);
-				});
+				};
 				line_->installEventFilter(this);
 				Set(property);
 			}
@@ -142,7 +148,7 @@ namespace gmx::editor
 				const bool typed = line_->hasFocus() && line_->isModified();
 				property_ = property;
 				line_->setReadOnly(!property.set);
-				line_->setTextMargins(-2, 0, property.icon.empty() ? 0 : Look::Get().Px(20), 0);
+				line_->setTextMargins(property.icon.empty() ? -2 : Look::Get().Px(20), 0, 0, 0);
 				const auto text = Q(std::get<std::string>(property.value));
 				if (!typed && line_->text() != text)
 				{
@@ -151,11 +157,23 @@ namespace gmx::editor
 				}
 			}
 
+			bool CanType() const override { return property_.set != nullptr; }
+			void Type() override
+			{
+				line_->setFocus();
+				line_->selectAll();
+			}
+			Line* Typing() const override { return line_->hasFocus() ? line_ : nullptr; }
+
 		protected:
 			bool eventFilter(QObject*, QEvent* event) override
 			{
 				const auto& look = Look::Get();
-				const QRect icon(line_->width() - look.Px(24), look.Px(4), look.Px(16), look.Px(16));
+				const QRect icon(look.Px(8), look.Px(4), look.Px(16), look.Px(16));
+				if (event->type() == QEvent::Enter && !line_->hasFocus() && look.TextWidth(line_->text()) > line_->width() - look.Px(property_.icon.empty() ? 18 : 39))
+					ShowTip({line_->mapToGlobal(QPoint()), line_->size()}, line_->text(), {});
+				if (event->type() == QEvent::Leave || event->type() == QEvent::MouseButtonPress)
+					HideTip();
 				if (event->type() == QEvent::Paint)
 				{
 					if (line_->hasFocus())
@@ -169,22 +187,11 @@ namespace gmx::editor
 					if (!line_->hasFocus())
 					{
 						DrawBox(painter, line_->rect(), look(line_->underMouse() && property_.set ? Color::FieldHover : Color::Field), look(Color::Line));
-						const int end = property_.icon.empty() ? look.Px(9) : look.Px(30);
-						look.Text(painter, line_->rect().adjusted(look.Px(9), 0, -end, 0), line_->text(), look(property_.set ? Color::Text : Color::Dim));
+						const int start = property_.icon.empty() ? look.Px(9) : look.Px(30);
+						look.Text(painter, line_->rect().adjusted(start, 0, -look.Px(9), 0), line_->text(), look(property_.set ? Color::Text : Color::Dim));
 					}
 					if (!property_.icon.empty())
 						look.Icon(painter, Q(property_.icon), icon, look(Color::Dim));
-					return true;
-				}
-				if (event->type() == QEvent::KeyPress && static_cast<QKeyEvent*>(event)->key() == Qt::Key_Escape)
-				{
-					line_->setText(Q(std::get<std::string>(property_.value)));
-					line_->clearFocus();
-					return true;
-				}
-				if (event->type() == QEvent::KeyPress && (static_cast<QKeyEvent*>(event)->key() == Qt::Key_Return || static_cast<QKeyEvent*>(event)->key() == Qt::Key_Enter))
-				{
-					line_->clearFocus();
 					return true;
 				}
 				return false;
@@ -192,7 +199,7 @@ namespace gmx::editor
 
 		private:
 			Property property_;
-			QLineEdit* line_;
+			Line* line_;
 		};
 
 		class CheckBox : public Field
@@ -299,7 +306,8 @@ namespace gmx::editor
 					button->SetCentered();
 					if (!buttons_.empty())
 						button->JoinLeft();
-					layout->addWidget(button, 1);
+					// a long one gets more
+					layout->addWidget(button, button->sizeHint().width());
 					buttons_.push_back(button);
 				}
 				Set(property);
@@ -378,11 +386,14 @@ namespace gmx::editor
 					return;
 				auto* dialog = new QColorDialog(Now(), window());
 				dialog->setAttribute(Qt::WA_DeleteOnClose);
-				dialog->setOption(QColorDialog::NoButtons);
 				auto again = std::make_shared<bool>(false);
 				QObject::connect(dialog, &QColorDialog::currentColorChanged, this, [this, again](const QColor& color) {
 					if (property_.set)
 						property_.set(QString("%1 %2 %3").arg(color.red()).arg(color.green()).arg(color.blue()).toStdString(), std::exchange(*again, true));
+				});
+				QObject::connect(dialog, &QColorDialog::rejected, this, [this, again, was = property_.value] {
+					if (*again && property_.set)
+						property_.set(was, true);
 				});
 				dialog->open();
 			}
@@ -392,10 +403,10 @@ namespace gmx::editor
 		};
 	}
 
-	void SetTip(QWidget& widget, const QString& name, const QString& key, TipPlace place)
+	void SetTip(QWidget& widget, const QString& name, std::function<QString()> key, TipPlace place)
 	{
 		widget.setProperty("tipName", name);
-		widget.setProperty("tipKey", key);
+		widget.setProperty("tipKey", QVariant::fromValue(std::move(key)));
 		widget.setProperty("tipPlace", static_cast<int>(place));
 		widget.installEventFilter(&TipFilter::Get());
 	}
@@ -542,12 +553,16 @@ namespace gmx::editor
 
 	void Button::enterEvent(QEnterEvent*)
 	{
+		if (centered_ && Look::Get().TextWidth(text_) > width())
+			ShowTip({mapToGlobal(QPoint()), size()}, text_, {});
 		over_ = true;
 		update();
 	}
 
 	void Button::leaveEvent(QEvent*)
 	{
+		if (centered_)
+			HideTip();
 		over_ = false;
 		update();
 	}
@@ -560,16 +575,65 @@ namespace gmx::editor
 
 	void Button::Open()
 	{
+		for (QPointer<Button> button(this); button;)
+			button = button->ShowMenu();
+	}
+
+	Button* Button::MenuAt(const QPoint& global, bool pressed)
+	{
+		auto* button = dynamic_cast<Button*>(QApplication::widgetAt(global));
+		if (!button || button == this || !button->menu || !button->isEnabled())
+			return nullptr;
+		const bool beside = button->parentWidget() == parentWidget() && style_ == Style::Menu && button->style_ == Style::Menu;
+		return pressed || beside ? button : nullptr;
+	}
+
+	Button* Button::ShowMenu()
+	{
+		/// The menu that's open gets the whole program's mouse
+		class Watcher : public QObject
+		{
+		public:
+			Watcher(Button& button, QMenu& menu) : button_(button), menu_(menu) {}
+
+			QPointer<Button> next;
+
+			bool eventFilter(QObject* watched, QEvent* event) override
+			{
+				const bool pressed = event->type() == QEvent::MouseButtonPress;
+				auto* over = qobject_cast<QMenu*>(watched);
+				if (!over || (!pressed && event->type() != QEvent::MouseMove))
+					return false;
+				const auto at = static_cast<QMouseEvent*>(event)->globalPosition().toPoint();
+				if (over->rect().contains(over->mapFromGlobal(at)))
+					return false;
+				next = button_.MenuAt(at, pressed);
+				if (!next)
+					return false;
+				menu_.close();
+				return true;
+			}
+
+		private:
+			Button& button_;
+			QMenu& menu_;
+		};
+
+		const QPointer<Button> self(this);
 		QMenu shown(this);
 		menu(shown);
 		if (shown.isEmpty())
-			return;
-		const QPointer<Button> self(this);
+			return nullptr;
+		Watcher watcher(*this, shown);
+		qApp->installEventFilter(&watcher);
+		down_ = true;
+		update();
 		shown.exec(mapToGlobal(QPoint(0, height())));
 		if (!self)
-			return;
+			return nullptr;
 		over_ = down_ = false;
 		update();
+		return watcher.next;
 	}
 
 	void Button::mousePressEvent(QMouseEvent* event)
@@ -593,8 +657,78 @@ namespace gmx::editor
 			run();
 	}
 
-	SearchField::SearchField(QWidget* parent) : QLineEdit(parent)
+	Line::Line(QWidget* parent) : QLineEdit(parent) {}
+
+	void Line::FocusMoved(QWidget* from, QWidget* to)
 	{
+		auto* line = dynamic_cast<Line*>(to);
+		if (!line || line == from)
+			return;
+		const auto* last = dynamic_cast<Line*>(from);
+		line->before_ = last ? last->before_.data() : from;
+	}
+
+	void Line::End(bool apply)
+	{
+		if (std::exchange(ending_, true))
+			return;
+		if (hasFocus() && before_ && before_->isVisible() && before_->window() == window())
+			before_->setFocus();
+		else
+			clearFocus();
+		ending_ = false;
+		// it can go away in there
+		if (auto run = done)
+			run(apply);
+	}
+
+	bool Line::event(QEvent* event)
+	{
+		if (event->type() == QEvent::KeyPress)
+		{
+			const auto key = static_cast<QKeyEvent*>(event)->key();
+			if (key == Qt::Key_Tab || key == Qt::Key_Backtab)
+			{
+				if (auto run = next)
+					run(key == Qt::Key_Backtab);
+				else
+					End(true);
+				return true;
+			}
+		}
+		return QLineEdit::event(event);
+	}
+
+	void Line::keyPressEvent(QKeyEvent* event)
+	{
+		const int key = event->key();
+		if (key == Qt::Key_Escape || key == Qt::Key_Return || key == Qt::Key_Enter)
+			return End(key != Qt::Key_Escape);
+		QLineEdit::keyPressEvent(event);
+		if (event->isAccepted())
+			return;
+		// a command's key is for the command, with what was typed applied
+		const bool held = key == Qt::Key_Control || key == Qt::Key_Shift || key == Qt::Key_Alt || key == Qt::Key_AltGr || key == Qt::Key_Meta;
+		if (!held && (event->modifiers() & (Qt::ControlModifier | Qt::AltModifier) || (key >= Qt::Key_F1 && key <= Qt::Key_F35)))
+			End(true);
+		else
+			event->accept();
+	}
+
+	void Line::focusOutEvent(QFocusEvent* event)
+	{
+		QLineEdit::focusOutEvent(event);
+		// a menu over it isn't the end
+		if (event->reason() != Qt::PopupFocusReason)
+			End(true);
+	}
+
+	SearchField::SearchField(QWidget* parent) : Line(parent)
+	{
+		done = [this](bool apply) {
+			if (!apply)
+				clear();
+		};
 		const auto& look = Look::Get();
 		setFixedHeight(look.Px(24));
 		setTextMargins(look.Px(20), 0, 0, 0);
@@ -607,19 +741,6 @@ namespace gmx::editor
 		const auto& look = Look::Get();
 		QPainter painter(this);
 		look.Icon(painter, "search", QRectF(look.Px(8.0), look.Px(4.0), look.Px(16.0), look.Px(16.0)), look(Color::Text));
-	}
-
-	void SearchField::keyPressEvent(QKeyEvent* event)
-	{
-		if (event->key() == Qt::Key_Escape)
-		{
-			clear();
-			clearFocus();
-		}
-		else if (event->key() == Qt::Key_Return || event->key() == Qt::Key_Enter)
-			clearFocus();
-		else
-			QLineEdit::keyPressEvent(event);
 	}
 
 	Field* MakeField(QWidget* parent, const Property& property)
@@ -647,7 +768,6 @@ namespace gmx::editor
 	{
 		setFixedHeight(Look::Get().Px(24));
 		setCursor(Qt::SizeHorCursor);
-		setFocusPolicy(Qt::TabFocus);
 		Set(property);
 	}
 
@@ -672,7 +792,8 @@ namespace gmx::editor
 		const auto& look = Look::Get();
 		QPainter painter(this);
 		DrawBox(painter, rect(), look(over_ && property_.set ? Color::FieldHover : Color::Field), look(Color::Line), joinedLeft_, joinedAbove_);
-		const auto inside = rect().adjusted(look.Px(9), 0, -look.Px(9), 0);
+		const int edge = look.Px(width() < look.Px(60) ? 4 : 9);
+		const auto inside = rect().adjusted(edge, 0, -edge, 0);
 		const auto name = Q(property_.name);
 		look.Text(painter, inside, name, look(Color::Label));
 		const int taken = name.isEmpty() ? 0 : look.TextWidth(name) + look.Px(6);
@@ -704,15 +825,6 @@ namespace gmx::editor
 
 	void NumberField::mousePressEvent(QMouseEvent* event)
 	{
-		if (event->button() == Qt::RightButton && dragging_)
-		{
-			// back to what it was
-			dragging_ = pressed_ = false;
-			setCursor(Qt::SizeHorCursor);
-			if (changed_)
-				Put(start_, true);
-			return;
-		}
 		if (event->button() != Qt::LeftButton || !property_.set)
 			return;
 		pressed_ = true;
@@ -720,6 +832,16 @@ namespace gmx::editor
 		start_ = property_.Number();
 		moved_ = 0.0;
 		last_ = event->globalPosition();
+		MouseDrag::Begin(*this, Qt::LeftButton, [this] {
+			dragging_ = pressed_ = false;
+			setCursor(Qt::SizeHorCursor);
+			if (!changed_)
+				return;
+			if (!property_.atEnd)
+				return Put(start_, true);
+			property_.value = start_;
+			update();
+		});
 	}
 
 	void NumberField::mouseMoveEvent(QMouseEvent* event)
@@ -760,74 +882,25 @@ namespace gmx::editor
 			Put(property_.Number(), true);
 	}
 
-	void NumberField::focusInEvent(QFocusEvent* event)
-	{
-		if (event->reason() == Qt::TabFocusReason || event->reason() == Qt::BacktabFocusReason)
-			Type();
-	}
-
 	void NumberField::Type()
 	{
 		if (editor_ || !property_.set)
 			return;
-		editor_ = new QLineEdit(this);
+		editor_ = new Line(this);
 		editor_->setGeometry(rect());
 		editor_->setText(Q(NumberText(property_.Number(), std::max(property_.decimals, 6))));
 		editor_->selectAll();
-		editor_->installEventFilter(this);
+		editor_->next = [this](bool back) { next ? next(back) : editor_->End(true); };
+		editor_->done = [this](bool apply) {
+			auto* line = std::exchange(editor_, nullptr);
+			const auto value = Evaluate(line->text().toStdString());
+			line->hide();
+			line->deleteLater();
+			if (apply && value && line->isModified())
+				Put(*value, false);
+		};
 		editor_->show();
 		editor_->setFocus();
-	}
-
-	void NumberField::Finish(bool apply)
-	{
-		if (!editor_)
-			return;
-		auto* line = std::exchange(editor_, nullptr);
-		const auto value = Evaluate(line->text().toStdString());
-		line->removeEventFilter(this);
-		line->hide();
-		line->deleteLater();
-		if (apply && value && line->isModified())
-			Put(*value, false);
-	}
-
-	bool NumberField::eventFilter(QObject* watched, QEvent* event)
-	{
-		if (watched != editor_)
-			return false;
-		if (event->type() == QEvent::FocusOut)
-		{
-			// a menu over it isn't the end
-			if (static_cast<QFocusEvent*>(event)->reason() != Qt::PopupFocusReason)
-				Finish(true);
-			return false;
-		}
-		if (event->type() != QEvent::KeyPress)
-			return false;
-		const auto key = static_cast<QKeyEvent*>(event)->key();
-		if (key == Qt::Key_Tab || key == Qt::Key_Backtab)
-		{
-			// what's next is found first, the change can make the panel again
-			auto* next = key == Qt::Key_Tab ? nextInFocusChain() : previousInFocusChain();
-			for (int i = 0; i < 1000 && next != this; ++i)
-			{
-				if (dynamic_cast<NumberField*>(next) && next->isVisible() && next->window() == window() && static_cast<NumberField*>(next)->property_.set)
-					break;
-				next = key == Qt::Key_Tab ? next->nextInFocusChain() : next->previousInFocusChain();
-			}
-			const QPointer<QWidget> to(next);
-			Finish(true);
-			if (to && to != this)
-				static_cast<NumberField*>(to.data())->Type();
-			return true;
-		}
-		if (key == Qt::Key_Escape || key == Qt::Key_Return || key == Qt::Key_Enter)
-		{
-			Finish(key != Qt::Key_Escape);
-			return true;
-		}
-		return false;
 	}
 
 	Slider::Slider(QWidget* parent, double least, double most) : QWidget(parent), least_(least), most_(most), value_(least)
@@ -853,13 +926,26 @@ namespace gmx::editor
 
 	void Slider::mousePressEvent(QMouseEvent* event)
 	{
-		if (event->button() == Qt::LeftButton)
-			mouseMoveEvent(event);
+		if (event->button() != Qt::LeftButton)
+			return;
+		MouseDrag::Begin(*this, Qt::LeftButton, [this, was = value_] {
+			held_ = false;
+			if (changed)
+				changed(was);
+		});
+		held_ = true;
+		Move(event->position().x());
 	}
 
 	void Slider::mouseMoveEvent(QMouseEvent* event)
 	{
-		const double part = std::clamp((event->position().x() - 1.0) / (width() - 2), 0.0, 1.0);
+		if (held_)
+			Move(event->position().x());
+	}
+
+	void Slider::Move(double x)
+	{
+		const double part = std::clamp((x - 1.0) / (width() - 2), 0.0, 1.0);
 		const double value = least_ * std::pow(most_ / least_, part);
 		// two digits are enough
 		const double unit = std::pow(10.0, std::floor(std::log10(value)) - 1.0);
@@ -871,14 +957,17 @@ namespace gmx::editor
 	{
 		QMenu menu(&under);
 		menu.setMinimumWidth(under.width());
+		std::optional<std::string> chosen;
 		for (const auto& choice : choices)
 		{
 			auto* action = menu.addAction(Q(choice.text));
 			if (choice.value == now)
 				menu.setActiveAction(action);
-			action->setData(Q(choice.value));
+			// exec gives the active one after Esc too
+			QObject::connect(action, &QAction::triggered, &menu, [&chosen, value = choice.value] { chosen = value; });
 		}
-		if (auto* action = menu.exec(under.mapToGlobal(QPoint(0, under.height()))))
-			picked(action->data().toString().toStdString());
+		menu.exec(under.mapToGlobal(QPoint(0, under.height())));
+		if (chosen && *chosen != now)
+			picked(*chosen);
 	}
 }

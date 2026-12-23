@@ -28,6 +28,8 @@ namespace gmx::editor
 
 	protected:
 		void paintEvent(QPaintEvent*) override;
+		void enterEvent(QEnterEvent*) override;
+		void leaveEvent(QEvent*) override;
 
 	private:
 		QString text_;
@@ -48,6 +50,8 @@ namespace gmx::editor
 		/// Opens and closes a panel
 		void SetOpen(const std::string& panel, bool open);
 		std::function<void()> resized;
+		/// Another line of a list is picked. at is where it and its fields are
+		std::function<void(const QRect& at)> picked;
 
 	protected:
 		void resizeEvent(QResizeEvent*) override;
@@ -61,11 +65,17 @@ namespace gmx::editor
 			Lines* lines = nullptr;
 		};
 
-		void Make();
+		void Make(const PropertyPanels& before);
+		void AddField(Row& row, QWidget* parent, const Property& property);
 		/// Labels get narrower, then go above their fields
 		void Fit();
+		/// A closed panel opens for what's added to it
+		std::function<void()> Adder(const PropertyPanel& panel);
 		void MakeRow(QVBoxLayout& layout, QWidget* parent, const PropertyRow& row, bool first, Row& made);
 		bool IsOpen(const PropertyPanel& panel) const;
+		/// As Blender's Tab, around to the first one after the last
+		void TypeNext(Field& from, bool back);
+		void ShowPicked(const PropertyPanels& before);
 
 		bool boxed_;
 		int labelWidth_;
@@ -74,12 +84,12 @@ namespace gmx::editor
 		std::map<std::string, bool> open_;
 		std::vector<std::vector<Row>> rows_;
 		std::vector<Heading*> headings_;
-		struct Line
+		struct Labelled
 		{
 			QBoxLayout* layout = nullptr;
 			Label* label = nullptr;
 		};
-		std::vector<Line> lines_;
+		std::vector<Labelled> lines_;
 		QWidget* body_ = nullptr;
 	};
 }

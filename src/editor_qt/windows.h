@@ -35,8 +35,6 @@ namespace gmx::editor
 		void ToggleTools();
 		/// Puts the layouts and where the windows are in the preferences
 		void Keep();
-		/// Puts the tools back while they're dragged. False when they aren't
-		bool CancelDrag();
 		/// In the status bar until something else happens
 		void ShowMessage(const QString& text);
 

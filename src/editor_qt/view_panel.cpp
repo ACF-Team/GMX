@@ -2,6 +2,7 @@
 
 #include "editor/pick.h"
 #include "editor_qt/area_host.h"
+#include "editor_qt/drag.h"
 #include "editor_qt/logic/menus.h"
 #include "editor_qt/logic/pages.h"
 #include "editor_qt/look.h"
@@ -450,6 +451,13 @@ namespace gmx::editor
 			else if (QLineF(at, AxesMiddle()).length() < Look::Get().Px(46))
 				drag_ = Drag::Axes;
 		}
+		if (drag_ == Drag::None)
+			return;
+		MouseDrag::Begin(*this, event->button(), [this, was = panel_.state.camera] {
+			drag_ = Drag::None;
+			panel_.state.camera = was;
+			Changed();
+		});
 	}
 
 	void ViewCanvas::mouseMoveEvent(QMouseEvent* event)
@@ -720,7 +728,7 @@ namespace gmx::editor
 			left_.push_back(kind_);
 			auto* mode = modeButton_ = Add(left_, new Button(this, edit ? "mesh" : "object", edit ? "Edit Mode" : "Object Mode", true));
 			mode->menu = [this](QMenu& menu) { FillMenu(menu, panel_.app, {{"mode.object", {}, {}}, {"mode.edit", {}, {}}}); };
-			SetTip(*mode, "Mode", KeyTextOf(panel_.app, "mode.edit"));
+			SetTip(*mode, "Mode", [&app = panel_.app] { return KeyTextOf(app, "mode.edit"); });
 			if (edit)
 				left_.push_back(Joined({"mesh.vertices", "mesh.edges", "mesh.faces"}));
 			for (const auto& item : ViewMenus(mode_))
@@ -742,10 +750,10 @@ namespace gmx::editor
 			menus_.push_back(hamburger_);
 
 			orientation_ = Add(middle_, new Button(this, "global_axes", Q(editor.orientation), true));
-			SetTip(*orientation_, "Transform Orientations", ",");
+			SetTip(*orientation_, "Transform Orientations");
 			orientation_->menu = [this](QMenu& menu) { Orientations(menu); };
 			pivot_ = Add(middle_, new Button(this, "pivot", {}, true));
-			SetTip(*pivot_, "Pivot Point", ".");
+			SetTip(*pivot_, "Pivot Point");
 			pivot_->menu = [this](QMenu& menu) { Pivots(menu); };
 
 			walk_ = Add(right_, AddCommand(this, "view.walk"));

@@ -119,6 +119,9 @@ namespace gmx::editor
 			std::function<void()> resetLayout;
 			std::function<void()> quadView;
 			std::function<void()> toolbar;
+			/// Of the active object, in the object list
+			std::function<void()> rename;
+			std::function<void()> showActive;
 			std::function<void(bool sideBySide)> splitArea;
 			std::function<void()> maximizeArea;
 			std::function<void()> closeArea;

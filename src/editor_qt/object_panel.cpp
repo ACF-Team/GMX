@@ -1,5 +1,6 @@
 #include "editor_qt/object_panel.h"
 
+#include "editor_qt/drag.h"
 #include "editor_qt/logic/menus.h"
 #include "editor_qt/logic/numbers.h"
 #include "editor_qt/logic/pages.h"
@@ -40,12 +41,14 @@ namespace gmx::editor
 		verticalScrollBar()->setRange(0, static_cast<int>(std::clamp(rows - page, 0ll, static_cast<long long>(std::numeric_limits<int>::max()))));
 		verticalScrollBar()->setPageStep(page);
 		verticalScrollBar()->setSingleStep(1);
+		PlaceName();
 		viewport()->update();
 	}
 
 	void ObjectList::resizeEvent(QResizeEvent*)
 	{
 		Update();
+		Follow();
 	}
 
 	void ObjectList::ScrollTo(Id id)
@@ -60,6 +63,21 @@ namespace gmx::editor
 		}
 	}
 
+	void ObjectList::Follow()
+	{
+		const auto& selection = app_.editor.selection;
+		const auto was = std::exchange(selected_, selection.Size());
+		// not for a whole lot of them at once
+		if (std::exchange(active_, selection.Active()) != selection.Active() && selection.Active() && (selected_ == 1 || selected_ == was + 1))
+			ScrollTo(selection.Active());
+	}
+
+	void ObjectList::scrollContentsBy(int, int)
+	{
+		PlaceName();
+		viewport()->update();
+	}
+
 	void ObjectList::paintEvent(QPaintEvent*)
 	{
 		const auto& look = Look::Get();
@@ -69,19 +87,24 @@ namespace gmx::editor
 		const int height = RowHeight(), icon = look.Px(16), top = (height - icon) / 2, wide = viewport()->width();
 		const auto first = static_cast<std::size_t>(verticalScrollBar()->value());
 		const auto count = static_cast<std::size_t>(viewport()->height() / height + 2);
+		drawn_.clear();
+		bool folderDrawn = false;
 		app_.editor.Tree().Visit(first, count, [&](std::size_t row, const ObjectTree::Row& at) {
+			drawn_.push_back(at.object->id);
+			folderDrawn = folderDrawn || over_ == at.object->id;
 			const int y = static_cast<int>(row - first) * height;
-			const bool on = editor.selection.Has(at.object->id);
+			const bool on = at.object->id == editor.selection.Active();
 			const QRect line(0, y, wide, height);
 			if (on)
 				painter.fillRect(line, look(Color::Selected));
+			else if (editor.selection.Has(at.object->id))
+			{
+				auto fill = look(Color::Selected);
+				fill.setAlphaF(0.4f);
+				painter.fillRect(line, fill);
+			}
 			else if (row % 2 == 1)
 				painter.fillRect(line, look(Color::Rows));
-			if (dragging_ && over_ == row)
-			{
-				painter.setPen(look(Color::Selected));
-				painter.drawRect(line.adjusted(0, 0, -1, -1));
-			}
 			auto text = look(on ? Color::SelectedText : Color::Text), dim = look(on ? Color::SelectedDim : Color::Dim);
 			auto eye = look(on ? Color::SelectedText : Color::Dim);
 			const bool hidden = at.hidden || at.object->hidden;
@@ -106,95 +129,150 @@ namespace gmx::editor
 			if (!after.isEmpty() && after != name && end > x)
 				look.Text(painter, {x, y, end - x, height}, after, dim);
 		});
+		if (!dragging_ || !over_)
+			return;
+		// the folder, or the row when it's scrolled away
+		const auto marked = std::ranges::find(drawn_, folderDrawn ? *over_ : overRow_);
+		const bool whole = !*over_ || marked == drawn_.end();
+		painter.setPen(look(Color::Selected));
+		painter.drawRect((whole ? viewport()->rect() : QRect(0, static_cast<int>(marked - drawn_.begin()) * height, wide, height)).adjusted(0, 0, -1, -1));
 	}
 
 	std::optional<std::size_t> ObjectList::RowAt(int y) const
 	{
-		if (y < 0)
-			return std::nullopt;
-		const auto row = static_cast<std::size_t>(verticalScrollBar()->value() + y / RowHeight());
-		return row < app_.editor.Tree().RowCount() ? std::optional(row) : std::nullopt;
+		const auto place = static_cast<std::size_t>(std::max(0, y) / RowHeight());
+		return y >= 0 && place < drawn_.size() ? app_.editor.Tree().RowOf(drawn_[place]) : std::nullopt;
 	}
 
-	void ObjectList::Click(std::size_t row, int x, Qt::KeyboardModifiers keys)
+	void ObjectList::Select(Id id, Qt::KeyboardModifiers keys)
 	{
 		auto& editor = app_.editor;
-		const auto at = editor.Tree().At(row);
-		const auto& look = Look::Get();
-		const auto id = at.object->id;
-		if (x >= viewport()->width() - look.Px(28))
-		{
-			editor.ChangeObject(at.object->hidden ? "Show Hidden Objects" : "Hide Selected", false, id, [](Object& object) { object.hidden = !object.hidden; });
-			return;
-		}
-		if (at.folder && x >= look.Px(8 + at.depth * 18 - 2) && x < look.Px(8 + at.depth * 18 + 20))
-		{
-			editor.Tree().SetOpen(id, !at.open, keys & Qt::ShiftModifier);
-			Update();
-			return;
-		}
-		if (keys & Qt::ShiftModifier && last_ && *last_ < editor.Tree().RowCount())
-			editor.SelectRows(*last_, row);
+		const auto from = editor.Tree().RowOf(last_), to = editor.Tree().RowOf(id);
+		if (keys & Qt::ShiftModifier && from && to)
+			editor.SelectRows(*from, *to);
 		else
 		{
 			editor.Select(id, keys & Qt::ControlModifier);
-			last_ = row;
+			last_ = id;
 		}
+		active_ = editor.selection.Active();
+	}
+
+	void ObjectList::DragEyes(std::size_t row)
+	{
+		auto& editor = app_.editor;
+		const auto first = std::min(row, lastEye_), count = std::max(row, lastEye_) - first + 1;
+		const bool again = !eyes_.empty();
+		editor.Tree().Visit(first, count, [&](std::size_t, const ObjectTree::Row& at) { eyes_.insert(at.object->id); });
+		lastEye_ = row;
+		editor.Change(hide_ ? "Hide Selected" : "Show Hidden Objects", again, [&](Document::Draft& draft) {
+			for (auto id : eyes_)
+			{
+				const auto& found = draft.Find(id);
+				if (!found || found->hidden == hide_)
+					continue;
+				auto object = *found;
+				object.hidden = hide_;
+				draft.Put(std::move(object));
+			}
+		});
 	}
 
 	void ObjectList::mousePressEvent(QMouseEvent* event)
 	{
+		HideTip();
 		setFocus();
 		if (event->button() != Qt::LeftButton)
 			return;
-		const auto row = RowAt(static_cast<int>(event->position().y()));
+		Release();
+		MouseDrag::Begin(*this, Qt::LeftButton, [this] {
+			if (!eyes_.empty())
+				app_.editor.Change({}, true, [](Document::Draft&) {});
+			Release();
+		});
+		auto& tree = app_.editor.Tree();
+		pressedAt_ = event->position().toPoint();
+		const auto row = RowAt(pressedAt_.y());
 		if (!row)
 		{
 			app_.editor.Select({}, false);
 			return;
 		}
-		pressed_ = row;
-		pressedAt_ = event->position().toPoint();
-		// what's selected may be about to be dragged
-		const auto at = app_.editor.Tree().At(*row);
-		if (!app_.editor.selection.Has(at.object->id) || event->modifiers() != Qt::NoModifier || pressedAt_.x() >= viewport()->width() - Look::Get().Px(28) || at.folder)
+		const auto at = tree.At(*row);
+		const auto id = at.object->id;
+		const auto& look = Look::Get();
+		if (pressedAt_.x() >= viewport()->width() - look.Px(28))
 		{
-			Click(*row, pressedAt_.x(), event->modifiers());
-			pressed_ = app_.editor.selection.Has(at.object->id) ? row : std::nullopt;
-			pressedAt_ = event->position().toPoint();
+			hide_ = !at.object->hidden;
+			lastEye_ = *row;
+			DragEyes(*row);
+			return;
 		}
+		if (at.folder && pressedAt_.x() >= look.Px(8 + at.depth * 18 - 2) && pressedAt_.x() < look.Px(8 + at.depth * 18 + 20))
+		{
+			tree.SetOpen(id, !at.open, event->modifiers() & Qt::ShiftModifier);
+			Update();
+			return;
+		}
+		// what's selected may be about to be dragged
+		if (!app_.editor.selection.Has(id) || event->modifiers() != Qt::NoModifier)
+			Select(id, event->modifiers());
+		if (app_.editor.selection.Has(id))
+			pressed_ = id;
 	}
 
 	void ObjectList::mouseMoveEvent(QMouseEvent* event)
 	{
-		if (event->buttons() == Qt::NoButton)
-		{
-			const int wide = Look::Get().Px(28), x = viewport()->width() - wide;
-			if (const auto row = RowAt(static_cast<int>(event->position().y())); row && event->position().x() >= x)
-				ShowTipOn(*viewport(), {x, static_cast<int>(event->position().y()) / RowHeight() * RowHeight(), wide, RowHeight()}, "Hide in Viewport", TipPlace::Beside);
-			else
-				HideTip();
-		}
-		if (!pressed_ || !(event->buttons() & Qt::LeftButton))
-			return;
 		const auto at = event->position().toPoint();
-		if (!dragging_ && (at - pressedAt_).manhattanLength() < 6)
+		if (event->buttons() == Qt::NoButton)
+			return ShowName(at);
+		if (!pressed_ && eyes_.empty())
 			return;
-		dragging_ = true;
-		const auto row = RowAt(at.y());
-		if (over_ != row)
-		{
-			over_ = row;
-			viewport()->update();
-		}
-		if (at.y() < 0 || at.y() > viewport()->height())
+		if (pressed_ && !dragging_ && (at - pressedAt_).manhattanLength() < 6)
+			return;
+		if (at.y() < 0 || at.y() >= viewport()->height())
 			verticalScrollBar()->setValue(verticalScrollBar()->value() + (at.y() < 0 ? -1 : 1));
+		if (pressed_)
+			return DragTo(at);
+		if (const auto row = RowAt(at.y()); row && *row != lastEye_)
+			DragEyes(*row);
 	}
 
-	void ObjectList::MoveInto(const ObjectTree::Row& row)
+	void ObjectList::DragTo(const QPoint& at)
+	{
+		dragging_ = true;
+		std::optional<Id> over;
+		Id overRow;
+		if (viewport()->rect().contains(at))
+		{
+			over = Id{};
+			if (const auto row = RowAt(at.y()))
+			{
+				const auto found = app_.editor.Tree().At(*row);
+				over = found.folder ? found.object->id : found.object->folder;
+				overRow = found.object->id;
+			}
+		}
+		if (over_ != over || overRow_ != overRow)
+		{
+			over_ = over;
+			overRow_ = overRow;
+			viewport()->update();
+		}
+	}
+
+	void ObjectList::Release()
+	{
+		pressed_ = {};
+		dragging_ = false;
+		over_.reset();
+		eyes_.clear();
+		viewport()->update();
+	}
+
+	void ObjectList::MoveInto(Id into)
 	{
 		auto& editor = app_.editor;
-		const auto into = row.object ? row.folder ? row.object->id : row.object->folder : Id{};
 		editor.Change("Move to Collection", false, [&](Document::Draft& draft) {
 			for (auto id : editor.selection.Ids())
 			{
@@ -220,15 +298,14 @@ namespace gmx::editor
 	{
 		if (event->button() != Qt::LeftButton)
 			return;
-		const auto pressed = std::exchange(pressed_, std::nullopt);
-		if (std::exchange(dragging_, false))
-		{
-			const auto over = std::exchange(over_, std::nullopt);
-			MoveInto(over ? app_.editor.Tree().At(*over) : ObjectTree::Row{});
-			viewport()->update();
-		}
-		else if (pressed && event->modifiers() == Qt::NoModifier && app_.editor.selection.Size() > 1)
-			Click(*pressed, viewport()->width() / 2, {});
+		const auto pressed = pressed_;
+		const auto over = over_;
+		const bool dragged = dragging_;
+		Release();
+		if (dragged && over)
+			MoveInto(*over);
+		else if (!dragged && pressed && event->modifiers() == Qt::NoModifier && app_.editor.selection.Size() > 1)
+			Select(pressed, {});
 	}
 
 	void ObjectList::mouseDoubleClickEvent(QMouseEvent* event)
@@ -245,40 +322,80 @@ namespace gmx::editor
 			mousePressEvent(event);
 	}
 
+	bool ObjectList::viewportEvent(QEvent* event)
+	{
+		if (event->type() == QEvent::Leave || event->type() == QEvent::Wheel)
+		{
+			tipped_ = {};
+			HideTip();
+		}
+		return QAbstractScrollArea::viewportEvent(event);
+	}
+
+	void ObjectList::ShowName(const QPoint& at)
+	{
+		const auto row = RowAt(at.y());
+		const auto found = row ? app_.editor.Tree().At(*row) : ObjectTree::Row{};
+		const auto id = found.object ? found.object->id : Id{};
+		const int wide = Look::Get().Px(28);
+		const bool eye = at.x() >= viewport()->width() - wide;
+		if (tipped_ == id && onEye_ == eye)
+			return;
+		tipped_ = id;
+		onEye_ = eye;
+		HideTip();
+		if (!id)
+			return;
+		if (eye)
+			return ShowTipOn(*viewport(), {viewport()->width() - wide, at.y() / RowHeight() * RowHeight(), wide, RowHeight()}, "Hide in Viewport", TipPlace::Beside);
+		// over the one that's cut
+		const auto& look = Look::Get();
+		const int x = look.Px(8 + found.depth * 18 + 44);
+		const auto name = Q(found.object->name.Str());
+		const int top = (static_cast<int>(*row) - verticalScrollBar()->value()) * RowHeight();
+		if (x + look.TextWidth(name) > viewport()->width() - look.Px(30))
+			ShowTip({viewport()->mapToGlobal(QPoint(x - look.Px(10), top - look.Px(9))), QSize(1, 1)}, name, {});
+	}
+
+	void ObjectList::PlaceName()
+	{
+		const auto row = name_ ? app_.editor.Tree().RowOf(renamed_) : std::nullopt;
+		if (!row)
+			return;
+		const auto& look = Look::Get();
+		const int x = look.Px(8 + app_.editor.Tree().At(*row).depth * 18 + 40);
+		// one far away would be too many pixels
+		const auto from = std::clamp(static_cast<long long>(*row) - verticalScrollBar()->value(), -10ll, 10000ll);
+		name_->setGeometry(x, static_cast<int>(from) * RowHeight(), std::max(look.Px(60), viewport()->width() - look.Px(30) - x), RowHeight());
+	}
+
 	void ObjectList::Rename(Id id)
 	{
-		FinishRename(true);
+		if (name_)
+			name_->End(true);
 		ScrollTo(id);
 		const auto row = app_.editor.Tree().RowOf(id);
 		if (!row)
 			return;
-		const auto& look = Look::Get();
-		const auto at = app_.editor.Tree().At(*row);
-		const int x = look.Px(8 + at.depth * 18 + 40);
+		HideTip();
 		renamed_ = id;
-		name_ = new QLineEdit(Q(at.object->name.Str()), viewport());
-		name_->setTextMargins(-look.Px(3), 0, 0, 0);
-		name_->setGeometry(x, (static_cast<int>(*row) - verticalScrollBar()->value()) * RowHeight(), std::max(look.Px(60), viewport()->width() - look.Px(30) - x), RowHeight());
-		QObject::connect(name_, &QLineEdit::editingFinished, this, [this] { FinishRename(true); });
+		name_ = new Line(viewport());
+		name_->setText(Q(app_.editor.Tree().At(*row).object->name.Str()));
+		name_->setTextMargins(-Look::Get().Px(3), 0, 0, 0);
+		name_->done = [this](bool apply) {
+			auto* line = std::exchange(name_, nullptr);
+			const auto to = line->text().toStdString();
+			line->hide();
+			line->deleteLater();
+			if (apply && !to.empty())
+				app_.editor.ChangeObject("Rename", false, renamed_, [&](Object& changed) { changed.name = to; });
+		};
+		PlaceName();
 		name_->selectAll();
 		name_->show();
+		if (!app_.background)
+			window()->activateWindow();
 		name_->setFocus();
-	}
-
-	void ObjectList::FinishRename(bool apply)
-	{
-		if (!name_)
-			return;
-		auto* line = std::exchange(name_, nullptr);
-		const auto to = line->text().toStdString();
-		line->hide();
-		line->deleteLater();
-		if (apply && !to.empty())
-		{
-			const auto& object = app_.editor.Map().Objects().Find(renamed_);
-			if (object && object->name != to)
-				app_.editor.ChangeObject("Rename", false, renamed_, [&](Object& changed) { changed.name = to; });
-		}
 	}
 
 	void ObjectList::contextMenuEvent(QContextMenuEvent* event)
@@ -299,8 +416,6 @@ namespace gmx::editor
 		const auto rows = editor.Tree().RowCount();
 		const auto active = editor.Tree().RowOf(editor.selection.Active());
 		const int key = event->key();
-		if (key == Qt::Key_F2 && editor.Active())
-			return Rename(editor.selection.Active());
 		if (key == Qt::Key_PageUp || key == Qt::Key_PageDown)
 		{
 			verticalScrollBar()->triggerAction(key == Qt::Key_PageUp ? QScrollBar::SliderPageStepSub : QScrollBar::SliderPageStepAdd);
@@ -319,7 +434,7 @@ namespace gmx::editor
 			}
 			else
 				editor.Select(id, false);
-			last_ = to;
+			last_ = active_ = id;
 			ScrollTo(id);
 		}
 		else if ((key == Qt::Key_Left || key == Qt::Key_Right) && active)
@@ -395,6 +510,18 @@ namespace gmx::editor
 			Filter();
 		if (what == Editor::What::Map || what == Editor::What::Objects || what == Editor::What::Selection)
 			list_->Update();
+		if (what == Editor::What::Map || what == Editor::What::Selection)
+			list_->Follow();
+	}
+
+	void ObjectPanel::Rename(Id id)
+	{
+		list_->Rename(id);
+	}
+
+	void ObjectPanel::ShowActive()
+	{
+		list_->ScrollTo(app.editor.selection.Active());
 	}
 
 	std::vector<std::string_view> ObjectPanel::Places() const

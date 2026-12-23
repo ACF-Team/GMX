@@ -87,6 +87,7 @@ add_library(gmx_editor_window STATIC
 	application.cpp
 	area_host.cpp
 	browser_panel.cpp
+	drag.cpp
 	game_views.cpp
 	look.cpp
 	object_panel.cpp

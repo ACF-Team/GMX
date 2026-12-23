@@ -10,6 +10,7 @@
 #include <QVBoxLayout>
 
 #include <algorithm>
+#include <optional>
 
 namespace gmx::editor
 {
@@ -30,6 +31,17 @@ namespace gmx::editor
 	QSize Label::sizeHint() const
 	{
 		return {Look::Get().TextWidth(text_, heading_) + 1, Look::Get().Px(18)};
+	}
+
+	void Label::enterEvent(QEnterEvent*)
+	{
+		if (sizeHint().width() > width())
+			ShowTip({mapToGlobal(QPoint()), size()}, text_, {});
+	}
+
+	void Label::leaveEvent(QEvent*)
+	{
+		HideTip();
 	}
 
 	void Label::paintEvent(QPaintEvent*)
@@ -76,7 +88,11 @@ namespace gmx::editor
 	class PropertyView::Lines : public QWidget
 	{
 	public:
-		Lines(QWidget* parent, const PropertyRow& row) : QWidget(parent) { Set(row); }
+		Lines(QWidget* parent, const PropertyRow& row) : QWidget(parent)
+		{
+			setMouseTracking(true);
+			Set(row);
+		}
 
 		void Set(const PropertyRow& row)
 		{
@@ -85,7 +101,6 @@ namespace gmx::editor
 			update();
 		}
 
-	protected:
 		int LineHeight() const { return Look::Get().Px(row_.pictures ? 34 : 24); }
 
 		/// Where each column starts and how wide it is: spread out when there's room, else the widest ones give
@@ -170,7 +185,35 @@ namespace gmx::editor
 			}
 		}
 
+		void mouseMoveEvent(QMouseEvent* event) override
+		{
+			const int line = static_cast<int>(event->position().y()) / LineHeight();
+			if (line == tipped_ || line < 0 || line >= static_cast<int>(row_.lines.size()))
+				return;
+			tipped_ = line;
+			HideTip();
+			const auto& look = Look::Get();
+			const auto& texts = row_.lines[static_cast<std::size_t>(line)];
+			const auto columns = Columns(width() - 2 - look.Px(16));
+			bool cut = false;
+			QStringList all;
+			for (std::size_t i = 0; i < texts.size(); ++i)
+			{
+				cut = cut || look.TextWidth(Q(texts[i])) > (row_.pictures ? width() - look.Px(46) : columns[i].second);
+				all.push_back(Q(texts[i]));
+			}
+			if (cut)
+				ShowTip({mapToGlobal(QPoint(0, line * LineHeight())), QSize(width(), LineHeight())}, all.join("  "), {});
+		}
+
+		void leaveEvent(QEvent*) override
+		{
+			tipped_ = -1;
+			HideTip();
+		}
+
 	private:
+		int tipped_ = -1;
 		PropertyRow row_;
 	};
 
@@ -215,13 +258,16 @@ namespace gmx::editor
 			same = same && panel.open == shown_[i].open;
 		}
 		same = same && SameFields(panels, shown_);
-		shown_ = std::move(panels);
+		const auto before = std::exchange(shown_, std::move(panels));
 		if (!same || !body_)
-			return Make();
+		{
+			Make(before);
+			return ShowPicked(before);
+		}
 		for (std::size_t i = 0; i < shown_.size(); ++i)
 		{
 			if (headings_[i])
-				headings_[i]->add = shown_[i].add;
+				headings_[i]->add = Adder(shown_[i]);
 			for (std::size_t row = 0; row < shown_[i].rows.size(); ++row)
 			{
 				const auto& from = shown_[i].rows[row];
@@ -254,6 +300,65 @@ namespace gmx::editor
 		Fit();
 	}
 
+	std::function<void()> PropertyView::Adder(const PropertyPanel& panel)
+	{
+		if (!panel.add || panel.open)
+			return panel.add;
+		return [this, name = panel.name, add = panel.add] {
+			SetOpen(name, true);
+			add();
+		};
+	}
+
+	void PropertyView::TypeNext(Field& from, bool back)
+	{
+		std::vector<Field*> fields;
+		for (const auto& panel : rows_)
+		{
+			for (const auto& row : panel)
+				fields.insert(fields.end(), row.fields.begin(), row.fields.end());
+		}
+		if (back)
+			std::ranges::reverse(fields);
+		std::ranges::rotate(fields, std::ranges::find(fields, &from));
+		const auto to = std::find_if(fields.begin() + 1, fields.end(), [](const Field* field) { return field->CanType(); });
+		if (auto* line = from.Typing())
+			line->End(true);
+		if (to != fields.end())
+			(*to)->Type();
+	}
+
+	void PropertyView::ShowPicked(const PropertyPanels& before)
+	{
+		if (!picked)
+			return;
+		// the first panel is what's above the named ones
+		for (std::size_t i = 1; i < shown_.size(); ++i)
+		{
+			const auto was = std::ranges::find(before, shown_[i].name, &PropertyPanel::name);
+			for (std::size_t row = 0; was != before.end() && row < shown_[i].rows.size(); ++row)
+			{
+				const auto& now = shown_[i].rows[row];
+				const auto same = [&](const PropertyRow& each) { return each.picked == now.picked && each.lines.size() == now.lines.size(); };
+				if (now.picked < 0 || !rows_[i][row].lines || std::ranges::any_of(was->rows, same))
+					continue;
+				// in the layout it's about to have
+				const auto* section = headings_[i]->parentWidget();
+				resize(std::max(1, width()), std::max(height(), layout()->totalSizeHint().height()));
+				layout()->activate();
+				const int top = rows_[i][row].lines->mapTo(this, QPoint(0, rows_[i][row].lines->LineHeight() * now.picked)).y();
+				picked({0, top, 1, section->mapTo(this, QPoint(0, section->height())).y() - top});
+			}
+		}
+	}
+
+	void PropertyView::AddField(Row& row, QWidget* parent, const Property& property)
+	{
+		auto* field = MakeField(parent, property);
+		field->next = [this, field](bool back) { TypeNext(*field, back); };
+		row.fields.push_back(field);
+	}
+
 	void PropertyView::MakeRow(QVBoxLayout& layout, QWidget* parent, const PropertyRow& row, bool first, Row& made)
 	{
 		const auto& look = Look::Get();
@@ -276,7 +381,7 @@ namespace gmx::editor
 			stack->setSpacing(0);
 			for (const auto& property : row.fields)
 			{
-				made.fields.push_back(MakeField(parent, property));
+				AddField(made, parent, property);
 				made.fields.back()->Join(false, stack->count() > 0);
 				stack->addWidget(made.fields.back());
 			}
@@ -295,7 +400,7 @@ namespace gmx::editor
 		fields->setSpacing(0);
 		for (const auto& property : row.fields)
 		{
-			made.fields.push_back(MakeField(parent, property));
+			AddField(made, parent, property);
 			made.fields.back()->Join(fields->count() > 0, false);
 			fields->addWidget(made.fields.back(), property.kind == Property::Kind::Check ? 0 : 1);
 		}
@@ -306,13 +411,36 @@ namespace gmx::editor
 		layout.addSpacing(look.Px(4));
 	}
 
-	void PropertyView::Make()
+	void PropertyView::Make(const PropertyPanels& before)
 	{
 		const auto& look = Look::Get();
+		// typing goes on in the field that takes its place
+		struct Typed
+		{
+			std::string panel;
+			std::size_t row = 0;
+			std::size_t field = 0;
+			Line* line = nullptr;
+		};
+		std::optional<Typed> typed;
+		for (std::size_t i = 0; i < rows_.size(); ++i)
+		{
+			for (std::size_t row = 0; row < rows_[i].size(); ++row)
+			{
+				for (std::size_t field = 0; field < rows_[i][row].fields.size(); ++field)
+				{
+					if (auto* line = rows_[i][row].fields[field]->Typing())
+						typed = Typed{before[i].name, row, field, line};
+				}
+			}
+		}
+		lines_.clear();
+		if (typed)
+			typed->line->done = nullptr;
+		auto* old = body_;
 		if (body_)
 		{
 			// one of its fields may be what changed it
-			body_->hide();
 			layout()->removeWidget(body_);
 			body_->deleteLater();
 		}
@@ -345,7 +473,7 @@ namespace gmx::editor
 				}
 				auto* heading = new Heading(section, Q(panel.name), panel.open, look.Px(boxed_ ? 32 : 28));
 				heading->toggle = [this, name = panel.name, open = panel.open] { SetOpen(name, !open); };
-				heading->add = panel.add;
+				heading->add = Adder(panel);
 				headings_[i] = heading;
 				inside->addWidget(heading);
 			}
@@ -360,6 +488,26 @@ namespace gmx::editor
 		layout()->addWidget(body_);
 		if (isVisible())
 			body_->show();
+		for (std::size_t i = 0; typed && i < shown_.size(); ++i)
+		{
+			if (shown_[i].name != typed->panel || typed->row >= rows_[i].size() || typed->field >= rows_[i][typed->row].fields.size())
+				continue;
+			auto* field = rows_[i][typed->row].fields[typed->field];
+			if (!field->CanType())
+				continue;
+			field->Type();
+			auto* line = field->Typing();
+			if (!line)
+				continue;
+			line->setText(typed->line->text());
+			line->setModified(typed->line->isModified());
+			if (typed->line->hasSelectedText())
+				line->setSelection(typed->line->selectionStart(), typed->line->selectionLength());
+			else
+				line->setCursorPosition(typed->line->cursorPosition());
+		}
+		if (old)
+			old->hide();
 		if (resized)
 			resized();
 	}

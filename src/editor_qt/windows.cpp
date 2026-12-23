@@ -1,6 +1,7 @@
 #include "editor_qt/windows.h"
 
 #include "editor_qt/area_host.h"
+#include "editor_qt/drag.h"
 #include "editor_qt/logic/menus.h"
 #include "editor_qt/logic/numbers.h"
 #include "editor_qt/logic/pages.h"
@@ -231,7 +232,6 @@ namespace gmx::editor
 			{
 				button->setEnabled(app_.editor.commands.CanRun(command));
 				button->SetOn(app_.editor.commands.IsOn(command));
-				SetTip(*button, Q(app_.editor.commands.Find(command)->text), KeyTextOf(app_, command));
 			}
 			grid_->text = Q(NumberText(app_.editor.grid));
 			grid_->update();
@@ -283,7 +283,11 @@ namespace gmx::editor
 		class GridBox : public QWidget
 		{
 		public:
-			GridBox(QWidget* parent, Application& app) : QWidget(parent), app_(app) { setFixedSize(Look::Get().Px(64), Look::Get().Px(24)); }
+			GridBox(QWidget* parent, Application& app) : QWidget(parent), app_(app)
+			{
+				// the longest one, 0.125 or 16384
+				setFixedSize(Look::Get().TextWidth("00000") + Look::Get().Px(9 + 26), Look::Get().Px(24));
+			}
 
 			QString text;
 
@@ -392,16 +396,6 @@ namespace gmx::editor
 			setVisible(shown);
 		}
 
-		bool CancelDrag()
-		{
-			if (!std::exchange(held_, std::nullopt))
-				return false;
-			if (isWindow())
-				releaseMouse();
-			Put(from_);
-			return true;
-		}
-
 		void Update()
 		{
 			if (mode_ != app_.editor.mode)
@@ -431,7 +425,7 @@ namespace gmx::editor
 				{
 					auto* button = CommandButton(this, app_, tool, true);
 					button->SetIconSize(20);
-					SetTip(*button, Q(app_.editor.commands.Find(tool)->text), KeyTextOf(app_, tool), TipPlace::Beside);
+					SetTip(*button, Q(app_.editor.commands.Find(tool)->text), [&app = app_, tool] { return KeyTextOf(app, tool); }, TipPlace::Beside);
 					made.push_back(button);
 					buttons_.emplace_back(button, tool);
 				}
@@ -500,12 +494,16 @@ namespace gmx::editor
 
 		void mousePressEvent(QMouseEvent* event) override
 		{
-			if (event->button() == Qt::RightButton && CancelDrag())
-				return;
 			if (event->button() != Qt::LeftButton || event->position().y() >= Look::Get().Px(16))
 				return;
 			held_ = event->position().toPoint();
 			from_ = Place();
+			MouseDrag::Begin(*this, Qt::LeftButton, [this] {
+				held_.reset();
+				if (isWindow())
+					releaseMouse();
+				Put(from_);
+			});
 		}
 
 		void mouseMoveEvent(QMouseEvent* event) override
@@ -687,7 +685,7 @@ namespace gmx::editor
 		row->addItem(new QSpacerItem(0, 0, QSizePolicy::MinimumExpanding));
 		auto* play = new Button(top, "play", "Play");
 		play->clicked = [this] { app_.Run("map.play"); };
-		SetTip(*play, "Play", KeyTextOf(app_, "map.play"));
+		SetTip(*play, "Play", [&app = app_] { return KeyTextOf(app, "map.play"); });
 		play->setEnabled(app_.editor.commands.CanRun("map.play"));
 		play->setFixedWidth(play->sizeHint().width());
 		row->addWidget(play);
@@ -772,11 +770,6 @@ namespace gmx::editor
 	{
 		host_->Set(std::move(*Areas::Parse(DefaultLayout(layout_))));
 		app_.editor.Tell(Editor::What::View);
-	}
-
-	bool MainWindow::CancelDrag()
-	{
-		return tools_->CancelDrag();
 	}
 
 	void MainWindow::SetLayout(const std::string& layout)

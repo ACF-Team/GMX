@@ -79,7 +79,7 @@ namespace gmx::editor
 	{
 		if (mode == Mode::Edit)
 			return {Run("mesh.extrude"), Run("mesh.inset"), Line, Run("mesh.fill"), Line, Run("mesh.triangulate"), Run("mesh.to_quads"), Line, Run("mesh.flip")};
-		return {Sub("Transform", {Run("object.move"), Run("object.rotate"), Run("object.scale")}), Run("object.apply"), Line, Run("object.duplicate"), Run("object.join"), Line,
+		return {Sub("Transform", {Run("object.move"), Run("object.rotate"), Run("object.scale")}), Run("object.apply"), Line, Run("object.duplicate"), Run("object.join"), Run("object.rename"), Line,
 			Run("edit.copy"), Run("edit.paste"), Line, Run("object.group"), Run("object.ungroup"), Line,
 			Sub("Show/Hide", {Run("object.show_hidden"), Run("object.hide"), Run("object.hide_unselected")}), Line, Run("object.delete")};
 	}

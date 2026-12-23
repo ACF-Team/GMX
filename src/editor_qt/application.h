@@ -28,6 +28,7 @@ namespace gmx::editor
 	class AreaHost;
 	class GameViews;
 	class MainWindow;
+	class ObjectPanel;
 	class Panel;
 	class ViewPicture;
 
@@ -94,9 +95,12 @@ namespace gmx::editor
 		/// On this object's thread
 		void Later(std::function<void()> fn);
 		/// Of a window's own parts. False when none was dragged
-		bool CancelDrags();
 		bool HandleCorners(QObject& watched, QEvent& event);
 		bool PressKey(const QWidget& widget, QKeyEvent& event);
+		/// As a widget is shown
+		static void Prepare(QWidget& widget);
+		/// The object list the mouse is over, or any. Null for none
+		ObjectPanel* Objects() const;
 		QString DefaultFolder() const;
 
 		void ShowLevel();

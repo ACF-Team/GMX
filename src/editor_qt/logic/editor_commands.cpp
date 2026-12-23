@@ -116,6 +116,9 @@ namespace gmx::editor
 			SetHidden("Show Hidden Objects", [](const Object&) { return true; }, false);
 		});
 		add("object.delete", "Delete", objects, "X, Delete", "", [this] { Delete("Delete"); }, selected);
+		auto active = [this] { return Active() != nullptr; };
+		add("object.rename", "Rename", window_, "F2", "", [this] { window.rename(); }, [this, active] { return window.rename && active(); });
+		add("outliner.show_active", "Show Active", "Outliner", "Numpad .", "", [this] { window.showActive(); }, [this, active] { return window.showActive && active(); });
 		add("object.duplicate", "Duplicate Objects", objects, "Shift D", "", [this] { Duplicate(); }, selected);
 		AddUnusable(objects, {
 			{"object.move", "Move", "G"},

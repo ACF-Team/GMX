@@ -4,6 +4,7 @@
 
 #include <QAbstractScrollArea>
 #include <QLineEdit>
+#include <QPointer>
 #include <QWidget>
 
 #include <functional>
@@ -12,14 +13,14 @@ class QMenu;
 
 namespace gmx::editor
 {
-	/// The name and key shown at once when the mouse is over a widget
 	/// Under it, or beside one that has more under it
 	enum class TipPlace
 	{
 		Under,
 		Beside,
 	};
-	void SetTip(QWidget& widget, const QString& name, const QString& key = {}, TipPlace place = TipPlace::Under);
+	/// The name and key shown at once when the mouse is over a widget. The key is asked for each time, it can change
+	void SetTip(QWidget& widget, const QString& name, std::function<QString()> key = nullptr, TipPlace place = TipPlace::Under);
 	void ShowTip(const QRect& over, const QString& name, const QString& key, TipPlace place = TipPlace::Under);
 	/// For a part of a widget, until the mouse leaves it
 	void ShowTipOn(QWidget& widget, const QRect& part, const QString& name, TipPlace place = TipPlace::Under);
@@ -73,6 +74,10 @@ namespace gmx::editor
 
 	private:
 		void Open();
+		/// Gives the button whose menu comes next, null for none
+		Button* ShowMenu();
+		/// One with a menu that was pressed, or that the mouse is over beside this one
+		Button* MenuAt(const QPoint& global, bool pressed);
 
 		QString icon_;
 		QString text_;
@@ -86,14 +91,39 @@ namespace gmx::editor
 		bool down_ = false;
 	};
 
-	class SearchField : public QLineEdit
+	/// Text being typed. Enter, Tab and a click elsewhere end it, Esc too without applying it. The keyboard goes back to what
+	/// had it before
+	class Line : public QLineEdit
+	{
+	public:
+		explicit Line(QWidget* parent);
+
+		/// Once it's over, however it ended
+		std::function<void(bool apply)> done;
+		/// Tab, or with Shift. Null to only end it
+		std::function<void(bool back)> next;
+
+		void End(bool apply);
+		/// Called by the application for every focus change
+		static void FocusMoved(QWidget* from, QWidget* to);
+
+	protected:
+		bool event(QEvent*) override;
+		void keyPressEvent(QKeyEvent*) override;
+		void focusOutEvent(QFocusEvent*) override;
+
+	private:
+		QPointer<QWidget> before_;
+		bool ending_ = false;
+	};
+
+	class SearchField : public Line
 	{
 	public:
 		explicit SearchField(QWidget* parent);
 
 	protected:
 		void paintEvent(QPaintEvent*) override;
-		void keyPressEvent(QKeyEvent*) override;
 	};
 
 	/// A property's field. Set changes what it shows and what it does without touching a drag or typing that's going on
@@ -102,6 +132,13 @@ namespace gmx::editor
 	public:
 		using QWidget::QWidget;
 		virtual void Set(const Property& property) = 0;
+		/// For the ones that can be typed in
+		virtual bool CanType() const { return false; }
+		virtual void Type() {}
+		/// Null when it isn't
+		virtual Line* Typing() const { return nullptr; }
+		/// Types in the next one or the one before. Null for a field on its own
+		std::function<void(bool back)> next;
 		/// No line where another field is
 		void Join(bool left, bool above) { joinedLeft_ = left, joinedAbove_ = above; }
 
@@ -118,8 +155,9 @@ namespace gmx::editor
 		NumberField(QWidget* parent, const Property& property);
 
 		void Set(const Property& property) override;
-		void Type();
-		bool Typing() const { return editor_ != nullptr; }
+		bool CanType() const override { return property_.set != nullptr; }
+		void Type() override;
+		Line* Typing() const override { return editor_; }
 		QSize sizeHint() const override;
 
 	protected:
@@ -129,16 +167,13 @@ namespace gmx::editor
 		void mousePressEvent(QMouseEvent*) override;
 		void mouseMoveEvent(QMouseEvent*) override;
 		void mouseReleaseEvent(QMouseEvent*) override;
-		void focusInEvent(QFocusEvent*) override;
-		bool eventFilter(QObject* watched, QEvent* event) override;
 
 	private:
 		QString Shown() const;
-		void Finish(bool apply);
 		void Put(double value, bool again);
 
 		Property property_;
-		QLineEdit* editor_ = nullptr;
+		Line* editor_ = nullptr;
 		bool over_ = false;
 		bool pressed_ = false;
 		bool dragging_ = false;
@@ -163,9 +198,12 @@ namespace gmx::editor
 		void mouseMoveEvent(QMouseEvent*) override;
 
 	private:
+		void Move(double x);
+
 		double least_;
 		double most_;
 		double value_;
+		bool held_ = false;
 	};
 
 	/// Opens a menu of choices under a widget

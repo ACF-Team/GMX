@@ -28,6 +28,7 @@ view_line #ffffff2a
 view_line_fine #ffffff10
 view_object #b9b9b9
 view_selected #ff8c14
+view_trigger #dc1edc
 view_text #ffffff
 axis_x #e0364c
 axis_y #6d9f14

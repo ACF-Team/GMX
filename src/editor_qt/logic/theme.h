@@ -39,6 +39,7 @@ namespace gmx::editor
 		ViewLineFine,
 		ViewObject,
 		ViewSelected,
+		ViewTrigger,
 		ViewText,
 		AxisX,
 		AxisY,

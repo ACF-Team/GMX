@@ -218,7 +218,7 @@ namespace gmx::editor
 				marked += lines;
 				continue;
 			}
-			painter.setPen(QPen(box.trigger ? selected.darker(125) : line, 1.0));
+			painter.setPen(QPen(box.trigger ? look(Color::ViewTrigger) : line, 1.0));
 			painter.drawLines(lines);
 		}
 		painter.setPen(QPen(selected, 2.0, Qt::SolidLine, Qt::RoundCap));
@@ -235,7 +235,7 @@ namespace gmx::editor
 		shapes.plain = look(panel_.state.shading == Shading::Wireframe ? Color::ViewObject : Color::ViewBack).rgba();
 		shapes.back = look(Color::ViewBack).rgba();
 		shapes.lines = Grid();
-		const auto line = look(Color::ViewObject).rgba(), selected = look(Color::ViewSelected).rgba(), trigger = look(Color::ViewSelected).darker(125).rgba();
+		const auto line = look(Color::ViewObject).rgba(), selected = look(Color::ViewSelected).rgba(), trigger = look(Color::ViewTrigger).rgba();
 		const QColor fill = look(Color::ViewBack);
 		for (const auto& box : BoxesIn(panel_.app.editor, shown_, panel_.state.shading, width(), height(), level))
 		{

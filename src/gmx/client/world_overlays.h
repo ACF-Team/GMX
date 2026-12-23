@@ -5,7 +5,7 @@
 
 #include <functional>
 
-// Decals and shadows on a GMX map's own surfaces (client/world_effects_patch.h), as the engine puts them on a BSP's.
+// Decals and shadows on a GMX map's own surfaces (client/world_effects.h), as the engine puts them on a BSP's.
 // A decal is cut from the surfaces around where it's shot, projected along the front of the nearest one, and lit by
 // their lightmaps. A shadow is cut from those facing it in its volume, with its texture and fade where the engine's
 // ShadowInfo_t has them. Both are drawn after the map's opaque surfaces, with the engine's materials.

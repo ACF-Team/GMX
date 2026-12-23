@@ -3,6 +3,7 @@
 #include "gmx/client/draw_host.h"
 #include "gmx/client/frame_profile.h"
 #include "gmx/client/level_renderer.h"
+#include "gmx/client/live_meshes.h"
 #include "gmx/client/render_thread.h"
 #include "gmx/level/level.h"
 #include "gmx/log.h"
@@ -365,7 +366,7 @@ namespace gmx::client
 			// finer ground than it had. Any of them when the sun turns a tenth of a degree
 			auto eye = view->origin + view->frame;
 			int resets = api->DeviceResets();
-			const auto ground = GroundMeshesMade();
+			const auto ground = GroundMeshesMade() + LiveMeshChanges();
 			const auto drawnFrame = static_cast<std::uint64_t>(state.frames);
 			constexpr std::array<int, SunCascades> Every = {1, 2, 4, 0};
 			std::array<bool, SunCascades> draw{};

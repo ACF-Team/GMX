@@ -5,6 +5,8 @@
 #include "gmx/client/frame_profile.h"
 #include "gmx/client/game_files.h"
 #include "gmx/client/level_renderer_sites.h"
+#include "gmx/client/live_meshes.h"
+#include "gmx/math/transform.h"
 #include "gmx/client/mesh_desc.h"
 #include "gmx/client/render_space.h"
 #include "gmx/client/render_thread.h"
@@ -652,6 +654,51 @@ namespace gmx::client
 		/// Squares SeaNearView gives at most
 		constexpr std::size_t SeaAreasKept = 64;
 
+		struct LivePlace
+		{
+			math::Matrix3x4d matrix;
+			/// Different when that is
+			std::uint64_t version = 0;
+		};
+		struct LiveMesh
+		{
+			int place = 0;
+			math::Vector3d corner;
+			/// By name, in Live::materials
+			const std::string* material = nullptr;
+			/// The shader API's, or one of the material system's
+			GmxWorldMesh mesh{};
+			void* own = nullptr;
+			/// From its corner
+			partition::Bounds bounds;
+			/// Its indices
+			std::uint32_t count = 0;
+			/// In the world, as its place was at version
+			partition::Bounds world;
+			std::uint64_t version = 0;
+		};
+		struct LiveMarks
+		{
+			int place = 0;
+			math::Vector3d corner;
+			LiveMarkKind kind{};
+			int layer = 0;
+			GmxMarks marks{};
+			partition::Bounds bounds;
+		};
+		/// What an editor draws with the level (client/live_meshes.h)
+		struct Live
+		{
+			std::unordered_map<int, LivePlace> places;
+			std::unordered_map<int, LiveMesh> meshes;
+			std::unordered_map<int, LiveMarks> marks;
+			/// Held once they're used
+			std::map<std::string, SweepMaterial> materials;
+			int last = 0;
+			std::uint64_t changes = 1;
+			bool shown = true;
+		};
+
 		struct State
 		{
 			/// A level with baked light hasn't been drawn yet
@@ -685,6 +732,7 @@ namespace gmx::client
 			void* writeZ = nullptr;
 			/// The dynamic lights' texture, kept from the first
 			void* cookie = nullptr;
+			Live live;
 		};
 
 		State& Current()
@@ -1091,6 +1139,14 @@ namespace gmx::client
 		}
 
 		void FreeWorldCells(std::vector<WorldCell>& cells);
+
+		void TakeMaterials(State& state)
+		{
+			if (state.materials)
+				return;
+			state.materials = HostNow().Materials();
+			state.hardware = HostNow().HardwareConfig();
+		}
 
 		void Release(State& state)
 		{
@@ -2757,6 +2813,26 @@ namespace gmx::client
 			batch.pieces.push_back(piece);
 		}
 
+		/// Referenced. Its carrier only when the shader API can draw world meshes with it
+		SweepMaterial HoldMaterial(State& state, void* context, const std::string& name)
+		{
+			auto* material = WorldMaterial(state, name);
+			if (!material)
+				return {};
+			Virtual<void (*)(void*)>(material, layout.materialAddRefSlot)(material);
+			// the mapping size precaches the material, which its vertex format needs
+			Virtual<int (*)(void*)>(material, layout.mappingWidthSlot)(material);
+			SweepMaterial held{material, (Virtual<std::uint64_t (*)(void*)>(material, layout.vertexFormatSlot)(material) & VertexTangents) != 0};
+			held.width = static_cast<float>(std::max(1, Virtual<int (*)(void*)>(material, layout.mappingWidthSlot)(material)));
+			held.height = static_cast<float>(std::max(1, Virtual<int (*)(void*)>(material, layout.mappingHeightSlot)(material)));
+			held.alphaTested = Virtual<bool (*)(void*)>(material, layout.isAlphaTestedSlot)(material);
+			// LightmappedGeneric's vertex shader takes a world mesh's place, others' don't
+			auto vmt = LoadVmt("materials/" + name + ".vmt");
+			if (vmt && vmt->shader == "lightmappedgeneric")
+				held.carrier = MakeMesh(context, material, std::vector<Vertex>(3), {0, 1, 2});
+			return held;
+		}
+
 		void Build(State& state, const level::Level& level)
 		{
 			auto started = std::chrono::steady_clock::now();
@@ -3093,23 +3169,11 @@ namespace gmx::client
 				auto& held = graphics->sweepMaterials[index];
 				if (held.material)
 					return;
-				auto* material = WorldMaterial(state, level.MaterialName(index));
-				if (!material)
+				held = HoldMaterial(state, *context, level.MaterialName(index));
+				if (!held.material)
 					return;
-				Virtual<void (*)(void*)>(material, layout.materialAddRefSlot)(material);
-				// the mapping size precaches the material, which its vertex format needs
-				Virtual<int (*)(void*)>(material, layout.mappingWidthSlot)(material);
-				held = {material, (Virtual<std::uint64_t (*)(void*)>(material, layout.vertexFormatSlot)(material) & VertexTangents) != 0};
-				held.width = static_cast<float>(std::max(1, Virtual<int (*)(void*)>(material, layout.mappingWidthSlot)(material)));
-				held.height = static_cast<float>(std::max(1, Virtual<int (*)(void*)>(material, layout.mappingHeightSlot)(material)));
-				held.alphaTested = Virtual<bool (*)(void*)>(material, layout.isAlphaTestedSlot)(material);
-				// LightmappedGeneric's vertex shader takes a world mesh's place, others' don't
-				auto vmt = LoadVmt("materials/" + level.MaterialName(index) + ".vmt");
-				if (vmt && vmt->shader == "lightmappedgeneric")
-					held.carrier = MakeMesh(*context, material, std::vector<Vertex>(3), {0, 1, 2});
 				if (!held.carrier && graphics->worldMeshes)
-					Log::Info("map {}: its sweeps are drawn as the material system's meshes, {} ({}) can't be otherwise", level.name, level.MaterialName(index),
-						vmt ? vmt->shader : "no material file");
+					Log::Info("map {}: its sweeps are drawn as the material system's meshes, {} can't be otherwise", level.name, level.MaterialName(index));
 				graphics->worldMeshes = graphics->worldMeshes && held.carrier;
 			};
 			if (state.level)
@@ -4338,6 +4402,118 @@ namespace gmx::client
 			std::vector<std::vector<GmxWorldDraw>> byMaterial_;
 		};
 
+		partition::Bounds Moved(const partition::Bounds& bounds, const math::Vector3d& corner, const math::Matrix3x4d& matrix)
+		{
+			auto world = Empty;
+			for (int i = 0; i < 8; ++i)
+				Grow(world, math::VectorTransform(corner + math::Vector3d{i & 1 ? bounds.max.x : bounds.min.x, i & 2 ? bounds.max.y : bounds.min.y, i & 4 ? bounds.max.z : bounds.min.z}, matrix));
+			return world;
+		}
+
+		ViewMatrix Rows(const math::Matrix3x4d& matrix)
+		{
+			ViewMatrix out{};
+			for (int row = 0; row < 3; ++row)
+			{
+				for (int column = 0; column < 4; ++column)
+					out.m[row][column] = static_cast<float>(matrix.m[row][column]);
+			}
+			out.m[3][3] = 1.0f;
+			return out;
+		}
+
+		/// An editor's meshes, those that let light through on their own
+		void DrawLive(State& state, void* c, const math::Vector3d& frame, const math::Vector3d& eye, const std::function<bool(const partition::Bounds&)>& visible,
+			bool depthOnly, bool translucent)
+		{
+			auto& live = state.live;
+			if (!live.shown || live.meshes.empty())
+				return;
+			/// By place and material
+			std::map<std::pair<int, const std::string*>, std::vector<GmxWorldDraw>> world;
+			std::map<int, std::vector<GmxWorldDraw>> depth;
+			std::vector<LiveMesh*> own;
+			std::unordered_map<int, math::Vector3d> eyes;
+			for (auto& [id, mesh] : live.meshes)
+			{
+				const auto& material = live.materials.at(*mesh.material);
+				if (Virtual<bool (*)(void*)>(material.material, layout.isTranslucentSlot)(material.material) != translucent)
+					continue;
+				const auto& place = live.places.at(mesh.place);
+				if (mesh.version != place.version)
+				{
+					mesh.world = Moved(mesh.bounds, mesh.corner, place.matrix);
+					mesh.version = place.version;
+				}
+				if (!visible(mesh.world))
+					continue;
+				if (mesh.own)
+				{
+					own.push_back(&mesh);
+					continue;
+				}
+				auto [from, fresh] = eyes.try_emplace(mesh.place);
+				if (fresh)
+					from->second = math::VectorTransform(eye, math::MatrixInvert(place.matrix));
+				const auto offset = (mesh.corner - from->second).ToFloat();
+				const GmxWorldDraw draw{mesh.mesh.block, mesh.mesh.vertexOffset, mesh.mesh.firstIndex, mesh.count, mesh.mesh.wide, mesh.mesh.bump, {offset.x, offset.y, offset.z}, 0, 0, 0};
+				if (depthOnly && !material.alphaTested && state.writeZ)
+					depth[mesh.place].push_back(draw);
+				else
+					world[{mesh.place, mesh.material}].push_back(draw);
+			}
+			auto drawWorld = [&](int placeId, void* material, void* carrier, std::vector<GmxWorldDraw>& list) {
+				std::ranges::sort(list, {}, [](const GmxWorldDraw& draw) { return std::tuple(draw.block, draw.wide, draw.bump); });
+				auto matrix = live.places.at(placeId).matrix;
+				matrix.SetOrigin(eye - frame);
+				Virtual<void (*)(void*, void*, void*)>(c, layout.bindSlot)(c, material, nullptr);
+				if (material != state.writeZ)
+					BindLight(state, c, material, NoPage);
+				Virtual<void (*)(void*)>(c, layout.pushMatrixSlot)(c);
+				const auto rows = Rows(matrix);
+				Virtual<void (*)(void*, const ViewMatrix*)>(c, layout.loadMatrixSlot)(c, &rows);
+				auto draws = std::make_shared<const std::vector<GmxWorldDraw>>(std::move(list));
+				// a run has one kind of vertex
+				for (std::size_t first = 0; first < draws->size();)
+				{
+					auto end = first + 1;
+					while (end < draws->size() && (*draws)[end].bump == (*draws)[first].bump)
+						++end;
+					if (QueueOnRenderThread([draws, first, end] { HostNow().ShaderApi()->SetWorldDraws(draws->data() + first, static_cast<int>(end - first)); }))
+					{
+						Virtual<void (*)(void*, int, int)>(carrier, DrawSlot)(carrier, -1, 0);
+						QueueOnRenderThread([draws] { HostNow().ShaderApi()->SetWorldDraws(nullptr, 0); });
+					}
+					first = end;
+				}
+				Virtual<void (*)(void*)>(c, layout.popMatrixSlot)(c);
+			};
+			const auto carrier = std::ranges::find_if(live.materials, [](const auto& each) { return each.second.carrier != nullptr; });
+			for (auto& [place, list] : depth)
+				drawWorld(place, state.writeZ, carrier->second.carrier, list);
+			for (auto& [key, list] : world)
+			{
+				const auto& material = live.materials.at(*key.second);
+				drawWorld(key.first, material.material, material.carrier, list);
+			}
+			std::ranges::sort(own, {}, [](const LiveMesh* mesh) { return mesh->material; });
+			for (const auto* mesh : own)
+			{
+				const auto& material = live.materials.at(*mesh->material);
+				auto* drawn = depthOnly && !material.alphaTested && state.writeZ ? state.writeZ : material.material;
+				Virtual<void (*)(void*, void*, void*)>(c, layout.bindSlot)(c, drawn, nullptr);
+				if (drawn == material.material)
+					BindLight(state, c, drawn, NoPage);
+				auto matrix = live.places.at(mesh->place).matrix;
+				matrix.SetOrigin(math::VectorTransform(mesh->corner, matrix) - frame);
+				const auto rows = Rows(matrix);
+				Virtual<void (*)(void*)>(c, layout.pushMatrixSlot)(c);
+				Virtual<void (*)(void*, const ViewMatrix*)>(c, layout.loadMatrixSlot)(c, &rows);
+				Virtual<void (*)(void*, int, int)>(mesh->own, DrawSlot)(mesh->own, -1, 0);
+				Virtual<void (*)(void*)>(c, layout.popMatrixSlot)(c);
+			}
+		}
+
 		/// What the flashlights and dynamic lights reach, drawn again in flashlight mode, each light's pass scissored to
 		/// where it can be seen
 		void DrawLights(State& state, void* c, const math::Vector3d& frame, const math::Vector3d& eye,
@@ -4618,6 +4794,7 @@ namespace gmx::client
 						world.FlushSeen(drawGround);
 						grounded = true;
 					}
+					DrawLive(state, c, frame, eye, visible, depthOnly, false);
 					bound = nullptr;
 				}
 			}
@@ -4652,6 +4829,8 @@ namespace gmx::client
 						++timer.count;
 					}
 				}
+				DrawLive(state, c, frame, eye, visible, false, true);
+				bound = nullptr;
 			}
 			if (waters)
 				DrawWaters(state, c, frame, eye);
@@ -4750,13 +4929,9 @@ namespace gmx::client
 			}
 			return;
 		}
+		TakeMaterials(state);
 		if (!state.materials)
-		{
-			state.materials = HostNow().Materials();
-			state.hardware = HostNow().HardwareConfig();
-			if (!state.materials)
-				return;
-		}
+			return;
 		Release(state);
 		state.view.reset();
 		state.seaSight.reset();
@@ -4856,5 +5031,236 @@ namespace gmx::client
 		auto lo = mins + frame, hi = maxs + frame;
 		return lo.x <= sea.areaMax[0] && hi.x >= sea.areaMin[0] && lo.y <= sea.areaMax[1] && hi.y >= sea.areaMin[1] && lo.z <= sea.surface &&
 			hi.z >= sea.bottom;
+	}
+
+	int MakeLivePlace(const math::Matrix3x4d& matrix)
+	{
+		auto& live = Current().live;
+		live.places[++live.last] = {matrix, ++live.changes};
+		return live.last;
+	}
+
+	void SetLivePlace(int place, const math::Matrix3x4d& matrix)
+	{
+		auto& live = Current().live;
+		if (const auto found = live.places.find(place); found != live.places.end() && !(found->second.matrix == matrix))
+			found->second = {matrix, ++live.changes};
+	}
+
+	void FreeLivePlace(int place)
+	{
+		Current().live.places.erase(place);
+	}
+
+	int MakeLiveMesh(int place, const math::Vector3d& corner, const std::string& material, std::span<const LiveVertex> vertices, std::span<const std::uint32_t> indices)
+	{
+		auto& state = Current();
+		auto& live = state.live;
+		TakeMaterials(state);
+		if (!state.materials || vertices.empty() || indices.empty() || vertices.size() > 65536 || !live.places.contains(place))
+			return 0;
+		RenderContext context(state.materials);
+		if (!context)
+			return 0;
+		auto held = live.materials.find(material);
+		if (held == live.materials.end())
+		{
+			held = live.materials.emplace(material, HoldMaterial(state, *context, material)).first;
+			if (!HostNow().ShaderApi() && held->second.carrier)
+			{
+				Virtual<void (*)(void*, void*)>(*context, layout.destroyStaticMeshSlot)(*context, held->second.carrier);
+				held->second.carrier = nullptr;
+			}
+		}
+		const auto& look = held->second;
+		if (!look.material)
+			return 0;
+		LiveMesh made{place, corner, &held->first};
+		made.count = static_cast<std::uint32_t>(indices.size());
+		made.bounds = Empty;
+		std::vector<Vertex> whole;
+		if (!look.carrier || look.tangents)
+		{
+			whole.resize(vertices.size());
+			for (std::size_t v = 0; v < whole.size(); ++v)
+			{
+				const auto& in = vertices[v];
+				whole[v].position = in.position;
+				whole[v].normal = in.normal;
+				whole[v].base[0] = in.texel[0];
+				whole[v].base[1] = in.texel[1];
+				whole[v].color = in.color;
+				whole[v].specular = in.blend;
+			}
+			if (look.tangents)
+				Tangents(whole, std::vector<std::uint32_t>(indices.begin(), indices.end()));
+		}
+		for (const auto& vertex : vertices)
+			Grow(made.bounds, {vertex.position.x, vertex.position.y, vertex.position.z});
+		if (look.carrier)
+		{
+			auto bytes = [](signed char (&out)[4], const math::Vector3f& from) {
+				const float parts[] = {from.x, from.y, from.z};
+				for (int k = 0; k < 3; ++k)
+					out[k] = static_cast<signed char>(std::lround(std::clamp(parts[k], -1.0f, 1.0f) * 127.0f));
+				out[3] = 0;
+			};
+			auto put = [&](GmxWorldVertex& out, const LiveVertex& in) {
+				out.position[0] = in.position.x;
+				out.position[1] = in.position.y;
+				out.position[2] = in.position.z;
+				bytes(out.normal, in.normal);
+				out.uv[0] = in.texel[0] / look.width;
+				out.uv[1] = in.texel[1] / look.height;
+				out.color = in.color;
+			};
+			std::vector<GmxWorldVertex> plain;
+			std::vector<GmxWorldBumpVertex> bumped;
+			if (look.tangents)
+			{
+				bumped.resize(vertices.size());
+				for (std::size_t v = 0; v < vertices.size(); ++v)
+				{
+					put(bumped[v].vertex, vertices[v]);
+					bytes(bumped[v].tangentS, whole[v].tangentS);
+					bytes(bumped[v].tangentT, whole[v].tangentT);
+				}
+			}
+			else
+			{
+				plain.resize(vertices.size());
+				for (std::size_t v = 0; v < vertices.size(); ++v)
+					put(plain[v], vertices[v]);
+			}
+			if (!HostNow().ShaderApi()->MakeWorldMesh(look.tangents ? static_cast<const void*>(bumped.data()) : plain.data(), static_cast<int>(vertices.size()), look.tangents, indices.data(),
+					static_cast<int>(indices.size()), nullptr, 0, made.mesh))
+				return 0;
+		}
+		else
+		{
+			made.own = MakeMesh(*context, look.material, whole, std::vector<std::uint16_t>(indices.begin(), indices.end()));
+			if (!made.own)
+				return 0;
+		}
+		++live.changes;
+		live.meshes.emplace(++live.last, std::move(made));
+		return live.last;
+	}
+
+	void FreeLiveMesh(int mesh)
+	{
+		auto& state = Current();
+		const auto found = state.live.meshes.find(mesh);
+		if (found == state.live.meshes.end())
+			return;
+		if (found->second.own)
+		{
+			RenderContext context(state.materials);
+			if (context)
+				Virtual<void (*)(void*, void*)>(*context, layout.destroyStaticMeshSlot)(*context, found->second.own);
+		}
+		else
+		{
+			auto free = [mesh = found->second.mesh] { HostNow().ShaderApi()->FreeWorldMesh(mesh); };
+			if (!QueueOnRenderThread(free))
+				free();
+		}
+		state.live.meshes.erase(found);
+		++state.live.changes;
+	}
+
+	void ShowLiveMeshes(bool shown)
+	{
+		Current().live.shown = shown;
+	}
+
+	std::uint64_t LiveMeshChanges()
+	{
+		return Current().live.changes;
+	}
+
+	int MakeLiveMarks(int place, const math::Vector3d& corner, LiveMarkKind kind, int layer, std::span<const LiveMark> marks)
+	{
+		auto& live = Current().live;
+		auto* api = HostNow().ShaderApi();
+		if (!api || marks.empty() || !live.places.contains(place))
+			return 0;
+		static_assert(sizeof(LiveMark) == sizeof(GmxMark) && offsetof(LiveMark, color) == offsetof(GmxMark, color));
+		LiveMarks made{place, corner, kind, layer};
+		if (!api->MakeMarks(reinterpret_cast<const GmxMark*>(marks.data()), static_cast<int>(marks.size()), made.marks))
+			return 0;
+		made.bounds = Empty;
+		for (const auto& mark : marks)
+			Grow(made.bounds, {mark.position.x, mark.position.y, mark.position.z});
+		live.marks.emplace(++live.last, made);
+		return live.last;
+	}
+
+	void FreeLiveMarks(int marks)
+	{
+		auto& live = Current().live;
+		const auto found = live.marks.find(marks);
+		if (found == live.marks.end())
+			return;
+		auto free = [marks = found->second.marks] { HostNow().ShaderApi()->FreeMarks(marks); };
+		if (!QueueOnRenderThread(free))
+			free();
+		live.marks.erase(found);
+	}
+
+	void DrawLiveMarks(const LevelSpace& space, const LiveMarkLook& look)
+	{
+		const auto& live = Current().live;
+		std::vector<std::pair<const LiveMarks*, math::Matrix3x4d>> seen;
+		for (const auto& [id, marks] : live.marks)
+		{
+			if (!(look.layers >> marks.layer & 1))
+				continue;
+			auto matrix = live.places.at(marks.place).matrix;
+			const auto world = Moved(marks.bounds, marks.corner, matrix);
+			if (!InView(space.frustum, world.min - space.frame, world.max - space.frame))
+				continue;
+			matrix.SetOrigin(math::VectorTransform(marks.corner, matrix) - space.frame);
+			seen.emplace_back(&marks, matrix);
+		}
+		if (seen.empty())
+			return;
+		std::ranges::sort(seen, {}, [](const auto& each) { return std::tuple(each.first->kind, each.first->marks.block); });
+		const bool orthographic = space.projection[15] != 0.0;
+		// the depth's row turned round: near is 1 and far 0
+		auto toClip = space.projection;
+		for (std::size_t column = 0; column < 4; ++column)
+			toClip[8 + column] = toClip[12 + column] - toClip[8 + column];
+		LevelMatrix viewed{};
+		for (std::size_t row = 0; row < 4; ++row)
+			for (std::size_t column = 0; column < 4; ++column)
+				for (std::size_t k = 0; k < 4; ++k)
+					viewed[row * 4 + column] += toClip[row * 4 + k] * space.view[k * 4 + column];
+		auto draws = std::make_shared<std::vector<GmxMarkDraw>>();
+		for (const auto& [marks, matrix] : seen)
+		{
+			auto& draw = draws->emplace_back();
+			draw.block = marks->marks.block;
+			draw.first = marks->marks.first;
+			draw.count = marks->marks.count;
+			draw.kind = static_cast<GmxMarkKind>(marks->kind);
+			for (int row = 0; row < 4; ++row)
+			{
+				for (int column = 0; column < 4; ++column)
+				{
+					double sum = column == 3 ? viewed[static_cast<std::size_t>(row * 4 + 3)] : 0.0;
+					for (int k = 0; k < 3; ++k)
+						sum += viewed[static_cast<std::size_t>(row * 4 + k)] * matrix.m[k][column];
+					draw.toClip[row * 4 + column] = static_cast<float>(sum);
+				}
+			}
+			draw.size = look.size;
+			draw.nearer = orthographic ? 0.0f : look.nearer * 0.001f;
+			// as far as that is across the picture's height
+			draw.push = orthographic ? static_cast<float>(-look.nearer * 0.002 * space.projection[10] / space.projection[5]) : 0.0f;
+			draw.fade = look.fade;
+			draw.over = look.over;
+		}
+		QueueOnRenderThread([draws] { HostNow().ShaderApi()->DrawMarks(draws->data(), static_cast<int>(draws->size())); });
 	}
 }

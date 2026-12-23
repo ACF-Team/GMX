@@ -54,6 +54,7 @@ namespace gmx::editor
 	/// A closed mesh, but for a plane, that fills a box. Its places are from origin
 	hammermesh::MeshData MakeShape(ShapeKind kind, const Box& box, const ShapeSettings& settings, const std::string& material, const math::Vector3d& origin);
 
-	/// As Hammer aligns a new brush's face to the world, 0.25 units a texel. normal is in the mesh's own space, and matrix goes from there to the world
+	/// As Hammer aligns a new brush's face to the world, 0.25 units a texel. normal is in the mesh's own space, and matrix
+	/// goes from there to the world
 	hammermesh::FaceMapping WorldMapping(const math::Vector3d& normal, const math::Matrix3x4d& matrix);
 }

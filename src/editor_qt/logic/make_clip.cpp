@@ -524,6 +524,9 @@ namespace gmx::editor
 			keep_ = to == "Front" ? ClipSide::Front : to == "Back" ? ClipSide::Back : ClipSide::Both;
 			changed(false);
 		})));
+		// both halves are filled as objects, and in a mesh there's nothing open
+		if (keep_ == ClipSide::Both)
+			return rows;
 		Property fill;
 		fill.kind = Property::Kind::Check;
 		fill.value = fill_;

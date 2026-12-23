@@ -20,7 +20,7 @@ namespace gmx::editor
 	class LevelMaker : public QObject
 	{
 	public:
-		static constexpr std::size_t MostObjects = 20000;
+		static constexpr std::size_t MostObjects = Editor::MostLive;
 
 		/// Null when gmxbsp isn't beside the editor
 		static std::unique_ptr<LevelMaker> Make(Editor& editor, const QString& game);

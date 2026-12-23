@@ -71,10 +71,21 @@ namespace gmx::editor
 
 		std::vector<ShapeLine> Grid() const;
 		/// For what draws the view
-		ViewShapes Shapes() const;
+		ViewShapes Shapes();
+		/// What handles and an operation draw over it
+		void AddTools(ViewShapes& shapes) const;
+		Pointer At(const QMouseEvent& event) const;
+		Pointer At(const QPointF& at, Qt::KeyboardModifiers modifiers) const;
+		/// Starts what a handle under it does
+		bool Grab(const Pointer& at);
+		/// Whether an operation runs here
+		bool Runs() const;
+		/// Takes the mouse for one that began, or lets go after it
+		void FollowRunning();
+		bool Give(OperationInput::Kind kind, const Pointer& at, Qt::MouseButton button = Qt::NoButton, double notches = 0.0);
 		void DrawObjects(QPainter& painter) const;
 		void DrawGrid(QPainter& painter) const;
-		void DrawOverlay(QPainter& painter) const;
+		void DrawOverlay(QPainter& painter, const ViewShapes& shapes) const;
 		std::vector<Ball> Balls() const;
 		QPointF AxesMiddle() const;
 		/// Whether they and the buttons under them show
@@ -107,11 +118,16 @@ namespace gmx::editor
 		double zoomed_ = 0.0;
 		bool menu_ = false;
 		std::optional<Fly> fly_;
+		/// It has the mouse for an operation, which has gone this far round the view's edges
+		bool running_ = false;
+		QPointF wrapped_;
 		QTimer* flying_;
 		QElapsedTimer flown_;
 		QPointF last_;
 		QPointF pressed_;
 		int over_ = -1;
+		/// Over a handle
+		bool hot_ = false;
 	};
 
 	/// A view of the map, and its menus

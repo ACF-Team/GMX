@@ -1,5 +1,7 @@
 #include "editor_qt/look.h"
 
+#include "editor_qt/logic/view_shapes.h"
+
 #include <QApplication>
 #include <QDir>
 #include <QFile>
@@ -339,5 +341,22 @@ QPushButton:hover { background: %16; }
 			.arg(Css(self(Color::Line)), Css(self(Color::Button)))
 			.arg(Px(70))
 			.arg(Css(self(Color::ButtonHover)));
+	}
+
+	MarkColors MarkColorsOf(const Look& look)
+	{
+		MarkColors colors;
+		colors.wire = look(Color::ViewObject).rgba();
+		colors.selected = look(Color::ViewSelected).rgba();
+		colors.edge = qRgba(0, 0, 0, 200);
+		colors.vertex = qRgba(0, 0, 0, 255);
+		colors.active = qRgba(255, 255, 255, 255);
+		auto face = look(Color::ViewSelected);
+		face.setAlpha(72);
+		colors.face = face.rgba();
+		constexpr Color axes[] = {Color::AxisX, Color::AxisY, Color::AxisZ};
+		for (int i = 0; i < 3; ++i)
+			colors.axes[i] = look(axes[i]).rgba();
+		return colors;
 	}
 }

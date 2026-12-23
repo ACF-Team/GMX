@@ -576,38 +576,11 @@ namespace gmx::editor
 
 	std::optional<PropertyPanel> LastOperation(Editor& editor)
 	{
-		const auto& moved = editor.LastMove();
-		if (!moved)
+		auto* last = editor.Last();
+		auto rows = last ? last->Settings(editor, [&editor](bool again) { editor.DoAgain(again); }) : std::vector<PropertyRow>();
+		if (rows.empty())
 			return std::nullopt;
-		PropertyPanel panel{"Move", {}, true, nullptr, nullptr};
-		for (std::size_t axis = 0; axis < 3; ++axis)
-		{
-			auto number = Number({}, moved->by[axis], editor.snap ? editor.grid : 1.0, [&editor, axis](double to, bool again) {
-				if (!editor.LastMove())
-					return;
-				auto changed = *editor.LastMove();
-				changed.by[axis] = to;
-				editor.MoveAgain(changed, again);
-			});
-			number.atRight = true;
-			number.wholeSteps = editor.snap;
-			number.min = -2.0 * Farthest;
-			number.max = 2.0 * Farthest;
-			panel.rows.push_back(Row(axis == 0 ? "Move X" : Axes[axis], {std::move(number)}));
-		}
-		Property orientation;
-		orientation.kind = Property::Kind::Choice;
-		orientation.choices = {{"global", "Global"}, {"local", "Local"}};
-		orientation.value = std::string(moved->local ? "local" : "global");
-		orientation.set = [&editor](const Value& to, bool) {
-			if (!editor.LastMove())
-				return;
-			auto changed = *editor.LastMove();
-			changed.local = std::get<std::string>(to) == "local";
-			editor.MoveAgain(changed, false);
-		};
-		panel.rows.push_back(Row("Orientation", {std::move(orientation)}));
-		return panel;
+		return PropertyPanel{last->Name(), std::move(rows), true, nullptr, nullptr};
 	}
 
 	std::string PathOf(const Editor& editor, const Object& object)
@@ -627,7 +600,8 @@ namespace gmx::editor
 			const auto& mesh = std::get<MeshPtr>(active->shape);
 			const auto count = editor.selectMode == 0 ? mesh->VertexCount() : editor.selectMode == 1 ? mesh->EdgeCount() : mesh->FaceCount();
 			constexpr const char* names[] = {"Verts", "Edges", "Faces"};
-			texts.push_back(std::string(names[editor.selectMode]) + " 0/" + NumberText(count));
+			const auto parts = editor.Parts();
+			texts.push_back(std::string(names[editor.selectMode]) + " " + NumberText(parts ? static_cast<double>(parts->Count()) : 0.0) + "/" + NumberText(count));
 		}
 		else
 			texts.push_back("Objects " + NumberText(static_cast<double>(editor.SelectedObjects())) + "/" + NumberText(static_cast<double>(editor.ObjectCount())));

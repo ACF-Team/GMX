@@ -5,6 +5,7 @@
 #include "editor/runs.h"
 #include "editor_qt/logic/navigate.h"
 #include "editor_qt/logic/numbers.h"
+#include "editor_qt/logic/transform.h"
 #include "gmx/math/transform.h"
 
 #include <algorithm>
@@ -123,6 +124,8 @@ namespace gmx::editor
 
 	LoadedMap Editor::Open(LoadedMap map)
 	{
+		running_.reset();
+		last_.reset();
 		auto was = std::exchange(map_, std::move(map));
 		selection.Clear();
 		mode = Mode::Object;
@@ -131,6 +134,11 @@ namespace gmx::editor
 		clicked_.reset();
 		before_.clear();
 		after_.clear();
+		partsBefore_.clear();
+		partsAfter_.clear();
+		parts_.reset();
+		editing_ = {};
+		shown_ = {.all = true};
 		kept_.reset();
 		keptIds_ = 0;
 		lastState_ = Map().State();
@@ -162,6 +170,8 @@ namespace gmx::editor
 		{
 			lastState_ = state;
 			before_[state] = KeepSelection();
+			if (parts_)
+				partsBefore_[state] = parts_;
 		}
 		map_.tree->Apply(edit);
 		map_.objects = Map().Objects().Size() - map_.tree->FolderCount();
@@ -188,17 +198,31 @@ namespace gmx::editor
 		bool selected = false;
 		for (const auto& change : edit.changes)
 		{
+			shown_.ids.push_back(change.Of());
+			if (shown_.touched.size() < MostLive)
+				shown_.touched.push_back(change.Of());
+			compiledChanged_ = compiledChanged_ || std::ranges::any_of(std::initializer_list<const ObjectPtr*>{&change.before, &change.after}, [](const ObjectPtr* object) {
+				return *object && !IsPlainMesh(**object);
+			});
+			// what's in it is hidden with it
+			const auto& folder = change.before ? change.before : change.after;
+			if (IsFolder(*folder) && (!change.before || !change.after || change.before->hidden != change.after->hidden || change.before->folder != change.after->folder))
+				shown_.all = true;
 			if (!change.after && selection.Has(change.Of()))
 			{
 				selection.Remove(change.Of());
 				selected = true;
 			}
 		}
-		if (!moving_)
-			moved_.reset();
+		if (!keeping_)
+			last_.reset();
 		if (!changing_)
 			changed_ = false;
-		LeavesEditMode();
+		if (!LeavesEditMode() && parts_)
+		{
+			if (const auto mesh = EditedMesh(); mesh && !parts_->Fits(*mesh))
+				parts_ = std::make_shared<const MeshParts>(MeshParts::Of(*mesh, static_cast<PartKind>(selectMode)));
+		}
 		Tell(What::Objects);
 		if (selected)
 			Tell(What::Selection);
@@ -208,7 +232,9 @@ namespace gmx::editor
 	{
 		if (what == What::Selection)
 		{
-			moved_.reset();
+			if (!keeping_)
+				last_.reset();
+			shown_.selection = true;
 			selectedObjects_.reset();
 			selectedFolders_.reset();
 			materialSlot = 0;
@@ -270,17 +296,29 @@ namespace gmx::editor
 
 	void Editor::SetMode(Mode to)
 	{
+		Cancel();
+		last_.reset();
+		if (editing_)
+			shown_.ids.push_back(editing_);
 		mode = to;
-		editing_ = to == Mode::Edit ? selection.Active() : Id{};
+		editing_ = to != Mode::Object ? selection.Active() : Id{};
+		const auto mesh = EditedMesh();
+		parts_ = to == Mode::Edit && mesh ? std::make_shared<const MeshParts>(MeshParts::Of(*mesh, static_cast<PartKind>(selectMode))) : nullptr;
+		shown_.ids.push_back(editing_);
+		shown_.selection = true;
 		tool = "tool.select_box";
 		Tell(What::Tools);
 	}
 
 	bool Editor::LeavesEditMode()
 	{
-		if (mode != Mode::Edit || (Active() && selection.Active() == editing_ && std::holds_alternative<MeshPtr>(Active()->shape)))
+		if (mode == Mode::Object || (Active() && selection.Active() == editing_ && std::holds_alternative<MeshPtr>(Active()->shape)))
 			return false;
 		mode = Mode::Object;
+		shown_.ids.push_back(editing_);
+		shown_.selection = true;
+		editing_ = {};
+		parts_.reset();
 		tool = "tool.select_box";
 		return true;
 	}
@@ -383,7 +421,7 @@ namespace gmx::editor
 	void Editor::Click(const ViewState& in, const Camera& camera, double x, double y, bool add)
 	{
 		// parts of the mesh are picked there
-		if (mode == Mode::Edit)
+		if (mode != Mode::Object)
 			return;
 		const auto found = SelectableAt(*this, in, camera, x, y);
 		const auto was = std::exchange(clicked_, std::nullopt);
@@ -413,7 +451,7 @@ namespace gmx::editor
 
 	void Editor::ClickForMenu(const ViewState& in, const Camera& camera, double x, double y)
 	{
-		if (mode == Mode::Edit)
+		if (mode != Mode::Object)
 			return;
 		const auto found = SelectableAt(*this, in, camera, x, y);
 		if (!found.empty() && std::ranges::none_of(found, [this](const ObjectPtr& object) { return IsSelected(*object); }))
@@ -467,6 +505,8 @@ namespace gmx::editor
 			{
 				before_.clear();
 				after_.clear();
+				partsBefore_.clear();
+				partsAfter_.clear();
 				keptIds_ = selection.Size();
 			}
 		}
@@ -475,6 +515,7 @@ namespace gmx::editor
 
 	void Editor::Undo(bool again)
 	{
+		Cancel();
 		auto& map = Map();
 		auto state = map.State();
 		if (again)
@@ -482,7 +523,19 @@ namespace gmx::editor
 		else
 		{
 			after_[state] = KeepSelection();
+			if (parts_)
+				partsAfter_[state] = parts_;
 			map.Undo();
+		}
+		const auto& partsFrom = again ? partsAfter_ : partsBefore_;
+		if (const auto parts = partsFrom.find(again ? map.State() : state); parts != partsFrom.end() && parts_)
+		{
+			if (const auto mesh = EditedMesh(); mesh && parts->second->Fits(*mesh))
+			{
+				parts_ = parts->second;
+				selectMode = static_cast<int>(parts_->kind);
+				Tell(What::Tools);
+			}
 		}
 		const auto& from = again ? after_ : before_;
 		const auto kept = from.find(again ? map.State() : state);
@@ -518,40 +571,6 @@ namespace gmx::editor
 			fn(object);
 			draft.Put(std::move(object));
 		});
-	}
-
-	Document::Fn Editor::Mover(Moved moved) const
-	{
-		return [this, moved](Document::Draft& draft) {
-			if (moved.by == Vector3d{})
-				return;
-			for (const auto& found : SelectedWithInside())
-			{
-				if (IsFolder(*found) || found->locked)
-					continue;
-				auto object = *found;
-				if (moved.local)
-					object.placement.origin = math::VectorTransform(moved.by, MatrixOf({object.placement.origin, object.placement.angles, {1.0, 1.0, 1.0}}));
-				else
-					object.placement.origin += moved.by;
-				draft.Put(std::move(object));
-			}
-		};
-	}
-
-	void Editor::MoveSelected(const Vector3d& by, bool local)
-	{
-		moved_.reset();
-		MoveAgain({by, local}, false);
-	}
-
-	void Editor::MoveAgain(const Moved& moved, bool again)
-	{
-		moving_ = true;
-		Change("Move", again || moved_.has_value(), Mover(moved));
-		moving_ = false;
-		moved_ = moved;
-		Tell(What::Tools);
 	}
 
 	void Editor::SetGrid(double size)

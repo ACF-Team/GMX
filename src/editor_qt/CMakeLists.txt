@@ -14,9 +14,13 @@ set(logicSources
 	logic/sample.cpp
 	logic/editor.cpp
 	logic/editor_commands.cpp
+	logic/editor_operations.cpp
+	logic/live_meshes.cpp
 	logic/settings.cpp
 	logic/store.cpp
 	logic/theme.cpp
+	logic/transform.cpp
+	logic/typed_numbers.cpp
 	logic/view_shapes.cpp
 )
 add_library(gmx_editor_logic STATIC ${logicSources})

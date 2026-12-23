@@ -1,6 +1,7 @@
 #include "editor_qt/logic/editor.h"
 
 #include "editor_qt/logic/navigate.h"
+#include "editor_qt/logic/transform.h"
 
 #include <algorithm>
 #include <cmath>
@@ -99,8 +100,10 @@ namespace gmx::editor
 		add("object.rename", "Rename", window_, "F2", "", [this] { window.rename(); }, [this, active] { return window.rename && active(); });
 		add("outliner.show_active", "Show Active", "Outliner", "Numpad .", "", [this] { window.showActive(); }, [this, active] { return window.showActive && active(); });
 		add("object.duplicate", "Duplicate Objects", objects, "Shift D", "", [this] { Duplicate(); }, selected);
+		add("object.move", "Move", "3D View", "G", "", [this] { Start(std::make_unique<MoveOperation>()); }, [this] {
+			return pointer.view && view && (mode == Mode::Object ? !selection.Empty() : parts_ && !parts_->Empty());
+		});
 		AddUnusable(objects, {
-			{"object.move", "Move", "G"},
 			{"object.rotate", "Rotate", "R"},
 			{"object.scale", "Scale", "S"},
 			{"object.join", "Join", "Ctrl J"},
@@ -242,15 +245,22 @@ namespace gmx::editor
 		int which = 0;
 		for (const auto& each : {SelectMode{"mesh.vertices", "Vertex", "1", "vertices"}, SelectMode{"mesh.edges", "Edge", "2", "edges"}, SelectMode{"mesh.faces", "Face", "3", "faces"}})
 		{
-			commands.Add({each.id, each.text, place, ParseKeys(each.keys), each.icon, [this, which] { selectMode = which; Tell(What::Tools); },
+			commands.Add({each.id, each.text, place, ParseKeys(each.keys), each.icon, [this, which] { SetSelectMode(static_cast<PartKind>(which)); },
 				[this] { return mode == Mode::Edit; }, [this, which] { return selectMode == which; }});
 			++which;
 		}
-		commands.Add({"mesh.xray", "Toggle X-Ray", place, ParseKeys("Alt Z"), "xray", nullptr});
+		commands.Add({"mesh.xray", "Toggle X-Ray", place, ParseKeys("Alt Z"), "xray", [this] { xray = !xray; Tell(What::View); }, nullptr, [this] { return xray; }});
+		auto pick = [&](const char* id, const char* text, const char* keys, std::function<void(MeshParts&, const hammermesh::MeshData&)> fn) {
+			commands.Add({id, text, place, ParseKeys(keys), {}, [this, fn = std::move(fn)] {
+				auto parts = *parts_;
+				fn(parts, *EditedMesh());
+				SetParts(std::move(parts));
+			}, [this] { return parts_ != nullptr; }});
+		};
+		pick("mesh.select_all", "All", "A", [](MeshParts& parts, const hammermesh::MeshData& mesh) { parts.SetAll(mesh, true); });
+		pick("mesh.select_none", "None", "Alt A", [](MeshParts& parts, const hammermesh::MeshData& mesh) { parts.SetAll(mesh, false); });
+		pick("mesh.select_invert", "Invert", "Ctrl I", [](MeshParts& parts, const hammermesh::MeshData& mesh) { parts.Invert(mesh); });
 		AddUnusable(place, {
-			{"mesh.select_all", "All", "A"},
-			{"mesh.select_none", "None", "Alt A"},
-			{"mesh.select_invert", "Invert", "Ctrl I"},
 			{"mesh.select_linked", "Select Linked", "Ctrl L"},
 			{"mesh.select_more", "More", "Ctrl Numpad +"},
 			{"mesh.select_less", "Less", "Ctrl Numpad -"},

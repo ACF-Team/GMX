@@ -5,6 +5,7 @@
 #include "editor_qt/drag.h"
 #include "editor_qt/game_views.h"
 #include "editor_qt/level_maker.h"
+#include "editor_qt/logic/live_meshes.h"
 #include "editor_qt/logic/settings.h"
 #include "editor_qt/logic/view_picture.h"
 #include "editor_qt/look.h"
@@ -149,6 +150,7 @@ namespace gmx::editor
 		if (!game_)
 			return ShowMessage(error);
 		makePicture = [this] { return game_->Make(); };
+		meshes_ = std::make_unique<LiveMeshes>(editor, game_->Meshes());
 		levels_ = LevelMaker::Make(editor, game);
 		if (levels_)
 		{
@@ -161,6 +163,16 @@ namespace gmx::editor
 		ShowLevel();
 		main_->Again();
 		main_->Tell(Editor::What::Map);
+	}
+
+	const LiveMeshes* Application::Meshes(bool wires)
+	{
+		editor.UpdateStage();
+		if (!meshes_)
+			return nullptr;
+		meshes_->SetColors(MarkColorsOf(Look::Get()));
+		meshes_->Update(wires);
+		return meshes_.get();
 	}
 
 	void Application::ShowLevel()
@@ -346,7 +358,7 @@ namespace gmx::editor
 				main_->ForgetCameras();
 				TakeFgds(editor, store);
 			}
-			if (what == Editor::What::Objects && levels_)
+			if (what == Editor::What::Objects && levels_ && editor.TakeCompiledChanged())
 				levels_->Want();
 			for (auto* host : std::vector(hosts_))
 				host->Tell(what);
@@ -393,7 +405,22 @@ namespace gmx::editor
 		if (qobject_cast<const QLineEdit*>(&widget) || widget.property("takesKeys").toBool() || widget.window() == preferences_)
 			return false;
 		const auto key = KeyOf(event);
-		if (!key)
+		if (editor.Running())
+		{
+			if (key)
+			{
+				OperationInput input;
+				input.kind = event.type() == QEvent::KeyRelease ? OperationInput::Kind::KeyUp : OperationInput::Kind::Key;
+				input.at = editor.pointer;
+				input.at.ctrl = key->ctrl;
+				input.at.shift = key->shift;
+				input.at.alt = key->alt;
+				input.key = *key;
+				editor.Input(input);
+			}
+			return true;
+		}
+		if (!key || event.type() == QEvent::KeyRelease)
 			return false;
 		auto* panel = Current();
 		const auto places = panel ? panel->Places() : std::vector<std::string_view>{"Window"};
@@ -448,7 +475,7 @@ namespace gmx::editor
 			return HandleCorners(*watched, *event);
 		if (event->type() == QEvent::Show && watched->isWidgetType())
 			Prepare(*static_cast<QWidget*>(watched));
-		if (event->type() != QEvent::KeyPress || !watched->isWidgetType())
+		if ((event->type() != QEvent::KeyPress && event->type() != QEvent::KeyRelease) || !watched->isWidgetType())
 			return false;
 		return PressKey(*static_cast<QWidget*>(watched), *static_cast<QKeyEvent*>(event));
 	}

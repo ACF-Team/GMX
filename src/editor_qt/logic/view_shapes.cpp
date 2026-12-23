@@ -112,7 +112,7 @@ namespace gmx::editor
 		return drawn;
 	}
 
-	std::vector<ShapeBox> BoxesIn(const Editor& editor, const Camera& camera, Shading shading, int width, int height, bool level)
+	std::vector<ShapeBox> BoxesIn(const Editor& editor, const Camera& camera, Shading shading, int width, int height, bool level, const std::function<bool(const Object&)>& drawn)
 	{
 		struct Found
 		{
@@ -124,7 +124,20 @@ namespace gmx::editor
 		const auto forward = camera.Forward(), from = camera.Position();
 		const double units = camera.UnitsPerPixel(height);
 		std::vector<Found> found;
-		auto add = [&](const ObjectPtr& object, const Box& world) {
+		const auto carried = editor.Carried();
+		auto add = [&](const ObjectPtr& was, const Box& before) {
+			const auto& object = editor.Shown(was->id);
+			if (!object || (drawn && drawn(*object)))
+				return;
+			auto world = before;
+			if (carried && editor.IsSelected(*object))
+			{
+				world = {};
+				for (int i = 0; i < 8; ++i)
+					world.Add(math::VectorTransform(before.Corner(i), *carried));
+			}
+			else if (object != was)
+				world = BoundsOf(*object);
 			const double radius = Length(world.Size()) * 0.5, depth = Dot(world.Centre() - from, forward);
 			const double pixel = camera.orthographic ? units : units * std::max(depth - radius, NearPlane) / camera.distance;
 			if (radius >= pixel * 1.5)
@@ -176,7 +189,9 @@ namespace gmx::editor
 			const auto* mesh = std::get_if<MeshPtr>(&shape);
 			const bool turned = each.object->placement.angles != Vector3d{} && mesh && *mesh && (*mesh)->VertexCount() <= 1000;
 			const auto own = turned ? OwnBoundsOf(*each.object) : each.world;
-			const auto matrix = MatrixOf(each.object->placement);
+			auto matrix = MatrixOf(each.object->placement);
+			if (carried && editor.IsSelected(*each.object))
+				matrix = math::ConcatTransforms(*carried, matrix);
 			for (int i = 0; i < 8; ++i)
 				box.corners[i] = turned ? math::VectorTransform(own.Corner(i), matrix) : own.Corner(i);
 			box.middle = each.world.Centre();

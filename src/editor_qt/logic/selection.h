@@ -59,8 +59,8 @@ namespace gmx::editor
 
 		void reserve(std::size_t count)
 		{
-			if (const auto slots = std::bit_ceil(count + count / 2 + 8); slots > slots_.size())
-				Resize(slots);
+			if (const auto room = std::bit_ceil(count + count / 2 + 8); room > slots_.size())
+				Resize(room);
 		}
 
 		/// None is never one of them
@@ -116,9 +116,9 @@ namespace gmx::editor
 			return at;
 		}
 
-		void Resize(std::size_t slots)
+		void Resize(std::size_t room)
 		{
-			const auto was = std::exchange(slots_, std::vector<Id>(slots));
+			const auto was = std::exchange(slots_, std::vector<Id>(room));
 			for (auto id : was)
 			{
 				if (id)

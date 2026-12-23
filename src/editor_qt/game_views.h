@@ -1,5 +1,6 @@
 #pragma once
 
+#include "editor_qt/logic/live_meshes.h"
 #include "editor_qt/logic/view_picture.h"
 
 #include <QString>
@@ -27,13 +28,17 @@ namespace gmx::editor
 		~GameViews();
 
 		std::unique_ptr<ViewPicture> Make();
+		MeshTarget& Meshes();
 		/// The compiled map the views draw, empty for none. ours: it's removed once there's another
 		void SetLevel(const std::filesystem::path& file, bool ours = false);
 
 	private:
 		explicit GameViews(editor_view::Renderer& renderer);
 
+		class Target;
+
 		editor_view::Renderer& renderer_;
+		std::unique_ptr<Target> meshes_;
 		/// The renderer's own, never shown
 		std::unique_ptr<QWindow> window_;
 	};

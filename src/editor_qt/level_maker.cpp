@@ -105,7 +105,7 @@ namespace gmx::editor
 		// another name each time: what's packed in a map has its name in it, and the game's renderer keeps what it has loaded
 		const auto file = folder_ / ("view" + std::to_string(++count_) + ".bsp");
 		auto path = [](const std::filesystem::path& from) { return QString::fromStdU16String(from.u16string()); };
-		process_->setArguments({"-game", game_ + "/garrysmod", "-gmxfast", "-out", path(file), path(folder_ / "map.gmxmap")});
+		process_->setArguments({"-game", game_ + "/garrysmod", "-gmxfast", "-gmxnomeshes", "-out", path(file), path(folder_ / "map.gmxmap")});
 		process_->start();
 	}
 

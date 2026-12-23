@@ -19,6 +19,23 @@ namespace gmx::editor
 		std::vector<ShapeLine> lines;
 		/// Never behind anything
 		std::vector<ShapeLine> over;
+		/// Over the picture
+		std::vector<FlatLine> flat;
+		std::vector<FlatText> texts;
+		/// Marks of the meshes, in this order
+		struct Marks
+		{
+			/// A bit for each MarkLayer
+			unsigned layers = 0;
+			/// In pixels
+			float size = 1.0f;
+			float fade = 1.0f;
+			bool over = false;
+			float nearer = 1.0f;
+		};
+		std::vector<Marks> marks;
+		/// Whether the meshes the editor draws are there
+		bool meshes = false;
 		/// The compiled map as the shading has it, or none of it
 		std::optional<Shading> level;
 		/// Its colour in wireframe, or solid

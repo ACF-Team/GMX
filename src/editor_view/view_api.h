@@ -25,6 +25,45 @@ namespace gmx::editor_view
 		Color color;
 	};
 
+	/// A corner of a mesh shown at once, from the mesh's own corner
+	struct MeshVertex
+	{
+		float place[3];
+		float normal[3];
+		/// In texels
+		float texel[2];
+		Color color;
+		/// A four-way blend material's weights
+		Color blend;
+	};
+
+	/// Three for a triangle, two for a line, one for a dot, from their own corner
+	struct Mark
+	{
+		float place[3];
+		Color color;
+	};
+	enum class MarkKind : int
+	{
+		Faces,
+		Lines,
+		Dots,
+	};
+
+	/// How marks of some layers are drawn
+	struct MarkLook
+	{
+		/// A bit each
+		unsigned layers;
+		/// A line's or dot's, in pixels
+		float size;
+		float fade;
+		/// Nothing is in front of them
+		bool over;
+		/// How much nearer than what they're on, in thousandths of the distance
+		float nearer;
+	};
+
 	enum class Look : int
 	{
 		/// Without the compiled map: only what's in the frame
@@ -65,6 +104,12 @@ namespace gmx::editor_view
 		const Line* linesOver;
 		int lineOverCount;
 
+		/// Over the map and its meshes, in this order
+		const MarkLook* marks;
+		int markCount;
+		/// Whether the meshes are drawn
+		bool meshes;
+
 		/// width by height, over it all, its colours multiplied by its alpha. Null for none
 		const Color* overlay;
 		/// Different when the overlay is
@@ -89,6 +134,18 @@ namespace gmx::editor_view
 		/// Whether LoadLevel is still at it
 		virtual bool Loading() = 0;
 
+		// Meshes and marks drawn with the level, from their place's space to the world by rows of 3 by 4. Ids are from 1,
+		// 0 for what couldn't be made. What's in a place goes before it
+		virtual int MakePlace(const double (&matrix)[12]) = 0;
+		virtual void SetPlace(int place, const double (&matrix)[12]) = 0;
+		virtual void FreePlace(int place) = 0;
+		/// Clockwise from the front, 65536 vertices at most
+		virtual int MakeMesh(int place, const double (&corner)[3], const char* material, const MeshVertex* vertices, int vertexCount, const unsigned* indices, int indexCount) = 0;
+		virtual void FreeMesh(int mesh) = 0;
+		/// layer is from 0 to 31
+		virtual int MakeMarks(int place, const double (&corner)[3], MarkKind kind, int layer, const Mark* marks, int count) = 0;
+		virtual void FreeMarks(int marks) = 0;
+
 		virtual void AddView(void* window) = 0;
 		virtual void RemoveView(void* window) = 0;
 		/// Into the window, on the thread that has it
@@ -99,7 +156,7 @@ namespace gmx::editor_view
 	};
 
 	/// Another number with every change here
-	inline constexpr int Version = 3;
+	inline constexpr int Version = 4;
 	/// gmx_editor_view.dll's export. Null for another version
 	using GetRendererFn = Renderer* (*)(int version);
 	inline constexpr const char* GetRendererName = "GmxEditorRenderer";

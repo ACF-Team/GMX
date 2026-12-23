@@ -2,6 +2,7 @@
 
 #include "editor_qt/area_host.h"
 #include "editor_qt/drag.h"
+#include "editor_qt/logic/live_meshes.h"
 #include "editor_qt/logic/menus.h"
 #include "editor_qt/logic/navigate.h"
 #include "editor_qt/logic/pages.h"
@@ -106,8 +107,55 @@ namespace gmx::editor
 		return picture_ ? nullptr : QWidget::paintEngine();
 	}
 
+	Pointer ViewCanvas::At(const QPointF& at, Qt::KeyboardModifiers modifiers) const
+	{
+		const auto from = FromMiddle(at);
+		return {&panel_.state, from.x(), from.y(), modifiers.testFlag(Qt::ControlModifier), modifiers.testFlag(Qt::ShiftModifier), modifiers.testFlag(Qt::AltModifier)};
+	}
+
+	Pointer ViewCanvas::At(const QMouseEvent& event) const
+	{
+		return At(event.position() + wrapped_, event.modifiers());
+	}
+
+	bool ViewCanvas::Runs() const
+	{
+		return panel_.app.editor.RunningIn() == &panel_.state;
+	}
+
+	void ViewCanvas::FollowRunning()
+	{
+		if (Runs() == running_)
+			return;
+		running_ = !running_;
+		wrapped_ = {};
+		if (running_)
+		{
+			HideTip();
+			setFocus();
+			grabMouse();
+			return;
+		}
+		drag_ = Drag::None;
+		releaseMouse();
+		MouseDrag::End();
+	}
+
+	bool ViewCanvas::Give(OperationInput::Kind kind, const Pointer& at, Qt::MouseButton button, double notches)
+	{
+		OperationInput input;
+		input.kind = kind;
+		input.at = at;
+		input.button = button == Qt::LeftButton ? OperationInput::Button::Left : button == Qt::RightButton ? OperationInput::Button::Right : button == Qt::MiddleButton ? OperationInput::Button::Middle : OperationInput::Button::None;
+		input.notches = notches;
+		const bool taken = panel_.app.editor.Input(input);
+		FollowRunning();
+		return taken;
+	}
+
 	void ViewCanvas::Go()
 	{
+		FollowRunning();
 		still_.start();
 		const auto& to = panel_.state.camera;
 		const int time = static_cast<int>(panel_.app.store.Number("smooth_view", 200.0));
@@ -231,11 +279,43 @@ namespace gmx::editor
 		painter.drawLines(marked);
 	}
 
-	ViewShapes ViewCanvas::Shapes() const
+	void ViewCanvas::AddTools(ViewShapes& shapes) const
+	{
+		const auto& editor = panel_.app.editor;
+		const auto colors = MarkColorsOf(Look::Get());
+		if (const auto* running = editor.Running())
+			return running->Draw(editor, panel_.state, colors, shapes);
+		if (panel_.state.overlays)
+		{
+			for (const auto& handles : editor.handles)
+				handles->Draw(editor, panel_.state, colors, shapes);
+		}
+	}
+
+	ViewShapes ViewCanvas::Shapes()
 	{
 		const auto& look = Look::Get();
 		const bool level = picture_->HasLevel();
+		auto& editor = panel_.app.editor;
+		const bool wires = panel_.state.shading == Shading::Wireframe;
+		const auto* meshes = panel_.app.Meshes(wires);
 		ViewShapes shapes;
+		if (meshes)
+		{
+			auto bit = [](MarkLayer layer) { return 1u << static_cast<unsigned>(layer); };
+			const float pixel = static_cast<float>(look.Scale());
+			const bool through = wires || editor.xray;
+			shapes.meshes = !wires;
+			if (wires)
+				shapes.marks.push_back({bit(MarkLayer::Wire), pixel, 1.0f, true, 0.0f});
+			shapes.marks.push_back({bit(MarkLayer::Selected), 2.0f * pixel, 1.0f, true, 0.0f});
+			shapes.marks.push_back({bit(MarkLayer::EditFaces), 1.0f, 1.0f, through, 0.3f});
+			shapes.marks.push_back({bit(MarkLayer::EditEdges), 1.25f * pixel, 1.0f, through, 0.6f});
+			shapes.marks.push_back({bit(MarkLayer::EditVertices), 6.0f * pixel, 1.0f, through, 0.9f});
+		}
+		auto drawn = [&](const Object& object) {
+			return meshes && meshes->Has(object.id) && (!editor.IsSelected(object) || meshes->Outlined(object.id) || object.id == editor.Editing());
+		};
 		if (level)
 			shapes.level = panel_.state.shading;
 		shapes.plain = look(panel_.state.shading == Shading::Wireframe ? Color::ViewObject : Color::ViewBack).rgba();
@@ -243,7 +323,7 @@ namespace gmx::editor
 		shapes.lines = Grid();
 		const auto line = look(Color::ViewObject).rgba(), selected = look(Color::ViewSelected).rgba(), trigger = look(Color::ViewTrigger).rgba();
 		const QColor fill = look(Color::ViewBack);
-		for (const auto& box : BoxesIn(panel_.app.editor, shown_, panel_.state.shading, width(), height(), level))
+		for (const auto& box : BoxesIn(editor, shown_, panel_.state.shading, width(), height(), level, drawn))
 		{
 			auto& to = box.selected ? shapes.over : shapes.lines;
 			for (const auto& edge : BoxEdges)
@@ -258,6 +338,7 @@ namespace gmx::editor
 					shapes.triangles.push_back({{box.corners[face[a]], box.corners[face[b]], box.corners[face[c]]}, color});
 			}
 		}
+		AddTools(shapes);
 		return shapes;
 	}
 
@@ -302,10 +383,30 @@ namespace gmx::editor
 		return {width() - inset_ - look.Px(10 + 30), look.Px(44 + 92 + 6 + i * 34), look.Px(30), look.Px(30)};
 	}
 
-	void ViewCanvas::DrawOverlay(QPainter& painter) const
+	void ViewCanvas::DrawOverlay(QPainter& painter, const ViewShapes& shapes) const
 	{
 		const auto& look = Look::Get();
 		const auto& state = panel_.state;
+		const QPointF middle_(width() / 2.0, height() / 2.0);
+		painter.setRenderHint(QPainter::Antialiasing);
+		for (const auto& line : shapes.flat)
+		{
+			QPolygonF points;
+			for (const auto& point : line.points)
+				points.push_back(middle_ + QPointF(point.x, point.y));
+			painter.setPen(line.color ? QPen(QColor::fromRgba(line.color), line.width, line.dashed ? Qt::DashLine : Qt::SolidLine) : QPen(Qt::NoPen));
+			painter.setBrush(line.fill ? QBrush(QColor::fromRgba(line.fill)) : QBrush(Qt::NoBrush));
+			line.closed ? painter.drawPolygon(points) : painter.drawPolyline(points);
+		}
+		painter.setBrush(Qt::NoBrush);
+		for (const auto& each : shapes.texts)
+		{
+			const auto text = Q(each.text);
+			const QRect line(static_cast<int>(middle_.x() + each.x), static_cast<int>(middle_.y() + each.y), look.Px(200), look.Px(19));
+			for (const auto& by : {QPoint(1, 1), QPoint(0, 1), QPoint(-1, 0), QPoint(1, 0), QPoint(0, 2)})
+				look.Text(painter, line.translated(by), text, QColor(0, 0, 0, 110));
+			look.Text(painter, line, text, look(Color::ViewText));
+		}
 		if (!state.overlays)
 			return;
 		painter.setRenderHint(QPainter::Antialiasing);
@@ -367,6 +468,7 @@ namespace gmx::editor
 
 	bool ViewCanvas::Render(QImage* to)
 	{
+		const auto shapes = Shapes();
 		const double scale = devicePixelRatioF();
 		const QSize pixels(static_cast<int>(width() * scale), static_cast<int>(height() * scale));
 		QImage overlay(pixels, QImage::Format_ARGB32_Premultiplied);
@@ -374,14 +476,13 @@ namespace gmx::editor
 		overlay.fill(Qt::transparent);
 		{
 			QPainter painter(&overlay);
-			DrawOverlay(painter);
+			DrawOverlay(painter, shapes);
 		}
 		if (overlay != overlay_)
 		{
 			overlay_ = std::move(overlay);
 			++version_;
 		}
-		const auto shapes = Shapes();
 		ViewFrame frame;
 		frame.window = reinterpret_cast<void*>(winId());
 		frame.width = pixels.width();
@@ -416,6 +517,9 @@ namespace gmx::editor
 				update();
 			return;
 		}
+		panel_.app.Meshes(false);
+		ViewShapes shapes;
+		AddTools(shapes);
 		QPainter painter(this);
 		painter.fillRect(rect(), Look::Get()(Color::ViewBack));
 		const bool gridFirst = !shown_.orthographic || !shown_.LooksFrom();
@@ -424,7 +528,14 @@ namespace gmx::editor
 		DrawObjects(painter);
 		if (!gridFirst)
 			DrawGrid(painter);
-		DrawOverlay(painter);
+		const Projector projector(shown_, size());
+		for (const auto& each : shapes.over)
+		{
+			painter.setPen(QPen(QColor::fromRgba(each.color), each.width));
+			if (const auto line = projector.Line(each.from, each.to))
+				painter.drawLine(*line);
+		}
+		DrawOverlay(painter, shapes);
 	}
 
 	void ViewCanvas::Start(Drag drag, Qt::MouseButton button)
@@ -544,6 +655,16 @@ namespace gmx::editor
 				EndFlying(event->button() == Qt::LeftButton);
 			return;
 		}
+		if (panel_.app.editor.Running())
+		{
+			if (Runs() && Give(OperationInput::Kind::Press, At(*event), event->button()))
+			{
+				menu_ = false;
+				return;
+			}
+			if (event->button() != Qt::MiddleButton)
+				return;
+		}
 		panel_.app.SetCurrent(&panel_);
 		setFocus(Qt::MouseFocusReason);
 		const auto at = event->position();
@@ -556,11 +677,31 @@ namespace gmx::editor
 		{
 			if (over_ == 12)
 				panel_.app.Run("view.perspective");
+			else if (Grab(At(*event)))
+				return;
 			else if (over_ >= 10)
 				Start(over_ == 10 ? Drag::Zoom : Drag::Pan, event->button());
 			else
 				Start(HasAxes() && QLineF(at, AxesMiddle()).length() < Look::Get().Px(46) ? Drag::Axes : Drag::Click, event->button());
 		}
+	}
+
+	bool ViewCanvas::Grab(const Pointer& at)
+	{
+		auto& editor = panel_.app.editor;
+		if (over_ >= 0 || !panel_.state.overlays)
+			return false;
+		editor.pointer = at;
+		for (auto handles = editor.handles.rbegin(); handles != editor.handles.rend(); ++handles)
+		{
+			if (auto operation = (*handles)->Grab(editor, at))
+			{
+				editor.Start(std::move(operation), true);
+				FollowRunning();
+				return true;
+			}
+		}
+		return false;
 	}
 
 	void ViewCanvas::mouseMoveEvent(QMouseEvent* event)
@@ -581,9 +722,30 @@ namespace gmx::editor
 				last_ = middle;
 			return;
 		}
+		if (panel_.app.editor.Running() && drag_ == Drag::None)
+		{
+			if (!Runs())
+				return;
+			Give(OperationInput::Kind::Move, At(*event));
+			if (running_ && !rect().contains(at.toPoint()))
+			{
+				const QPoint to(((static_cast<int>(at.x()) % width()) + width()) % width(), ((static_cast<int>(at.y()) % height()) + height()) % height());
+				if (MoveMouse(*event, mapToGlobal(to)))
+					wrapped_ += at - QPointF(to);
+			}
+			return;
+		}
 		panel_.app.SetCurrent(&panel_);
+		auto& editor = panel_.app.editor;
+		editor.pointer = At(*event);
 		if (event->buttons() == Qt::NoButton)
 		{
+			bool hot = false;
+			for (const auto& handles : editor.handles)
+				hot = handles->Hover(editor, editor.pointer) || hot;
+			if (hot || std::exchange(hot_, hot))
+				update();
+			hot_ = hot;
 			int over = -1;
 			if (HasAxes())
 			{
@@ -613,7 +775,24 @@ namespace gmx::editor
 			}
 			return;
 		}
-		if (drag_ == Drag::None || drag_ == Drag::Click)
+		if (drag_ == Drag::Click)
+		{
+			const auto tool = editor.toolDrags.find(editor.tool);
+			if (tool == editor.toolDrags.end() || QLineF(at, pressed_).length() < 4.0)
+				return;
+			editor.pointer = At(pressed_, event->modifiers());
+			if (auto operation = tool->second(editor.pointer))
+			{
+				drag_ = Drag::None;
+				MouseDrag::End();
+				editor.Start(std::move(operation), true);
+				FollowRunning();
+				if (Runs())
+					Give(OperationInput::Kind::Move, At(*event));
+			}
+			return;
+		}
+		if (drag_ == Drag::None)
 			return;
 		const auto global = event->globalPosition();
 		const auto by = global - last_;
@@ -648,6 +827,12 @@ namespace gmx::editor
 	void ViewCanvas::mouseReleaseEvent(QMouseEvent* event)
 	{
 		auto& editor = panel_.app.editor;
+		if (editor.Running() && drag_ == Drag::None)
+		{
+			if (Runs())
+				Give(OperationInput::Kind::Release, At(*event), event->button());
+			return;
+		}
 		const auto from = FromMiddle(event->position());
 		if (event->button() == Qt::RightButton && std::exchange(menu_, false) && drag_ == Drag::None)
 		{
@@ -660,7 +845,8 @@ namespace gmx::editor
 		const auto drag = std::exchange(drag_, Drag::None);
 		if (event->button() != Qt::LeftButton)
 			return;
-		if (drag == Drag::Click && QLineF(event->position(), pressed_).length() < 4.0)
+		const auto clicked = editor.toolClicks.find(editor.tool);
+		if (drag == Drag::Click && QLineF(event->position(), pressed_).length() < 4.0 && (clicked == editor.toolClicks.end() || !clicked->second(At(*event))))
 			editor.Click(panel_.state, shown_, from.x(), from.y(), event->modifiers() & Qt::ShiftModifier);
 		if (drag != Drag::Axes)
 			return;
@@ -694,6 +880,8 @@ namespace gmx::editor
 			FlyOn();
 			return editor.SetSpeed(editor.speed * std::pow(1.2, notches));
 		}
+		if (editor.Running() && (!Runs() || Give(OperationInput::Kind::Wheel, At(event->position() + wrapped_, event->modifiers()), Qt::NoButton, notches)))
+			return;
 		panel_.app.SetCurrent(&panel_);
 		auto& view = panel_.state;
 		const auto at = FromMiddle(event->position());
@@ -730,14 +918,25 @@ namespace gmx::editor
 	class ViewPanel::Header : public QWidget
 	{
 	public:
-		Header(ViewPanel& panel, Button* kind) : QWidget(&panel), panel_(panel), kind_(kind)
+		Header(ViewPanel& panel, Button* kind) : QWidget(&panel), panel_(panel), kind_(kind), status_(new Status(this, panel))
 		{
+			status_->hide();
 			kind_->setParent(this);
 			Make();
 		}
 
 		void Update()
 		{
+			const auto& editor = panel_.app.editor;
+			const auto status = editor.Running() && editor.RunningIn() == &panel_.state ? Q(editor.Running()->Status(editor)) : QString();
+			status_->setGeometry(rect());
+			status_->setVisible(!status.isEmpty());
+			status_->raise();
+			if (status_->text != status)
+			{
+				status_->text = status;
+				status_->update();
+			}
 			if (mode_ != panel_.app.editor.mode)
 				return Make();
 			ShowState();
@@ -996,8 +1195,29 @@ namespace gmx::editor
 		}
 
 	private:
+		/// An operation's numbers over the menus
+		class Status : public QWidget
+		{
+		public:
+			Status(QWidget* parent, const ViewPanel& panel) : QWidget(parent), panel_(panel) {}
+			QString text;
+
+		protected:
+			void paintEvent(QPaintEvent*) override
+			{
+				QPainter painter(this);
+				const auto& look = Look::Get();
+				painter.fillRect(rect(), Over(panel_.app, Color::ViewHeader));
+				look.Text(painter, rect().adjusted(look.Px(12), 0, -look.Px(12), 0), text, look(Color::Text));
+			}
+
+		private:
+			const ViewPanel& panel_;
+		};
+
 		ViewPanel& panel_;
 		Button* kind_;
+		Status* status_;
 		Button* modeButton_ = nullptr;
 		Button* orientation_ = nullptr;
 		/// The orientation there was room made for

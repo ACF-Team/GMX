@@ -3,6 +3,8 @@
 #include "editor_qt/logic/editor.h"
 
 #include <cstdint>
+#include <functional>
+#include <string>
 #include <vector>
 
 namespace gmx::editor
@@ -17,6 +19,46 @@ namespace gmx::editor
 		ShapeColor color = 0;
 		/// In pixels
 		float width = 1.0f;
+	};
+
+	/// Lines over a view's picture, in pixels from its middle, right and down positive
+	struct FlatLine
+	{
+		struct Point
+		{
+			double x = 0.0;
+			double y = 0.0;
+		};
+		std::vector<Point> points;
+		ShapeColor color = 0;
+		float width = 1.0f;
+		/// Back to its start
+		bool closed = false;
+		bool dashed = false;
+		/// Inside a closed one
+		ShapeColor fill = 0;
+	};
+	struct FlatText
+	{
+		double x = 0.0;
+		double y = 0.0;
+		std::string text;
+	};
+
+	/// What marks are drawn in
+	struct MarkColors
+	{
+		ShapeColor wire = 0;
+		ShapeColor selected = 0;
+		/// Edit Mode's
+		ShapeColor edge = 0;
+		ShapeColor vertex = 0;
+		ShapeColor active = 0;
+		/// A selected face's
+		ShapeColor face = 0;
+		ShapeColor axes[3] = {};
+
+		bool operator==(const MarkColors&) const = default;
 	};
 
 	/// The box an object is shown as
@@ -51,6 +93,7 @@ namespace gmx::editor
 	std::vector<ShapeLine> GridOf(const Camera& camera, const ViewState& state, double grid, int width, int height, double least, const GridColors& colors);
 
 	/// What's in a view, the far ones first. The smallest are left out when there are too many. With level only what the
-	/// compiled map doesn't show: what's selected, and entities near the eye
-	std::vector<ShapeBox> BoxesIn(const Editor& editor, const Camera& camera, Shading shading, int width, int height, bool level = false);
+	/// compiled map doesn't show: what's selected, and entities near the eye. drawn says what's shown in another way
+	std::vector<ShapeBox> BoxesIn(const Editor& editor, const Camera& camera, Shading shading, int width, int height, bool level = false,
+		const std::function<bool(const Object&)>& drawn = {});
 }

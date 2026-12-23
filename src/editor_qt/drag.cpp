@@ -40,6 +40,11 @@ namespace gmx::editor
 		return held.has_value();
 	}
 
+	void MouseDrag::End()
+	{
+		held.reset();
+	}
+
 	bool MouseDrag::Handle(const QObject& to, const QEvent& event)
 	{
 		switch (event.type())

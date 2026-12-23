@@ -81,7 +81,7 @@ namespace gmx::editor
 					out.nearest = 3.0;
 				}
 				constexpr editor_view::Look looks[] = {editor_view::Look::Lines, editor_view::Look::Clay, editor_view::Look::Textured, editor_view::Look::Lit};
-				out.look = shapes.level ? looks[static_cast<int>(*shapes.level)] : editor_view::Look::None;
+				out.look = shapes.level || shapes.meshes ? looks[static_cast<int>(shapes.level.value_or(Shading::Lit))] : editor_view::Look::None;
 				out.plain = shapes.plain;
 				out.back = shapes.back;
 				std::vector<editor_view::Triangle> triangles(shapes.triangles.size());
@@ -98,6 +98,12 @@ namespace gmx::editor
 				out.lineCount = static_cast<int>(lines.size());
 				out.linesOver = over.data();
 				out.lineOverCount = static_cast<int>(over.size());
+				std::vector<editor_view::MarkLook> marks;
+				for (const auto& each : shapes.marks)
+					marks.push_back({each.layers, each.size, each.fade, each.over, each.nearer});
+				out.marks = marks.data();
+				out.markCount = static_cast<int>(marks.size());
+				out.meshes = shapes.meshes;
 				out.overlay = frame.overlay;
 				out.overlayVersion = frame.overlayVersion;
 				out.picture = frame.picture;
@@ -110,6 +116,40 @@ namespace gmx::editor
 			void* window_ = nullptr;
 		};
 	}
+
+	class GameViews::Target final : public MeshTarget
+	{
+	public:
+		explicit Target(editor_view::Renderer& renderer) : renderer_(renderer) {}
+
+		int MakePlace(const math::Matrix3x4d& matrix) override { return renderer_.MakePlace(Rows(matrix)); }
+		void SetPlace(int place, const math::Matrix3x4d& matrix) override { renderer_.SetPlace(place, Rows(matrix)); }
+		void FreePlace(int place) override { renderer_.FreePlace(place); }
+		int MakeMesh(int place, const math::Vector3d& corner, const std::string& material, const SurfacePart& part) override
+		{
+			static_assert(sizeof(SurfaceVertex) == sizeof(editor_view::MeshVertex) && offsetof(SurfaceVertex, texel) == offsetof(editor_view::MeshVertex, texel) &&
+				offsetof(SurfaceVertex, blend) == offsetof(editor_view::MeshVertex, blend));
+			double at[3];
+			Copy(corner, at);
+			return renderer_.MakeMesh(place, at, material.c_str(), reinterpret_cast<const editor_view::MeshVertex*>(part.vertices.data()), static_cast<int>(part.vertices.size()),
+				part.indices.data(), static_cast<int>(part.indices.size()));
+		}
+		void FreeMesh(int mesh) override { renderer_.FreeMesh(mesh); }
+		int MakeMarks(int place, const math::Vector3d& corner, MarkKind kind, MarkLayer layer, std::span<const MeshMark> marks) override
+		{
+			static_assert(sizeof(MeshMark) == sizeof(editor_view::Mark));
+			double at[3];
+			Copy(corner, at);
+			return renderer_.MakeMarks(place, at, static_cast<editor_view::MarkKind>(kind), static_cast<int>(layer), reinterpret_cast<const editor_view::Mark*>(marks.data()),
+				static_cast<int>(marks.size()));
+		}
+		void FreeMarks(int marks) override { renderer_.FreeMarks(marks); }
+
+	private:
+		static const double (&Rows(const math::Matrix3x4d& matrix))[12] { return *reinterpret_cast<const double(*)[12]>(matrix.m); }
+
+		editor_view::Renderer& renderer_;
+	};
 
 	QString GameViews::FindGame()
 	{
@@ -160,9 +200,15 @@ namespace gmx::editor
 		window_->setSurfaceType(QSurface::VulkanSurface);
 		window_->resize(64, 64);
 		window_->create();
+		meshes_ = std::make_unique<Target>(renderer);
 	}
 
 	GameViews::~GameViews() = default;
+
+	MeshTarget& GameViews::Meshes()
+	{
+		return *meshes_;
+	}
 
 	std::unique_ptr<ViewPicture> GameViews::Make()
 	{

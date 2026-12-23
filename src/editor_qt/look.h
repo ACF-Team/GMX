@@ -11,6 +11,8 @@
 
 namespace gmx::editor
 {
+	struct MarkColors;
+
 	/// How everything in the window is drawn: colours, font, sizes and icons
 	class Look
 	{
@@ -54,4 +56,7 @@ namespace gmx::editor
 	{
 		return QString::fromUtf8(text.data(), static_cast<qsizetype>(text.size()));
 	}
+
+	/// What marks over the views are drawn in
+	MarkColors MarkColorsOf(const Look& look);
 }

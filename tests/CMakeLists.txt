@@ -26,6 +26,7 @@ add_executable(gmx_tests
 	editor/spatial_index_tests.cpp
 	editor/spatial_speed_tests.cpp
 	editor/text_tests.cpp
+	editor/operation_tests.cpp
 	editor/window_logic_tests.cpp
 	level/level_light_tests.cpp
 	level/level_trace_tests.cpp

@@ -3,6 +3,7 @@
 
 #include "gmx/client/level_renderer.h"
 #include "gmx/client/level_view.h"
+#include "gmx/client/live_meshes.h"
 #include "gmx/client/render_thread.h"
 #include "gmx/level/level_file.h"
 #include "gmx/log.h"
@@ -243,6 +244,7 @@ namespace gmx::editor_view
 					error_ = started.error();
 					return false;
 				}
+				host_.level = std::make_shared<const level::Level>();
 				workshop_ = std::async(std::launch::async, [game = std::string(game)] { AddWorkshopFiles(game); }).share();
 				return true;
 			}
@@ -284,7 +286,28 @@ namespace gmx::editor_view
 			}
 
 			bool Loading() override { return loading_; }
-			bool HasLevel() override { return host_.level != nullptr; }
+			bool HasLevel() override { return hasLevel_; }
+
+			int MakePlace(const double (&matrix)[12]) override { return client::MakeLivePlace(MatrixOf(matrix)); }
+			void SetPlace(int place, const double (&matrix)[12]) override { client::SetLivePlace(place, MatrixOf(matrix)); }
+			void FreePlace(int place) override { client::FreeLivePlace(place); }
+
+			int MakeMesh(int place, const double (&corner)[3], const char* material, const MeshVertex* vertices, int vertexCount, const unsigned* indices, int indexCount) override
+			{
+				static_assert(sizeof(MeshVertex) == sizeof(client::LiveVertex) && offsetof(MeshVertex, texel) == offsetof(client::LiveVertex, texel) &&
+					offsetof(MeshVertex, blend) == offsetof(client::LiveVertex, blend));
+				return client::MakeLiveMesh(place, {corner[0], corner[1], corner[2]}, material,
+					{reinterpret_cast<const client::LiveVertex*>(vertices), static_cast<std::size_t>(vertexCount)}, {indices, static_cast<std::size_t>(indexCount)});
+			}
+			void FreeMesh(int mesh) override { client::FreeLiveMesh(mesh); }
+
+			int MakeMarks(int place, const double (&corner)[3], MarkKind kind, int layer, const Mark* marks, int count) override
+			{
+				static_assert(sizeof(Mark) == sizeof(client::LiveMark));
+				return client::MakeLiveMarks(place, {corner[0], corner[1], corner[2]}, static_cast<client::LiveMarkKind>(kind), layer,
+					{reinterpret_cast<const client::LiveMark*>(marks), static_cast<std::size_t>(count)});
+			}
+			void FreeMarks(int marks) override { client::FreeLiveMarks(marks); }
 
 			void AddView(void* window) override
 			{
@@ -317,7 +340,15 @@ namespace gmx::editor_view
 					camera.zNear = std::max(camera.zNear, -reach);
 					camera.zFar = reach;
 				}
-				auto over = [&](const client::LevelSpace& space) { DrawShapes(space, frame); };
+				auto over = [&](const client::LevelSpace& space) {
+					for (int i = 0; i < frame.markCount; ++i)
+					{
+						const auto& marks = frame.marks[i];
+						client::DrawLiveMarks(space, {marks.layers, marks.size, marks.fade, marks.over, marks.nearer});
+					}
+					DrawShapes(space, frame);
+				};
+				client::ShowLiveMeshes(frame.meshes);
 				const auto space = client::SpaceOf(camera);
 				if (frame.look != Look::None && host_.level)
 				{
@@ -355,6 +386,14 @@ namespace gmx::editor_view
 				bool ours = false;
 			};
 
+			static math::Matrix3x4d MatrixOf(const double (&rows)[12])
+			{
+				math::Matrix3x4d matrix;
+				for (int i = 0; i < 12; ++i)
+					matrix.m[i / 4][i % 4] = rows[i];
+				return matrix;
+			}
+
 			static const double (&Rows(const client::LevelMatrix& matrix))[16] { return *reinterpret_cast<const double(*)[16]>(matrix.data()); }
 
 			void SetPlain(const Frame& frame, const client::LevelCamera& camera, const client::LevelSpace& space)
@@ -391,7 +430,9 @@ namespace gmx::editor_view
 					AddFiles(next.file.string());
 				sky_ = next.level ? SkyOf(next.level->entities) : Sky();
 				host_.sun = sky_.sun;
-				host_.level = next.level;
+				hasLevel_ = next.level != nullptr;
+				// meshes are drawn without one too
+				host_.level = next.level ? next.level : std::make_shared<const level::Level>();
 				std::scoped_lock lock(mutex_);
 				if (shown_.ours)
 					spent_.push_back(shown_.file);
@@ -409,6 +450,7 @@ namespace gmx::editor_view
 			Sky sky_;
 			std::map<void*, std::unique_ptr<client::LevelView>> views_;
 			std::shared_future<void> workshop_;
+			bool hasLevel_ = false;
 			std::atomic<int> load_ = 0;
 			std::atomic<bool> loading_ = false;
 			std::mutex mutex_;

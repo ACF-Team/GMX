@@ -6,6 +6,7 @@
 #include "editor_qt/logic/commands.h"
 #include "editor_qt/logic/entity_info.h"
 #include "editor_qt/logic/object_tree.h"
+#include "editor_qt/logic/operation.h"
 #include "editor_qt/logic/selection.h"
 
 #include <array>
@@ -17,6 +18,7 @@
 #include <optional>
 #include <string>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace gmx::editor
@@ -25,6 +27,7 @@ namespace gmx::editor
 	{
 		Object,
 		Edit,
+		Sculpt,
 	};
 
 	enum class Shading
@@ -111,7 +114,7 @@ namespace gmx::editor
 			Selection,
 			/// The tool, mode, grid and the like
 			Tools,
-			/// The current view's camera and settings
+			/// The current view's camera and settings, or what an operation shows
 			View,
 		};
 		/// What only the window can do. Null ones can't be run
@@ -194,14 +197,49 @@ namespace gmx::editor
 		void ChangeObject(std::string_view name, bool again, Id id, const std::function<void(Object&)>& fn);
 
 		void MoveSelected(const math::Vector3d& by, bool local);
-		/// The last move's settings while it can still be changed
-		struct Moved
+
+		/// Runs an operation: with the mouse from pointer when it wants that, else at once. One that's running is cancelled.
+		/// drag: a mouse button is held, and it's done when that lets go
+		void Start(OperationPtr operation, bool drag = false);
+		/// Null for none
+		const Operation* Running() const { return running_ ? running_->operation.get() : nullptr; }
+		/// The view it was started in
+		const ViewState* RunningIn() const { return running_ ? running_->view : nullptr; }
+		/// Gives it to the one that's running. False when it isn't for it
+		bool Input(const OperationInput& input);
+		void Finish();
+		void Cancel();
+		/// Shows what the input since the last time did. Call it before the views are drawn
+		void UpdateStage();
+		/// The last one done, while its settings can still be changed. Null for none
+		Operation* Last() const { return last_ ? last_->operation.get() : nullptr; }
+		/// It's done again in its own place, with its settings as they are
+		void DoAgain(bool again);
+
+		/// An object as the running operation has it. Null for none
+		const ObjectPtr& Shown(Id id) const { return running_ && running_->draft ? running_->draft->Find(id) : Map().Objects().Find(id); }
+		/// What moves with the mouse as one, and how it's moved. None for nothing
+		std::optional<math::Matrix3x4d> Carried() const { return running_ ? running_->carry : std::nullopt; }
+		std::vector<ObjectPtr> CarriedObjects() const { return SelectedToChange(); }
+		/// What's selected without folders and what's locked, but with what's in selected folders
+		std::vector<ObjectPtr> SelectedToChange() const;
+		/// Of all that's selected, or in Edit Mode of the parts that are
+		Box SelectedBounds() const;
+
+		/// What looks different since the last time it was asked
+		struct ShownChanges
 		{
-			math::Vector3d by;
-			bool local = false;
+			bool all = false;
+			bool selection = false;
+			std::vector<Id> ids;
+			/// All since the map was opened
+			std::vector<Id> touched;
 		};
-		const std::optional<Moved>& LastMove() const { return moved_; }
-		void MoveAgain(const Moved& moved, bool again);
+		ShownChanges TakeShownChanges() const;
+		/// Whether anything a compiled map shows changed since the last time it was asked
+		bool TakeCompiledChanged() { return std::exchange(compiledChanged_, false); }
+		/// Maps with more objects have only the changed ones drawn by the editor
+		static constexpr std::size_t MostLive = 20000;
 
 		void SetGrid(double size);
 		void SetSpeed(double speed);
@@ -226,11 +264,31 @@ namespace gmx::editor
 		Window window;
 		/// The one the mouse is over, or was last. Null for none
 		ViewState* view = nullptr;
+		/// In that view
+		Pointer pointer;
 
 		Mode mode = Mode::Object;
 		void SetMode(Mode to);
+		/// The mesh in Edit or Sculpt Mode
+		Id Editing() const { return editing_; }
+		/// Null for none
+		MeshPtr EditedMesh() const;
+		/// What's selected in it, as the running operation has it. Null outside Edit Mode
+		MeshPartsPtr Parts() const { return running_ && running_->parts ? running_->parts : parts_; }
+		/// For the mesh as it is
+		void SetParts(MeshParts parts);
 		/// Vertices, edges, faces
 		int selectMode = 0;
+		void SetSelectMode(PartKind kind, bool expand = false);
+		/// Edit Mode shows and picks what's behind faces
+		bool xray = false;
+
+		/// What dragging in a view does with a tool, by the tool. Null when it's nothing there
+		std::map<std::string, std::function<OperationPtr(const Pointer& at)>> toolDrags;
+		/// Clicking, without a drag. True when that was for it
+		std::map<std::string, std::function<bool(const Pointer& at)>> toolClicks;
+		/// Over the views, the last one on top
+		std::vector<std::unique_ptr<Handles>> handles;
 		std::string tool = "tool.select_box";
 		/// In the active object's materials
 		int materialSlot = 0;
@@ -269,15 +327,39 @@ namespace gmx::editor
 		void Ungroup();
 		void Duplicate();
 		void Put(std::string_view name, const std::vector<ObjectPtr>& objects);
-		Document::Fn Mover(Moved moved) const;
+		struct RunningOperation
+		{
+			OperationPtr operation;
+			ViewState* view = nullptr;
+			Selection before;
+			MeshPartsPtr partsBefore;
+			/// What it shows, none before the first time
+			std::optional<Document::Draft> draft;
+			std::optional<math::Matrix3x4d> carry;
+			MeshPartsPtr parts;
+			/// Input came since
+			bool stale = false;
+		};
+		struct LastOperation
+		{
+			OperationPtr operation;
+			Selection before;
+			MeshPartsPtr partsBefore;
+			/// Whether undo has an edit of it
+			bool edited = false;
+		};
+		/// Makes its edit, in place of its last one with again. Whether there is one
+		bool Keep(LastOperation& operation, bool again);
 
 		LoadedMap map_;
 		mutable std::optional<std::size_t> selectedObjects_;
 		mutable std::optional<std::vector<Id>> selectedFolders_;
 		/// By what their outputs go to. Made when it's asked for, and again after a big edit
 		mutable std::optional<std::unordered_map<SharedText, IdSet>> senders_;
-		/// The mesh in Edit Mode
 		Id editing_;
+		MeshPartsPtr parts_;
+		std::map<std::uint64_t, MeshPartsPtr> partsBefore_;
+		std::map<std::uint64_t, MeshPartsPtr> partsAfter_;
 		struct Clicked
 		{
 			Camera camera;
@@ -296,7 +378,11 @@ namespace gmx::editor
 		/// Whether the drag going on has an edit to make again
 		bool changed_ = false;
 		bool changing_ = false;
-		std::optional<Moved> moved_;
-		bool moving_ = false;
+		std::optional<RunningOperation> running_;
+		std::optional<LastOperation> last_;
+		/// Its own edit is being made
+		bool keeping_ = false;
+		mutable ShownChanges shown_;
+		bool compiledChanged_ = false;
 	};
 }

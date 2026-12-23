@@ -2,6 +2,23 @@
 
 namespace gmx::editor
 {
+	namespace
+	{
+		template <class T>
+		bool Same(const std::shared_ptr<const T>& a, const std::shared_ptr<const T>& b)
+		{
+			return a == b || (a && b && *a == *b);
+		}
+
+		/// Shapes only when they're shared, they're too big to look through
+		bool SameObject(const ObjectPtr& a, const ObjectPtr& b)
+		{
+			return a == b ||
+				(a && b && a->folder == b->folder && a->name == b->name && a->placement == b->placement && a->hidden == b->hidden && a->locked == b->locked && a->shape == b->shape &&
+					Same(a->entity, b->entity) && Same(a->settings, b->settings));
+		}
+	}
+
 	std::size_t Document::Draft::PlaceOf(Id id)
 	{
 		auto [place, made] = places_.try_emplace(id, changes_.size());
@@ -35,8 +52,8 @@ namespace gmx::editor
 
 	bool Document::Finish(Draft& draft, Edit& edit)
 	{
-		// made and removed again, or never touched
-		std::erase_if(draft.changes_, [](const Change& change) { return change.before == change.after; });
+		// made and removed again, never touched or put back as it was
+		std::erase_if(draft.changes_, [](const Change& change) { return SameObject(change.before, change.after); });
 		edit.changes = std::move(draft.changes_);
 		return !edit.changes.empty();
 	}
@@ -92,7 +109,11 @@ namespace gmx::editor
 			return false;
 		auto name = done_.back().edit.name;
 		Undo();
-		return Do(name, fn);
+		if (Do(name, fn))
+			return true;
+		// nothing took its place, and it isn't for Redo
+		undone_.pop_back();
+		return false;
 	}
 
 	bool Document::Undo()

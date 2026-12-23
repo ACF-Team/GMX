@@ -123,6 +123,30 @@ TEST(EditorDocument, AgainStartsFromBefore)
 	EXPECT_EQ(document.Objects().Find(id)->name, "a");
 }
 
+TEST(EditorDocument, BackAsItWasIsNoEdit)
+{
+	Document document;
+	auto id = Id::New();
+	auto object = Named("door", id);
+	object.entity = std::make_shared<const Entity>(Entity{"func_door", {{"speed", "100"}}, {}});
+	document.Do("Add", [&](auto& draft) { draft.Put(object); });
+	auto speed = [&](const char* to) {
+		return [&, to](Document::Draft& draft) {
+			auto changed = *draft.Find(id);
+			auto entity = *changed.entity;
+			entity.settings[0].second = to;
+			changed.entity = std::make_shared<const Entity>(std::move(entity));
+			draft.Put(std::move(changed));
+		};
+	};
+	EXPECT_FALSE(document.Do("Speed", speed("100")));
+	EXPECT_TRUE(document.Do("Speed", speed("150")));
+	EXPECT_FALSE(document.Again(speed("100")));
+	EXPECT_EQ(document.Objects().Find(id)->entity->settings[0].second, "100");
+	EXPECT_EQ(document.NextUndo()->name, "Add");
+	EXPECT_EQ(document.NextRedo(), nullptr);
+}
+
 TEST(EditorDocument, ACopyOfTheObjectsStays)
 {
 	Document document;

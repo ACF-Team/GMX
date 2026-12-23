@@ -300,7 +300,18 @@ struct tree_t
 
 extern	int			entity_num;
 
-struct LoadSide_t;
+struct LoadSide_t
+{
+	mapbrush_t *pBrush;
+	side_t *pSide;
+	int nSideIndex;
+	int nBaseFlags;
+	int nBaseContents;
+	DVector planepts[3];
+	brush_texture_t	td;
+	// GMX: for a brush only gmxc.cpp takes
+	bool bNoTexinfo = false;
+};
 struct LoadEntity_t;
 class CManifest;
 
@@ -328,6 +339,13 @@ public:
 	ChunkFileResult_t	LoadSideCallback(CChunkFile *pFile, LoadSide_t *pSideInfo);
 	ChunkFileResult_t	LoadConnectionsKeyCallback(const char *szKey, const char *szValue, LoadEntity_t *pLoadEntity);
 	ChunkFileResult_t	LoadSolidCallback(CChunkFile *pFile, LoadEntity_t *pLoadEntity);
+	// GMX: what those do before and after reading their chunks, for maps that aren't VMFs
+	entity_t			*BeginEntity( LoadEntity_t &LoadEntity );
+	ChunkFileResult_t	FinishEntity( entity_t *mapent );
+	mapbrush_t			*BeginSolid( LoadEntity_t *pLoadEntity, LoadSide_t &SideInfo );
+	ChunkFileResult_t	FinishSolid( mapbrush_t *b, LoadEntity_t *pLoadEntity );
+	void				BeginSide( LoadSide_t *pSideInfo );
+	void				FinishSide( LoadSide_t *pSideInfo );
 	void				TestExpandBrushes(void);
 
 	static char			m_InstancePath[ MAX_PATH ];
@@ -432,6 +450,9 @@ extern char		mapbase[ 64 ];
 extern CUtlVector<int> g_SkyAreas;
 
 bool 	LoadMapFile( const char *pszFileName );
+// GMX: what LoadMapFile does before and after reading the file
+void	BeginMap();
+void	FinishMap( const char *pszFileName, bool bLoaded, CManifest *pMainManifest );
 int		GetVertexnum( DVector& v );
 
 // GMX: the vertexes in double. SetVertex narrows into dvertexes

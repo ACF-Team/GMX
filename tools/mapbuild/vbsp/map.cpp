@@ -40,18 +40,6 @@
 											// currently don't know how that number was 
 											// come to (cab) - this is 0.01 of an inch
 											// for clipping brush solids
-struct LoadSide_t
-{
-	mapbrush_t *pBrush;
-	side_t *pSide;
-	int nSideIndex;
-	int nBaseFlags;
-	int nBaseContents;
-	DVector planepts[3];
-	brush_texture_t	td;
-};
-
-
 extern qboolean onlyents;
 
 
@@ -1583,26 +1571,8 @@ static ChunkFileResult_t LoadHeightmapCallback( CChunkFile *pFile, void * )
 //-----------------------------------------------------------------------------
 ChunkFileResult_t CMapFile::LoadEntityCallback(CChunkFile *pFile, int nParam)
 {
-	if (num_entities == MAX_MAP_ENTITIES)
-	{
-		// Exits.
-		g_MapError.ReportError ("num_entities == MAX_MAP_ENTITIES");
-	}
-
-	entity_t *mapent = &entities[num_entities];
-	num_entities++;
-	memset(mapent, 0, sizeof(*mapent));
-	mapent->firstbrush = nummapbrushes;
-	mapent->numbrushes = 0;
-	//mapent->portalareas[0] = -1;
-	//mapent->portalareas[1] = -1;
-	
 	LoadEntity_t LoadEntity;
-	LoadEntity.pEntity = mapent;
-
-	// No default flags/contents
-	LoadEntity.nBaseFlags = 0;
-	LoadEntity.nBaseContents = 0;
+	entity_t *mapent = BeginEntity( LoadEntity );
 
 	//
 	// Set up handlers for the subchunks that we are interested in.
@@ -1623,6 +1593,39 @@ ChunkFileResult_t CMapFile::LoadEntityCallback(CChunkFile *pFile, int nParam)
 	pFile->PopHandlers();
 
 	if (eResult == ChunkFile_Ok)
+		return FinishEntity( mapent );
+	return(eResult);
+}
+
+
+entity_t *CMapFile::BeginEntity( LoadEntity_t &LoadEntity )
+{
+	if (num_entities == MAX_MAP_ENTITIES)
+	{
+		// Exits.
+		g_MapError.ReportError ("num_entities == MAX_MAP_ENTITIES");
+	}
+
+	entity_t *mapent = &entities[num_entities];
+	num_entities++;
+	memset(mapent, 0, sizeof(*mapent));
+	mapent->firstbrush = nummapbrushes;
+	mapent->numbrushes = 0;
+	//mapent->portalareas[0] = -1;
+	//mapent->portalareas[1] = -1;
+	
+	LoadEntity.pEntity = mapent;
+
+	// No default flags/contents
+	LoadEntity.nBaseFlags = 0;
+	LoadEntity.nBaseContents = 0;
+	return mapent;
+}
+
+
+// Once its keys and solids are loaded
+ChunkFileResult_t CMapFile::FinishEntity( entity_t *mapent )
+{
 	{
 		GetVectorForKey (mapent, "origin", mapent->origin);
 
@@ -1899,8 +1902,6 @@ ChunkFileResult_t CMapFile::LoadEntityCallback(CChunkFile *pFile, int nParam)
 
 		return(ChunkFile_Ok);
 	}
-
-	return(eResult);
 }
 
 
@@ -2716,12 +2717,7 @@ bool LoadMapFile( const char *pszFileName )
 		//
 		if (eResult == ChunkFile_Ok)
 		{
-			int index = g_Maps.AddToTail( CMapFile::New() );
-			g_LoadingMap = g_Maps[ index ];
-			if ( g_MainMap == NULL )
-			{
-				g_MainMap = g_LoadingMap;
-			}
+			BeginMap();
 
 			if ( g_MainMap == g_LoadingMap || verbose )
 			{
@@ -2757,7 +2753,25 @@ bool LoadMapFile( const char *pszFileName )
 		}
 	}
 
-	if ((eResult == ChunkFile_Ok) || (eResult == ChunkFile_EOF))
+	const bool bLoaded = eResult == ChunkFile_Ok || eResult == ChunkFile_EOF;
+	FinishMap( pszFileName, bLoaded, pMainManifest );
+	return bLoaded;
+}
+
+void BeginMap()
+{
+	int index = g_Maps.AddToTail( CMapFile::New() );
+	g_LoadingMap = g_Maps[ index ];
+	if ( g_MainMap == NULL )
+	{
+		g_MainMap = g_LoadingMap;
+	}
+}
+
+// Once its entities are in it
+void FinishMap( const char *pszFileName, bool bLoaded, CManifest *pMainManifest )
+{
+	if ( bLoaded )
 	{
 		// Update the overlay/side list(s).
 		Overlay_UpdateSideLists( g_LoadingMap->m_StartMapOverlays );
@@ -2807,8 +2821,6 @@ bool LoadMapFile( const char *pszFileName )
 		memcpy( entities, g_MainMap->entities, sizeof( g_MainMap->entities ) );
 	}
 	g_LoadingMap->ForceFuncAreaPortalWindowContents();
-
-	return ( ( eResult == ChunkFile_Ok ) || ( eResult == ChunkFile_EOF ) );
 }
 
 ChunkFileResult_t LoadSideCallback(CChunkFile *pFile, LoadSide_t *pSideInfo)
@@ -2824,25 +2836,13 @@ ChunkFileResult_t LoadSideCallback(CChunkFile *pFile, LoadSide_t *pSideInfo)
 //-----------------------------------------------------------------------------
 ChunkFileResult_t CMapFile::LoadSideCallback(CChunkFile *pFile, LoadSide_t *pSideInfo)
 {
-	if (nummapbrushsides == MAX_MAP_BRUSHSIDES)
-	{
-		g_MapError.ReportError ("MAX_MAP_BRUSHSIDES");
-	}
-
-	pSideInfo->pSide = &brushsides[nummapbrushsides];
-
-	side_t *side = pSideInfo->pSide;
-	mapbrush_t *b = pSideInfo->pBrush;
-	g_MapError.BrushSide( pSideInfo->nSideIndex++ );
-
-	// initialize the displacement info
-	pSideInfo->pSide->pMapDisp = NULL;
+	BeginSide( pSideInfo );
 
 	//
 	// Set up handlers for the subchunks that we are interested in.
 	//
 	CChunkHandlerMap Handlers;
-	Handlers.AddHandler( "dispinfo", ( ChunkHandler_t )LoadDispInfoCallback, &side->pMapDisp );
+	Handlers.AddHandler( "dispinfo", ( ChunkHandler_t )LoadDispInfoCallback, &pSideInfo->pSide->pMapDisp );
 
 	//
 	// Read the side chunk.
@@ -2852,6 +2852,32 @@ ChunkFileResult_t CMapFile::LoadSideCallback(CChunkFile *pFile, LoadSide_t *pSid
 	pFile->PopHandlers();
 
 	if (eResult == ChunkFile_Ok)
+		FinishSide( pSideInfo );
+	return(eResult);
+}
+
+
+void CMapFile::BeginSide( LoadSide_t *pSideInfo )
+{
+	if (nummapbrushsides == MAX_MAP_BRUSHSIDES)
+	{
+		g_MapError.ReportError ("MAX_MAP_BRUSHSIDES");
+	}
+
+	pSideInfo->pSide = &brushsides[nummapbrushsides];
+
+	g_MapError.BrushSide( pSideInfo->nSideIndex++ );
+
+	// initialize the displacement info
+	pSideInfo->pSide->pMapDisp = NULL;
+}
+
+
+// Once its keys are loaded
+void CMapFile::FinishSide( LoadSide_t *pSideInfo )
+{
+	side_t *side = pSideInfo->pSide;
+	mapbrush_t *b = pSideInfo->pBrush;
 	{
 		side->contents |= pSideInfo->nBaseContents;
 		side->surf |= pSideInfo->nBaseFlags;
@@ -2910,7 +2936,7 @@ ChunkFileResult_t CMapFile::LoadSideCallback(CChunkFile *pFile, LoadSide_t *pSid
 			{
 				side = b->original_sides + b->numsides;
 				side->planenum = planenum;
-				if ( !onlyents )
+				if ( !onlyents && !pSideInfo->bNoTexinfo )
 				{
 					side->texinfo = TexinfoForBrushTexture (&mapplanes[planenum], &pSideInfo->td, DVector( 0, 0, 0 ));
 				}
@@ -2940,8 +2966,6 @@ ChunkFileResult_t CMapFile::LoadSideCallback(CChunkFile *pFile, LoadSide_t *pSid
 			g_MapError.ReportWarning("plane with no normal");
 		}
 	}
-
-	return(eResult);
 }
 
 
@@ -3112,21 +3136,8 @@ ChunkFileResult_t LoadSolidCallback(CChunkFile *pFile, LoadEntity_t *pLoadEntity
 //-----------------------------------------------------------------------------
 ChunkFileResult_t CMapFile::LoadSolidCallback(CChunkFile *pFile, LoadEntity_t *pLoadEntity)
 {
-	if (nummapbrushes == MAX_MAP_BRUSHES)
-	{
-		g_MapError.ReportError ("nummapbrushes == MAX_MAP_BRUSHES");
-	}
-
-	mapbrush_t *b = &mapbrushes[nummapbrushes];
-	b->original_sides = &brushsides[nummapbrushsides];
-	b->entitynum = num_entities-1;
-	b->brushnum = nummapbrushes - pLoadEntity->pEntity->firstbrush;
-
 	LoadSide_t SideInfo;
-	SideInfo.pBrush = b;
-	SideInfo.nSideIndex = 0;
-	SideInfo.nBaseContents = pLoadEntity->nBaseContents;
-	SideInfo.nBaseFlags = pLoadEntity->nBaseFlags;
+	mapbrush_t *b = BeginSolid( pLoadEntity, SideInfo );
 
 	//
 	// Set up handlers for the subchunks that we are interested in.
@@ -3142,6 +3153,34 @@ ChunkFileResult_t CMapFile::LoadSolidCallback(CChunkFile *pFile, LoadEntity_t *p
 	pFile->PopHandlers();
 
 	if (eResult == ChunkFile_Ok)
+		return FinishSolid( b, pLoadEntity );
+	return eResult;
+}
+
+
+mapbrush_t *CMapFile::BeginSolid( LoadEntity_t *pLoadEntity, LoadSide_t &SideInfo )
+{
+	if (nummapbrushes == MAX_MAP_BRUSHES)
+	{
+		g_MapError.ReportError ("nummapbrushes == MAX_MAP_BRUSHES");
+	}
+
+	mapbrush_t *b = &mapbrushes[nummapbrushes];
+	b->original_sides = &brushsides[nummapbrushsides];
+	b->entitynum = num_entities-1;
+	b->brushnum = nummapbrushes - pLoadEntity->pEntity->firstbrush;
+
+	SideInfo.pBrush = b;
+	SideInfo.nSideIndex = 0;
+	SideInfo.nBaseContents = pLoadEntity->nBaseContents;
+	SideInfo.nBaseFlags = pLoadEntity->nBaseFlags;
+	return b;
+}
+
+
+// Once its sides are loaded
+ChunkFileResult_t CMapFile::FinishSolid( mapbrush_t *b, LoadEntity_t *pLoadEntity )
+{
 	{
 		// get the content for the entire brush
 		b->contents = BrushContents (b);
@@ -3242,10 +3281,6 @@ ChunkFileResult_t CMapFile::LoadSolidCallback(CChunkFile *pFile, LoadEntity_t *p
 
 		nummapbrushes++;
 		pLoadEntity->pEntity->numbrushes++;		
-	}
-	else
-	{
-		return eResult;
 	}
 
 	return(ChunkFile_Ok);

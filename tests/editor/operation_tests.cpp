@@ -142,6 +142,27 @@ namespace gmx::editor
 		ExpectNear(bench.At(bench.a), {0, 0, -12});
 	}
 
+	TEST(EditorOperation, MovesAlongGivenAxes)
+	{
+		Bench bench;
+		const double half = std::sqrt(0.5);
+		auto move = std::make_unique<MoveOperation>();
+		move->SetAxes({Vector3d{0, 1, 0}, Vector3d{-half, 0, half}, Vector3d{half, 0, half}}, {});
+		move->Lock().kind = AxisLock::Kind::Axis;
+		move->Lock().axis = 2;
+		auto* running = move.get();
+		bench.editor.Start(std::move(move));
+		bench.Mouse(Kind::Move, 30, -30);
+		ExpectNear(running->By(), {0, 0, 40});
+		ExpectNear(running->World(), {40 * half, 0, 40 * half});
+		ExpectNear(bench.ShownAt(bench.a), running->World());
+		// the world's from the first key on
+		bench.Press("Z");
+		ExpectNear(bench.ShownAt(bench.a), {0, 0, 32});
+		bench.Press("Z");
+		EXPECT_TRUE(running->Lock().local);
+	}
+
 	TEST(EditorOperation, SnapsOntoTheGridUnlessCtrl)
 	{
 		Bench bench;

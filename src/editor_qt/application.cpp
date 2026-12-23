@@ -217,6 +217,20 @@ namespace gmx::editor
 			if (auto* view = dynamic_cast<ViewPanel*>(Current()))
 				view->Canvas().StartFlying();
 		};
+		window.popup = [this](const Menu& items) {
+			auto* view = dynamic_cast<ViewPanel*>(Current());
+			if (!view)
+				return;
+			auto& canvas = view->Canvas();
+			const QPoint at(static_cast<int>(editor.pointer.x) + canvas.width() / 2, static_cast<int>(editor.pointer.y) + canvas.height() / 2);
+			const auto place = canvas.mapToGlobal(canvas.rect().contains(at) ? at : canvas.rect().center());
+			// not from inside a key press
+			QMetaObject::invokeMethod(&canvas, [this, &canvas, items, place] {
+				QMenu menu(&canvas);
+				FillMenu(menu, *this, items);
+				menu.exec(place);
+			}, Qt::QueuedConnection);
+		};
 		window.resetLayout = [this] { main_->ResetLayout(); };
 		window.toolbar = [this] { main_->ToggleTools(); };
 		window.rename = [this] {

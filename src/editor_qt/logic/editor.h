@@ -143,6 +143,8 @@ namespace gmx::editor
 			std::function<void()> closeArea;
 			std::function<void()> areaToWindow;
 			std::function<void()> fly;
+			/// A menu at the mouse in the current view
+			std::function<void(const Menu&)> popup;
 		};
 
 		Editor();
@@ -294,6 +296,8 @@ namespace gmx::editor
 		std::map<std::string, std::function<bool(const Pointer& at)>> toolClicks;
 		/// What the sidebar's Tool tab has for a tool in place of the grid
 		std::map<std::string, std::function<PropertyPanels()>> toolPanels;
+		/// Right clicks, without a drag, before one opens the menu. True when it was for it
+		std::vector<std::function<bool(const Pointer& at)>> rightClicks;
 		/// Over the views, the last one on top
 		std::vector<std::unique_ptr<Handles>> handles;
 		std::string tool = "tool.select_box";

@@ -117,6 +117,8 @@ namespace gmx::editor
 		Camera zoomFrom_;
 		double zoomed_ = 0.0;
 		bool menu_ = false;
+		/// Too far for a click since the button went down
+		bool moved_ = false;
 		std::optional<Fly> fly_;
 		/// It has the mouse for an operation, which has gone this far round the view's edges
 		bool running_ = false;

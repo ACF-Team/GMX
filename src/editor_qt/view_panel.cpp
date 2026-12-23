@@ -678,6 +678,7 @@ namespace gmx::editor
 		const auto at = event->position();
 		last_ = event->globalPosition();
 		pressed_ = at;
+		moved_ = false;
 		menu_ = event->button() == Qt::RightButton;
 		if (event->button() == Qt::MiddleButton)
 			Start(event->modifiers() & Qt::ShiftModifier ? Drag::Pan : event->modifiers() & Qt::ControlModifier ? Drag::Zoom : Drag::Turn, event->button());
@@ -783,6 +784,7 @@ namespace gmx::editor
 			}
 			return;
 		}
+		moved_ = moved_ || QLineF(at, pressed_).length() >= 4.0;
 		if (drag_ == Drag::Click)
 		{
 			const auto tool = editor.toolDrags.find(editor.tool);
@@ -844,6 +846,9 @@ namespace gmx::editor
 		const auto from = FromMiddle(event->position());
 		if (event->button() == Qt::RightButton && std::exchange(menu_, false) && drag_ == Drag::None)
 		{
+			editor.pointer = At(*event);
+			if (!moved_ && std::ranges::any_of(editor.rightClicks, [&](const auto& click) { return click(editor.pointer); }))
+				return FollowRunning();
 			editor.ClickForMenu(panel_.state, shown_, from.x(), from.y());
 			QMenu menu(this);
 			FillMenu(menu, panel_.app, ObjectMenu(editor.mode));

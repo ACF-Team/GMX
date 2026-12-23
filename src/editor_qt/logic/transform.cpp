@@ -39,11 +39,21 @@ namespace gmx::editor
 		return true;
 	}
 
+	Vector3d MoveOperation::World() const
+	{
+		return Axes()[0] * by_.x + Axes()[1] * by_.y + Axes()[2] * by_.z;
+	}
+
+	void MoveOperation::SetAxes(const std::array<Vector3d, 3>& axes, const Vector3d& pivot)
+	{
+		axes_ = axes;
+		given_ = true;
+		pivot_ = pivot;
+	}
+
 	void MoveOperation::Do(Stage& stage, bool last)
 	{
-		Vector3d by = by_;
-		if (lock_.local)
-			by = own_[0] * by_.x + own_[1] * by_.y + own_[2] * by_.z;
+		const auto by = World();
 		if (by == Vector3d{})
 			return;
 		if (stage.partsBefore)
@@ -96,8 +106,10 @@ namespace gmx::editor
 		const auto box = editor.SelectedBounds();
 		if (box.Empty())
 			return false;
-		pivot_ = box.Centre();
+		if (!given_)
+			pivot_ = box.Centre();
 		snapped_ = box.low;
+		CountTyped();
 		return true;
 	}
 
@@ -117,8 +129,7 @@ namespace gmx::editor
 			return ray.At(Dot(pivot_ - ray.from, normal) / (std::abs(facing) > 1.0e-6 ? facing : 1.0e-6));
 		};
 		const auto free = at_(to, forward) - at_(from, forward);
-		const std::array<Vector3d, 3> world{Vector3d{1, 0, 0}, Vector3d{0, 1, 0}, Vector3d{0, 0, 1}};
-		const auto& axes = lock_.local ? own_ : world;
+		const auto& axes = Axes();
 		Vector3d by;
 		if (lock_.kind == AxisLock::Kind::Axis)
 		{
@@ -139,7 +150,7 @@ namespace gmx::editor
 				by[static_cast<std::size_t>(axis)] = lock_.Free(axis) ? Dot(across, axes[static_cast<std::size_t>(axis)]) : 0.0;
 		}
 		else
-			by = lock_.local ? Vector3d{Dot(free, axes[0]), Dot(free, axes[1]), Dot(free, axes[2])} : free;
+			by = Along() ? Vector3d{Dot(free, axes[0]), Dot(free, axes[1]), Dot(free, axes[2])} : free;
 		if (editor.snap != at.ctrl)
 		{
 			const double grid = editor.grid;
@@ -148,7 +159,7 @@ namespace gmx::editor
 				if (!lock_.Free(static_cast<int>(axis)))
 					continue;
 				// onto the grid, or along its own axes by whole steps of it
-				const double start = lock_.local ? 0.0 : snapped_[axis];
+				const double start = Along() ? 0.0 : snapped_[axis];
 				// a view from a side doesn't move it off the plane it's in
 				if (std::abs(by[axis]) > 1.0e-6)
 					by[axis] = std::round((start + by[axis]) / grid) * grid - start;
@@ -176,8 +187,13 @@ namespace gmx::editor
 				return Step::Cancelled;
 			if (input.key.name == "Enter" || input.key.name == "Space" || input.key.name == "Numpad Enter")
 				return Step::Done;
-			if (lock_.Take(input.key))
-				typed_.SetCount(lock_.kind == AxisLock::Kind::Axis ? 1 : lock_.kind == AxisLock::Kind::Plane ? 2 : 3);
+			if (auto to = given_ ? AxisLock() : lock_; to.Take(input.key))
+			{
+				lock_ = to;
+				given_ = false;
+				axes_ = World3;
+				CountTyped();
+			}
 			else if (!typed_.Take(input.key))
 				return Step::Same;
 			break;
@@ -207,7 +223,7 @@ namespace gmx::editor
 		}
 		text += "   (" + NumberText(Length(by_), 3) + ")";
 		if (lock_.kind != AxisLock::Kind::None)
-			text += std::string(lock_.kind == AxisLock::Kind::Plane ? "   locking " : "   along ") + (lock_.local ? "local " : "global ") + AxisNames[lock_.axis];
+			text += std::string(lock_.kind == AxisLock::Kind::Plane ? "   locking " : "   along ") + (given_ ? "normal " : lock_.local ? "local " : "global ") + AxisNames[lock_.axis];
 		return text;
 	}
 
@@ -219,10 +235,7 @@ namespace gmx::editor
 		{
 			if (!lock_.Free(axis))
 				continue;
-			Vector3d along;
-			along[static_cast<std::size_t>(axis)] = 1.0;
-			if (lock_.local)
-				along = own_[static_cast<std::size_t>(axis)];
+			const auto& along = Axes()[static_cast<std::size_t>(axis)];
 			shapes.over.push_back({pivot_ - along * Farthest, pivot_ + along * Farthest, colors.axes[axis], 1.0f});
 		}
 	}

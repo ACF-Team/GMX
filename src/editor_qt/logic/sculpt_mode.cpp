@@ -381,6 +381,8 @@ namespace gmx::editor
 	bool BrushCircle::Hover(const Editor& editor, const Pointer& at)
 	{
 		over_ = editor.mode == Mode::Sculpt ? at.view : nullptr;
+		if (!over_)
+			mesh_.reset();
 		return over_;
 	}
 

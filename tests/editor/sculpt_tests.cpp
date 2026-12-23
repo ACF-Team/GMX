@@ -179,6 +179,27 @@ TEST(Sculpt, SubtractAndInvertTurnItAround)
 	EXPECT_DOUBLE_EQ(height(), up);
 }
 
+TEST(Sculpt, PressureIsForWhatItsOnFor)
+{
+	const auto mesh = Shared(Sheet(32, 4.0));
+	const auto middle = mesh->VertexCount() / 2;
+	auto dab = Touch({}, 40.0);
+	dab.pressure = 0.5;
+	const auto made = [&](bool radius, bool strength) {
+		auto brush = Brush::Of(BrushKind::Draw);
+		brush.radiusPressure = radius;
+		brush.strengthPressure = strength;
+		SculptMesh sculpt(mesh);
+		sculpt.Do(brush, dab);
+		return sculpt.Mesh();
+	};
+	const auto full = made(false, false), weak = made(false, true), small = made(true, false);
+	EXPECT_NEAR(weak->positions[middle].z * 2.0, full->positions[middle].z, 1e-9);
+	EXPECT_NEAR(small->positions[middle].z * 2.0, full->positions[middle].z, 1e-9);
+	EXPECT_GT(full->positions[middle + 6].z, 0.0);
+	EXPECT_EQ(small->positions[middle + 6].z, 0.0);
+}
+
 TEST(Sculpt, ScaledObjectsGetARoundBrush)
 {
 	const auto mesh = Shared(Sheet(64, 4.0));
@@ -323,7 +344,7 @@ TEST(Sculpt, MirroredSidesAreTheSame)
 			if (mask)
 				EXPECT_FLOAT_EQ((*mask)[v], (*mask)[other]);
 		}
-		EXPECT_EQ(moved > 0, kind != BrushKind::Smooth || true) << static_cast<int>(kind);
+		EXPECT_GT(moved, 0) << static_cast<int>(kind);
 		ExpectFresh(sculpt);
 	}
 }

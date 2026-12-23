@@ -195,6 +195,7 @@ if(MSVC)
 endif()
 
 add_subdirectory(recipe)
+add_subdirectory(editor)
 
 # What GMX's install keeps beside the updater, shared by GMX and the updater
 add_library(gmx_update_files STATIC update/update_files.cpp)

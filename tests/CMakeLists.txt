@@ -17,6 +17,7 @@ add_executable(gmx_tests
 	patch_registry_tests.cpp
 	signature_tests.cpp
 	site_tests.cpp
+	editor/document_tests.cpp
 	level/level_light_tests.cpp
 	level/level_trace_tests.cpp
 	level/surface_patches_tests.cpp
@@ -75,7 +76,7 @@ set(GMX_CLIENT_GAME_BIN_DIR "${GMX_CLIENT_DIR}/garrysmod/bin/win64" CACHE PATH "
 target_compile_definitions(gmx_tests PRIVATE GMX_CLIENT_GAME_BIN_DIR="${GMX_CLIENT_GAME_BIN_DIR}")
 
 target_include_directories(gmx_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
-target_link_libraries(gmx_tests PRIVATE gmx gmx_bsp gmx_recipe gmx_update miniz sdk_reference GTest::gtest_main)
+target_link_libraries(gmx_tests PRIVATE gmx gmx_bsp gmx_editor gmx_recipe gmx_update miniz sdk_reference GTest::gtest_main)
 # the map tools' simplifier, which gmx.dll doesn't have
 target_sources(gmx_tests PRIVATE ${PROJECT_SOURCE_DIR}/src/gmx/world/mesh_simplify.cpp ${GMX_MESHOPT_DIR}/simplifier.cpp ${GMX_MESHOPT_DIR}/allocator.cpp)
 target_include_directories(gmx_tests PRIVATE ${GMX_MESHOPT_DIR})

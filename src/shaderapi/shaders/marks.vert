@@ -66,5 +66,7 @@ void main()
 		color.rgb = pow( color.rgb, vec3( 2.2 ) );
 	if ( reversed == 0 )
 		at.z = at.w - at.z;
+	// as the surfaces they're on: d3d9 samples pixels at their corner
+	at.xy += vec2( 0.5, -0.5 ) * pixel * at.w;
 	gl_Position = at;
 }

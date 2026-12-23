@@ -19,6 +19,7 @@ add_executable(gmx_tests
 	site_tests.cpp
 	editor/document_tests.cpp
 	editor/map_file_tests.cpp
+	editor/session_tests.cpp
 	editor/shared_text_tests.cpp
 	editor/text_tests.cpp
 	level/level_light_tests.cpp

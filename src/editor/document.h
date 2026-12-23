@@ -2,6 +2,7 @@
 
 #include "editor/table.h"
 
+#include <cstdint>
 #include <deque>
 #include <functional>
 #include <string>
@@ -71,6 +72,9 @@ namespace gmx::editor
 		const Edit* NextUndo() const { return done_.empty() ? nullptr : &done_.back().edit; }
 		const Edit* NextRedo() const { return undone_.empty() ? nullptr : &undone_.back().edit; }
 
+		/// Which of its states the map is in: the same number again when undo or redo comes back to one
+		std::uint64_t State() const { return done_.empty() ? first_ : done_.back().state; }
+
 		/// Bytes undo may hold on to. The oldest edits are forgotten past it, never the last one
 		void SetUndoLimit(std::size_t bytes);
 		std::size_t UndoBytes() const { return bytes_; }
@@ -83,6 +87,7 @@ namespace gmx::editor
 		{
 			Edit edit;
 			std::size_t bytes = 0;
+			std::uint64_t state = 0;
 		};
 
 		void Apply(const Edit& edit);
@@ -94,6 +99,9 @@ namespace gmx::editor
 		std::deque<Step> done_;
 		std::vector<Step> undone_;
 		std::size_t bytes_ = 0;
+		/// Before the oldest edit undo has
+		std::uint64_t first_ = 0;
+		std::uint64_t states_ = 0;
 		std::size_t limit_ = std::size_t(1) << 30;
 		std::vector<Watcher> watchers_;
 	};

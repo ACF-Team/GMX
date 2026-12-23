@@ -78,6 +78,7 @@ namespace gmx::editor
 			step.bytes += sizeof(change);
 		}
 		undone_.clear();
+		step.state = ++states_;
 		bytes_ += step.bytes;
 		done_.push_back(std::move(step));
 		Apply(done_.back().edit);
@@ -127,6 +128,7 @@ namespace gmx::editor
 		while (bytes_ > limit_ && done_.size() > 1)
 		{
 			bytes_ -= done_.front().bytes;
+			first_ = done_.front().state;
 			done_.pop_front();
 		}
 	}

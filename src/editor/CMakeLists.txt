@@ -7,6 +7,7 @@ add_library(gmx_editor STATIC
 	map_file.cpp
 	object.cpp
 	object_text.cpp
+	session.cpp
 	shared_text.cpp
 	table.cpp
 	text.cpp

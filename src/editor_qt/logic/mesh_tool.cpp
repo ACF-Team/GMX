@@ -37,6 +37,13 @@ namespace gmx::editor
 	void PutMesh(Stage& stage, EditMesh& mesh, PartKind kind)
 	{
 		auto [data, parts] = CloseMesh(mesh, kind);
+		// the kinds picked beside it stay on
+		if (stage.partsBefore && stage.partsBefore->Picks(kind))
+		{
+			auto more = *parts;
+			more.SetKinds(*data, stage.partsBefore->Kinds());
+			parts = std::make_shared<const MeshParts>(std::move(more));
+		}
 		stage.SetMesh(std::move(data), std::move(parts));
 	}
 }

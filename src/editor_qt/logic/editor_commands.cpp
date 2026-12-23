@@ -40,8 +40,8 @@ namespace gmx::editor
 		add("file.save", "Save", window_, "Ctrl S", "save", [this] { window.save(); }, Has(window.save));
 		add("file.save_as", "Save As...", window_, "Ctrl Shift S", "", [this] { window.saveAs(); }, Has(window.saveAs));
 		add("file.quit", "Quit", window_, "Ctrl Q", "", [this] { window.quit(); }, Has(window.quit));
-		add("edit.undo", "Undo", window_, "Ctrl Z", "undo", [this] { Undo(false); }, [this] { return Map().NextUndo() != nullptr; }, nullptr, true);
-		add("edit.redo", "Redo", window_, "Ctrl Shift Z", "redo", [this] { Undo(true); }, [this] { return Map().NextRedo() != nullptr; }, nullptr, true);
+		add("edit.undo", "Undo", window_, "Ctrl Z", "undo", [this] { Undo(false); }, [this] { return CanUndo(false); }, nullptr, true);
+		add("edit.redo", "Redo", window_, "Ctrl Shift Z", "redo", [this] { Undo(true); }, [this] { return CanUndo(true); }, nullptr, true);
 		add("edit.cut", "Cut", window_, "Ctrl X", "cut", [this] { Copy(); Delete("Cut"); }, selected);
 		add("edit.copy", "Copy", window_, "Ctrl C", "copy", [this] { Copy(); }, selected);
 		add("edit.paste", "Paste", window_, "Ctrl V", "paste", [this] { Paste(); }, [this] { return mode == Mode::Object && !clipboard_.empty(); });
@@ -232,10 +232,15 @@ namespace gmx::editor
 		for (const auto& each : {SelectMode{"mesh.vertices", "Vertex", "1", "vertices"}, SelectMode{"mesh.edges", "Edge", "2", "edges"}, SelectMode{"mesh.faces", "Face", "3", "faces"}})
 		{
 			commands.Add({each.id, each.text, place, ParseKeys(each.keys), each.icon, [this, which] { SetSelectMode(static_cast<PartKind>(which)); },
-				[this] { return mode == Mode::Edit; }, [this, which] { return selectMode == which; }});
+				[this] { return mode == Mode::Edit; }, [this, which] { return selectMode == which || (selectAlso & MeshParts::Bit(static_cast<PartKind>(which))); }});
+			// each with Ctrl and Shift held, on its button too
+			commands.Add({std::string(each.id) + "_expand", std::string(each.text) + " Expand", place, ParseKeys(std::string("Ctrl ") + each.keys), {}, [this, which] { SetSelectMode(static_cast<PartKind>(which), true); },
+				[this] { return mode == Mode::Edit; }});
+			commands.Add({std::string(each.id) + "_extend", std::string(each.text) + " Extend", place, ParseKeys(std::string("Shift ") + each.keys), {}, [this, which] { ToggleSelectMode(static_cast<PartKind>(which)); },
+				[this] { return mode == Mode::Edit; }});
 			++which;
 		}
-		commands.Add({"mesh.xray", "Toggle X-Ray", place, ParseKeys("Alt Z"), "xray", [this] { xray = !xray; Tell(What::View); }, nullptr, [this] { return xray; }});
+		commands.Add({"mesh.xray", "Toggle X-Ray", "3D View", ParseKeys("Alt Z"), "xray", [this] { xray = !xray; Tell(What::View); }, nullptr, [this] { return xray; }});
 		auto pick = [&](const char* id, const char* text, const char* keys, std::function<void(MeshParts&, const hammermesh::MeshData&)> fn) {
 			commands.Add({id, text, place, ParseKeys(keys), {}, [this, fn = std::move(fn)] {
 				auto parts = *parts_;
@@ -247,16 +252,10 @@ namespace gmx::editor
 		pick("mesh.select_none", "None", "Alt A", [](MeshParts& parts, const hammermesh::MeshData& mesh) { parts.SetAll(mesh, false); });
 		pick("mesh.select_invert", "Invert", "Ctrl I", [](MeshParts& parts, const hammermesh::MeshData& mesh) { parts.Invert(mesh); });
 		AddUnusable(place, {
-			{"mesh.select_linked", "Select Linked", "Ctrl L"},
-			{"mesh.select_more", "More", "Ctrl Numpad +"},
-			{"mesh.select_less", "Less", "Ctrl Numpad -"},
 			{"mesh.delete", "Delete", "X, Delete"},
 			{"mesh.merge", "Merge", "M"},
 			{"mesh.split", "Split", "Y"},
 			{"mesh.separate", "Separate", "P"},
-			{"mesh.hide", "Hide Selected", "H"},
-			{"mesh.hide_unselected", "Hide Unselected", "Shift H"},
-			{"mesh.reveal", "Reveal Hidden", "Alt H"},
 			{"mesh.extrude_vertices", "Extrude Vertices", ""},
 			{"mesh.bevel_vertices", "Bevel Vertices", "Ctrl Shift B"},
 			{"mesh.connect", "Connect Vertex Path", "J"},

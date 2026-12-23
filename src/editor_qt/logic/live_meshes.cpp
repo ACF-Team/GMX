@@ -356,7 +356,7 @@ namespace gmx::editor
 				}
 			}
 			marks.back() = 1;
-			if (big.edited != edited || big.sculpted != sculpted || big.wired != wired || !big.parts != !parts || (parts && (parts->kind != big.parts->kind || !big.parts->Fits(*mesh))))
+			if (big.edited != edited || big.sculpted != sculpted || big.wired != wired || !big.parts != !parts || (parts && (parts->Kinds() != big.parts->Kinds() || !big.parts->Fits(*mesh))))
 				std::ranges::fill(marks, std::uint8_t(1));
 			else if (parts && parts != big.parts)
 			{
@@ -381,12 +381,12 @@ namespace gmx::editor
 				}
 				for (const auto* which : {parts.get(), big.parts.get()})
 				{
-					if (which->active == MeshParts::None)
-						continue;
-					if (which->kind == PartKind::Faces)
-						marks[big.pieceOf[which->active]] = 1;
-					else
-						touch(which->kind == PartKind::Edges ? mesh->edges[which->active].a : which->active);
+					if (const auto vertex = which->Active(PartKind::Vertices); vertex != MeshParts::None)
+						touch(vertex);
+					if (const auto edge = which->Active(PartKind::Edges); edge != MeshParts::None)
+						touch(mesh->edges[edge].a);
+					if (const auto face = which->Active(PartKind::Faces); face != MeshParts::None)
+						marks[big.pieceOf[face]] = 1;
 				}
 			}
 		}
@@ -480,7 +480,7 @@ namespace gmx::editor
 			}
 			if (!parts)
 				return;
-			const auto active = [&](PartKind kind, std::uint32_t which) { return parts->kind == kind && parts->active == which; };
+			const auto active = [&](PartKind kind, std::uint32_t which) { return parts->Active(kind) == which; };
 			const auto edge = [&](std::uint32_t e) {
 				for (const auto vertex : {mesh.edges[e].a, mesh.edges[e].b})
 				{
@@ -521,8 +521,15 @@ namespace gmx::editor
 					if (const auto owner = big.links->CornerOfEdge(e); owner == corner || mesh.FaceHidden(big.links->FaceOf(owner)))
 						edge(e);
 					const auto vertex = mesh.cornerVerts[corner];
-					if (dots && big.links->CornersOf(vertex).front() == corner)
+					if (dots && *std::ranges::find_if(big.links->CornersOf(vertex), [&](std::uint32_t each) { return !mesh.FaceHidden(big.links->FaceOf(each)); }) == corner)
 						dot(vertex);
+				}
+				if (parts->Picks(PartKind::Faces))
+				{
+					Vector3d middle;
+					for (auto corner = first; corner < first + mesh.FaceSize(face); ++corner)
+						middle += (PointOf(mesh, mesh.cornerVerts[corner]) - work.corner) / static_cast<double>(mesh.FaceSize(face));
+					work.marks[2].push_back({middle.ToFloat(), active(PartKind::Faces, face) ? colors_.active : parts->faces[face] ? colors_.selected : colors_.vertex});
 				}
 				if (!parts->faces[face])
 					continue;

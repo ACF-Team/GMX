@@ -9,6 +9,7 @@
 #include "editor_qt/logic/operation.h"
 #include "editor_qt/logic/proportional.h"
 #include "editor_qt/logic/sculpt_settings.h"
+#include "editor_qt/logic/select_history.h"
 #include "editor_qt/logic/selection.h"
 
 #include <array>
@@ -25,6 +26,8 @@
 
 namespace gmx::editor
 {
+	class EditMesh;
+
 	enum class Mode
 	{
 		Object,
@@ -178,6 +181,7 @@ namespace gmx::editor
 		Document& Map() { return map_.Map(); }
 		const Document& Map() const { return map_.Map(); }
 		ObjectTree& Tree() { return *map_.tree; }
+		const ObjectTree& Tree() const { return *map_.tree; }
 		const SpatialIndex& Places() const { return *map_.places; }
 
 		/// Null for none
@@ -302,19 +306,29 @@ namespace gmx::editor
 		Id Editing() const { return editing_; }
 		/// Null for none
 		MeshPtr EditedMesh() const;
+		/// It with its links, made once for as long as it stays the same. For reading. Null for none
+		std::shared_ptr<const EditMesh> EditMeshOf() const;
 		/// What's selected in it, as the running operation has it. Null outside Edit Mode
 		MeshPartsPtr Parts() const { return running_ && running_->parts ? running_->parts : parts_; }
 		/// For the mesh as it is
 		void SetParts(MeshParts parts);
 		/// Vertices, edges, faces
 		int selectMode = 0;
+		/// Others picked beside it, as MeshParts::also
+		std::uint8_t selectAlso = 0;
 		void SetSelectMode(PartKind kind, bool expand = false);
+		/// One beside the others, or without it. The last one stays
+		void ToggleSelectMode(PartKind kind);
 		/// Edit Mode shows and picks what's behind faces
 		bool xray = false;
 		SculptSettings sculpt;
 
 		/// What dragging in a view does with a tool, by the tool. Null when it's nothing there
 		std::map<std::string, std::function<OperationPtr(const Pointer& at)>> toolDrags;
+		/// What dragging with Ctrl and the right button does
+		std::function<OperationPtr(const Pointer& at)> rightDrag;
+		/// A click that wasn't for a tool. camera is what the view shows, which can still be on its way
+		std::function<void(const Pointer& at, const Camera& camera)> click;
 		/// Clicking, without a drag. True when that was for it
 		std::map<std::string, std::function<bool(const Pointer& at)>> toolClicks;
 		/// What the sidebar's Tool tab has for a tool in place of the grid
@@ -351,6 +365,9 @@ namespace gmx::editor
 		/// Edit Mode is only for the mesh it was started on
 		bool LeavesEditMode();
 		void Undo(bool again);
+		bool CanUndo(bool again) const;
+		/// Ones from before, with nothing told about them to undo
+		void PutBackParts(MeshParts parts);
 		using SelectionPtr = std::shared_ptr<const Selection>;
 		SelectionPtr KeepSelection();
 		const std::vector<Id>& SelectedFolders() const;
@@ -373,6 +390,8 @@ namespace gmx::editor
 			std::optional<Document::Draft> draft;
 			std::optional<math::Matrix3x4d> carry;
 			MeshPartsPtr parts;
+			/// It's selected other objects
+			bool selected = false;
 			/// Input came since
 			bool stale = false;
 		};
@@ -381,8 +400,9 @@ namespace gmx::editor
 			OperationPtr operation;
 			Selection before;
 			MeshPartsPtr partsBefore;
-			/// Whether undo has an edit of it
+			/// Whether undo has an edit of it, or only what it selected
 			bool edited = false;
+			bool selected = false;
 		};
 		/// Makes its edit, in place of its last one with again. Whether there is one
 		bool Keep(LastOperation& operation, bool again);
@@ -394,8 +414,11 @@ namespace gmx::editor
 		mutable std::optional<std::unordered_map<SharedText, IdSet>> senders_;
 		Id editing_;
 		MeshPartsPtr parts_;
-		std::map<std::uint64_t, MeshPartsPtr> partsBefore_;
-		std::map<std::uint64_t, MeshPartsPtr> partsAfter_;
+		mutable MeshPtr linkedMesh_;
+		mutable std::shared_ptr<const EditMesh> linked_;
+		PartsHistory partsHistory_;
+		/// The map's
+		std::uint64_t state_ = 0;
 		struct Clicked
 		{
 			Camera camera;

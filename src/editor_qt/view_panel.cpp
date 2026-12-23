@@ -306,7 +306,9 @@ namespace gmx::editor
 		const bool level = picture_->HasLevel();
 		auto& editor = panel_.app.editor;
 		const bool wires = panel_.state.shading == Shading::Wireframe;
-		const auto* meshes = panel_.app.Meshes(wires);
+		// their edges show through everything
+		const bool lines = wires || (editor.xray && editor.mode == Mode::Object);
+		const auto* meshes = panel_.app.Meshes(lines);
 		ViewShapes shapes;
 		if (meshes)
 		{
@@ -314,7 +316,7 @@ namespace gmx::editor
 			const float pixel = static_cast<float>(look.Scale());
 			const bool through = wires || editor.xray;
 			shapes.meshes = !wires;
-			if (wires)
+			if (lines)
 				shapes.marks.push_back({bit(MarkLayer::Wire), pixel, 1.0f, true, 0.0f});
 			shapes.marks.push_back({bit(MarkLayer::Selected), 2.0f * pixel, 1.0f, true, 0.0f});
 			shapes.marks.push_back({bit(MarkLayer::EditFaces), 1.0f, 1.0f, through, 0.3f});
@@ -686,6 +688,7 @@ namespace gmx::editor
 		const auto at = event->position();
 		last_ = event->globalPosition();
 		pressed_ = at;
+		twice_ = false;
 		moved_ = false;
 		menu_ = event->button() == Qt::RightButton;
 		if (event->button() == Qt::MiddleButton)
@@ -701,6 +704,12 @@ namespace gmx::editor
 			else
 				Start(HasAxes() && QLineF(at, AxesMiddle()).length() < Look::Get().Px(46) ? Drag::Axes : Drag::Click, event->button());
 		}
+	}
+
+	void ViewCanvas::mouseDoubleClickEvent(QMouseEvent* event)
+	{
+		mousePressEvent(event);
+		twice_ = event->button() == Qt::LeftButton;
 	}
 
 	bool ViewCanvas::Grab(const Pointer& at)
@@ -812,6 +821,19 @@ namespace gmx::editor
 			}
 			return;
 		}
+		if (menu_ && drag_ == Drag::None && editor.rightDrag && event->modifiers() & Qt::ControlModifier && QLineF(at, pressed_).length() >= 4.0)
+		{
+			editor.pointer = At(pressed_, event->modifiers());
+			if (auto operation = editor.rightDrag(editor.pointer))
+			{
+				menu_ = false;
+				editor.Start(std::move(operation), true);
+				FollowRunning();
+				if (Runs())
+					Give(OperationInput::Kind::Move, At(*event));
+			}
+			return;
+		}
 		if (drag_ == Drag::None)
 			return;
 		const auto global = event->globalPosition();
@@ -871,7 +893,12 @@ namespace gmx::editor
 			return;
 		const auto clicked = editor.toolClicks.find(editor.tool);
 		if (drag == Drag::Click && QLineF(event->position(), pressed_).length() < 4.0 && (clicked == editor.toolClicks.end() || !clicked->second(At(*event))))
-			editor.Click(panel_.state, shown_, from.x(), from.y(), event->modifiers() & Qt::ShiftModifier);
+		{
+			editor.pointer = At(*event);
+			editor.pointer.twice = std::exchange(twice_, false);
+			editor.click(editor.pointer, shown_);
+			editor.pointer.twice = false;
+		}
 		if (drag != Drag::Axes)
 			return;
 		// the nearest one is on top
@@ -1058,7 +1085,10 @@ namespace gmx::editor
 				button->SetText(Q(found->text).right(1));
 			button->clicked = [this, command] {
 				panel_.app.SetCurrent(&panel_);
-				panel_.app.Run(command);
+				// some do more with a key held
+				const auto held = QGuiApplication::keyboardModifiers();
+				const auto other = command + (held & Qt::ShiftModifier ? "_extend" : held & Qt::ControlModifier ? "_expand" : "");
+				panel_.app.Run(panel_.app.editor.commands.Find(other) ? other : command);
 			};
 			commands_.emplace_back(button, command);
 			return button;
@@ -1367,6 +1397,7 @@ namespace gmx::editor
 			auto* layout = new QVBoxLayout(this);
 			layout->setContentsMargins(look.Px(10), look.Px(3), look.Px(10), look.Px(4));
 			view_ = new PropertyView(this, false, 74);
+			view_->wholeLabels = true;
 			view_->resized = [this] { Place(); };
 			layout->addWidget(view_);
 			hide();

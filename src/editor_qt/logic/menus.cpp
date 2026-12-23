@@ -1,6 +1,7 @@
 #include "editor_qt/logic/menus.h"
 
 #include "editor/files.h"
+#include "editor_qt/logic/select.h"
 
 #include <algorithm>
 
@@ -89,7 +90,7 @@ namespace gmx::editor
 		{
 			return {
 				view,
-				Sub("Select", {Run("select.all"), Run("select.none"), Run("select.invert")}),
+				Sub("Select", SelectMenu(mode)),
 				Sub("Add", AddMenu(mode)),
 				Sub("Object", ObjectMenu(mode)),
 				Sub("Entity", {Run("entity.tie"), Run("entity.to_world")}),
@@ -99,7 +100,7 @@ namespace gmx::editor
 			return {view, Sub("Sculpt", ObjectMenu(mode)), Sub("Mask", {Run("sculpt.mask_invert"), Run("sculpt.mask_clear")})};
 		return {
 			view,
-			Sub("Select", {Run("mesh.select_all"), Run("mesh.select_none"), Run("mesh.select_invert"), Line, Run("mesh.select_more"), Run("mesh.select_less"), Line, Run("mesh.select_linked")}),
+			Sub("Select", SelectMenu(mode)),
 			Sub("Add", AddMenu(mode)),
 			Sub("Mesh", {Sub("Transform", {Run("object.move"), Run("object.rotate"), Run("object.scale"), Run("object.mirror")}), Run("mesh.duplicate"), Run("mesh.extrude"), Line, Run("mesh.merge"), Run("mesh.split"), Run("mesh.separate"), Run("mesh.knife"), Line, Run("mesh.reveal"),
 						 Run("mesh.hide"), Run("mesh.hide_unselected"), Line, Run("mesh.delete")}),

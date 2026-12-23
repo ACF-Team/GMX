@@ -1,6 +1,7 @@
 #include "editor_qt/logic/editor.h"
 
 #include "editor/bounds.h"
+#include "editor/edit_mesh.h"
 #include "editor_qt/logic/motion.h"
 #include "editor_qt/logic/transform.h"
 #include "gmx/math/transform.h"
@@ -47,11 +48,25 @@ namespace gmx::editor
 		return mesh ? *mesh : nullptr;
 	}
 
+	std::shared_ptr<const EditMesh> Editor::EditMeshOf() const
+	{
+		const auto mesh = EditedMesh();
+		if (linkedMesh_ != mesh)
+		{
+			linked_ = mesh ? std::make_shared<const EditMesh>(EditMesh::From(*mesh)) : nullptr;
+			linkedMesh_ = mesh;
+		}
+		return linked_;
+	}
+
 	void Editor::SetParts(MeshParts parts)
 	{
 		if (!keeping_)
 			last_.reset();
 		selectMode = static_cast<int>(parts.kind);
+		selectAlso = parts.also;
+		if (parts_ && *parts_ != parts)
+			partsHistory_.Add(Map().State(), editing_, *parts_, parts);
 		parts_ = std::make_shared<const MeshParts>(std::move(parts));
 		Tell(What::Tools);
 		Tell(What::View);
@@ -63,10 +78,21 @@ namespace gmx::editor
 		if (!parts_ || !mesh)
 		{
 			selectMode = static_cast<int>(kind);
+			selectAlso = 0;
 			return Tell(What::Tools);
 		}
 		auto parts = *parts_;
 		parts.SetKind(*mesh, kind, expand);
+		SetParts(std::move(parts));
+	}
+
+	void Editor::ToggleSelectMode(PartKind kind)
+	{
+		const auto mesh = EditedMesh();
+		if (!parts_ || !mesh || parts_->Kinds() == MeshParts::Bit(kind))
+			return;
+		auto parts = *parts_;
+		parts.SetKinds(*mesh, parts.Kinds() ^ MeshParts::Bit(kind));
 		SetParts(std::move(parts));
 	}
 
@@ -80,11 +106,13 @@ namespace gmx::editor
 	Box Editor::SelectedBounds() const
 	{
 		Box box;
-		if (parts_)
+		if (const auto parts = Parts())
 		{
 			const auto mesh = EditedMesh();
+			if (!mesh || !parts->Fits(*mesh))
+				return box;
 			const auto matrix = MatrixOf(Shown(editing_)->placement);
-			for (const auto vertex : parts_->Vertices())
+			for (const auto vertex : parts->Vertices())
 			{
 				const auto& at = mesh->positions[vertex];
 				box.Add(VectorTransform(Vector3d{at.x, at.y, at.z}, matrix));
@@ -185,10 +213,16 @@ namespace gmx::editor
 		Document::Draft draft(Map().Objects());
 		Stage stage(*this, draft, running.before, running.partsBefore, editing_);
 		running.operation->Do(stage, false);
+		if (stage.selection_)
+		{
+			selection = std::move(*stage.selection_);
+			running.selected = true;
+			Tell(What::Selection);
+		}
 		running.carry = stage.carry_;
 		running.parts = stage.parts_;
 		if (const auto mesh = stage.Mesh(); running.partsBefore && mesh && !(running.parts ? running.parts : running.partsBefore)->Fits(*mesh))
-			running.parts = std::make_shared<const MeshParts>(MeshParts::Of(*mesh, running.partsBefore->kind));
+			running.parts = std::make_shared<const MeshParts>(MeshParts::Of(*mesh, running.partsBefore->kind, running.partsBefore->also));
 		running.draft.emplace(std::move(draft));
 		for (const auto& change : running.draft->Changes())
 		{
@@ -212,7 +246,12 @@ namespace gmx::editor
 			for (const auto& change : running_->draft->Changes())
 				shown_.ids.push_back(change.Of());
 		}
+		const bool selected = running_->selected;
+		if (selected)
+			selection = std::move(running_->before);
 		running_.reset();
+		if (selected)
+			Tell(What::Selection);
 		Tell(What::Tools);
 		Tell(What::View);
 	}
@@ -269,7 +308,17 @@ namespace gmx::editor
 			{
 				parts_ = std::move(parts);
 				selectMode = static_cast<int>(parts_->kind);
+				selectAlso = parts_->also;
 			}
+		}
+		if (parts_ && operation.edited)
+			partsHistory_.Start(Map().State(), editing_, *parts_);
+		else if (parts_ && operation.partsBefore)
+		{
+			const bool changed = *parts_ != *operation.partsBefore;
+			if (changed || operation.selected)
+				partsHistory_.Add(Map().State(), editing_, *operation.partsBefore, *parts_, operation.selected);
+			operation.selected = operation.selected || changed;
 		}
 		if (selected)
 			selection = std::move(*selected);

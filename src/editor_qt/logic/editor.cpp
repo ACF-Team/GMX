@@ -6,6 +6,7 @@
 #include "editor_qt/logic/navigate.h"
 #include "editor_qt/logic/numbers.h"
 #include "editor_qt/logic/sculpt_mode.h"
+#include "editor_qt/logic/select.h"
 #include "editor_qt/logic/transform_commands.h"
 #include "gmx/math/transform.h"
 
@@ -67,6 +68,7 @@ namespace gmx::editor
 		AddMakeCommands();
 		AddSculpting(*this);
 		AddTransforms(*this);
+		AddSelecting(*this);
 	}
 
 	LoadedMap LoadedMap::New(const std::filesystem::path& unsaved)
@@ -139,14 +141,15 @@ namespace gmx::editor
 		cursor = {};
 		before_.clear();
 		after_.clear();
-		partsBefore_.clear();
-		partsAfter_.clear();
+		partsHistory_.Clear();
 		parts_.reset();
+		linked_.reset();
+		linkedMesh_.reset();
 		editing_ = {};
 		shown_ = {.all = true};
 		kept_.reset();
 		keptIds_ = 0;
-		lastState_ = Map().State();
+		lastState_ = state_ = Map().State();
 		Map().Watch([this](const Edit& edit) { OnEdit(edit); });
 		Tell(What::Map);
 		Tell(What::Selection);
@@ -171,13 +174,17 @@ namespace gmx::editor
 
 	void Editor::OnEdit(const Edit& edit)
 	{
-		if (const auto state = Map().State(); state > lastState_)
+		const auto state = Map().State();
+		const bool added = state > lastState_;
+		if (added)
 		{
 			lastState_ = state;
 			before_[state] = KeepSelection();
 			if (parts_)
-				partsBefore_[state] = parts_;
+				partsHistory_.Leave(state_, editing_, *parts_);
+			partsHistory_.Forget(state_, state);
 		}
+		state_ = state;
 		map_.tree->Apply(edit);
 		map_.objects = Map().Objects().Size() - map_.tree->FolderCount();
 		selectedObjects_.reset();
@@ -226,8 +233,10 @@ namespace gmx::editor
 		if (!LeavesEditMode() && parts_)
 		{
 			if (const auto mesh = EditedMesh(); mesh && !parts_->Fits(*mesh))
-				parts_ = std::make_shared<const MeshParts>(MeshParts::Of(*mesh, static_cast<PartKind>(selectMode)));
+				parts_ = std::make_shared<const MeshParts>(MeshParts::Of(*mesh, static_cast<PartKind>(selectMode), selectAlso));
 		}
+		if (added && parts_)
+			partsHistory_.Start(state, editing_, *parts_);
 		Tell(What::Objects);
 		if (selected)
 			Tell(What::Selection);
@@ -307,8 +316,12 @@ namespace gmx::editor
 			shown_.ids.push_back(editing_);
 		mode = to;
 		editing_ = to != Mode::Object ? selection.Active() : Id{};
+		linked_.reset();
+		linkedMesh_.reset();
 		const auto mesh = EditedMesh();
-		parts_ = to == Mode::Edit && mesh ? std::make_shared<const MeshParts>(MeshParts::Of(*mesh, static_cast<PartKind>(selectMode))) : nullptr;
+		parts_ = to == Mode::Edit && mesh ? std::make_shared<const MeshParts>(MeshParts::Of(*mesh, static_cast<PartKind>(selectMode), selectAlso)) : nullptr;
+		if (parts_)
+			partsHistory_.Start(Map().State(), editing_, *parts_);
 		shown_.ids.push_back(editing_);
 		shown_.selection = true;
 		tool = to == Mode::Sculpt ? InfoOf(sculpt.kind).id : "tool.select_box";
@@ -324,6 +337,8 @@ namespace gmx::editor
 		shown_.selection = true;
 		editing_ = {};
 		parts_.reset();
+		linked_.reset();
+		linkedMesh_.reset();
 		tool = "tool.select_box";
 		return true;
 	}
@@ -510,12 +525,25 @@ namespace gmx::editor
 			{
 				before_.clear();
 				after_.clear();
-				partsBefore_.clear();
-				partsAfter_.clear();
 				keptIds_ = selection.Size();
 			}
 		}
 		return kept_;
+	}
+
+	bool Editor::CanUndo(bool again) const
+	{
+		return (again ? Map().NextRedo() : Map().NextUndo()) || (parts_ && partsHistory_.CanGo(Map().State(), editing_, again));
+	}
+
+	void Editor::PutBackParts(MeshParts parts)
+	{
+		last_.reset();
+		selectMode = static_cast<int>(parts.kind);
+		selectAlso = parts.also;
+		parts_ = std::make_shared<const MeshParts>(std::move(parts));
+		Tell(What::Tools);
+		Tell(What::View);
 	}
 
 	void Editor::Undo(bool again)
@@ -523,24 +551,23 @@ namespace gmx::editor
 		Cancel();
 		auto& map = Map();
 		auto state = map.State();
+		// what was selected since the last edit first
+		if (const auto mesh = EditedMesh(); mesh && parts_)
+		{
+			if (auto parts = partsHistory_.Go(state, editing_, *mesh, again))
+				return PutBackParts(std::move(*parts));
+		}
 		if (again)
 			map.Redo();
 		else
 		{
 			after_[state] = KeepSelection();
-			if (parts_)
-				partsAfter_[state] = parts_;
 			map.Undo();
 		}
-		const auto& partsFrom = again ? partsAfter_ : partsBefore_;
-		if (const auto parts = partsFrom.find(again ? map.State() : state); parts != partsFrom.end() && parts_)
+		if (const auto mesh = EditedMesh(); mesh && parts_)
 		{
-			if (const auto mesh = EditedMesh(); mesh && parts->second->Fits(*mesh))
-			{
-				parts_ = parts->second;
-				selectMode = static_cast<int>(parts_->kind);
-				Tell(What::Tools);
-			}
+			if (auto parts = partsHistory_.At(map.State(), editing_, *mesh))
+				PutBackParts(std::move(*parts));
 		}
 		const auto& from = again ? after_ : before_;
 		const auto kept = from.find(again ? map.State() : state);

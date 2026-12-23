@@ -26,6 +26,11 @@ set(logicSources
 	logic/proportional.cpp
 	logic/sculpt_mode.cpp
 	logic/sample.cpp
+	logic/select.cpp
+	logic/select_history.cpp
+	logic/select_operations.cpp
+	logic/select_parts.cpp
+	logic/select_view.cpp
 	logic/editor.cpp
 	logic/editor_commands.cpp
 	logic/editor_operations.cpp

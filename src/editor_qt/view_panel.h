@@ -44,6 +44,7 @@ namespace gmx::editor
 		void paintEvent(QPaintEvent*) override;
 		void resizeEvent(QResizeEvent*) override;
 		void mousePressEvent(QMouseEvent*) override;
+		void mouseDoubleClickEvent(QMouseEvent*) override;
 		void mouseMoveEvent(QMouseEvent*) override;
 		void mouseReleaseEvent(QMouseEvent*) override;
 		void wheelEvent(QWheelEvent*) override;
@@ -122,6 +123,8 @@ namespace gmx::editor
 		bool menu_ = false;
 		/// Too far for a click since the button went down
 		bool moved_ = false;
+		/// The press was the second of a double click
+		bool twice_ = false;
 		std::optional<Fly> fly_;
 		/// It has the mouse for an operation, which has gone this far round the view's edges
 		bool running_ = false;

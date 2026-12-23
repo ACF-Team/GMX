@@ -50,6 +50,8 @@ namespace gmx::editor
 		/// Opens and closes a panel
 		void SetOpen(const std::string& panel, bool open);
 		std::function<void()> resized;
+		/// The labels get as much room as the longest one wants
+		bool wholeLabels = false;
 		/// Another line of a list is picked. at is where it and its fields are
 		std::function<void(const QRect& at)> picked;
 

@@ -143,6 +143,9 @@ namespace gmx::editor
 		editor.commands.Run("mesh.select_none");
 		EXPECT_TRUE(editor.Parts()->Empty());
 		editor.commands.Run("edit.undo");
+		EXPECT_EQ(*editor.Parts(), parts);
+		EXPECT_EQ(OwnBoundsOf(*editor.Map().Objects().Find(bench.a)).high.z, 40.0);
+		editor.commands.Run("edit.undo");
 		EXPECT_EQ(OwnBoundsOf(*editor.Map().Objects().Find(bench.a)).high.z, 32.0);
 		EXPECT_EQ(*editor.Parts(), parts);
 	}

@@ -42,6 +42,9 @@ namespace gmx::editor
 	/// The last operation's settings. Nothing once something else was done
 	std::optional<PropertyPanel> LastOperation(Editor& editor);
 
+	/// The middle of the selected parts of an object's mesh, in the world
+	math::Vector3d MedianOf(const Object& object, const MeshParts& parts);
+
 	/// The icon an object has in lists
 	std::string IconOf(const Object& object);
 	/// Its classname, or what kind of shape it is

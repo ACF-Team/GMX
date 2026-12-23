@@ -290,7 +290,10 @@ namespace gmx::editor
 	{
 		const auto& look = Look::Get();
 		const int gap = look.Px(8), room = std::max(0, width() - (boxed_ ? look.Px(8) * 2 : 0));
-		const int label = std::min(look.Px(labelWidth_), (room - gap) / 2);
+		int wide = look.Px(labelWidth_);
+		for (std::size_t i = 0; wholeLabels && i < lines_.size(); ++i)
+			wide = std::max(wide, lines_[i].label->sizeHint().width());
+		const int label = std::min(wide, (room - gap) / 2);
 		const bool above = label < look.Px(labelWidth_) && room - gap - label < look.Px(60);
 		for (const auto& line : lines_)
 		{

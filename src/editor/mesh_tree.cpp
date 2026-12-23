@@ -507,7 +507,9 @@ namespace gmx::editor
 	bool MeshTree::Covered(const Vector3d& point, const Eye& eye, const Showing& showing, std::uint32_t vertex, std::uint32_t other) const
 	{
 		// from the point back to the eye
-		const Ray ray{point, eye.parallel ? -eye.point : eye.point - point, eye.parallel ? Box::Infinity : 1.0};
+		Ray ray{point, eye.parallel ? -eye.point : eye.point - point, eye.parallel ? Box::Infinity : 1.0};
+		if (eye.parallel && eye.cut)
+			ray.most = std::max(0.0, eye.cut->Above(point) / math::Dot(eye.point, eye.cut->normal));
 		const double length = math::Length(ray.along);
 		if (!(length > 0.0))
 			return false;
@@ -547,7 +549,7 @@ namespace gmx::editor
 		return most < 0.0;
 	}
 
-	bool MeshTree::Seen(const std::vector<Vector3d>& part, const Eye& eye, const Showing& showing, std::uint32_t vertex, std::uint32_t other) const
+	bool MeshTree::Seen(const std::vector<Vector3d>& part, const MeshChoice& choice, std::uint32_t vertex, std::uint32_t other) const
 	{
 		if (part.empty())
 			return false;
@@ -556,9 +558,8 @@ namespace gmx::editor
 		for (const auto& point : part)
 			middle += (point - part[0]) / double(part.size());
 		middle += part[0];
-		if (!Covered(middle, eye, showing, vertex, other))
-			return true;
-		return std::ranges::any_of(part, [&](const Vector3d& point) { return !Covered(math::Lerp(middle, point, 0.95), eye, showing, vertex, other); });
+		auto seen = [&](const Vector3d& point) { return !Covered(point, *choice.eye, choice.showing, vertex, other) && !(choice.covered && choice.covered(point)); };
+		return seen(middle) || std::ranges::any_of(part, [&](const Vector3d& point) { return seen(math::Lerp(middle, point, 0.95)); });
 	}
 
 	// add(triangle numbers of an item, whether it's all inside, list) for each item the region may touch
@@ -619,7 +620,7 @@ namespace gmx::editor
 				}
 				// a face's own triangles don't cover it from a place on it
 				if (std::ranges::none_of(triangles, [&](const Triangle& triangle) {
-						return Seen(region.Clip(points(triangle, three)), *choice.eye, choice.showing, None, None);
+						return Seen(region.Clip(points(triangle, three)), choice, None, None);
 					}))
 					return;
 			}
@@ -627,8 +628,28 @@ namespace gmx::editor
 		});
 	}
 
+	// each once, as several faces have the same ones
+	template <class Fn>
+	std::vector<std::uint32_t> MeshTree::OnlySeen(std::vector<std::uint32_t> all, const MeshChoice& choice, Fn&& seen) const
+	{
+		std::vector<std::uint8_t> out(all.size());
+		ForEach(all.size(), 256, all.size() > 1024 ? choice.threads : Threads::One, [&](std::size_t i) { out[i] = !seen(all[i]); });
+		std::size_t i = 0;
+		std::erase_if(all, [&](std::uint32_t) { return out[i++] != 0; });
+		return all;
+	}
+
 	std::vector<std::uint32_t> MeshTree::Edges(const Region& region, const MeshChoice& choice) const
 	{
+		if (choice.eye)
+		{
+			auto without = choice;
+			without.eye.reset();
+			return OnlySeen(Edges(region, without), choice, [&](std::uint32_t edge) {
+				const auto [a, b] = layout_->edges[edge];
+				return Seen(region.Clip(std::array{At(a), At(b)}), choice, a, b);
+			});
+		}
 		const bool hasEdges = layout_->cornerEdges.size() == layout_->cornerArray.size();
 		return Gather(region, choice, layout_->edges.size(), [&](std::span<const Triangle> triangles, bool inside, std::vector<std::uint32_t>& list) {
 			auto test = [&](std::uint32_t edge) {
@@ -639,8 +660,6 @@ namespace gmx::editor
 					return;
 				const auto from = At(a), to = At(b);
 				if (!inside && !(choice.whole ? region.Contains(from) && region.Contains(to) : region.Touches(from, to)))
-					return;
-				if (choice.eye && !Seen(region.Clip(std::array{from, to}), *choice.eye, choice.showing, a, b))
 					return;
 				list.push_back(edge);
 			};
@@ -660,6 +679,15 @@ namespace gmx::editor
 
 	std::vector<std::uint32_t> MeshTree::Vertices(const Region& region, const MeshChoice& choice) const
 	{
+		if (choice.eye)
+		{
+			auto without = choice;
+			without.eye.reset();
+			return OnlySeen(Vertices(region, without), choice, [&](std::uint32_t vertex) {
+				const auto point = At(vertex);
+				return !Covered(point, *choice.eye, choice.showing, vertex) && !(choice.covered && choice.covered(point));
+			});
+		}
 		return Gather(region, choice, positions_.size(), [&](std::span<const Triangle> triangles, bool inside, std::vector<std::uint32_t>& list) {
 			if (triangles[0].item < layout_->count && !FaceShown(triangles[0].item, choice.showing))
 				return;
@@ -669,8 +697,7 @@ namespace gmx::editor
 				{
 					if (vertex == None || !VertexShown(vertex, choice.showing))
 						continue;
-					const auto point = At(vertex);
-					if ((inside || region.Contains(point)) && !(choice.eye && Covered(point, *choice.eye, choice.showing, vertex)))
+					if (inside || region.Contains(At(vertex)))
 						list.push_back(vertex);
 				}
 			}

@@ -7,6 +7,7 @@
 #include "hammer/hammermesh.h"
 
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <span>
@@ -47,6 +48,8 @@ namespace gmx::editor
 		/// Or for a view without perspective the way it looks
 		math::Vector3d point;
 		bool parallel = false;
+		/// A view without perspective may show only what's in front of a plane
+		std::optional<Plane> cut = std::nullopt;
 	};
 
 	struct MeshChoice
@@ -57,6 +60,8 @@ namespace gmx::editor
 		std::optional<Eye> eye;
 		Showing showing;
 		Threads threads = Threads::All;
+		/// With an eye, whether something that isn't in the mesh covers a place. Called from several threads at once
+		std::function<bool(const math::Vector3d& point)> covered = nullptr;
 	};
 
 	/// A tree over a mesh's faces, with the edges and vertices no face has. Holds on to the arrays it was made from, never
@@ -145,7 +150,9 @@ namespace gmx::editor
 		math::Vector3d NormalOf(std::uint32_t face) const;
 		bool FaceShown(std::uint32_t face, const Showing& showing) const;
 		bool VertexShown(std::uint32_t vertex, const Showing& showing) const;
-		bool Seen(const std::vector<math::Vector3d>& part, const Eye& eye, const Showing& showing, std::uint32_t vertex, std::uint32_t other) const;
+		bool Seen(const std::vector<math::Vector3d>& part, const MeshChoice& choice, std::uint32_t vertex, std::uint32_t other) const;
+		template <class Fn>
+		std::vector<std::uint32_t> OnlySeen(std::vector<std::uint32_t> all, const MeshChoice& choice, Fn&& seen) const;
 		template <class Fn>
 		std::vector<std::uint32_t> Gather(const Region& region, const MeshChoice& choice, std::size_t total, Fn&& add) const;
 

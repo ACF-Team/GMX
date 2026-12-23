@@ -109,6 +109,7 @@ add_executable(gmx_editor_tests
 	editor/operation_tests.cpp
 	editor/sculpt_mode_tests.cpp
 	editor/sculpt_tests.cpp
+	editor/select_tests.cpp
 	editor/session_tests.cpp
 	editor/shared_text_tests.cpp
 	editor/spatial_index_tests.cpp

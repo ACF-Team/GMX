@@ -3,6 +3,7 @@
 #include "editor/bounds.h"
 #include "editor_qt/logic/numbers.h"
 #include "editor_qt/logic/transform.h"
+#include "gmx/math/transform.h"
 
 #include <algorithm>
 #include <cmath>
@@ -449,6 +450,14 @@ namespace gmx::editor
 		}
 	}
 
+	Vector3d MedianOf(const Object& object, const MeshParts& parts)
+	{
+		const auto* mesh = std::get_if<MeshPtr>(&object.shape);
+		if (!mesh || !*mesh || !parts.Fits(**mesh))
+			return object.placement.origin;
+		return parts.Vertices().empty() ? object.placement.origin : MedianOf(**mesh, parts, MatrixOf(object.placement));
+	}
+
 	std::string IconOf(const Object& object)
 	{
 		if (IsFolder(object))
@@ -630,11 +639,13 @@ namespace gmx::editor
 			texts.push_back(PathOf(editor, *active));
 		if (editor.mode == Mode::Edit && active)
 		{
-			const auto& mesh = std::get<MeshPtr>(active->shape);
-			const auto count = editor.selectMode == 0 ? mesh->VertexCount() : editor.selectMode == 1 ? mesh->EdgeCount() : mesh->FaceCount();
 			constexpr const char* names[] = {"Verts", "Edges", "Faces"};
 			const auto parts = editor.Parts();
-			texts.push_back(std::string(names[editor.selectMode]) + " " + NumberText(parts ? static_cast<double>(parts->Count()) : 0.0) + "/" + NumberText(count));
+			for (const auto kind : {PartKind::Vertices, PartKind::Edges, PartKind::Faces})
+			{
+				if (parts && parts->Picks(kind))
+					texts.push_back(std::string(names[static_cast<std::size_t>(kind)]) + " " + NumberText(static_cast<double>(parts->Count(kind))) + "/" + NumberText(static_cast<double>(parts->All(kind).size())));
+			}
 		}
 		else if (editor.mode == Mode::Sculpt && active)
 		{
@@ -645,7 +656,8 @@ namespace gmx::editor
 		}
 		else
 			texts.push_back("Objects " + NumberText(static_cast<double>(editor.SelectedObjects())) + "/" + NumberText(static_cast<double>(editor.ObjectCount())));
-		if (const auto box = active ? editor.Places().BoundsOf(active->id) : Box(); !box.Empty() && !std::holds_alternative<std::monostate>(active->shape))
+		const auto box = editor.mode == Mode::Edit && editor.Parts() ? editor.SelectedBounds() : active ? editor.Places().BoundsOf(active->id) : Box();
+		if (active && !box.Empty() && !std::holds_alternative<std::monostate>(active->shape))
 		{
 			const auto size = box.Size();
 			texts.push_back(NumberText(size.x, 2) + " x " + NumberText(size.y, 2) + " x " + NumberText(size.z, 2));

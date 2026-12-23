@@ -34,6 +34,8 @@ namespace gmx::editor
 		bool alt = false;
 		/// A pen's, 1 for a mouse
 		double pressure = 1.0;
+		/// The second press of a double click
+		bool twice = false;
 	};
 
 	struct OperationInput
@@ -85,6 +87,7 @@ namespace gmx::editor
 		MeshPtr Mesh() const;
 		/// With what's selected in it after. Null keeps that when the mesh has as many parts, else nothing is
 		void SetMesh(MeshPtr mesh, MeshPartsPtr parts = nullptr);
+		/// Shown at once
 		void SetSelection(Selection selection) { selection_ = std::move(selection); }
 		void SetParts(MeshPartsPtr parts) { parts_ = std::move(parts); }
 		/// All that's selected moved as one, while it's dragged: much faster than changing each. In Edit Mode it's the whole
@@ -125,6 +128,8 @@ namespace gmx::editor
 		/// Once, before anything else. False for one that's done at once. drag: the mouse button is held and lets go to finish
 		virtual bool Begin(const Editor&, const Pointer&, bool drag) { return drag; }
 		virtual Step On(const Editor&, const OperationInput&) { return Step::Same; }
+		/// Whether the mouse comes back in at a view's other side, for what can go on and on
+		virtual bool Wraps() const { return true; }
 		/// In the view's header while it runs
 		virtual std::string Status(const Editor&) const { return {}; }
 		/// What the mouse and keys do, at the bottom of the window
@@ -138,9 +143,6 @@ namespace gmx::editor
 		virtual std::vector<Hint> Hints() const { return {{"mouse_left", {}, "Confirm"}, {"mouse_right", {}, "Cancel"}}; }
 		/// Over the view. The view may not be the one it runs in
 		virtual void Draw(const Editor&, const ViewState&, const MarkColors&, ViewShapes&) const {}
-
-		/// Whether the mouse comes back in at the other side of the view
-		virtual bool Wraps() const { return true; }
 
 		/// changed( again ) does it again with them. again is true while the same drag goes on
 		using Changed = std::function<void(bool again)>;

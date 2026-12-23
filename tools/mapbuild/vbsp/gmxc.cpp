@@ -3528,9 +3528,10 @@ void GmxcWrite()
 	lumps[gmxmap::PiecesLump].data = gmxmap::BytesOf( pieces );
 	lumps[gmxmap::InstancesLump].data = gmxmap::BytesOf( instances );
 	lumps[gmxmap::SeasLump].data = gmxmap::BytesOf( seas );
-	gmxsweep::Data sweeps = GmxcTakeSweeps();
+	gmxsweep::Data sweeps;
 	{
 		gmxrecipes::Writer writer( [&]( const std::string &text ) { return builder.strings.Add( text ); }, g_bGMXFast ? 1 : 9 );
+		sweeps = GmxcTakeSweeps( writer );
 		GmxcWriteBuildings( writer, sweeps );
 		gmxrecipes::Lumps recipes = writer.Take();
 		const std::pair<int, gmxmap::Bytes *> parts[] = { { gmxmap::RecipesLump, &recipes.recipes }, { gmxmap::RecipeTextLump, &recipes.text },
@@ -3552,9 +3553,6 @@ void GmxcWrite()
 	lumps[gmxmap::SweepCellsLump].data = take( sweeps.cells );
 	lumps[gmxmap::SweepsLump].data = take( sweeps.sweeps );
 	lumps[gmxmap::SweepRowsLump].data = take( sweeps.rows );
-	lumps[gmxmap::SweepShapesLump].data = take( sweeps.shapes );
-	lumps[gmxmap::SweepShapeDataLump].data = std::move( sweeps.shapeData );
-	lumps[gmxmap::SweepQuadMaterialsLump].data = take( sweeps.quadMaterials );
 	{
 		std::vector<gmxmap::FoliageCell> cells;
 		std::vector<gmxmap::Foliage> plants;
@@ -3598,7 +3596,7 @@ void GmxcWrite()
 	for ( auto &lump : lumps )
 		lump.compress = true;
 	// its blocks are packed already, each to be read on its own
-	lumps[gmxmap::SweepShapeDataLump].compress = lumps[gmxmap::RecipeDataLump].compress = false;
+	lumps[gmxmap::RecipeDataLump].compress = false;
 
 	char fileName[1024];
 	V_strncpy( fileName, source, sizeof( fileName ) );

@@ -74,11 +74,6 @@ namespace gmxmap
 		SweepCellsLump = 32,
 		SweepsLump = 33,
 		SweepRowsLump = 34,
-		SweepShapesLump = 35,
-		/// Each cell's shapes' vertices and indices as a block of its own, read when the cell is made
-		SweepShapeDataLump = 36,
-		/// MATERIALS' indices of the quad sets in SWEEP_SHAPE_DATA, each once
-		SweepQuadMaterialsLump = 37,
 		/// What FOLIAGE is: a FoliageModel each, 256 at most
 		FoliageModelsLump = 40,
 		/// Squares of FOLIAGE, sorted by y then x
@@ -623,25 +618,19 @@ namespace gmxmap
 	inline constexpr double SweepCellSize = 16384.0;
 
 	/// SWEEP_CELLS, sorted by y, then x: the square of the world index times SweepCellSize is the corner of, with the sweeps
-	/// and shapes that start in it
+	/// that start in it. One there's only something of a recipe's in has none
 	struct SweepCell
 	{
 		std::int32_t index[2];
-		/// The height its rows and shapes are from
+		/// The height its rows are from
 		double base;
 		/// SWEEPS
 		std::uint32_t sweepFirst, sweepCount;
-		/// SWEEP_SHAPES
-		std::uint32_t shapeFirst, shapeCount;
 		/// What it holds, from its corner at base. Can stick out past the cell
 		float boundsMin[3];
 		float boundsMax[3];
-		/// SWEEP_SHAPE_DATA: where its block starts, how long it is there and unpacked. A Zstandard frame of a
-		/// SweepShapeBlock, its shapes' vertices, their indices, its quad sets, then their quads
-		std::uint64_t shapeData;
-		std::uint32_t shapeDataLength, shapeDataFull;
 	};
-	static_assert(sizeof(SweepCell) == 72);
+	static_assert(sizeof(SweepCell) == 48);
 
 	/// SWEEPS
 	struct Sweep
@@ -661,7 +650,7 @@ namespace gmxmap
 	};
 	static_assert(sizeof(Sweep) == 40);
 
-	/// Sweep::flags and SweepShape::flags
+	/// Sweep::flags
 	inline constexpr std::uint32_t SweepCollides = 1u << 0;
 
 	/// SWEEP_ROWS: a step along a sweep's path. A section's point (x, y) is at position + (right * x + up * y) * radius
@@ -678,52 +667,6 @@ namespace gmxmap
 	};
 	static_assert(sizeof(SweepRow) == 32);
 
-	/// SWEEP_SHAPES: triangles that go with the sweeps, as where roads meet. Clockwise seen from the front
-	struct SweepShape
-	{
-		/// MATERIALS
-		std::uint32_t material;
-		/// Its cell's block's vertices
-		std::uint32_t vertexFirst, vertexCount;
-		/// Its cell's block's indices: u16, relative to its first vertex
-		std::uint32_t indexFirst, indexCount;
-		std::uint32_t flags;
-	};
-	static_assert(sizeof(SweepShape) == 24);
-
-	/// What a cell's block of SWEEP_SHAPE_DATA starts with
-	struct SweepShapeBlock
-	{
-		std::uint32_t vertexCount, indexCount;
-		std::uint32_t quadSetCount, quadCount;
-	};
-	static_assert(sizeof(SweepShapeBlock) == 16);
-
-	/// Flat quads on one plane, as a sign's letters are: drawn, never solid. They face the way right crossed with up does
-	struct SweepQuadSet
-	{
-		/// From its cell's corner at its base
-		float origin[3];
-		/// Unit vectors along the plane: to the right and up, seen from the front
-		float right[3];
-		float up[3];
-		/// MATERIALS
-		std::uint32_t material;
-		/// Its cell's block's quads
-		std::uint32_t quadFirst, quadCount;
-	};
-	static_assert(sizeof(SweepQuadSet) == 48);
-
-	struct SweepQuad
-	{
-		/// From its set's origin along right and up, in SweepQuadStep units
-		std::int16_t left, right, top, bottom;
-		/// The texels at its left top and right bottom, in sixteenths
-		std::uint16_t u0, v0, u1, v1;
-	};
-	static_assert(sizeof(SweepQuad) == 16);
-	inline constexpr float SweepQuadStep = 1.0f / 32.0f;
-
 	/// RECIPES
 	struct Recipe
 	{
@@ -733,7 +676,8 @@ namespace gmxmap
 		std::uint32_t version;
 		/// The set of steps it's made for. What a set's steps do never changes
 		std::uint32_t steps;
-		std::uint32_t flags;
+		/// How many levels of what's drawn far off are made of its level 0 squares
+		std::uint32_t farLevels;
 		/// RECIPE_TEXT, bytes
 		std::uint32_t textFirst, textLength;
 		/// RECIPE_LISTS' lists: those of its shared block, then those a square has
@@ -860,35 +804,6 @@ namespace gmxmap
 		origin[1] = cell.index[1] * FoliageCellSize + static_cast<double>(plant.y) + 0.5;
 		origin[2] = static_cast<double>(cell.low) + static_cast<double>(plant.z) * static_cast<double>(cell.step);
 	}
-
-	struct BuildingBox
-	{
-		/// Its middle, in 65536ths of the square from its corner
-		std::uint16_t x, y;
-		/// Its bottom from the square's base, and how high it is
-		std::int16_t bottom;
-		std::uint16_t height;
-		/// Half its sides, and the way the long one goes in 256ths of a half turn
-		std::uint16_t halfLong, halfShort;
-		std::uint8_t turn;
-		/// A pitched roof's rise, in 4 units
-		std::uint8_t rise;
-		std::uint16_t reserved;
-		/// 0xAARRGGBB
-		std::uint32_t wall, roof;
-	};
-	static_assert(sizeof(BuildingBox) == 24);
-
-	struct SweepShapeVertex
-	{
-		/// From its cell's corner at its base
-		float position[3];
-		/// PackNormal
-		std::uint32_t normal;
-		/// In texels
-		float uv[2];
-	};
-	static_assert(sizeof(SweepShapeVertex) == 24);
 
 	/// Material::flags
 	inline constexpr std::uint32_t MaterialTranslucent = 1u << 0;

@@ -178,36 +178,49 @@ local function outlined(given, shared, full, wanted)
 	end
 end
 
--- the way a box goes, half its sides and its heights
+-- a box: its middle, the way it goes, half its sides and its heights
+local function put(x, y, ax, ay, x0, y0, z, colour) at:add(x + ax * x0 - ay * y0, y + ay * x0 + ax * y0, z, 0, 0, colour) end
+local function side(material, x, y, ax, ay, nx, ny, x0, y0, x1, y1, low, high, colour)
+	faces:add(material, 0, nx, ny, 0, 4)
+	put(x, y, ax, ay, x0, y0, high, colour)
+	put(x, y, ax, ay, x1, y1, high, colour)
+	put(x, y, ax, ay, x1, y1, low, colour)
+	put(x, y, ax, ay, x0, y0, low, colour)
+end
 local function box(material, x, y, ax, ay, long, short, low, high, rise, colour, roof)
-	local function side(nx, ny, x0, y0, x1, y1)
-		faces:add(material, 0, nx, ny, 0, 4)
-		at:add(x + ax * x0 - ay * y0, y + ay * x0 + ax * y0, high, 0, 0, colour)
-		at:add(x + ax * x1 - ay * y1, y + ay * x1 + ax * y1, high, 0, 0, colour)
-		at:add(x + ax * x1 - ay * y1, y + ay * x1 + ax * y1, low, 0, 0, colour)
-		at:add(x + ax * x0 - ay * y0, y + ay * x0 + ax * y0, low, 0, 0, colour)
-	end
-	side(ay, -ax, -long, -short, long, -short)
-	side(-ay, ax, long, short, -long, short)
-	side(ax, ay, long, -short, long, short)
-	side(-ax, -ay, -long, short, -long, -short)
-	local function corner(x0, y0, z) at:add(x + ax * x0 - ay * y0, y + ay * x0 + ax * y0, z, 0, 0, roof) end
+	side(material, x, y, ax, ay, ay, -ax, -long, -short, long, -short, low, high, colour)
+	side(material, x, y, ax, ay, -ay, ax, long, short, -long, short, low, high, colour)
+	side(material, x, y, ax, ay, ax, ay, long, -short, long, short, low, high, colour)
+	side(material, x, y, ax, ay, -ax, -ay, -long, short, -long, -short, low, high, colour)
 	if rise <= 0 then
 		faces:add(material, 0, 0, 0, 1, 4)
-		corner(-long, short, high) corner(long, short, high) corner(long, -short, high) corner(-long, -short, high)
+		put(x, y, ax, ay, -long, short, high, roof)
+		put(x, y, ax, ay, long, short, high, roof)
+		put(x, y, ax, ay, long, -short, high, roof)
+		put(x, y, ax, ay, -long, -short, high, roof)
 		return
 	end
 	-- two slopes to a ridge along it, their ends in with it
-	local ridge, slant = max(long - short, 0), sqrt(short * short + rise * rise)
+	local ridge, slant, top = max(long - short, 0), sqrt(short * short + rise * rise), high + rise
 	local up, out = short / slant, rise / slant
 	faces:add(material, 0, ay * out, -ax * out, up, 4)
-	corner(-ridge, 0, high + rise) corner(ridge, 0, high + rise) corner(long, -short, high) corner(-long, -short, high)
+	put(x, y, ax, ay, -ridge, 0, top, roof)
+	put(x, y, ax, ay, ridge, 0, top, roof)
+	put(x, y, ax, ay, long, -short, high, roof)
+	put(x, y, ax, ay, -long, -short, high, roof)
 	faces:add(material, 0, -ay * out, ax * out, up, 4)
-	corner(ridge, 0, high + rise) corner(-ridge, 0, high + rise) corner(-long, short, high) corner(long, short, high)
+	put(x, y, ax, ay, ridge, 0, top, roof)
+	put(x, y, ax, ay, -ridge, 0, top, roof)
+	put(x, y, ax, ay, -long, short, high, roof)
+	put(x, y, ax, ay, long, short, high, roof)
 	faces:add(material, 0, ax * out, ay * out, up, 3)
-	corner(ridge, 0, high + rise) corner(long, short, high) corner(long, -short, high)
+	put(x, y, ax, ay, ridge, 0, top, roof)
+	put(x, y, ax, ay, long, short, high, roof)
+	put(x, y, ax, ay, long, -short, high, roof)
 	faces:add(material, 0, -ax * out, -ay * out, up, 3)
-	corner(-ridge, 0, high + rise) corner(-long, -short, high) corner(-long, short, high)
+	put(x, y, ax, ay, -ridge, 0, top, roof)
+	put(x, y, ax, ay, -long, -short, high, roof)
+	put(x, y, ax, ay, -long, short, high, roof)
 end
 
 -- the big ones' walls and roofs, the rest as boxes that cover as much ground

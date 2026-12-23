@@ -87,11 +87,10 @@ namespace gmx::level
 		/// A cell's triangles with what recipes make of it as it is a little way off. Not held. Any thread
 		BuiltSweeps Plain(std::uint32_t cell) const;
 
-		/// Cells as they're drawn far off (gmxsweep::BuildFar), from corner. withRecipes: what recipes make of them too. Not
-		/// held. Any thread
-		BuiltSweeps Far(const std::vector<std::uint32_t>& cells, const gmxsweep::FarDetail& detail, bool withRecipes, const math::Vector3d& corner) const;
+		/// Cells as they're drawn far off (gmxsweep::BuildFar), from corner. farLevel: theirs. Not held. Any thread
+		BuiltSweeps Far(const std::vector<std::uint32_t>& cells, const gmxsweep::FarDetail& detail, std::uint32_t farLevel, const math::Vector3d& corner) const;
 
-		/// The materials a cell's sweeps and shapes are drawn with, each with whether any of it collides. Recipes' aren't in it
+		/// The materials a cell's sweeps are drawn with, each with whether any of it collides. Recipes' aren't in it
 		std::vector<std::pair<std::uint32_t, bool>> MaterialsOf(std::uint32_t cell) const;
 
 		/// Cells made since the map loaded
@@ -103,7 +102,7 @@ namespace gmx::level
 		Recipes recipes;
 
 	private:
-		void AddRecipes(std::uint32_t cell, recipe::Detail detail, gmxsweep::Cell& made) const;
+		void AddRecipes(std::uint32_t cell, recipe::Detail detail, gmxsweep::Cell& made, std::uint32_t farLevel = 0) const;
 
 		static std::uint64_t Key(std::int32_t x, std::int32_t y)
 		{
@@ -114,7 +113,6 @@ namespace gmx::level
 		static constexpr std::size_t Budget = 192ull << 20;
 
 		gmxsweep::Data data_;
-		std::size_t materialCount_ = 0;
 		std::vector<partition::Bounds> bounds_;
 		partition::Bounds extent_{{1e300, 1e300, 1e300}, {-1e300, -1e300, -1e300}};
 		/// How far past its square a cell's content reaches at most

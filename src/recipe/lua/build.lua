@@ -7,7 +7,7 @@ local band, bor, bxor, rshift, lshift, tobit = bit.band, bit.bor, bit.bxor, bit.
 local floor = math.floor
 
 -- recipe/build_kit.h's Step, in its order
-local Step = api.numbered { "Edges", "Offset", "Rectangles", "Lowest", "Under", "Faces", "Mesh" }
+local Step = api.numbered { "Edges", "Offset", "Rectangles", "Lowest", "Under", "Faces", "Smooth", "Mesh" }
 
 local steps = {}
 function steps.edges(corners, out) return step(2, Step.Edges, 0, 0, listWith(corners, "group x y"), outWith(out, "group ax ay bx by nx ny length index")) end
@@ -18,6 +18,7 @@ function steps.under(corners, beside, planes, out)
 	return step(2, Step.Under, 0, 0, listWith(corners, "group x y"), listWith(beside, "group x y"), listWith(planes, "group x y c"), outWith(out, "group ax ay ah bx by bh cx cy ch dx dy dh nx ny"))
 end
 function steps.faces(faces, corners) return step(2, Step.Faces, 0, 0, listWith(faces, "material solid nx ny nz count"), listWith(corners, "x y z u v colour")) end
+function steps.smooth(vertices, triangles) return step(2, Step.Smooth, 0, 0, outWith(vertices, "x y z nx ny nz u v colour place group smooth"), listWith(triangles, "a b c material solid")) end
 function steps.mesh(vertices, triangles) return step(2, Step.Mesh, 0, 0, listWith(vertices, "x y z nx ny nz u v colour"), listWith(triangles, "a b c material solid")) end
 
 -- whole numbers to 2^32 by one another, and what's left of it over 2^32: in halves, a double holds those

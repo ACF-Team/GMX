@@ -80,7 +80,7 @@ namespace gmx::recipe
 			return state_ != nullptr;
 		}
 
-		bool Build(std::span<const std::uint8_t> block, const gmxlists::Bounds& bounds, Detail detail, double seconds, gmxsweep::Cell& out, std::string& error)
+		bool Build(const std::vector<std::uint8_t>& block, const gmxlists::Bounds& bounds, Detail detail, double seconds, gmxsweep::Cell& out, std::string& error)
 		{
 			const auto room = [&](std::size_t l, std::uint32_t count) -> double* {
 				List* list = given_.given[l] = kit_.lists.Make(static_cast<std::uint32_t>(recipe_.lists[l].columns.size()));
@@ -165,7 +165,7 @@ namespace gmx::recipe
 		return worker->Start(limits, error) ? std::move(worker) : nullptr;
 	}
 
-	bool Builder::Build(std::span<const std::uint8_t> block, std::uint32_t sweeps, Detail detail, gmxsweep::Cell& out, std::string& error)
+	bool Builder::Build(const std::vector<std::uint8_t>& block, std::uint32_t sweeps, Detail detail, gmxsweep::Cell& out, std::string& error)
 	{
 		if (recipe_.steps > gmxrecipes::Steps)
 		{

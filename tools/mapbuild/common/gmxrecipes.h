@@ -27,6 +27,8 @@ namespace gmxrecipes
 		std::string name;
 		std::uint32_t version = 1;
 		std::uint32_t steps = Steps;
+		/// gmxmap::Recipe's
+		std::uint32_t farLevels = 0;
 		std::string text;
 		std::vector<gmxlists::List> shared, lists;
 		/// The shared block's rows
@@ -69,6 +71,7 @@ namespace gmxrecipes
 			record.name = name_(recipe.name);
 			record.version = recipe.version;
 			record.steps = recipe.steps;
+			record.farLevels = recipe.farLevels;
 			record.textFirst = static_cast<std::uint32_t>(lumps_.text.size());
 			record.textLength = static_cast<std::uint32_t>(recipe.text.size());
 			lumps_.text.insert(lumps_.text.end(), recipe.text.begin(), recipe.text.end());
@@ -187,6 +190,7 @@ namespace gmxrecipes
 			recipe.name = strings[record.name];
 			recipe.version = record.version;
 			recipe.steps = record.steps;
+			recipe.farLevels = record.farLevels;
 			recipe.text.assign(reinterpret_cast<const char*>(text.data()) + record.textFirst, record.textLength);
 			auto take = [&](std::uint32_t first, std::uint32_t count, bool shared, std::vector<gmxlists::List>& to) {
 				for (std::uint32_t l = first; l < first + count; ++l)

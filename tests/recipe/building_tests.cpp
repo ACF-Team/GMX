@@ -77,7 +77,7 @@ namespace
 		return Measure(cell);
 	}
 
-	Made MakeOne(const Outline& outline, Roof roof, recipe::Detail detail, const gmxrecipes::Recipe& recipe = BuildingRecipe())
+	Made MakeOne(const Outline& outline, Roof roof, recipe::Detail detail, const gmxrecipes::Recipe& recipe = OneStyle())
 	{
 		std::vector<gmxlists::Rows> rows(3);
 		for (const auto& [x, y] : outline)
@@ -121,7 +121,7 @@ TEST(Building, PitchedRoofMeetsItsWalls)
 
 TEST(Building, ParapetAndEavesOnlyNear)
 {
-	const auto recipe = BuildingRecipe(40.0, 24.0);
+	const auto recipe = OneStyle(40.0, 24.0);
 	const auto near = MakeOne(Box, Flat, recipe::Detail::Near, recipe);
 	EXPECT_NEAR(near.high, 360.0, 1e-3);
 	EXPECT_NEAR(near.above[1], 320000.0, 1.0);
@@ -148,7 +148,7 @@ TEST(Building, FurtherOffSmallOnesAreBoxesAndBigOnesKeepTheirOutline)
 
 TEST(Building, FarBoxesAreClosed)
 {
-	const auto recipe = BuildingRecipe();
+	const auto recipe = OneStyle();
 	std::vector<gmxlists::Rows> rows(3);
 	rows[2].Add({100, 200, -10, 300, 400, 200, 32, 0, 0xFF808080, 0xFF404040});
 	rows[2].Add({5000, 200, 20, 300, 400, 200, 200, 80, 0xFF808080, 0xFF404040});
@@ -166,7 +166,7 @@ TEST(Building, FarBoxesAreClosed)
 
 TEST(Building, NothingCarriesOverFromOneSquareToTheNext)
 {
-	auto recipe = BuildingRecipe();
+	auto recipe = OneStyle();
 	recipe.text = R"lua(
 local count = 0
 local kept = List "a"
@@ -189,7 +189,7 @@ end)lua";
 
 TEST(Building, WhatAMapHasCantBeWritten)
 {
-	auto recipe = BuildingRecipe();
+	auto recipe = OneStyle();
 	std::vector<gmxlists::Rows> rows(3);
 	rows[0].Add({1, 2});
 	const auto block = gmxlists::Pack(recipe.lists, rows);
@@ -213,7 +213,7 @@ TEST(Building, WhatAMapHasCantBeWritten)
 
 TEST(Building, ABrokenOneStopsAndIsLeftOut)
 {
-	auto recipe = BuildingRecipe();
+	auto recipe = OneStyle();
 	recipe.text = "function Build() while true do end end";
 	recipe::Builder builder(recipe, 4);
 	builder.limits.seconds = 0.2;

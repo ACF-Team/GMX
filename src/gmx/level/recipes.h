@@ -36,9 +36,10 @@ namespace gmx::level
 		/// What there is over level 0: a square's level and index
 		std::vector<std::tuple<std::uint32_t, std::int32_t, std::int32_t>> FarSquares() const;
 
-		/// What they make of a square, added to out from its corner at base. sweeps: how many it has. One that goes wrong is
-		/// left out and says so once. Any thread
-		void Add(std::uint32_t level, std::int32_t x, std::int32_t y, double base, std::uint32_t sweeps, recipe::Detail detail, gmxsweep::Cell& out) const;
+		/// What they make of a square, added to out from its corner at base. sweeps: how many it has. farLevel: the
+		/// level of what's drawn far off it's for, some recipes have nothing in the coarser ones. One that goes wrong is left
+		/// out and says so once. Any thread
+		void Add(std::uint32_t level, std::int32_t x, std::int32_t y, double base, std::uint32_t sweeps, recipe::Detail detail, gmxsweep::Cell& out, std::uint32_t farLevel = 0) const;
 
 		/// The materials they can draw with
 		const std::vector<std::uint32_t>& Materials() const { return materials_; }

@@ -122,7 +122,7 @@ TEST(GmxSweep, FarKeepsBendsAndDropsNarrow)
 	data.sweeps[0].rowCount = 6;
 	data.sweeps[0].width = 108.0f;
 	gmxsweep::Cell cell;
-	gmxsweep::BuildFar(data, 0, {1.0f, 4096.0f, 20.0f, true}, cell);
+	gmxsweep::BuildFar(data, 0, {1.0f, 4096.0f, 20.0f}, cell);
 	// the strip alone, with rows at its ends and its bend
 	ASSERT_EQ(cell.parts.size(), 1u);
 	EXPECT_FALSE(cell.parts[0].collides);
@@ -135,6 +135,6 @@ TEST(GmxSweep, FarKeepsBendsAndDropsNarrow)
 
 	// no further than 150 between rows, and nothing too narrow: every row of both
 	cell = {};
-	gmxsweep::BuildFar(data, 0, {1.0f, 150.0f, 0.0f, true}, cell);
+	gmxsweep::BuildFar(data, 0, {1.0f, 150.0f, 0.0f}, cell);
 	EXPECT_EQ(cell.vertices.size(), 24u);
 }

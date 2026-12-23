@@ -6,6 +6,7 @@
 
 #include <cstdint>
 #include <span>
+#include <utility>
 #include <vector>
 
 namespace gmx::recipe
@@ -23,6 +24,7 @@ namespace gmx::recipe
 			Lowest,
 			Under,
 			Faces,
+			Smooth,
 			Mesh,
 		};
 
@@ -72,6 +74,7 @@ namespace gmx::recipe
 		std::uint32_t Lowest(const List& corners, const List& planes, List& out);
 		std::uint32_t Under(const List& corners, const List& beside, const List& planes, List& out);
 		std::uint32_t Faces(const List& faces, const List& corners);
+		std::uint32_t Smooth(List& vertices, const List& triangles);
 		std::uint32_t Mesh(const List& vertices, const List& triangles);
 		bool VertexOf(const double* place, std::uint32_t normal, const double* texel, gmxsweep::Vertex& vertex);
 		bool NormalOf(const double* normal, std::uint32_t& packed);
@@ -80,6 +83,15 @@ namespace gmx::recipe
 		std::vector<Point> points_, others_;
 		std::vector<Outline> outlines_, otherOutlines_;
 		std::vector<std::uint32_t> left_;
+		/// Smooth's: a way vertices of a place face
+		struct Facing
+		{
+			double first[3], sum[3];
+			std::uint32_t next;
+		};
+		std::vector<double> directions_;
+		std::vector<std::pair<std::uint32_t, std::uint32_t>> places_;
+		std::vector<Facing> facings_;
 		Planes planes_;
 	};
 }

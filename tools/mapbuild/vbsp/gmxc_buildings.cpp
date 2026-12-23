@@ -2,7 +2,7 @@
 #include "gmxc_buildings.h"
 #include "gmxc_sweeps.h"
 #include "hammer/curvegeometry.h"
-#include "recipe/embedded.h"
+#include "recipe/builtin.h"
 
 #include <algorithm>
 #include <cmath>
@@ -12,7 +12,7 @@
 
 namespace
 {
-	using gmxlists::Kind;
+	using namespace gmx::recipe;
 
 	/// A pitched roof rises this far at most, as the recipe has it
 	constexpr float MostRoof = 260.0f;
@@ -41,7 +41,7 @@ namespace
 		std::size_t count = 0;
 	};
 
-	State &Buildings()
+	State &Added()
 	{
 		static State s_State;
 		return s_State;
@@ -78,42 +78,22 @@ namespace
 		}
 	}
 
-	/// The recipe's lists, and the styles there are in them
-	gmxrecipes::Recipe BuildingRecipe( const std::vector<const GmxcBuildingStyle *> &styles )
+	/// The recipe with the styles there are
+	gmxrecipes::Recipe WithStyles( const std::vector<const GmxcBuildingStyle *> &styles )
 	{
-		auto real = []( const char *name ) { return gmxlists::Column{ name, Kind::Float }; };
-		auto material = []( const char *name ) { return gmxlists::Column{ name, Kind::Material }; };
-		auto height = []( const char *name ) { return gmxlists::Column{ name, Kind::Number, 1.0f / 16.0f }; };
-		auto whole = []( const char *name ) { return gmxlists::Column{ name }; };
-		gmxrecipes::Recipe recipe;
-		recipe.name = "building";
-		recipe.text.assign( gmx::recipe::embedded::building, gmx::recipe::embedded::buildingSize );
-		recipe.shared = {
-			{ "styles", { material( "wall" ), material( "shop" ), material( "roofflat" ), material( "roofpitched" ), material( "flat" ), real( "storeyheight" ),
-							real( "baywidth" ), real( "parapet" ), real( "overhang" ), real( "pitch" ), real( "roofscale" ), real( "wallu" ), real( "wallv" ),
-							real( "shopu" ), real( "shopv" ), whole( "walltiles" ), whole( "shoptiles" ), { "tintfirst", Kind::Row, 1.0f, 1 }, whole( "tintcount" ),
-							whole( "wallcolour" ), whole( "flatcolour" ), whole( "pitchedcolour" ) } },
-			{ "tints", { whole( "colour" ) } },
-		};
-		recipe.lists = {
-			{ "corners", { whole( "x" ), whole( "y" ) } },
-			{ "buildings", { whole( "count" ), { "style", Kind::SharedRow, 1.0f, 0 }, height( "ground" ), height( "floor" ), height( "eave" ), whole( "roof" ),
-							   whole( "seed" ) } },
-			{ "boxes", { whole( "x" ), whole( "y" ), whole( "bottom" ), whole( "height" ), whole( "halflong" ), whole( "halfshort" ), whole( "turn" ), whole( "rise" ),
-						   whole( "wall" ), whole( "roof" ) } },
-		};
-		recipe.sharedRows.resize( recipe.shared.size() );
+		gmxrecipes::Recipe recipe = BuildingRecipe();
+		gmxlists::Rows &rows = recipe.sharedRows[BuildingStyles], &tints = recipe.sharedRows[BuildingTints];
 		auto index = []( std::uint32_t material ) { return material == gmxmap::NoIndex ? -1.0 : (double)material; };
 		// one there for those without any
-		recipe.sharedRows[1].Add( { (double)0xFFFFFFFFu } );
+		tints.Add( { (double)0xFFFFFFFFu } );
 		for ( const GmxcBuildingStyle *s : styles )
 		{
-			recipe.sharedRows[0].Add( { index( s->wall ), index( s->ground ), index( s->roofFlat ), index( s->roofPitched ), index( s->flat ), s->storeyHeight, s->bayWidth,
+			rows.Add( { index( s->wall ), index( s->ground ), index( s->roofFlat ), index( s->roofPitched ), index( s->flat ), s->storeyHeight, s->bayWidth,
 				s->parapet, s->overhang, s->pitch, s->roofScale, s->wallTexels[0], s->wallTexels[1], s->groundTexels[0], s->groundTexels[1],
-				(double)std::max( s->wallTiles, 1 ), (double)std::max( s->groundTiles, 1 ), s->tints.empty() ? 0.0 : (double)recipe.sharedRows[1].count,
+				(double)std::max( s->wallTiles, 1 ), (double)std::max( s->groundTiles, 1 ), s->tints.empty() ? 0.0 : (double)tints.count,
 				(double)s->tints.size(), (double)s->wallColour, (double)s->flatColour, (double)s->pitchedColour } );
 			for ( std::uint32_t tint : s->tints )
-				recipe.sharedRows[1].Add( { (double)tint } );
+				tints.Add( { (double)tint } );
 		}
 		return recipe;
 	}
@@ -206,7 +186,7 @@ namespace
 				for ( const Far *far : members )
 				{
 					const float by = far->halfLong < wide && far->height < tall ? std::max( std::min( times, wide / std::max( far->halfLong, 1.0f ) ), 1.0f ) : 1.0f;
-					rows[2].Add( { floor( far->x - key.second * size ), floor( far->y - key.first * size ), floor( far->bottom - cell.base ), (double)std::max( lround( far->height ), 1L ),
+					rows[BuildingBoxes].Add( { floor( far->x - key.second * size ), floor( far->y - key.first * size ), floor( far->bottom - cell.base ), (double)std::max( lround( far->height ), 1L ),
 						(double)std::max( lround( far->halfLong * by ), 1L ), (double)std::max( lround( far->halfShort * by ), 1L ), (double)far->turn, floor( far->rise ), (double)far->wall,
 						(double)far->roof } );
 					reach = std::max( reach, (double)far->halfLong * by + far->halfShort * by );
@@ -232,7 +212,7 @@ namespace
 
 void GmxcAddBuildings( const hammermesh::Mesh &mesh, const std::function<const GmxcBuildingStyle *( const std::string &name )> &style )
 {
-	State &state = Buildings();
+	State &state = Added();
 	const hammermesh::MeshData &data = mesh.data;
 	std::vector<const GmxcBuildingStyle *> styles;
 	for ( const std::string &name : mesh.buildings.styles )
@@ -292,10 +272,10 @@ void GmxcAddBuildings( const hammermesh::Mesh &mesh, const std::function<const G
 
 void GmxcWriteBuildings( gmxrecipes::Writer &writer, const gmxsweep::Data &sweeps )
 {
-	State &state = Buildings();
+	State &state = Added();
 	if ( !state.count )
 		return;
-	const gmxrecipes::Recipe recipe = BuildingRecipe( state.styles );
+	const gmxrecipes::Recipe recipe = WithStyles( state.styles );
 	const std::uint32_t number = writer.Add( recipe );
 	std::map<std::pair<int, int>, const gmxmap::SweepCell *> cellOf;
 	for ( const gmxmap::SweepCell &cell : sweeps.cells )
@@ -320,8 +300,8 @@ void GmxcWriteBuildings( gmxrecipes::Writer &writer, const gmxsweep::Data &sweep
 		for ( const Building &building : buildings )
 		{
 			for ( const Point &p : building.outline )
-				rows[0].Add( { p.x, p.y } );
-			rows[1].Add( { (double)building.outline.size(), (double)building.style, building.ground - in.base, building.floor - in.base, building.eave - in.base, (double)building.roof,
+				rows[BuildingCorners].Add( { p.x, p.y } );
+			rows[Buildings].Add( { (double)building.outline.size(), (double)building.style, building.ground - in.base, building.floor - in.base, building.eave - in.base, (double)building.roof,
 				(double)building.seed } );
 			made[n].push_back( FarOf( building, *state.styles[building.style], key ) );
 		}

@@ -103,7 +103,7 @@ TEST(GmxRecipes, ComeBackFromTheirLumps)
 			return static_cast<std::uint32_t>(strings.size()) - 1;
 		},
 		3);
-	const auto recipe = BuildingRecipe();
+	const auto recipe = OneStyle();
 	ASSERT_EQ(writer.Add(recipe), 0u);
 	std::vector<Rows> rows(3);
 	rows[0].Add({5, 6});

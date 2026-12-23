@@ -30,6 +30,7 @@ namespace gmx::recipe
 		case Step::Lowest: return Lowest(*l[0], *l[1], *l[2]);
 		case Step::Under: return Under(*l[0], *l[1], *l[2], *l[3]);
 		case Step::Faces: return Faces(*l[0], *l[1]);
+		case Step::Smooth: return Smooth(*l[0], *l[1]);
 		case Step::Mesh: return Mesh(*l[0], *l[1]);
 		}
 		return Fail("no such step");
@@ -509,6 +510,89 @@ namespace gmx::recipe
 		}
 		vertices.resize(base);
 		return first == corners.count ? faces.count : Fail("corners of no face");
+	}
+
+	// vertices: x y z nx ny nz u v colour place group smooth, their directions set from the triangles they're in. Those of the
+	// same place are shaded as one when they face within smooth of each other, its cosine. A place is a number under the
+	// vertices' count or so, and is another one in each group: those of a group come one after another
+	std::uint32_t BuildKit::Smooth(List& vertices, const List& triangles)
+	{
+		const std::uint32_t count = vertices.count;
+		directions_.assign(std::size_t{count} * 3, 0.0);
+		for (std::uint32_t t = 0; t < triangles.count; ++t)
+		{
+			const double* triangle = triangles.At(t);
+			std::size_t corner[3];
+			for (int k = 0; k < 3; ++k)
+			{
+				if (!Index(triangle[k], 1.0, count, corner[k]))
+					return Fail("no such corner");
+			}
+			const double *a = vertices.At(static_cast<std::uint32_t>(corner[0])), *b = vertices.At(static_cast<std::uint32_t>(corner[1])),
+						 *c = vertices.At(static_cast<std::uint32_t>(corner[2]));
+			const double e[3] = {c[0] - a[0], c[1] - a[1], c[2] - a[2]}, f[3] = {b[0] - a[0], b[1] - a[1], b[2] - a[2]};
+			const double n[3] = {e[1] * f[2] - e[2] * f[1], e[2] * f[0] - e[0] * f[2], e[0] * f[1] - e[1] * f[0]};
+			const double length = std::sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
+			if (!(length > 1e-9 && length < 1e30))
+				continue;
+			for (const auto at : corner)
+			{
+				for (int axis = 0; axis < 3; ++axis)
+					directions_[at * 3 + static_cast<std::size_t>(axis)] += n[axis] / length;
+			}
+		}
+
+		constexpr std::uint32_t None = 0xFFFFFFFFu;
+		// by place: the group that was here last and its first facing
+		places_.clear();
+		facings_.clear();
+		left_.assign(count, None);
+		std::uint32_t run = 0;
+		for (std::uint32_t i = 0; i < count; ++i)
+		{
+			const double* vertex = vertices.At(i);
+			if (i && vertex[10] != vertices.At(i - 1)[10])
+				++run;
+			std::size_t place;
+			if (!Index(vertex[9], 0.0, std::size_t{count} * 4 + 1000000, place))
+				return Fail("no such place");
+			double* own = &directions_[std::size_t{i} * 3];
+			const double length = std::sqrt(own[0] * own[0] + own[1] * own[1] + own[2] * own[2]);
+			if (!(length > 1e-9))
+				continue;
+			for (int axis = 0; axis < 3; ++axis)
+				own[axis] /= length;
+			if (place >= places_.size())
+				places_.resize(place + 1, {None, None});
+			auto& here = places_[place];
+			if (here.first != run)
+				here = {run, None};
+			std::uint32_t facing = here.second, last = None;
+			while (facing != None && !(facings_[facing].first[0] * own[0] + facings_[facing].first[1] * own[1] + facings_[facing].first[2] * own[2] >= vertex[11]))
+			{
+				last = facing;
+				facing = facings_[facing].next;
+			}
+			if (facing == None)
+			{
+				facing = static_cast<std::uint32_t>(facings_.size());
+				facings_.push_back({{own[0], own[1], own[2]}, {0.0, 0.0, 0.0}, None});
+				(last == None ? here.second : facings_[last].next) = facing;
+			}
+			for (int axis = 0; axis < 3; ++axis)
+				facings_[facing].sum[axis] += own[axis];
+			left_[i] = facing;
+		}
+		for (std::uint32_t i = 0; i < count; ++i)
+		{
+			double* vertex = vertices.At(i);
+			const double none[3] = {0.0, 0.0, 1.0};
+			const double* sum = left_[i] == None ? none : facings_[left_[i]].sum;
+			const double length = std::max(std::sqrt(sum[0] * sum[0] + sum[1] * sum[1] + sum[2] * sum[2]), 1e-9);
+			for (int axis = 0; axis < 3; ++axis)
+				vertex[3 + axis] = sum[axis] / length;
+		}
+		return count;
 	}
 
 	// vertices: x y z nx ny nz u v colour. triangles: a b c material solid, clockwise from the front

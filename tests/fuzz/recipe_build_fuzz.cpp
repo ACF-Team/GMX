@@ -1,45 +1,22 @@
+#include "recipe_cells.h"
 #include "recipe_input.h"
 
 #include "recipe/build.h"
-#include "recipe/building_lists.h"
 
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <memory>
 #include <string>
 #include <vector>
 
-// What the game makes of a map's squares: buildings nobody would draw, and blocks that aren't what was packed. Whatever
-// comes in, what comes out is sound, and the same without LuaJIT's compiler
+// What the game makes of a map's squares: buildings nobody would draw, lists of any numbers their columns can have, and
+// blocks that aren't what was packed. Whatever comes in, what comes out is sound, and the same without LuaJIT's compiler
 
 namespace recipe = gmx::recipe;
 
 namespace
 {
-	constexpr std::uint32_t Materials = 4;
-
-	void CheckSound(const gmxsweep::Cell& cell)
-	{
-		for (const auto& vertex : cell.vertices)
-		{
-			for (const float v : {vertex.position[0], vertex.position[1], vertex.position[2], vertex.uv[0], vertex.uv[1]})
-			{
-				if (!std::isfinite(v))
-					std::abort();
-			}
-		}
-		for (const auto& part : cell.parts)
-		{
-			if (part.material >= Materials || part.indices.size() % 3)
-				std::abort();
-			for (const auto i : part.indices)
-			{
-				if (i >= cell.vertices.size())
-					std::abort();
-			}
-		}
-	}
-
 	bool Same(const gmxsweep::Cell& a, const gmxsweep::Cell& b)
 	{
 		if (a.vertices.size() != b.vertices.size() || a.parts.size() != b.parts.size())
@@ -52,24 +29,69 @@ namespace
 		return a.vertices.empty() || std::memcmp(a.vertices.data(), b.vertices.data(), a.vertices.size() * sizeof(a.vertices[0])) == 0;
 	}
 
-	recipe::Builder& BuilderOf(bool compiled)
+	recipe::Builder& BuilderOf(std::size_t which, bool compiled)
 	{
-		static recipe::Builder* const builders[2] = {new recipe::Builder(BuildingRecipe(40.0, 24.0), Materials), new recipe::Builder(BuildingRecipe(40.0, 24.0), Materials)};
-		builders[0]->limits.compile = false;
-		for (auto* builder : builders)
-			builder->limits.seconds = 20.0;
-		return *builders[compiled];
+		static std::vector<std::unique_ptr<recipe::Builder>>* const builders = [] {
+			auto* made = new std::vector<std::unique_ptr<recipe::Builder>>;
+			for (const auto& recipe : Recipes())
+			{
+				for (const bool compile : {false, true})
+				{
+					made->push_back(std::make_unique<recipe::Builder>(recipe, Materials));
+					made->back()->limits.compile = compile;
+					made->back()->limits.seconds = 20.0;
+				}
+			}
+			return made;
+		}();
+		return *(*builders)[which * 2 + compiled];
+	}
+
+	/// Rows of what each column can have
+	std::vector<gmxlists::Rows> AnyRows(Choices& choices, const gmxrecipes::Recipe& recipe)
+	{
+		std::vector<gmxlists::Rows> rows(recipe.lists.size());
+		for (auto& list : rows)
+			list.count = static_cast<std::uint32_t>(choices.OneIn(8) ? 0 : 1 + choices.Below(choices.OneIn(6) ? 300 : 24));
+		for (std::size_t l = 0; l < rows.size(); ++l)
+		{
+			for (std::uint32_t i = 0; i < rows[l].count; ++i)
+			{
+				for (const auto& column : recipe.lists[l].columns)
+				{
+					double value = 0.0;
+					if (column.kind == gmxlists::Kind::Row)
+						value = choices.Below(static_cast<int>(rows[column.of].count));
+					else if (column.kind == gmxlists::Kind::SharedRow)
+						value = choices.Below(static_cast<int>(recipe.sharedRows[column.of].count));
+					else if (column.kind == gmxlists::Kind::Float)
+						value = choices.OneIn(12) ? choices.Wild() : choices.Between(-8.0, 8.0);
+					else
+						value = choices.OneIn(20) ? choices.Wild() : choices.OneIn(2) ? choices.Below(5) : std::floor(choices.Between(-900.0, 900.0));
+					rows[l].values.push_back(std::isfinite(value) && std::abs(value) < 1e14 ? value : 0.0);
+				}
+			}
+		}
+		return rows;
 	}
 }
 
 extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size)
 {
-	static const gmxrecipes::Recipe building = BuildingRecipe(40.0, 24.0);
 	Choices choices(data, size);
+	std::size_t which = 0;
 	std::vector<std::uint8_t> block;
-	const int way = choices.Below(4);
+	const int way = choices.Below(6);
 	if (way == 0 && size > 1)
+	{
+		which = data[size - 1] % 3;
 		block.assign(data + 1, data + size);
+	}
+	else if (way > 3)
+	{
+		which = static_cast<std::size_t>(choices.Below(3));
+		block = gmxlists::Pack(Recipes()[which].lists, AnyRows(choices, Recipes()[which]));
+	}
 	else
 	{
 		std::vector<gmxlists::Rows> rows(3);
@@ -94,7 +116,7 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
 		for (int b = 0, count = choices.Below(6); b < count; ++b)
 			rows[2].Add({number(0, 65536), number(0, 65536), number(-500, 500), number(1, 4000), number(1, 4000), number(1, 4000), number(0, 256), number(0, 260), number(0, 4294967295.0),
 				number(0, 4294967295.0)});
-		block = gmxlists::Pack(building.lists, rows);
+		block = gmxlists::Pack(Recipes()[0].lists, rows);
 		for (int k = way == 1 ? 1 + choices.Below(5) : 0; k > 0 && !block.empty(); --k)
 			block[static_cast<std::size_t>(choices.Between(0.0, static_cast<double>(block.size()) - 0.01))] = static_cast<std::uint8_t>(choices.Below(256));
 	}
@@ -105,7 +127,7 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
 		bool made[2];
 		for (int i = 0; i < 2; ++i)
 		{
-			made[i] = BuilderOf(i != 0).Build(block, 3, detail, cells[i], errors[i]);
+			made[i] = BuilderOf(which, i != 0).Build(block, 3, detail, cells[i], errors[i]);
 			CheckSound(cells[i]);
 			if (!made[i] && (!cells[i].vertices.empty() || !cells[i].parts.empty()))
 				std::abort();

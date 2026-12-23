@@ -1,6 +1,6 @@
 # Recipes: Lua that makes things of curves, meshes and points. The scripts in lua/ are built into the library
 set(embedded ${CMAKE_CURRENT_BINARY_DIR}/generated/recipe/embedded.h)
-set(scripts core decide junctions merges crossings build building)
+set(scripts core decide junctions merges crossings build building surface panel)
 set(scriptFiles)
 foreach(script IN LISTS scripts)
 	list(APPEND scriptFiles ${CMAKE_CURRENT_SOURCE_DIR}/lua/${script}.lua)
@@ -13,12 +13,14 @@ add_custom_command(OUTPUT ${embedded}
 
 # What both halves of recipes run on, and the recipes GMX comes with
 add_library(gmx_recipe_core STATIC
+	builtin.cpp
 	kit.cpp
 	list.cpp
 	state.cpp
 	${embedded}
 )
 target_include_directories(gmx_recipe_core PUBLIC ${PROJECT_SOURCE_DIR}/src ${CMAKE_CURRENT_BINARY_DIR}/generated)
+target_include_directories(gmx_recipe_core SYSTEM PUBLIC ${PROJECT_SOURCE_DIR}/tools/mapbuild/common ${GMX_ZSTD_DIR})
 target_link_libraries(gmx_recipe_core PRIVATE luajit)
 if(NOT WIN32)
 	target_link_libraries(gmx_recipe_core PUBLIC pthread)
@@ -52,6 +54,5 @@ add_library(gmx_recipe_build STATIC
 	build.cpp
 	build_steps.cpp
 )
-target_include_directories(gmx_recipe_build SYSTEM PUBLIC ${PROJECT_SOURCE_DIR}/tools/mapbuild/common ${GMX_ZSTD_DIR})
 target_link_libraries(gmx_recipe_build PUBLIC gmx_recipe_core PRIVATE luajit)
 gmx_configure_target(gmx_recipe_build)

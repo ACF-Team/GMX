@@ -4,6 +4,7 @@
 // into the map as meshes with their own light
 
 #include "gmxc_curves.h"
+#include "gmxc_surfaces.h"
 #include "gmxsweep.h"
 
 #include <cstdint>
@@ -27,12 +28,12 @@ void GmxcSortCurves( GmxcObjects &objects, bool bakeAll, const GmxcSweepHooks &h
 
 /// Quads the game makes with the sweeps of the cells they're in, without a lightmap of their own: four corners each,
 /// from the left top clockwise seen from the front, each with its texel. material is MATERIALS' index. Flat rectangles
-/// that aren't solid go as quad sets (gmxmap::SweepQuadSet), the rest as shapes
+/// that aren't solid go as panels, the rest as surfaces
 void GmxcAddSweepQuads( const std::vector<DVector> &corners, const std::vector<std::pair<double, double>> &texels, std::uint32_t material, bool collides );
 
 /// Something of a recipe's in a cell, which is there and reaches around it then
 void GmxcReachSweepCell( int x, int y, const DVector &mins, const DVector &maxs );
 
 /// The sweep lumps of what GmxcSortCurves kept for them, checked against the editor's geometry: the game's meshes of
-/// them must come out where the editor's vertices are
-gmxsweep::Data GmxcTakeSweeps();
+/// them must come out where the editor's vertices are. What goes with them goes to writer
+gmxsweep::Data GmxcTakeSweeps( gmxrecipes::Writer &writer );

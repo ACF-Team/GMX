@@ -22,7 +22,6 @@ namespace gmx::level
 		if (!gmxsweep::Valid(data, materialCount, &error))
 			return false;
 		data_ = std::move(data);
-		materialCount_ = materialCount;
 		bounds_.clear();
 		index_.clear();
 		overhang_ = 0.0;
@@ -67,7 +66,7 @@ namespace gmx::level
 		}
 		// made outside the lock: two threads after the same cell both make it, and one's is kept
 		gmxsweep::Cell made;
-		gmxsweep::Build(data_, cell, made, materialCount_);
+		gmxsweep::Build(data_, cell, made);
 		AddRecipes(cell, recipe::Detail::Near, made);
 		auto built = std::make_shared<BuiltSweeps>();
 		built->corner = CornerOf(cell);
@@ -128,16 +127,16 @@ namespace gmx::level
 		return built;
 	}
 
-	void Sweeps::AddRecipes(std::uint32_t cell, recipe::Detail detail, gmxsweep::Cell& made) const
+	void Sweeps::AddRecipes(std::uint32_t cell, recipe::Detail detail, gmxsweep::Cell& made, std::uint32_t farLevel) const
 	{
 		const auto& record = data_.cells[cell];
-		recipes.Add(0, record.index[0], record.index[1], record.base, record.sweepCount, detail, made);
+		recipes.Add(0, record.index[0], record.index[1], record.base, record.sweepCount, detail, made, farLevel);
 	}
 
 	BuiltSweeps Sweeps::Plain(std::uint32_t cell) const
 	{
 		gmxsweep::Cell made;
-		gmxsweep::Build(data_, cell, made, materialCount_);
+		gmxsweep::Build(data_, cell, made);
 		AddRecipes(cell, recipe::Detail::Plain, made);
 		BuiltSweeps built;
 		built.corner = CornerOf(cell);
@@ -146,15 +145,14 @@ namespace gmx::level
 		return built;
 	}
 
-	BuiltSweeps Sweeps::Far(const std::vector<std::uint32_t>& cells, const gmxsweep::FarDetail& detail, bool withRecipes, const math::Vector3d& corner) const
+	BuiltSweeps Sweeps::Far(const std::vector<std::uint32_t>& cells, const gmxsweep::FarDetail& detail, std::uint32_t farLevel, const math::Vector3d& corner) const
 	{
 		gmxsweep::Cell made;
 		for (auto cell : cells)
 		{
 			auto first = made.vertices.size();
 			gmxsweep::BuildFar(data_, cell, detail, made);
-			if (withRecipes)
-				AddRecipes(cell, recipe::Detail::Far, made);
+			AddRecipes(cell, recipe::Detail::Far, made, farLevel);
 			auto offset = CornerOf(cell) - corner;
 			for (auto v = first; v < made.vertices.size(); ++v)
 			{
@@ -194,8 +192,6 @@ namespace gmx::level
 				add(material != gmxmap::NoIndex ? material : sweep.material, (sweep.flags & gmxmap::SweepCollides) != 0);
 			}
 		}
-		for (auto s = record.shapeFirst; s < record.shapeFirst + record.shapeCount; ++s)
-			add(data_.shapes[s].material, (data_.shapes[s].flags & gmxmap::SweepCollides) != 0);
 		return materials;
 	}
 
@@ -210,7 +206,7 @@ namespace gmx::level
 		auto bytes = data_.profiles.capacity() * sizeof(gmxmap::SweepProfile) + data_.sections.capacity() * sizeof(gmxmap::SweepSection) +
 			data_.points.capacity() * sizeof(gmxmap::SweepPoint) + data_.cells.capacity() * sizeof(gmxmap::SweepCell) +
 			data_.sweeps.capacity() * sizeof(gmxmap::Sweep) + data_.rows.capacity() * sizeof(gmxmap::SweepRow) +
-			data_.shapes.capacity() * sizeof(gmxmap::SweepShape) + data_.shapeData.capacity() + bounds_.capacity() * sizeof(partition::Bounds);
+			bounds_.capacity() * sizeof(partition::Bounds);
 		std::scoped_lock lock(mutex_);
 		return bytes + heldBytes_ + recipes.Bytes();
 	}

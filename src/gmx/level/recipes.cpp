@@ -37,7 +37,8 @@ namespace gmx::level
 		return squares;
 	}
 
-	void Recipes::Add(std::uint32_t level, std::int32_t x, std::int32_t y, double base, std::uint32_t sweeps, recipe::Detail detail, gmxsweep::Cell& out) const
+	void Recipes::Add(std::uint32_t level, std::int32_t x, std::int32_t y, double base, std::uint32_t sweeps, recipe::Detail detail, gmxsweep::Cell& out,
+		std::uint32_t farLevel) const
 	{
 		const auto before = [](const gmxmap::RecipeCell& cell, const std::tuple<std::uint32_t, std::int32_t, std::int32_t>& key) {
 			return std::tuple(cell.level, cell.index[1], cell.index[0]) < key;
@@ -46,6 +47,8 @@ namespace gmx::level
 		for (auto cell = std::lower_bound(cells_.begin(), cells_.end(), key, before); cell != cells_.end() && std::tuple(cell->level, cell->index[1], cell->index[0]) == key; ++cell)
 		{
 			const One& one = recipes_[cell->recipe];
+			if (level == 0 && detail == recipe::Detail::Far && farLevel >= one.builder->FarLevels())
+				continue;
 			std::vector<std::uint8_t> block;
 			std::string error = "its numbers can't be read";
 			const std::size_t first = out.vertices.size();

@@ -9,8 +9,6 @@
 
 #include "gmxmap.h"
 
-#include <zstd.h>
-
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -29,105 +27,10 @@ namespace gmxsweep
 		std::vector<gmxmap::SweepCell> cells;
 		std::vector<gmxmap::Sweep> sweeps;
 		std::vector<gmxmap::SweepRow> rows;
-		std::vector<gmxmap::SweepShape> shapes;
-		std::vector<std::uint32_t> quadMaterials;
-		/// SWEEP_SHAPE_DATA whole, when it's held
-		std::vector<std::uint8_t> shapeData;
-		/// A stretch of SWEEP_SHAPE_DATA from where it's kept, when it isn't held. False when it can't be read
-		std::function<bool(std::uint64_t offset, std::size_t length, std::vector<std::uint8_t>& out)> readShapeData;
-
 		bool Empty() const { return cells.empty(); }
 	};
 
-	/// A cell's block of SWEEP_SHAPE_DATA unpacked
-	struct CellShapes
-	{
-		std::vector<gmxmap::SweepShapeVertex> vertices;
-		std::vector<std::uint16_t> indices;
-		std::vector<gmxmap::SweepQuadSet> quadSets;
-		std::vector<gmxmap::SweepQuad> quads;
-	};
-
-	/// A stretch of SWEEP_SHAPE_DATA unpacked, full bytes of it. False when it can't be read
-	inline bool Unpack(const Data& data, std::uint64_t offset, std::uint32_t length, std::size_t full, std::vector<std::uint8_t>& block)
-	{
-		std::vector<std::uint8_t> read;
-		const std::uint8_t* packed = nullptr;
-		if (data.readShapeData)
-		{
-			if (!data.readShapeData(offset, length, read) || read.size() != length)
-				return false;
-			packed = read.data();
-		}
-		else if (offset + length <= data.shapeData.size())
-			packed = data.shapeData.data() + offset;
-		else
-			return false;
-		block.resize(full);
-		auto made = ZSTD_decompress(block.data(), block.size(), packed, length);
-		return !ZSTD_isError(made) && made == block.size();
-	}
-
-	/// A cell's shapes' vertices and indices. False when its block can't be read or isn't what its shapes take it to be:
-	/// the cell is made without its shapes then
-	inline bool UnpackShapes(const Data& data, const gmxmap::SweepCell& cell, CellShapes& out)
-	{
-		out.vertices.clear();
-		out.indices.clear();
-		out.quadSets.clear();
-		out.quads.clear();
-		if (cell.shapeDataLength == 0)
-			return cell.shapeCount == 0;
-		if (cell.shapeDataFull < sizeof(gmxmap::SweepShapeBlock))
-			return false;
-		std::vector<std::uint8_t> block;
-		if (!Unpack(data, cell.shapeData, cell.shapeDataLength, cell.shapeDataFull, block))
-			return false;
-		gmxmap::SweepShapeBlock header;
-		std::memcpy(&header, block.data(), sizeof(header));
-		const std::uint64_t vertexBytes = std::uint64_t{header.vertexCount} * sizeof(gmxmap::SweepShapeVertex);
-		const std::uint64_t indexBytes = std::uint64_t{header.indexCount} * sizeof(std::uint16_t);
-		const std::uint64_t setBytes = std::uint64_t{header.quadSetCount} * sizeof(gmxmap::SweepQuadSet);
-		const std::uint64_t quadBytes = std::uint64_t{header.quadCount} * sizeof(gmxmap::SweepQuad);
-		if (sizeof(header) + vertexBytes + indexBytes + setBytes + quadBytes != block.size())
-			return false;
-		out.vertices.resize(header.vertexCount);
-		out.indices.resize(header.indexCount);
-		out.quadSets.resize(header.quadSetCount);
-		out.quads.resize(header.quadCount);
-		const std::uint8_t* at = block.data() + sizeof(header);
-		if (vertexBytes)
-			std::memcpy(out.vertices.data(), at, vertexBytes);
-		at += vertexBytes;
-		if (indexBytes)
-			std::memcpy(out.indices.data(), at, indexBytes);
-		at += indexBytes;
-		if (setBytes)
-			std::memcpy(out.quadSets.data(), at, setBytes);
-		at += setBytes;
-		if (quadBytes)
-			std::memcpy(out.quads.data(), at, quadBytes);
-		for (const auto& set : out.quadSets)
-		{
-			if (std::uint64_t{set.quadFirst} + set.quadCount > header.quadCount)
-				return false;
-		}
-		for (std::uint32_t s = cell.shapeFirst; s < cell.shapeFirst + cell.shapeCount; ++s)
-		{
-			const auto& shape = data.shapes[s];
-			if (std::uint64_t{shape.vertexFirst} + shape.vertexCount > header.vertexCount || std::uint64_t{shape.indexFirst} + shape.indexCount > header.indexCount)
-				return false;
-			for (std::uint32_t i = 0; i < shape.indexCount; ++i)
-			{
-				if (out.indices[shape.indexFirst + i] >= shape.vertexCount)
-					return false;
-			}
-		}
-		return true;
-	}
-
-	/// Whether every record's ranges are inside the lumps, as Build takes them to be. False with why. The cells' blocks
-	/// of shape data are looked at as they're unpacked
+	/// Whether every record's ranges are inside the lumps, as Build takes them to be. False with why
 	inline bool Valid(const Data& data, std::size_t materialCount, std::string* error = nullptr)
 	{
 		auto fail = [&](const char* what) {
@@ -150,8 +53,8 @@ namespace gmxsweep
 		}
 		for (const auto& cell : data.cells)
 		{
-			if (!inside(cell.sweepFirst, cell.sweepCount, data.sweeps.size()) || !inside(cell.shapeFirst, cell.shapeCount, data.shapes.size()))
-				return fail("a sweep cell's records are past SWEEPS or SWEEP_SHAPES");
+			if (!inside(cell.sweepFirst, cell.sweepCount, data.sweeps.size()))
+				return fail("a sweep cell's records are past SWEEPS");
 		}
 		for (const auto& sweep : data.sweeps)
 		{
@@ -159,16 +62,6 @@ namespace gmxsweep
 				return fail("a sweep's profile or material is past its lump");
 			if (sweep.rowCount < 2 || !inside(sweep.rowFirst, sweep.rowCount, data.rows.size()))
 				return fail("a sweep's rows are past SWEEP_ROWS");
-		}
-		for (const auto& shape : data.shapes)
-		{
-			if (shape.material >= materialCount || shape.vertexCount > 65536 || shape.indexCount % 3 != 0)
-				return fail("a sweep shape's material is past MATERIALS, or its counts are wrong");
-		}
-		for (auto material : data.quadMaterials)
-		{
-			if (material >= materialCount)
-				return fail("a sweep quad material is past MATERIALS");
 		}
 		return true;
 	}
@@ -316,8 +209,8 @@ namespace gmxsweep
 		}
 	}
 
-	/// A cell's sweeps, shapes and quads as triangles. data is Valid. Quads of a material past materialCount are left out
-	inline void Build(const Data& data, std::uint32_t cellIndex, Cell& out, std::size_t materialCount = ~std::size_t{0})
+	/// A cell's sweeps as triangles. data is Valid
+	inline void Build(const Data& data, std::uint32_t cellIndex, Cell& out)
 	{
 		out.vertices.clear();
 		out.parts.clear();
@@ -328,48 +221,6 @@ namespace gmxsweep
 			const auto& profile = data.profiles[sweep.profile];
 			for (std::uint32_t k = profile.sectionFirst; k < profile.sectionFirst + profile.sectionCount; ++k)
 				AddSection(data, sweep, data.sections[k], out);
-		}
-		CellShapes shapes;
-		if (!UnpackShapes(data, cell, shapes))
-			return;
-		for (std::uint32_t s = cell.shapeFirst; s < cell.shapeFirst + cell.shapeCount; ++s)
-		{
-			const auto& shape = data.shapes[s];
-			const auto base = static_cast<std::uint32_t>(out.vertices.size());
-			for (std::uint32_t v = 0; v < shape.vertexCount; ++v)
-			{
-				const auto& in = shapes.vertices[shape.vertexFirst + v];
-				out.vertices.push_back({{in.position[0], in.position[1], in.position[2]}, in.normal, {in.uv[0], in.uv[1]}});
-			}
-			auto& part = detail::PartOf(out, shape.material, (shape.flags & gmxmap::SweepCollides) != 0);
-			for (std::uint32_t i = 0; i < shape.indexCount; ++i)
-				part.indices.push_back(base + shapes.indices[shape.indexFirst + i]);
-		}
-		for (const auto& set : shapes.quadSets)
-		{
-			if (set.material >= materialCount)
-				continue;
-			const float front[3] = {set.right[1] * set.up[2] - set.right[2] * set.up[1], set.right[2] * set.up[0] - set.right[0] * set.up[2],
-				set.right[0] * set.up[1] - set.right[1] * set.up[0]};
-			const auto normal = gmxmap::PackNormal(front[0], front[1], front[2]);
-			auto& part = detail::PartOf(out, set.material, false);
-			for (std::uint32_t q = set.quadFirst; q < set.quadFirst + set.quadCount; ++q)
-			{
-				const auto& quad = shapes.quads[q];
-				const auto base = static_cast<std::uint32_t>(out.vertices.size());
-				// left top, right top, right bottom, left bottom: clockwise seen from the front
-				const std::int16_t across[4] = {quad.left, quad.right, quad.right, quad.left}, high[4] = {quad.top, quad.top, quad.bottom, quad.bottom};
-				const std::uint16_t us[4] = {quad.u0, quad.u1, quad.u1, quad.u0}, vs[4] = {quad.v0, quad.v0, quad.v1, quad.v1};
-				for (int k = 0; k < 4; ++k)
-				{
-					const float x = across[k] * gmxmap::SweepQuadStep, y = high[k] * gmxmap::SweepQuadStep;
-					out.vertices.push_back({{set.origin[0] + set.right[0] * x + set.up[0] * y, set.origin[1] + set.right[1] * x + set.up[1] * y,
-												set.origin[2] + set.right[2] * x + set.up[2] * y},
-						normal, {us[k] / 16.0f, vs[k] / 16.0f}});
-				}
-				for (std::uint32_t i : {0u, 1u, 2u, 0u, 2u, 3u})
-					part.indices.push_back(base + i);
-			}
 		}
 	}
 
@@ -382,8 +233,6 @@ namespace gmxsweep
 		float longest = 4096.0f;
 		/// Sections narrower than this are left out
 		float narrowest = 0.0f;
-		/// Shapes that face up are kept
-		bool shapes = true;
 	};
 
 	namespace detail
@@ -426,7 +275,7 @@ namespace gmxsweep
 	}
 
 	/// A cell for drawing far off, added to out: each section that faces up as a flat strip between its outermost points,
-	/// along fewer of the path's rows, and the shapes that face up. Nothing in it collides. data is Valid
+	/// along fewer of the path's rows. Nothing in it collides. data is Valid
 	inline void BuildFar(const Data& data, std::uint32_t cellIndex, const FarDetail& level, Cell& out)
 	{
 		const auto& cell = data.cells[cellIndex];
@@ -522,30 +371,6 @@ namespace gmxsweep
 						part.indices.push_back(index);
 				}
 			}
-		}
-		if (!level.shapes)
-			return;
-		CellShapes shapes;
-		if (!UnpackShapes(data, cell, shapes))
-			return;
-		for (std::uint32_t s = cell.shapeFirst; s < cell.shapeFirst + cell.shapeCount; ++s)
-		{
-			const auto& shape = data.shapes[s];
-			if (shape.vertexCount == 0)
-				continue;
-			float x, y, z;
-			gmxmap::UnpackNormal(shapes.vertices[shape.vertexFirst].normal, x, y, z);
-			if (z < 0.7f)
-				continue;
-			const auto base = static_cast<std::uint32_t>(out.vertices.size());
-			for (std::uint32_t v = 0; v < shape.vertexCount; ++v)
-			{
-				const auto& in = shapes.vertices[shape.vertexFirst + v];
-				out.vertices.push_back({{in.position[0], in.position[1], in.position[2]}, in.normal, {in.uv[0], in.uv[1]}});
-			}
-			auto& part = detail::PartOf(out, shape.material, false);
-			for (std::uint32_t i = 0; i < shape.indexCount; ++i)
-				part.indices.push_back(base + shapes.indices[shape.indexFirst + i]);
 		}
 	}
 }

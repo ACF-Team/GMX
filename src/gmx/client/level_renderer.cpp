@@ -1484,14 +1484,11 @@ namespace gmx::client
 		/// A strip narrower than this times the distance its node is drawn from is left out
 		constexpr double SweepFarNarrowest = 0.0004;
 
-		/// Far nodes under this level have the paths' shapes, the pads where roads meet
-		constexpr int SweepFarShapeLevels = 2;
-
 		/// What a far node at a level keeps
 		gmxsweep::FarDetail SweepFarDetail(int farLevel)
 		{
 			auto scale = static_cast<float>(1 << farLevel);
-			return {SweepFarTolerance * scale, 4096.0f * scale, static_cast<float>(SweepReach * SweepFarNarrowest) * scale, farLevel < SweepFarShapeLevels};
+			return {SweepFarTolerance * scale, 4096.0f * scale, static_cast<float>(SweepReach * SweepFarNarrowest) * scale};
 		}
 
 		double SweepFarLift(const level::Level& level, const math::Vector3d& point, int farLevel, bool last);
@@ -1754,7 +1751,7 @@ namespace gmx::client
 			else
 			{
 				const auto& node = graphics.sweepFar[index];
-				auto strips = std::make_shared<level::BuiltSweeps>(level.sweeps.Far(node.cells, SweepFarDetail(node.level), node.level == 0, node.corner));
+				auto strips = std::make_shared<level::BuiltSweeps>(level.sweeps.Far(node.cells, SweepFarDetail(node.level), static_cast<std::uint32_t>(node.level), node.corner));
 				// over the coarse ground drawn out there
 				for (std::size_t v = 0; v < strips->vertices.size(); ++v)
 				{
@@ -3135,10 +3132,6 @@ namespace gmx::client
 						sweepMaterial(level.sweeps.Data().sections[k].material);
 				}
 			}
-			for (const auto& shape : level.sweeps.Data().shapes)
-				sweepMaterial(shape.material);
-			for (auto material : level.sweeps.Data().quadMaterials)
-				sweepMaterial(material);
 			for (auto material : level.sweeps.recipes.Materials())
 				sweepMaterial(material);
 

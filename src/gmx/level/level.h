@@ -133,8 +133,8 @@ namespace gmx::level
 		static std::expected<std::shared_ptr<Level>, std::string> Load(std::string name, gmxmap::Map map,
 			LightRange range = LightRange::None, VertexUse use = VertexUse::Drawn);
 		/// The same from lumps read as they're wanted, each let go of once it's read, so the big ones are never all held.
-		/// entities: the stub's entity lump. stretches: SWEEP_SHAPE_DATA and RECIPE_DATA stay where they're kept and are read
-		/// through these, a square's part at a time. Without them they're held whole
+		/// entities: the stub's entity lump. stretches: RECIPE_DATA stays where it's kept and is read through its, a
+		/// square's part at a time. Without one it's held whole
 		static std::expected<std::shared_ptr<Level>, std::string> Load(std::string name, std::string entities, const LumpSource& lumps,
 			LightRange range = LightRange::None, VertexUse use = VertexUse::Drawn, const StretchSource& stretches = {});
 

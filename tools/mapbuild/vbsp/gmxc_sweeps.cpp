@@ -36,32 +36,10 @@ namespace
 		std::vector<PendingRow> rows;
 	};
 
-	struct PendingVertex
-	{
-		DVector position, normal;
-		double uv[2];
-	};
-
-	struct PendingShape
-	{
-		std::uint32_t material;
-		bool collides;
-		std::vector<PendingVertex> vertices;
-		std::vector<std::uint16_t> indices;
-	};
-
-	struct PendingQuadSet
-	{
-		DVector origin, right, up;
-		std::uint32_t material = 0;
-		std::vector<gmxmap::SweepQuad> quads;
-	};
-
 	struct PendingCell
 	{
 		std::vector<PendingSweep> sweeps;
-		std::vector<PendingShape> shapes;
-		std::vector<PendingQuadSet> quadSets;
+		GmxcCellSurfaces surfaces;
 		DVector mins{ 1e300, 1e300, 1e300 }, maxs{ -1e300, -1e300, -1e300 };
 
 		void Reach( const DVector &p )
@@ -188,10 +166,10 @@ namespace
 				sweep.profile = profiles[sweep.profile];
 				into.sweeps.push_back( std::move( sweep ) );
 			}
-			for ( PendingShape &shape : cell.shapes )
+			for ( GmxcSurface &surface : cell.surfaces.surfaces )
 			{
-				shape.material = materialOf( shape.material );
-				into.shapes.push_back( std::move( shape ) );
+				surface.material = materialOf( surface.material );
+				into.surfaces.surfaces.push_back( std::move( surface ) );
 			}
 			into.mins = into.mins.Min( cell.mins );
 			into.maxs = into.maxs.Max( cell.maxs );
@@ -309,7 +287,7 @@ namespace
 		void Face( const std::vector<FaceCorner> &corners, std::uint32_t, bool ) { faces.push_back( { corners } ); }
 	};
 
-	/// Faces as a shape: the ones facing up shaded smooth as one, the rest with those that face nearly their way. Their area
+	/// Faces as a surface. Their area
 	double AddShape( const ShapeSink &sink, std::uint32_t material, bool collides, Cells &cells )
 	{
 		if ( sink.faces.empty() )
@@ -318,15 +296,8 @@ namespace
 		{
 			std::uint32_t corners[3];
 			std::pair<double, double> texels[3];
-			DVector normal;
-			bool up;
-			/// The face it's cut from, counted from 1
-			std::uint32_t face;
-			/// Which of each corner's facings it's shaded with, when it doesn't face up
-			std::uint32_t facing[3] = {};
 		};
 		std::vector<Triangle> triangles;
-		std::vector<DVector> smooth( sink.positions.size(), DVector( 0, 0, 0 ) );
 		// the first of the positions at each one's place: faces given the same place share it
 		std::vector<std::uint32_t> first( sink.positions.size() );
 		{
@@ -351,45 +322,15 @@ namespace
 				}
 				const DVector &a = sink.positions[triangle.corners[0]], &b = sink.positions[triangle.corners[1]], &c = sink.positions[triangle.corners[2]];
 				// clockwise seen from the front
-				const DVector cross = ( c - a ).Cross( b - a );
-				const double size = cross.Length();
+				const double size = ( c - a ).Cross( b - a ).Length();
 				if ( size < 1e-9 )
 					continue;
 				total += size * 0.5;
-				triangle.normal = cross * ( 1.0 / size );
-				triangle.up = triangle.normal.z > 0.7;
-				triangle.face = (std::uint32_t)( &face - sink.faces.data() ) + 1;
-				if ( triangle.up )
-				{
-					for ( std::uint32_t corner : triangle.corners )
-						smooth[corner] = smooth[corner] + cross;
-				}
 				triangles.push_back( triangle );
 			}
 		}
 		if ( triangles.empty() )
 			return 0.0;
-		// the rest are shaded smooth with those at the same place that face within 30 degrees of them: a kerb round a
-		// corner is, its ends aren't
-		struct Facing
-		{
-			DVector first, sum;
-		};
-		std::vector<std::vector<Facing>> facings( sink.positions.size() );
-		for ( Triangle &triangle : triangles )
-		{
-			for ( int c = 0; c < 3 && !triangle.up; c++ )
-			{
-				auto &groups = facings[triangle.corners[c]];
-				std::size_t group = 0;
-				while ( group < groups.size() && groups[group].first.Dot( triangle.normal ) < 0.866 )
-					group++;
-				if ( group == groups.size() )
-					groups.push_back( { triangle.normal, DVector( 0, 0, 0 ) } );
-				groups[group].sum = groups[group].sum + triangle.normal;
-				triangle.facing[c] = (std::uint32_t)group;
-			}
-		}
 		double lowU = 1e300, lowV = 1e300;
 		for ( const Triangle &triangle : triangles )
 		{
@@ -409,14 +350,14 @@ namespace
 			return cell( a ) < cell( b );
 		} );
 		PendingCell *into = nullptr;
-		PendingShape shape{};
+		GmxcSurface shape;
 		shape.material = material;
 		shape.collides = collides;
-		// faces share a vertex where their texels are the same and they're shaded as one
-		std::map<std::tuple<std::uint32_t, double, double, std::uint32_t>, std::uint16_t> shared;
+		// faces share a vertex where their texels are the same
+		std::map<std::tuple<std::uint32_t, double, double>, std::uint16_t> shared;
 		auto flush = [&] {
 			if ( !shape.indices.empty() )
-				into->shapes.push_back( shape );
+				into->surfaces.surfaces.push_back( shape );
 			shape.vertices.clear();
 			shape.indices.clear();
 			shared.clear();
@@ -433,20 +374,17 @@ namespace
 			for ( int c = 0; c < 3; c++ )
 			{
 				const std::uint32_t corner = triangle.corners[c];
-				PendingVertex vertex;
+				GmxcSurface::Vertex vertex;
 				vertex.position = sink.positions[corner];
 				vertex.uv[0] = triangle.texels[c].first - originU;
 				vertex.uv[1] = triangle.texels[c].second - originV;
-				const auto key = std::make_tuple( corner, vertex.uv[0], vertex.uv[1], triangle.up ? ~0u : triangle.facing[c] );
+				const auto key = std::make_tuple( corner, vertex.uv[0], vertex.uv[1] );
 				const auto found = shared.find( key );
 				if ( found != shared.end() )
 				{
 					shape.indices.push_back( found->second );
 					continue;
 				}
-				const DVector &sum = triangle.up ? smooth[corner] : facings[corner][triangle.facing[c]].sum;
-				const double length = sum.Length();
-				vertex.normal = length > 1e-12 ? sum * ( 1.0 / length ) : triangle.normal;
 				shared.emplace( key, (std::uint16_t)shape.vertices.size() );
 				shape.indices.push_back( (std::uint16_t)shape.vertices.size() );
 				shape.vertices.push_back( vertex );
@@ -665,22 +603,6 @@ namespace
 					}
 				}
 			}
-			for ( const PendingShape &shape : cell.shapes )
-			{
-				for ( const PendingVertex &vertex : shape.vertices )
-					points.push_back( vertex.position );
-			}
-			for ( const PendingQuadSet &set : cell.quadSets )
-			{
-				for ( const gmxmap::SweepQuad &quad : set.quads )
-				{
-					for ( std::int16_t across : { quad.left, quad.right } )
-					{
-						for ( std::int16_t along : { quad.top, quad.bottom } )
-							points.push_back( set.origin + set.right * ( across * gmxmap::SweepQuadStep ) + set.up * ( along * gmxmap::SweepQuadStep ) );
-					}
-				}
-			}
 			Grid made( &memory ), expected( &memory );
 			made.reserve( built.vertices.size() );
 			expected.reserve( points.size() );
@@ -712,35 +634,10 @@ namespace
 		State &state = Sweeps();
 		gmxsweep::Data &data = state.data;
 		std::vector<PendingCell *> batch;
-		// blocks packed on every core, so many at a time
-		std::vector<std::pair<std::size_t, std::vector<std::uint8_t>>> blocks;
-		std::size_t waiting = 0;
-		auto pack = [&] {
-			std::vector<std::vector<std::uint8_t>> packed( blocks.size() );
-			curvegeometry::detail::ForEach( blocks.size(), 1, [&]( std::size_t n ) {
-				const std::vector<std::uint8_t> &block = blocks[n].second;
-				thread_local std::vector<std::uint8_t> space;
-				if ( space.size() < ZSTD_compressBound( block.size() ) )
-					space.resize( ZSTD_compressBound( block.size() ) );
-				const std::size_t length = ZSTD_compress( space.data(), space.size(), block.data(), block.size(), g_bGMXFast ? 1 : 9 );
-				if ( !ZSTD_isError( length ) )
-					packed[n].assign( space.begin(), space.begin() + length );
-			} );
-			for ( std::size_t n = 0; n < blocks.size(); n++ )
-			{
-				if ( packed[n].empty() )
-					Error( "gmxbsp: a sweep cell's shapes can't be packed\n" );
-				gmxmap::SweepCell &record = data.cells[blocks[n].first];
-				record.shapeData = data.shapeData.size();
-				record.shapeDataLength = (std::uint32_t)packed[n].size();
-				record.shapeDataFull = (std::uint32_t)blocks[n].second.size();
-				data.shapeData.insert( data.shapeData.end(), packed[n].begin(), packed[n].end() );
-			}
-			blocks.clear();
-			waiting = 0;
+		auto check = [&] {
 			Check( batch, data.cells.size() - batch.size() );
 			for ( PendingCell *cell : batch )
-				*cell = {};
+				cell->sweeps = {};
 			batch.clear();
 		};
 		for ( auto &[key, cell] : state.cells )
@@ -758,8 +655,6 @@ namespace
 			}
 			record.sweepFirst = (std::uint32_t)data.sweeps.size();
 			record.sweepCount = (std::uint32_t)cell.sweeps.size();
-			record.shapeFirst = (std::uint32_t)data.shapes.size();
-			record.shapeCount = (std::uint32_t)cell.shapes.size();
 			for ( const PendingSweep &sweep : cell.sweeps )
 			{
 				gmxmap::Sweep out{};
@@ -789,76 +684,16 @@ namespace
 					data.rows.push_back( r );
 				}
 			}
-			// the cell's shapes' vertices and indices, a block of its own
-			std::vector<gmxmap::SweepShapeVertex> vertices;
-			std::vector<std::uint16_t> indices;
-			for ( const PendingShape &shape : cell.shapes )
-			{
-				gmxmap::SweepShape out{};
-				out.material = shape.material;
-				out.vertexFirst = (std::uint32_t)vertices.size();
-				out.vertexCount = (std::uint32_t)shape.vertices.size();
-				out.indexFirst = (std::uint32_t)indices.size();
-				out.indexCount = (std::uint32_t)shape.indices.size();
-				out.flags = shape.collides ? gmxmap::SweepCollides : 0;
-				data.shapes.push_back( out );
-				for ( const PendingVertex &vertex : shape.vertices )
-				{
-					gmxmap::SweepShapeVertex v{};
-					for ( int axis = 0; axis < 3; axis++ )
-						v.position[axis] = (float)( vertex.position[axis] - corner[axis] );
-					v.normal = gmxmap::PackNormal( (float)vertex.normal.x, (float)vertex.normal.y, (float)vertex.normal.z );
-					v.uv[0] = (float)vertex.uv[0];
-					v.uv[1] = (float)vertex.uv[1];
-					vertices.push_back( v );
-				}
-				indices.insert( indices.end(), shape.indices.begin(), shape.indices.end() );
-			}
-			std::vector<gmxmap::SweepQuadSet> quadSets;
-			std::vector<gmxmap::SweepQuad> quads;
-			for ( const PendingQuadSet &set : cell.quadSets )
-			{
-				gmxmap::SweepQuadSet out{};
-				for ( int axis = 0; axis < 3; axis++ )
-				{
-					out.origin[axis] = (float)( set.origin[axis] - corner[axis] );
-					out.right[axis] = (float)set.right[axis];
-					out.up[axis] = (float)set.up[axis];
-				}
-				out.material = set.material;
-				if ( std::find( data.quadMaterials.begin(), data.quadMaterials.end(), set.material ) == data.quadMaterials.end() )
-					data.quadMaterials.push_back( set.material );
-				out.quadFirst = (std::uint32_t)quads.size();
-				out.quadCount = (std::uint32_t)set.quads.size();
-				quadSets.push_back( out );
-				quads.insert( quads.end(), set.quads.begin(), set.quads.end() );
-			}
-			if ( !cell.shapes.empty() || !quadSets.empty() )
-			{
-				const gmxmap::SweepShapeBlock header{ (std::uint32_t)vertices.size(), (std::uint32_t)indices.size(), (std::uint32_t)quadSets.size(), (std::uint32_t)quads.size() };
-				std::vector<std::uint8_t> block;
-				auto put = [&]( const void *data, std::size_t size ) {
-					if ( size )
-						block.insert( block.end(), (const std::uint8_t *)data, (const std::uint8_t *)data + size );
-				};
-				put( &header, sizeof( header ) );
-				put( vertices.data(), vertices.size() * sizeof( gmxmap::SweepShapeVertex ) );
-				put( indices.data(), indices.size() * sizeof( std::uint16_t ) );
-				put( quadSets.data(), quadSets.size() * sizeof( gmxmap::SweepQuadSet ) );
-				put( quads.data(), quads.size() * sizeof( gmxmap::SweepQuad ) );
-				waiting += block.size();
-				blocks.push_back( { data.cells.size(), std::move( block ) } );
-			}
 			data.cells.push_back( record );
 			batch.push_back( &cell );
-			if ( waiting > 128u << 20 || batch.size() >= 8192 )
-				pack();
+			if ( batch.size() >= 8192 )
+				check();
 		}
-		pack();
+		check();
 		if ( data.cells.empty() )
 			return;
-		Msg( "gmxbsp: %zu sweeps of %zu rows and %zu shapes in %zu cells, %zu profiles: %zu vertices and %zu triangles in the game\n", data.sweeps.size(),
-			data.rows.size(), data.shapes.size(), data.cells.size(), data.profiles.size(), state.vertices, state.triangles );
+		Msg( "gmxbsp: %zu sweeps of %zu rows in %zu cells, %zu profiles: %zu vertices and %zu triangles in the game\n", data.sweeps.size(),
+			data.rows.size(), data.cells.size(), data.profiles.size(), state.vertices, state.triangles );
 		if ( !g_bGMXFast )
 			Msg( "gmxbsp: the game's are within %.4f units of the curves'\n", state.worst );
 	}
@@ -868,11 +703,11 @@ namespace
 void GmxcAddSweepQuads( const std::vector<DVector> &corners, const std::vector<std::pair<double, double>> &texels, std::uint32_t material, bool collides )
 {
 	State &state = Sweeps();
-	// what doesn't fit a quad set goes as a shape: solid ones, ones too big or not square
+	// what doesn't fit a panel goes as a surface: solid ones, ones too big or not square
 	ShapeSink sink;
-	PendingQuadSet *set = nullptr;
+	GmxcPanel *set = nullptr;
 	PendingCell *cell = nullptr;
-	auto steps = []( double v ) { return floor( v / gmxmap::SweepQuadStep + 0.5 ); };
+	auto steps = []( double v ) { return floor( v / GmxcPanel::QuadStep + 0.5 ); };
 	for ( std::size_t i = 0; i + 3 < corners.size(); i += 4 )
 	{
 		const DVector &leftTop = corners[i], &rightTop = corners[i + 1], &rightBottom = corners[i + 2], &leftBottom = corners[i + 3];
@@ -888,7 +723,7 @@ void GmxcAddSweepQuads( const std::vector<DVector> &corners, const std::vector<s
 				texels[i].second == texels[i + 1].second && texels[i + 2].second == texels[i + 3].second && texels[i].first == texels[i + 3].first &&
 				texels[i + 1].first == texels[i + 2].first;
 		}
-		gmxmap::SweepQuad quad{};
+		GmxcPanel::Quad quad{};
 		if ( fits )
 		{
 			// on the plane of the set before, or a new set's
@@ -897,8 +732,8 @@ void GmxcAddSweepQuads( const std::vector<DVector> &corners, const std::vector<s
 				fabs( ( leftTop - set->origin ).Dot( front ) ) > 1e-3 )
 			{
 				cell = &state.cells[CellOf( leftTop )];
-				cell->quadSets.push_back( PendingQuadSet{ leftTop, right, up, material, {} } );
-				set = &cell->quadSets.back();
+				cell->surfaces.panels.push_back( GmxcPanel{ leftTop, right, up, material, {} } );
+				set = &cell->surfaces.panels.back();
 			}
 			const double left = steps( ( leftTop - set->origin ).Dot( right ) ), top = steps( ( leftTop - set->origin ).Dot( up ) );
 			const double rightAt = steps( ( rightBottom - set->origin ).Dot( right ) ), bottom = steps( ( rightBottom - set->origin ).Dot( up ) );
@@ -923,7 +758,7 @@ void GmxcAddSweepQuads( const std::vector<DVector> &corners, const std::vector<s
 			const double across[4] = { (double)quad.left, (double)quad.right, (double)quad.right, (double)quad.left };
 			const double along[4] = { (double)quad.top, (double)quad.top, (double)quad.bottom, (double)quad.bottom };
 			for ( int k = 0; k < 4; k++ )
-				cell->Reach( set->origin + set->right * ( across[k] * gmxmap::SweepQuadStep ) + set->up * ( along[k] * gmxmap::SweepQuadStep ) );
+				cell->Reach( set->origin + set->right * ( across[k] * GmxcPanel::QuadStep ) + set->up * ( along[k] * GmxcPanel::QuadStep ) );
 			continue;
 		}
 		std::vector<curvegeometry::FaceCorner> face;
@@ -967,10 +802,18 @@ void GmxcReachSweepCell( int x, int y, const DVector &mins, const DVector &maxs 
 	cell.Reach( maxs );
 }
 
-gmxsweep::Data GmxcTakeSweeps()
+gmxsweep::Data GmxcTakeSweeps( gmxrecipes::Writer &writer )
 {
 	Write();
-	gmxsweep::Data data = std::move( Sweeps().data );
-	Sweeps() = State();
+	State &state = Sweeps();
+	gmxsweep::Data data = std::move( state.data );
+	std::map<std::pair<int, int>, GmxcCellSurfaces> surfaces;
+	for ( auto &[key, cell] : state.cells )
+	{
+		if ( !cell.surfaces.surfaces.empty() || !cell.surfaces.panels.empty() )
+			surfaces[key] = std::move( cell.surfaces );
+	}
+	state = State();
+	GmxcWriteSurfaces( writer, surfaces, data );
 	return data;
 }

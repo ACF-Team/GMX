@@ -8,7 +8,6 @@
 #include <cstdint>
 #include <memory>
 #include <mutex>
-#include <span>
 #include <string>
 #include <vector>
 
@@ -39,11 +38,13 @@ namespace gmx::recipe
 		Builder& operator=(const Builder&) = delete;
 
 		/// A block's triangles added to out. sweeps: how many the square has. False with why, out as it was then
-		bool Build(std::span<const std::uint8_t> block, std::uint32_t sweeps, Detail detail, gmxsweep::Cell& out, std::string& error);
+		bool Build(const std::vector<std::uint8_t>& block, std::uint32_t sweeps, Detail detail, gmxsweep::Cell& out, std::string& error);
 
 		/// The materials it can draw with
 		const std::vector<std::uint32_t>& Materials() const { return drawn_; }
 		const std::string& Name() const { return recipe_.name; }
+		/// gmxmap::Recipe's
+		std::uint32_t FarLevels() const { return recipe_.farLevels; }
 
 		/// For tests, before the first Build
 		Limits limits;

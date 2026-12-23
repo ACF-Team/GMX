@@ -33,6 +33,7 @@ add_executable(gmx_tests
 	partition/spatial_grid_tests.cpp
 	recipe/building_tests.cpp
 	recipe/recipe_tests.cpp
+	recipe/surface_tests.cpp
 	update/update_fuzz_tests.cpp
 	update/update_tests.cpp
 	vphysics/broadphase_tests.cpp

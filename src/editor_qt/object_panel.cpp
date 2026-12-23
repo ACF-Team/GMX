@@ -24,6 +24,7 @@ namespace gmx::editor
 		setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
 		setFocusPolicy(Qt::ClickFocus);
 		setMinimumSize(0, 0);
+		viewport()->setMouseTracking(true);
 	}
 
 	int ObjectList::RowHeight() const
@@ -166,6 +167,14 @@ namespace gmx::editor
 
 	void ObjectList::mouseMoveEvent(QMouseEvent* event)
 	{
+		if (event->buttons() == Qt::NoButton)
+		{
+			const int wide = Look::Get().Px(28), x = viewport()->width() - wide;
+			if (const auto row = RowAt(static_cast<int>(event->position().y())); row && event->position().x() >= x)
+				ShowTipOn(*viewport(), {x, static_cast<int>(event->position().y()) / RowHeight() * RowHeight(), wide, RowHeight()}, "Hide in Viewport");
+			else
+				HideTip();
+		}
 		if (!pressed_ || !(event->buttons() & Qt::LeftButton))
 			return;
 		const auto at = event->position().toPoint();
@@ -322,8 +331,14 @@ namespace gmx::editor
 			event->ignore();
 	}
 
-	ObjectPanel::ObjectPanel(Application& app, AreaHost& host, int area, const std::string&) : Panel(app, host, area)
+	ObjectPanel::ObjectPanel(Application& app, AreaHost& host, int area, const std::string& state) : Panel(app, host, area)
 	{
+		// "1101 door": the kinds shown, then the search
+		if (state.size() > kinds_.size())
+		{
+			for (std::size_t i = 0; i < kinds_.size(); ++i)
+				kinds_[i] = state[i] == '1';
+		}
 		auto* layout = new QVBoxLayout(this);
 		layout->setContentsMargins(0, 0, 0, 0);
 		layout->setSpacing(0);
@@ -331,43 +346,53 @@ namespace gmx::editor
 		header->Add(KindButton(header));
 		search_ = new SearchField(header);
 		header->Add(search_, 1);
-		auto* filter = new Button(header, "filter", {}, true);
-		SetTip(*filter, "Filter");
-		filter->menu = [this](QMenu& menu) {
+		filter_ = new Button(header, "filter", {}, true);
+		SetTip(*filter_, "Filter");
+		filter_->menu = [this](QMenu& menu) {
 			constexpr const char* names[] = {"Meshes", "Curves", "Entities", "Others"};
 			for (std::size_t i = 0; i < kinds_.size(); ++i)
 			{
-				auto* action = menu.addAction(names[i]);
-				action->setCheckable(true);
-				action->setChecked(kinds_[i]);
-				action->setIcon(kinds_[i] ? Look::Get().IconOf("check") : QIcon());
-				QObject::connect(action, &QAction::triggered, this, [this, i] {
-					kinds_[i] = !kinds_[i];
-					SetFilter();
+				QObject::connect(AddCheck(menu, names[i], kinds_[i]), &QAction::triggered, this, [this, i](bool on) {
+					kinds_[i] = on;
+					Filter();
 				});
 			}
+			StayOpen(menu);
 		};
-		header->Add(filter);
+		header->Add(filter_);
 		layout->addWidget(header);
 		list_ = new ObjectList(this, app);
 		layout->addWidget(list_, 1);
-		QObject::connect(search_, &QLineEdit::textChanged, this, [this](const QString& text) {
-			this->app.editor.Tree().Search(text.toStdString());
-			this->app.editor.Tell(Editor::What::Objects);
-		});
+		if (state.size() > kinds_.size() + 1)
+			search_->setText(Q(std::string_view(state).substr(kinds_.size() + 1)));
+		QObject::connect(search_, &QLineEdit::textChanged, this, [this] { Filter(); });
+		Filter();
 	}
 
-	void ObjectPanel::SetFilter()
+	std::string ObjectPanel::State() const
 	{
+		std::string text;
+		for (const bool kind : kinds_)
+			text += kind ? '1' : '0';
+		return text + " " + search_->text().toStdString();
+	}
+
+	void ObjectPanel::Filter()
+	{
+		app.editor.Tree().Search(search_->text().toStdString());
 		const bool all = std::ranges::all_of(kinds_, [](bool each) { return each; });
 		app.editor.Tree().SetFilter(all ? ObjectTree::Filter() : [kinds = kinds_](const Object& object) {
 			return kinds[object.entity ? 2 : std::holds_alternative<MeshPtr>(object.shape) ? 0 : std::holds_alternative<CurvePtr>(object.shape) ? 1 : 3];
 		});
+		filter_->SetOn(!all);
 		app.editor.Tell(Editor::What::Objects);
 	}
 
 	void ObjectPanel::Tell(Editor::What what)
 	{
+		// another map has a tree of its own
+		if (what == Editor::What::Map)
+			Filter();
 		if (what == Editor::What::Map || what == Editor::What::Objects || what == Editor::What::Selection)
 			list_->Update();
 	}

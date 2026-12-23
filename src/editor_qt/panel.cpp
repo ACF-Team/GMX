@@ -2,14 +2,17 @@
 
 #include "editor_qt/area_host.h"
 #include "editor_qt/browser_panel.h"
+#include "editor_qt/logic/menus.h"
 #include "editor_qt/look.h"
 #include "editor_qt/object_panel.h"
 #include "editor_qt/properties_panel.h"
 #include "editor_qt/view_panel.h"
 #include "editor_qt/widgets.h"
 
+#include <QContextMenuEvent>
 #include <QHBoxLayout>
 #include <QMenu>
+#include <QMouseEvent>
 #include <QPainter>
 
 namespace gmx::editor
@@ -21,6 +24,23 @@ namespace gmx::editor
 		{
 			return new T(app, host, area, state);
 		}
+
+		class CheckFilter : public QObject
+		{
+		public:
+			using QObject::QObject;
+
+			bool eventFilter(QObject* watched, QEvent* event) override
+			{
+				if (event->type() != QEvent::MouseButtonRelease)
+					return false;
+				auto* action = static_cast<QMenu*>(watched)->actionAt(static_cast<QMouseEvent*>(event)->position().toPoint());
+				if (!action || !action->isCheckable() || !action->isEnabled())
+					return false;
+				action->trigger();
+				return true;
+			}
+		};
 	}
 
 	const std::vector<PanelKind>& PanelKinds()
@@ -65,15 +85,26 @@ namespace gmx::editor
 		app.SetCurrent(this);
 	}
 
+	void Panel::OpenAreaMenu(const QPoint& global)
+	{
+		app.SetCurrent(this);
+		QMenu menu(this);
+		FillMenu(menu, app, AreaMenu());
+		menu.exec(global);
+	}
+
 	Button* Panel::KindButton(QWidget* parent)
 	{
 		const auto* own = KindOf(host.All().Find(area)->kind);
 		auto* button = new Button(parent, own->icon, {}, true);
 		SetTip(*button, own->name);
-		button->menu = [this](QMenu& menu) {
+		button->menu = [this, own](QMenu& menu) {
 			for (const auto& kind : PanelKinds())
 			{
-				QObject::connect(menu.addAction(Look::Get().IconOf(kind.icon), kind.name), &QAction::triggered, this, [this, to = kind.kind] {
+				auto* action = menu.addAction(Look::Get().IconOf(kind.icon), kind.name);
+				if (&kind == own)
+					menu.setActiveAction(action);
+				QObject::connect(action, &QAction::triggered, this, [this, to = kind.kind] {
 					// this goes with it
 					QMetaObject::invokeMethod(&host, [&host = host, area = area, to] { host.SetKind(area, to); }, Qt::QueuedConnection);
 				});
@@ -93,12 +124,34 @@ namespace gmx::editor
 
 	void HeaderStrip::Add(QWidget* widget, int stretch)
 	{
+		// the fields give first
+		if (auto* button = dynamic_cast<Button*>(widget); button && !button->HasText())
+			button->setMinimumWidth(button->sizeHint().width());
 		static_cast<QHBoxLayout*>(layout())->addWidget(widget, stretch);
 	}
 
 	void HeaderStrip::paintEvent(QPaintEvent*)
 	{
 		QPainter(this).fillRect(rect(), Look::Get()(Color::Header));
+	}
+
+	void HeaderStrip::contextMenuEvent(QContextMenuEvent* event)
+	{
+		static_cast<Panel*>(parentWidget())->OpenAreaMenu(event->globalPos());
+	}
+
+	QAction* AddCheck(QMenu& menu, const QString& text, bool on)
+	{
+		auto* action = menu.addAction(text);
+		action->setCheckable(true);
+		QObject::connect(action, &QAction::toggled, action, [action](bool to) { action->setIcon(to ? Look::Get().IconOf("check") : QIcon()); });
+		action->setChecked(on);
+		return action;
+	}
+
+	void StayOpen(QMenu& menu)
+	{
+		menu.installEventFilter(new CheckFilter(&menu));
 	}
 
 	QString KeyTextOf(const Application& app, std::string_view command)
@@ -120,15 +173,9 @@ namespace gmx::editor
 				auto text = Q(command->text);
 				if (const auto key = KeyTextOf(app, item.command); !key.isEmpty())
 					text += "\t" + key;
-				auto* action = menu.addAction(text);
-				if (!command->icon.empty())
+				auto* action = command->isOn ? AddCheck(menu, text, app.editor.commands.IsOn(item.command)) : menu.addAction(text);
+				if (!command->icon.empty() && !command->isOn)
 					action->setIcon(Look::Get().IconOf(Q(command->icon)));
-				if (command->isOn)
-				{
-					action->setCheckable(true);
-					action->setChecked(app.editor.commands.IsOn(item.command));
-					action->setIcon(action->isChecked() ? Look::Get().IconOf("check") : QIcon());
-				}
 				action->setEnabled(app.editor.commands.CanRun(item.command));
 				QObject::connect(action, &QAction::triggered, &app, [&app, id = item.command] { app.Run(id); }, Qt::QueuedConnection);
 			}
@@ -140,6 +187,8 @@ namespace gmx::editor
 		const auto* found = app.editor.commands.Find(command);
 		auto* button = new Button(parent, Q(found->icon), {}, false, flat ? Button::Style::Flat : Button::Style::Boxed);
 		button->clicked = [&app, command] { app.Run(command); };
+		// not one that isn't made yet
+		button->setEnabled(found->run != nullptr);
 		SetTip(*button, Q(found->text), KeyTextOf(app, command));
 		return button;
 	}

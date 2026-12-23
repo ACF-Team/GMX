@@ -88,12 +88,51 @@ namespace gmx::editor
 	protected:
 		int LineHeight() const { return Look::Get().Px(row_.pictures ? 34 : 24); }
 
+		/// Where each column starts and how wide it is: spread out when there's room, else the widest ones give
+		std::vector<std::pair<int, int>> Columns(int width) const
+		{
+			std::vector<int> wide;
+			for (const auto& texts : row_.lines)
+			{
+				wide.resize(std::max(wide.size(), texts.size()));
+				for (std::size_t i = 0; i < texts.size(); ++i)
+					wide[i] = std::max(wide[i], Look::Get().TextWidth(Q(texts[i])) + 1);
+			}
+			if (wide.empty())
+				return {};
+			const int gaps = static_cast<int>(wide.size()) - 1;
+			int gap = Look::Get().Px(8), taken = 0;
+			for (int each : wide)
+				taken += each;
+			for (int over = taken + gap * gaps - width; over > 0 && taken > 0;)
+			{
+				auto& widest = *std::ranges::max_element(wide);
+				const int by = std::min({over, widest, std::max(1, over / static_cast<int>(wide.size()))});
+				widest -= by;
+				taken -= by;
+				over -= by;
+			}
+			if (gaps > 0)
+				gap = std::max(gap, (width - taken) / gaps);
+			std::vector<std::pair<int, int>> columns;
+			int x = 0;
+			for (int each : wide)
+			{
+				columns.emplace_back(x, each);
+				x += each + gap;
+			}
+			if (gaps > 0)
+				columns.back().first = std::max(columns.back().first, width - columns.back().second);
+			return columns;
+		}
+
 		void paintEvent(QPaintEvent*) override
 		{
 			const auto& look = Look::Get();
 			QPainter painter(this);
 			painter.fillRect(rect(), look(Color::Line));
 			const int count = static_cast<int>(row_.lines.size());
+			const auto columns = Columns(width() - 2 - look.Px(16));
 			for (int i = 0; i < count; ++i)
 			{
 				const bool on = i == row_.picked;
@@ -110,18 +149,11 @@ namespace gmx::editor
 					look.Text(painter, line.adjusted(look.Px(36), 0, -look.Px(8), 0), Q(texts[0]), color);
 					continue;
 				}
-				// spread out, the first at the left and the last at the right
 				line.adjust(look.Px(8), 0, -look.Px(8), 0);
-				int taken = 0;
-				for (const auto& text : texts)
-					taken += look.TextWidth(Q(text));
-				const int gap = std::max(look.Px(6), texts.size() > 1 ? (line.width() - taken) / static_cast<int>(texts.size() - 1) : 0);
-				int x = line.x();
-				for (const auto& text : texts)
+				for (std::size_t column = 0; column < texts.size() && column < columns.size(); ++column)
 				{
-					const int room = std::max(0, line.right() - x + 1);
-					look.Text(painter, {x, line.y(), std::min(room, look.TextWidth(Q(text)) + 1), line.height()}, Q(text), color);
-					x += look.TextWidth(Q(text)) + gap;
+					const auto [from, room] = columns[column];
+					look.Text(painter, {line.x() + from, line.y(), room, line.height()}, Q(texts[column]), color, column > 0 && column + 1 == texts.size() ? Qt::AlignRight : Qt::AlignLeft);
 				}
 			}
 			if (!row_.pictures)
@@ -202,6 +234,17 @@ namespace gmx::editor
 		}
 	}
 
+	int PropertyView::LabelWidth() const
+	{
+		return std::min(Look::Get().Px(labelWidth_), width() / 2);
+	}
+
+	void PropertyView::resizeEvent(QResizeEvent*)
+	{
+		for (auto* label : labels_)
+			label->setFixedWidth(LabelWidth());
+	}
+
 	void PropertyView::MakeRow(QVBoxLayout& layout, QWidget* parent, const PropertyRow& row, bool first, Row& made)
 	{
 		const auto& look = Look::Get();
@@ -236,7 +279,8 @@ namespace gmx::editor
 		if (row.form == PropertyRow::Form::Labelled)
 		{
 			auto* label = new Label(parent, Q(row.label), Qt::AlignRight);
-			label->setFixedWidth(look.Px(labelWidth_));
+			label->setFixedWidth(LabelWidth());
+			labels_.push_back(label);
 			line->addWidget(label);
 		}
 		auto* fields = new QHBoxLayout;
@@ -266,6 +310,7 @@ namespace gmx::editor
 		}
 		rows_.assign(shown_.size(), {});
 		headings_.assign(shown_.size(), nullptr);
+		labels_.clear();
 		body_ = new QWidget(this);
 		auto* all = new QVBoxLayout(body_);
 		all->setContentsMargins(0, 0, 0, 0);

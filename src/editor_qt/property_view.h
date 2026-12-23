@@ -45,6 +45,9 @@ namespace gmx::editor
 		void SetOpen(const std::string& panel, bool open);
 		std::function<void()> resized;
 
+	protected:
+		void resizeEvent(QResizeEvent*) override;
+
 	private:
 		class Heading;
 		class Lines;
@@ -55,6 +58,8 @@ namespace gmx::editor
 		};
 
 		void Make();
+		/// Never more than half, the fields need the rest
+		int LabelWidth() const;
 		void MakeRow(QVBoxLayout& layout, QWidget* parent, const PropertyRow& row, bool first, Row& made);
 		bool IsOpen(const PropertyPanel& panel) const;
 
@@ -65,6 +70,7 @@ namespace gmx::editor
 		std::map<std::string, bool> open_;
 		std::vector<std::vector<Row>> rows_;
 		std::vector<Heading*> headings_;
+		std::vector<Label*> labels_;
 		QWidget* body_ = nullptr;
 	};
 }

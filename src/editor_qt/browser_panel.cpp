@@ -68,7 +68,6 @@ namespace gmx::editor
 		explicit Folders(BrowserPanel& panel) : QAbstractScrollArea(&panel), panel_(panel)
 		{
 			setFrameShape(QFrame::NoFrame);
-			setFixedWidth(Look::Get().Px(196));
 			setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
 			setMinimumHeight(0);
 		}
@@ -104,7 +103,7 @@ namespace gmx::editor
 				if (!row.intersects(viewport()->rect()))
 					continue;
 				const auto& name = names_[static_cast<std::size_t>(i)];
-				const bool on = name == panel_.folder_;
+				const bool on = name == panel_.shown_;
 				if (on)
 					painter.fillRect(row, look(Color::Selected));
 				const auto color = look(on ? Color::SelectedText : Color::Text);
@@ -120,7 +119,7 @@ namespace gmx::editor
 			const int row = (static_cast<int>(event->position().y()) - Top() + verticalScrollBar()->value()) / Row();
 			if (event->button() != Qt::LeftButton || row < 0 || row >= static_cast<int>(names_.size()))
 				return;
-			panel_.folder_ = names_[static_cast<std::size_t>(row)];
+			panel_.Folder() = names_[static_cast<std::size_t>(row)];
 			panel_.Fill();
 		}
 
@@ -137,6 +136,7 @@ namespace gmx::editor
 			setFrameShape(QFrame::NoFrame);
 			setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
 			setMinimumSize(0, 0);
+			viewport()->setMouseTracking(true);
 		}
 
 		void Set(std::vector<std::string> items)
@@ -198,8 +198,17 @@ namespace gmx::editor
 				painter.setFont(look.Font(false, 12.0));
 				painter.setPen(look(Color::Text));
 				const QRect text(place.x() + look.Px(2), picture.bottom() + look.Px(6), Size() - look.Px(4), look.Px(15));
-				painter.drawText(text, Qt::AlignLeft | Qt::AlignVCenter | Qt::TextSingleLine, painter.fontMetrics().elidedText(name, Qt::ElideRight, text.width()));
+				painter.drawText(text, Qt::AlignLeft | Qt::AlignVCenter | Qt::TextSingleLine, painter.fontMetrics().elidedText(name, Qt::ElideMiddle, text.width()));
 			}
+		}
+
+		void mouseMoveEvent(QMouseEvent* event) override
+		{
+			const int i = At(event->position().toPoint());
+			if (i < 0)
+				HideTip();
+			else
+				ShowTipOn(*viewport(), Place(i), Q(items_[static_cast<std::size_t>(i)]));
 		}
 
 		int At(const QPoint& at) const
@@ -220,10 +229,7 @@ namespace gmx::editor
 				auto& favorites = panel_.app.store;
 				const auto name = "favorite." + items_[static_cast<std::size_t>(i)];
 				QMenu menu(this);
-				auto* action = menu.addAction(Favorites);
-				action->setCheckable(true);
-				action->setChecked(favorites.Is(name, false));
-				action->setIcon(action->isChecked() ? Look::Get().IconOf("check") : QIcon());
+				AddCheck(menu, Favorites, favorites.Is(name, false));
 				if (menu.exec(event->globalPosition().toPoint()))
 				{
 					if (favorites.Is(name, false))
@@ -245,58 +251,74 @@ namespace gmx::editor
 
 	BrowserPanel::BrowserPanel(Application& app, AreaHost& host, int area, const std::string& state) : Panel(app, host, area)
 	{
-		// "0 In This Map"
+		// "0 In This Map", then the other libraries' folders, a line each
+		folders_.fill(Everything);
 		if (const auto space = state.find(' '); space != state.npos)
 		{
 			library_ = std::clamp(static_cast<int>(ParseNumber(state.substr(0, space)).value_or(0.0)), 0, 3);
-			folder_ = state.substr(space + 1);
+			auto rest = std::string_view(state).substr(space + 1);
+			for (std::size_t i = 0; i < 4 && !rest.empty(); ++i)
+			{
+				const auto line = rest.substr(0, rest.find('\n'));
+				folders_[(static_cast<std::size_t>(library_) + i) % 4] = line;
+				rest.remove_prefix(std::min(rest.size(), line.size() + 1));
+			}
 		}
 		auto* layout = new QVBoxLayout(this);
 		layout->setContentsMargins(0, 0, 0, 0);
 		layout->setSpacing(0);
 		auto* header = new HeaderStrip(this);
 		header->Add(KindButton(header));
-		auto* row = new QWidget(header);
-		auto* joined = new QHBoxLayout(row);
+		row_ = new QWidget(header);
+		auto* joined = new QHBoxLayout(row_);
 		joined->setContentsMargins(0, 0, 0, 0);
 		joined->setSpacing(0);
 		for (int i = 0; i < 4; ++i)
 		{
-			auto* button = new Button(row, {}, Q(app.editor.libraries[static_cast<std::size_t>(i)].name));
+			auto* button = new Button(row_, {}, Q(app.editor.libraries[static_cast<std::size_t>(i)].name));
 			if (i > 0)
 				button->JoinLeft();
 			button->clicked = [this, i] { Pick(i); };
 			joined->addWidget(button);
 			buttons_.push_back(button);
 		}
-		header->Add(row);
+		header->Add(row_);
+		list_ = new Button(header, {}, "-", true);
+		list_->menu = [this](QMenu& menu) {
+			for (int i = 0; i < 4; ++i)
+			{
+				auto* action = menu.addAction(Q(this->app.editor.libraries[static_cast<std::size_t>(i)].name));
+				if (i == library_)
+					menu.setActiveAction(action);
+				QObject::connect(action, &QAction::triggered, this, [this, i] { Pick(i); });
+			}
+		};
+		header->Add(list_);
 		static_cast<QHBoxLayout*>(header->layout())->addStretch(1);
 		search_ = new SearchField(header);
 		search_->setMinimumWidth(Look::Get().Px(60));
 		search_->setMaximumWidth(Look::Get().Px(230));
 		header->Add(search_, 1000);
-		auto* filter = new Button(header, "filter", {}, true);
-		SetTip(*filter, "Filter");
-		filter->menu = [this](QMenu& menu) {
+		filter_ = new Button(header, "filter", {}, true);
+		SetTip(*filter_, "Filter");
+		filter_->menu = [this](QMenu& menu) {
 			for (auto* which : {&inMap_, &favorite_})
 			{
-				auto* action = menu.addAction(*which ? Look::Get().IconOf("check") : QIcon(), which == &inMap_ ? InThisMap : Favorites);
-				action->setCheckable(true);
-				action->setChecked(*which);
-				QObject::connect(action, &QAction::triggered, this, [this, which] {
-					*which = !*which;
+				QObject::connect(AddCheck(menu, which == &inMap_ ? InThisMap : Favorites, *which), &QAction::triggered, this, [this, which](bool on) {
+					*which = on;
 					Fill();
 				});
 			}
+			StayOpen(menu);
 		};
-		header->Add(filter);
+		header->Add(filter_);
 		QObject::connect(search_, &QLineEdit::textChanged, this, [this] { Fill(); });
 		layout->addWidget(header);
 		auto* body = new QHBoxLayout;
 		body->setSpacing(0);
-		folders_ = new Folders(*this);
+		tree_ = new Folders(*this);
 		items_ = new Items(*this);
-		body->addWidget(folders_);
+		body->addWidget(tree_);
 		body->addWidget(items_, 1);
 		layout->addLayout(body, 1);
 		Fill();
@@ -304,13 +326,30 @@ namespace gmx::editor
 
 	std::string BrowserPanel::State() const
 	{
-		return NumberText(library_) + " " + folder_;
+		auto text = NumberText(library_) + " ";
+		for (std::size_t i = 0; i < 4; ++i)
+			text += (i > 0 ? "\n" : "") + folders_[(static_cast<std::size_t>(library_) + i) % 4];
+		return text;
+	}
+
+	void BrowserPanel::resizeEvent(QResizeEvent*)
+	{
+		Fit();
+	}
+
+	void BrowserPanel::Fit()
+	{
+		const auto& look = Look::Get();
+		// the kind, the filter and a search that can still be read
+		const bool roomy = width() >= row_->sizeHint().width() + look.Px(54 + 54 + 90 + 6 * 5);
+		row_->setVisible(roomy);
+		list_->setVisible(!roomy);
+		tree_->setFixedWidth(std::min(look.Px(196), width() * 2 / 5));
 	}
 
 	void BrowserPanel::Pick(int library)
 	{
 		library_ = library;
-		folder_ = Everything;
 		Fill();
 	}
 
@@ -318,6 +357,8 @@ namespace gmx::editor
 	{
 		for (int i = 0; i < 4; ++i)
 			buttons_[static_cast<std::size_t>(i)]->SetOn(i == library_);
+		list_->SetText(Q(app.editor.libraries[static_cast<std::size_t>(library_)].name));
+		filter_->SetOn(inMap_ || favorite_);
 		const auto& all = app.editor.libraries[static_cast<std::size_t>(library_)].items;
 		std::set<std::string> names;
 		for (const auto& item : all)
@@ -327,20 +368,20 @@ namespace gmx::editor
 		}
 		std::vector<std::string> folders{Everything, InThisMap, Favorites};
 		folders.insert(folders.end(), names.begin(), names.end());
-		if (std::ranges::find(folders, folder_) == folders.end())
-			folder_ = Everything;
-		folders_->Set(std::move(folders));
+		shown_ = std::ranges::find(folders, Folder()) != folders.end() ? Folder() : Everything;
+		const auto& folder = shown_;
+		tree_->Set(std::move(folders));
 
 		const auto search = Lowered(search_->text().toStdString());
 		std::set<std::string> used;
-		if (folder_ == InThisMap || inMap_)
+		if (folder == InThisMap || inMap_)
 			used = UsedIn(app.editor.Map().Objects(), library_);
 		std::vector<std::string> items;
 		for (const auto& item : all)
 		{
-			const bool in = folder_ == Everything || folder_ == InThisMap || folder_ == Favorites || FolderOf(item) == folder_;
-			const bool mine = (folder_ != InThisMap && !inMap_) || used.contains(item);
-			const bool liked = (folder_ != Favorites && !favorite_) || app.store.Is("favorite." + item, false);
+			const bool in = folder == Everything || folder == InThisMap || folder == Favorites || FolderOf(item) == folder;
+			const bool mine = (folder != InThisMap && !inMap_) || used.contains(item);
+			const bool liked = (folder != Favorites && !favorite_) || app.store.Is("favorite." + item, false);
 			if (in && mine && liked && HasText(item, search))
 				items.push_back(item);
 		}

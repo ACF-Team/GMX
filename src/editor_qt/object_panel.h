@@ -55,13 +55,16 @@ namespace gmx::editor
 	public:
 		ObjectPanel(Application& app, AreaHost& host, int area, const std::string& state);
 
+		std::string State() const override;
 		void Tell(Editor::What what) override;
 		std::vector<std::string_view> Places() const override;
 
 	private:
-		void SetFilter();
+		/// Shows only the kinds that are on with the search in them
+		void Filter();
 
 		SearchField* search_;
+		class Button* filter_;
 		ObjectList* list_;
 		/// Meshes, curves, entities, others
 		std::array<bool, 4> kinds_{true, true, true, true};

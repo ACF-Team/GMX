@@ -1,6 +1,7 @@
 #include "editor_qt/preferences.h"
 
 #include "editor_qt/logic/numbers.h"
+#include "editor_qt/logic/settings.h"
 #include "editor_qt/look.h"
 #include "editor_qt/panel.h"
 #include "editor_qt/property_view.h"
@@ -26,7 +27,7 @@ namespace gmx::editor
 
 		static const std::vector<std::string>& Names()
 		{
-			static const std::vector<std::string> names{"Interface", "Themes", "Viewport", "Input", "Navigation", "Keymap", "Save & Load", "File Paths", "Game Data", "Compile"};
+			static const std::vector<std::string> names{"Interface", "Themes", "Viewport", "Navigation", "Keymap", "Game Data"};
 			return names;
 		}
 
@@ -331,7 +332,8 @@ namespace gmx::editor
 		{
 			auto scale = Number("Resolution Scale", "scale", 1.0, 0.5, 3.0, 0.05, "");
 			scale.fields[0].decimals = 2;
-			// only once it's let go of, every window is made again
+			// every window is made again
+			scale.fields[0].atEnd = true;
 			scale.fields[0].set = [this](const Value& to, bool) {
 				QMetaObject::invokeMethod(&app_, [&app = app_, scale = std::get<double>(to)] { app.UseLook(Look::Get().Current().name, scale); }, Qt::QueuedConnection);
 			};
@@ -411,7 +413,8 @@ namespace gmx::editor
 			heading("FGDs", [this] {
 				const auto files = QFileDialog::getOpenFileNames(this, {}, {}, "*.fgd");
 				for (const auto& file : files)
-					app_.editor.fgds.push_back({file.toStdString(), {}, true});
+					AddFgd(app_.editor, app_.store, file.toStdString());
+				app_.SavePreferences();
 				Fill();
 			});
 			std::vector<Rows::Row> rows;
@@ -419,7 +422,8 @@ namespace gmx::editor
 			{
 				const auto& fgd = app_.editor.fgds[i];
 				rows.push_back({Q(fgd.file), Q(fgd.from), fgd.on, false, false, [this, i](bool) {
-					app_.editor.fgds[i].on = !app_.editor.fgds[i].on;
+					SetFgd(app_.editor, app_.store, i, !app_.editor.fgds[i].on);
+					app_.SavePreferences();
 					Fill();
 				}, nullptr});
 			}

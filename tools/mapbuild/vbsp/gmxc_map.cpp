@@ -1241,8 +1241,6 @@ namespace gmxc
 			auto opened = MapFile::Open(file);
 			if (!opened)
 				return fail(opened.error());
-			if (!std::filesystem::exists(std::filesystem::path(file).replace_extension() / "objects"))
-				return fail(name + " has no objects beside it");
 			// it has the objects as well
 			opened->file.reset();
 			return std::make_unique<Source>(std::move(*opened));

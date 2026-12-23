@@ -1,0 +1,36 @@
+#include "editor_qt/logic/mesh_tool.h"
+
+namespace gmx::editor
+{
+	EditMesh OpenMesh(const hammermesh::MeshData& mesh, const MeshParts& parts)
+	{
+		auto opened = EditMesh::From(mesh);
+		// each kind as it is: what follows from what was worked out already
+		for (const auto v : parts.Vertices())
+			opened.SelectVertex(v, true);
+		for (const auto e : parts.Edges())
+			opened.SelectEdge(e, true);
+		for (const auto f : parts.Faces())
+			opened.SelectFace(f, true);
+		return opened;
+	}
+
+	void PutMesh(Stage& stage, EditMesh& mesh, PartKind kind)
+	{
+		EditMesh::Maps maps;
+		auto data = std::make_shared<hammermesh::MeshData>(mesh.To(&maps, EditMesh::Corners::Kept));
+		auto parts = MeshParts::Of(*data, kind);
+		const auto take = [](auto& flags, const auto& map, auto&& selected) {
+			for (std::uint32_t i = 0; i < flags.size(); ++i)
+				flags[i] = selected(map.Old(i));
+		};
+		if (kind == PartKind::Vertices)
+			take(parts.vertices, maps.vertices, [&](std::uint32_t v) { return mesh.VertexSelected(v); });
+		else if (kind == PartKind::Edges)
+			take(parts.edges, maps.edges, [&](std::uint32_t e) { return mesh.EdgeSelected(e); });
+		else
+			take(parts.faces, maps.faces, [&](std::uint32_t f) { return mesh.FaceSelected(f); });
+		parts.Follow(*data);
+		stage.SetMesh(std::move(data), std::make_shared<const MeshParts>(std::move(parts)));
+	}
+}

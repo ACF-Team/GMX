@@ -17,18 +17,6 @@ add_executable(gmx_tests
 	patch_registry_tests.cpp
 	signature_tests.cpp
 	site_tests.cpp
-	editor/document_tests.cpp
-	editor/edit_mesh_tests.cpp
-	editor/import_tests.cpp
-	editor/map_file_tests.cpp
-	editor/mesh_tree_tests.cpp
-	editor/session_tests.cpp
-	editor/shared_text_tests.cpp
-	editor/spatial_index_tests.cpp
-	editor/spatial_speed_tests.cpp
-	editor/text_tests.cpp
-	editor/operation_tests.cpp
-	editor/window_logic_tests.cpp
 	level/level_light_tests.cpp
 	level/level_trace_tests.cpp
 	level/surface_patches_tests.cpp
@@ -87,10 +75,8 @@ target_compile_definitions(gmx_tests PRIVATE GMX_GAME_BIN_DIR="${GMX_GAME_BIN_DI
 set(GMX_CLIENT_GAME_BIN_DIR "${GMX_CLIENT_DIR}/garrysmod/bin/win64" CACHE PATH "Client game bin folder the binary tests read")
 target_compile_definitions(gmx_tests PRIVATE GMX_CLIENT_GAME_BIN_DIR="${GMX_CLIENT_GAME_BIN_DIR}")
 
-target_compile_definitions(gmx_tests PRIVATE GMX_EDITOR_THEMES_DIR="${PROJECT_SOURCE_DIR}/src/editor_qt/themes")
-
 target_include_directories(gmx_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
-target_link_libraries(gmx_tests PRIVATE gmx gmx_bsp gmx_editor gmx_editor_logic gmx_recipe gmx_update miniz sdk_reference GTest::gtest_main)
+target_link_libraries(gmx_tests PRIVATE gmx gmx_bsp gmx_editor gmx_recipe gmx_update miniz sdk_reference GTest::gtest_main)
 # the map tools' simplifier, which gmx.dll doesn't have
 target_sources(gmx_tests PRIVATE ${PROJECT_SOURCE_DIR}/src/gmx/world/mesh_simplify.cpp ${GMX_MESHOPT_DIR}/simplifier.cpp ${GMX_MESHOPT_DIR}/allocator.cpp)
 target_include_directories(gmx_tests PRIVATE ${GMX_MESHOPT_DIR})
@@ -110,6 +96,27 @@ target_compile_definitions(gmx_tests PRIVATE GMX_TEST_MODULE_PATH="$<TARGET_FILE
 
 include(GoogleTest)
 gtest_discover_tests(gmx_tests)
+
+# The editor, without the rest of GMX
+add_executable(gmx_editor_tests
+	${PROJECT_SOURCE_DIR}/src/gmx/math/transform.cpp
+	editor/document_tests.cpp
+	editor/edit_mesh_tests.cpp
+	editor/import_tests.cpp
+	editor/map_file_tests.cpp
+	editor/mesh_tree_tests.cpp
+	editor/operation_tests.cpp
+	editor/session_tests.cpp
+	editor/shared_text_tests.cpp
+	editor/spatial_index_tests.cpp
+	editor/spatial_speed_tests.cpp
+	editor/text_tests.cpp
+	editor/window_logic_tests.cpp
+)
+target_compile_definitions(gmx_editor_tests PRIVATE GMX_EDITOR_THEMES_DIR="${PROJECT_SOURCE_DIR}/src/editor_qt/themes")
+target_link_libraries(gmx_editor_tests PRIVATE gmx_editor_logic GTest::gtest_main)
+gmx_configure_target(gmx_editor_tests)
+gtest_discover_tests(gmx_editor_tests DISCOVERY_TIMEOUT 60)
 
 # The editor's window, on its own: Qt has another C++ runtime than gtest here
 if(GMX_BUILD_EDITOR)

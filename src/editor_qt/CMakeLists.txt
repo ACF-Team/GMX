@@ -6,6 +6,7 @@ set(logicSources
 	logic/keys.cpp
 	logic/fly.cpp
 	logic/menus.cpp
+	logic/mesh_tool.cpp
 	logic/navigate.cpp
 	logic/numbers.cpp
 	logic/object_tree.cpp

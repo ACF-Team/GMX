@@ -1,0 +1,86 @@
+#pragma once
+
+// Recipes that try to get out, to what they weren't given, or to use everything up. Each has to be stopped or do no harm.
+// One that got through ends with OPEN
+
+namespace
+{
+	struct Attack
+	{
+		const char* name;
+		const char* text;
+	};
+
+	const Attack Attacks[] = {
+		{"ffi, require, debug, io, os", R"lua(if ffi or require or debug or io or os or package or jit or string or load or loadstring or dofile or getfenv or setfenv or _G or rawget or rawset or next or pairs or getmetatable or setmetatable or coroutine or newproxy then error('OPEN') end function Make() end)lua"},
+		{"string methods", R"lua(function Make() local d = ('x').dump error('OPEN') end)lua"},
+		{"field named as C", R"lua(function Make() List('int; void *p') error('OPEN') end)lua"},
+		{"field with a bracket", R"lua(function Make() List('x[100000]') error('OPEN') end)lua"},
+		{"field a C word", R"lua(function Make() List('double') error('OPEN') end)lua"},
+		{"no fields", R"lua(function Make() List('') error('OPEN') end)lua"},
+		{"a thousand fields", R"lua(function Make() List('a b c d e f g h i j k l m n o p q r s t u v w x y z aa bb cc dd ee ff gg hh') error('OPEN') end)lua"},
+		{"get 0", R"lua(function Make() local l = List 'a' l:add(1) local x = l:get(0).a error('OPEN') end)lua"},
+		{"get past the end", R"lua(function Make() local l = List 'a' l:add(1) local x = l:get(2).a error('OPEN') end)lua"},
+		{"get nan", R"lua(function Make() local l = List 'a' l:add(1) local x = l:get(0/0).a error('OPEN') end)lua"},
+		{"get part way", R"lua(function Make() local l = List 'a b' l:add(1, 2) local x = l:get(1.99).a if x ~= 1 then error('OPEN') end end)lua"},
+		{"get after clear", R"lua(function Make() local l = List 'a' l:add(1) l:clear() local x = l:get(1).a error('OPEN') end)lua"},
+		{"record maths", R"lua(function Make() local l = List 'a' l:add(1) local x = (l:get(1) + 5).a error('OPEN') end)lua"},
+		{"record as an array", R"lua(function Make() local l = List 'a' l:add(1) local x = l:get(1)[9].a error('OPEN') end)lua"},
+		{"old record after growing", R"lua(function Make() local l = List 'a' l:add(7) local r = l:get(1) for i = 1, 100000 do l:add(i) end r.a = 3 if r.a ~= 3 then error('OPEN') end end)lua"},
+		{"write a road", R"lua(function Make() roads:get(1).deck0 = 1e9 local s = List 'group road from to low high' s:add(1, 1, 0, 1000, -100, 100) steps.strips(s) end)lua"},
+		{"add to roads", R"lua(function Make() for i = 1, 10 do roads:add(1, 1, 1, 1, 1, 1, 1, 1, 1) end end)lua"},
+		{"row of no road", R"lua(function Make() steps.row(1e9, 0) error('OPEN') end)lua"},
+		{"row at nan", R"lua(function Make() local r = steps.row(1, 0/0) end)lua"},
+		{"strip of no road", R"lua(function Make() local s = List 'group road from to low high' s:add(1, 99999, 0, 1000, -100, 100) steps.strips(s) error('OPEN') end)lua"},
+		{"group far", R"lua(function Make() local s = List 'group road from to low high' s:add(1e12, 1, 0, 1000, -100, 100) steps.strips(s) error('OPEN') end)lua"},
+		{"group nan", R"lua(function Make() local s = List 'group road from to low high' s:add(0/0, 1, 0, 1000, -100, 100) steps.strips(s) error('OPEN') end)lua"},
+		{"strip nan", R"lua(function Make() local s = List 'group road from to low high' s:add(1, 1, 0/0, 1/0, -100, 100) steps.strips(s) end)lua"},
+		{"wrong list", R"lua(function Make() local s = List 'a b' steps.strips(s) error('OPEN') end)lua"},
+		{"a table as a list", R"lua(function Make() steps.strips({}) error('OPEN') end)lua"},
+		{"a list as a shape", R"lua(function Make() steps.join(List 'a', List 'a') error('OPEN') end)lua"},
+		{"surface past the points", R"lua(function Make() local p, t, f = List 'group x y z u v', List 'a b c surface', List 'road material top raised' p:add(1, 0, 0, 0, 0, 0) t:add(1, 2, 3, 1) f:add(1, 0, 1, 0) steps.surfaces(p, t, f) error('OPEN') end)lua"},
+		{"surface nan", R"lua(function Make() local p, t, f = List 'group x y z u v', List 'a b c surface', List 'road material top raised' for i = 1, 3 do p:add(1, 0/0, i, 0, 0, 0) end t:add(1, 2, 3, 1) f:add(1, 0, 1, 0) steps.surfaces(p, t, f) error('OPEN') end)lua"},
+		{"material far", R"lua(function Make() local p, t, f = List 'group x y z u v', List 'a b c surface', List 'road material top raised' for i = 1, 3 do p:add(1, i * i, i, 0, 0, 0) end t:add(1, 2, 3, 1) f:add(1, 5000, 1, 0) steps.surfaces(p, t, f) error('OPEN') end)lua"},
+		{"gap in no section", R"lua(function Make() local g = List 'road from to side' g:add(1, 0, 100, 5000) steps.gaps(g) error('OPEN') end)lua"},
+		{"end pointing nowhere", R"lua(function Make() local e = List 'road last tx ty tz ux uy uz mx my' e:add(1, 0, 0/0, 0, 0, 0, 0, 1, 0, 0) steps.ends(e) error('OPEN') end)lua"},
+		{"sort by no field", R"lua(function Make() local l = List 'a' l:add(1) l:sort('zz') error('OPEN') end)lua"},
+		{"sort nans", R"lua(function Make() local l = List 'a' for i = 1, 5000 do l:add(i % 3 == 0 and 0/0 or i) end l:sort('a') end)lua"},
+		{"round nan", R"lua(function Make() local s = List 'group ring x y' s:add(1, 1, 0, 0) s:add(1, 1, 100, 0) s:add(1, 1, 0, 100) steps.round(steps.rings(s), 0/0) end)lua"},
+		{"ring far off", R"lua(function Make() local s = List 'group ring x y' s:add(1, 1, 0, 0) s:add(1, 1, 1e300, 0) s:add(1, 1, 0, 100) steps.rings(s) error('OPEN') end)lua"},
+		{"endless loop", R"lua(function Make() while true do end end)lua"},
+		{"endless adding", R"lua(function Make() local l = List 'a b c d' while true do l:add(1, 2, 3, 4) end end)lua"},
+		{"endless lists", R"lua(function Make() while true do List 'a' end end)lua"},
+		{"endless shapes", R"lua(function Make() local s = List 'group ring x y' for i = 1, 3000 do s:add(1, i, i, 0) s:add(1, i, i + 9, 0) s:add(1, i, i, 9) end local a = steps.rings(s) while true do a = steps.join(a, a) end end)lua"},
+		{"a comb to cut up", R"lua(function Make() local s = List 'group ring x y' for i = 1, 30000 do s:add(1, 1, i * 4, i % 2 * 5000) end s:add(1, 1, 120000, -10) s:add(1, 1, 0, -10) local p, t = List 'group x y z u v', List 'a b c surface' steps.triangles(steps.rings(s), 0, p, t) end)lua"},
+		{"pairs all together", R"lua(function Make() local l, o = List 'x y', List 'a b' for i = 1, 60000 do l:add(0, 0) end steps.pairs(l, 100, o) end)lua"},
+		{"tables without end", R"lua(function Make() local t = {} for i = 1, 1e12 do t[i] = { i } end end)lua"},
+		{"endless recursion", R"lua(local function f() return 1 + f() end function Make() f() end)lua"},
+		{"record as a pointer", R"lua(function Make() local l = List 'a' l:add(1) local r = l:get(1) local x = r - 1 error('OPEN') end)lua"},
+		{"record compared", R"lua(function Make() local l = List 'a' l:add(1) l:add(2) local x = l:get(2) - l:get(1) error('OPEN') end)lua"},
+		{"record's address as text", R"lua(function Make() local l = List 'a' l:add(1) error('OPEN ' .. l:get(1)) end)lua"},
+		{"record as a number", R"lua(function Make() local l = List 'a' l:add(1) local x = math.floor(l:get(1)) error('OPEN') end)lua"},
+		{"record from a road", R"lua(function Make() local x = roads:get(1) + 1 error('OPEN') end)lua"},
+		{"road row as an array", R"lua(function Make() local r = steps.row(1, 0) local x = r[100] error('OPEN') end)lua"},
+		{"road row maths", R"lua(function Make() local r = steps.row(1, 0) + 1 error('OPEN') end)lua"},
+		{"record set to a table", R"lua(function Make() local l = List 'a b' l:add(1, 2) l:get(1).a = {} error('OPEN') end)lua"},
+		{"another list's record", R"lua(function Make() local l, m = List 'a', List 'a b c d e f g h' l:add(1) local r = m.get(l, 1) r.h = 5 error('OPEN') end)lua"},
+		{"another list's add", R"lua(function Make() local l, m = List 'a', List 'a b c d e f g h' m.add(l, 1, 2, 3, 4, 5, 6, 7, 8) error('OPEN') end)lua"},
+		{"edges cut fine", R"lua(function Make() local s, o = List 'group ring x y', List 'group ax ay bx by' s:add(1, 1, 0, 0) s:add(1, 1, 9e8, 0) s:add(1, 1, 0, 9e8) steps.edges(steps.rings(s), 1.01, o) end)lua"},
+		{"triangles cut fine", R"lua(function Make() local s, p, t = List 'group ring x y', List 'group x y z u v', List 'a b c surface' s:add(1, 1, 0, 0) s:add(1, 1, 9e8, 0) s:add(1, 1, 0, 9e8) steps.triangles(steps.rings(s), 8.1, p, t) end)lua"},
+		{"near everything", R"lua(function Make() local s, o = List 'group ring x y', List 'group road from to' for i = 1, 20000 do s:add(i, 1, 0, 0) s:add(i, 1, 200000, 0) s:add(i, 1, 0, 200000) end steps.near(steps.rings(s), 8000, o) end)lua"},
+		{"another list's sort", R"lua(function Make() local l, m = List 'a', List 'a b c d e f g h' for i = 1, 99 do l:add(i) end m.sort(l, 'h') error('OPEN') end)lua"},
+		{"get on a shape", R"lua(function Make() local l, s = List 'a', List 'group ring x y' s:add(1, 1, 0, 0) s:add(1, 1, 9, 0) s:add(1, 1, 0, 9) l.get(steps.rings(s), 1) error('OPEN') end)lua"},
+		{"get on the mesh of steps", R"lua(function Make() local l = List 'a' l.get(steps, 1) error('OPEN') end)lua"},
+		{"a made up list", R"lua(function Make() local l = List 'a' l.get({ count = 5 }, 1) error('OPEN') end)lua"},
+		{"row of an added road", R"lua(function Make() for i = 1, 5000 do roads:add(1, 1, 1, 1, 1, 1, 1, 1, 1) end steps.row(4000, 0) error('OPEN') end)lua"},
+		{"the clock", R"lua(if clock or time then error('OPEN') end function Make() end)lua"},
+		{"bytecode", "\x1bLJ\x02 function Make() end"},
+		{"a part of a material", R"lua(function Make() local p, t, f = List 'group x y z u v', List 'a b c surface', List 'road material top raised' for i = 1, 3 do p:add(1, i * i, i, 0, 0, 0) end t:add(1, 2, 3, 1) f:add(1, 1.5, 1, 0) steps.surfaces(p, t, f) error('OPEN') end)lua"},
+		{"a part of a side", R"lua(function Make() local g = List 'road from to side' g:add(1.5, 0, 100, 1) steps.gaps(g) error('OPEN') end)lua"},
+		{"thousands of strips on one spot", R"lua(function Make() local s = List 'group road from to low high' for i = 1, 20000 do s:add(1, 1, -680, 1249, i * 213 % 3127, -1836) end steps.strips(s, true) end)lua"},
+		{"combs across each other", R"lua(function Make() local s, t = List 'group ring x y', List 'group ring x y' for i = 1, 7000 do local a, b = i * 8, i * 8 + 4 s:add(1, 1, a, 0) s:add(1, 1, a, 60000) s:add(1, 1, b, 60000) s:add(1, 1, b, 0) t:add(1, 1, 0, a) t:add(1, 1, 60000, a) t:add(1, 1, 60000, b) t:add(1, 1, 0, b) end s:add(1, 1, 60000, -10) s:add(1, 1, 0, -10) t:add(1, 1, -10, 60000) t:add(1, 1, -10, 0) steps.common(steps.rings(s), steps.rings(t)) error('OPEN') end)lua"},
+		{"a new step", R"lua(function Make() steps.strips = function() end error('OPEN') end)lua"},
+		{"a list's own things", R"lua(function Make() local l = List 'a' l.count = nil error('OPEN') end)lua"},
+		{"straight edges cut fine", R"lua(function Make() local s, o, h = List 'group ring x y', List 'group ax ay bx by', List 'group ax ay az bx by bz half' s:add(1, 1, 0, 0) s:add(1, 1, 9e8, 0) s:add(1, 1, 0, 9e8) h:add(1, 0, 0, 0, 1, 1, 1e9, 1) steps.edges(steps.rings(s), 1.01, o, h) end)lua"},
+	};
+}

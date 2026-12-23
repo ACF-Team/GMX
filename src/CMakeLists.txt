@@ -193,6 +193,8 @@ if(MSVC)
 	target_compile_options(gmx_bsp PRIVATE /W3 /utf-8)
 endif()
 
+add_subdirectory(recipe)
+
 # What GMX's install keeps beside the updater, shared by GMX and the updater
 add_library(gmx_update_files STATIC update/update_files.cpp)
 target_include_directories(gmx_update_files PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})

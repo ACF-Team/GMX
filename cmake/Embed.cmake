@@ -1,0 +1,12 @@
+# FILES as byte arrays in a header, OUT: name.lua is name and nameSize in NAMESPACE
+set(text "#pragma once\n\n#include <cstddef>\n\nnamespace ${NAMESPACE}\n{\n")
+foreach(file IN LISTS FILES)
+	get_filename_component(name ${file} NAME_WE)
+	file(READ ${file} bytes HEX)
+	string(LENGTH "${bytes}" size)
+	math(EXPR size "${size} / 2")
+	string(REGEX REPLACE "([0-9a-f][0-9a-f])" "'\\\\x\\1'," bytes "${bytes}")
+	string(APPEND text "\tinline constexpr char ${name}[] = {${bytes}};\n\tinline constexpr std::size_t ${name}Size = ${size};\n")
+endforeach()
+string(APPEND text "}\n")
+file(WRITE ${OUT} "${text}")

@@ -59,6 +59,67 @@ FetchContent_Declare(
 FetchContent_MakeAvailable(mimalloc)
 set(GMX_MIMALLOC_DIR ${mimalloc_SOURCE_DIR} PARENT_SCOPE)
 
+# Shapes joined, cut and rounded, for recipes (src/recipe)
+FetchContent_Declare(
+	clipper2
+	GIT_REPOSITORY https://github.com/AngusJohnson/Clipper2.git
+	GIT_TAG 21ebba05db8894f0c7217ad35ea518080f324946
+	SOURCE_SUBDIR do-not-use-upstream-cmake
+)
+FetchContent_MakeAvailable(clipper2)
+set(clipper2Dir ${clipper2_SOURCE_DIR}/CPP/Clipper2Lib)
+add_library(clipper2 STATIC
+	${clipper2Dir}/src/clipper.engine.cpp
+	${clipper2Dir}/src/clipper.offset.cpp
+	${clipper2Dir}/src/clipper.rectclip.cpp
+	${clipper2Dir}/src/clipper.triangulation.cpp
+)
+target_include_directories(clipper2 SYSTEM PUBLIC ${clipper2Dir}/include)
+if(MSVC)
+	target_compile_options(clipper2 PRIVATE /w /EHsc)
+else()
+	target_compile_options(clipper2 PRIVATE -w -ffp-contract=off)
+endif()
+
+# The Lua recipes run in, GMX's own. It builds itself in its source folder
+# LUAJIT_ENABLE_CHECKHOOK: a hook another thread sets stops compiled loops too
+FetchContent_Declare(
+	luajit
+	GIT_REPOSITORY https://github.com/LuaJIT/LuaJIT.git
+	GIT_TAG b82d612fe6d4d9901e63cb9fb9d7ddd201b03180
+	SOURCE_SUBDIR do-not-use-upstream-cmake
+)
+FetchContent_MakeAvailable(luajit)
+set(luajitSource ${luajit_SOURCE_DIR}/src)
+if(WIN32)
+	set(luajitLibrary ${luajitSource}/lua51.lib)
+	add_custom_command(OUTPUT ${luajitLibrary}
+		COMMAND ${CMAKE_COMMAND} -E env --unset=NoDefaultCurrentDirectoryInExePath CL=/DLUAJIT_ENABLE_CHECKHOOK
+			cmd /c msvcbuild.bat amalg static
+		WORKING_DIRECTORY ${luajitSource}
+		COMMENT "Building LuaJIT"
+		VERBATIM
+	)
+else()
+	set(luajitLibrary ${luajitSource}/libluajit.a)
+	add_custom_command(OUTPUT ${luajitLibrary}
+		COMMAND make amalg BUILDMODE=static CC=${CMAKE_C_COMPILER} XCFLAGS=-DLUAJIT_ENABLE_CHECKHOOK "CFLAGS=-fPIC -fvisibility=hidden"
+		WORKING_DIRECTORY ${luajitSource}
+		COMMENT "Building LuaJIT"
+		VERBATIM
+	)
+endif()
+add_custom_target(luajit_build DEPENDS ${luajitLibrary})
+add_library(luajit INTERFACE)
+add_dependencies(luajit luajit_build)
+target_include_directories(luajit SYSTEM INTERFACE ${luajitSource})
+target_link_libraries(luajit INTERFACE ${luajitLibrary})
+if(WIN32)
+	target_link_options(luajit INTERFACE $<$<CONFIG:Debug>:/NODEFAULTLIB:libcmt>)
+else()
+	target_link_libraries(luajit INTERFACE m dl)
+endif()
+
 # Zip reading for the updater
 FetchContent_Declare(
 	miniz

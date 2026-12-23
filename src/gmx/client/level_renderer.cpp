@@ -406,6 +406,8 @@ namespace gmx::client
 			bool preparing = false;
 			/// The frames it was last drawn and last asked for
 			std::uint64_t used = 0;
+			/// The frame a view that's seen last drew it
+			std::uint64_t viewed = 0;
 			std::uint64_t wanted = 0;
 		};
 
@@ -603,6 +605,8 @@ namespace gmx::client
 			std::vector<std::int32_t> watered;
 			std::uint64_t frame = 0;
 			int meshes = 0;
+			/// Made since the map loaded
+			std::uint64_t made = 0;
 			/// Of meshes, those of kept nodes
 			int keptMeshes = 0;
 		};
@@ -634,6 +638,8 @@ namespace gmx::client
 			std::unique_ptr<Plants> plants;
 			std::vector<SweepMaterial> plantMaterials;
 			float plantPixels = 1.0f;
+			/// ViewZoom of the view being drawn, the last one's for its sun shadows
+			double zoom = 1.0;
 			/// By far node: its strips, then its cells in full
 			std::vector<SweepDraws> sweeps;
 			std::vector<SweepFarNode> sweepFar;
@@ -1469,7 +1475,9 @@ namespace gmx::client
 		constexpr std::size_t DrawnVerticesKept = 12'000'000;
 		/// How far from the eye sweep cells are drawn, how long a frame makes their meshes for (a cell's at least), and their
 		/// vertices kept at most
-		constexpr double SweepReach = 131072.0;
+		constexpr double SweepReach = 65536.0;
+		/// How far off sweeps throw shadows
+		constexpr double SweepShadowReach = 131072.0;
 		/// Past this, a block's cells in full have what recipes make of them as it is a little way off
 		constexpr double SweepFullReach = 40960.0;
 		constexpr auto SweepMeshTime = std::chrono::milliseconds(2);
@@ -1482,13 +1490,16 @@ namespace gmx::client
 		/// A far node's strips at level 0 stay within this of their paths, and twice as far each level up
 		constexpr float SweepFarTolerance = 24.0f;
 		/// A strip narrower than this times the distance its node is drawn from is left out
-		constexpr double SweepFarNarrowest = 0.0004;
+		constexpr double SweepFarNarrowest = 0.0009;
+		/// From this level on strips go on past their ends, over the junctions that are left out there
+		constexpr int SweepFarJoined = 2;
+		constexpr float SweepFarOverrun = 480.0f;
 
 		/// What a far node at a level keeps
 		gmxsweep::FarDetail SweepFarDetail(int farLevel)
 		{
 			auto scale = static_cast<float>(1 << farLevel);
-			return {SweepFarTolerance * scale, 4096.0f * scale, static_cast<float>(SweepReach * SweepFarNarrowest) * scale};
+			return {SweepFarTolerance * scale, 4096.0f * scale, static_cast<float>(SweepReach * SweepFarNarrowest) * scale, farLevel >= SweepFarJoined ? SweepFarOverrun : 0.0f};
 		}
 
 		double SweepFarLift(const level::Level& level, const math::Vector3d& point, int farLevel, bool last);
@@ -1762,7 +1773,7 @@ namespace gmx::client
 				if (node.recipeLevel)
 				{
 					gmxsweep::Cell made;
-					level.sweeps.recipes.Add(node.recipeLevel, node.recipeX, node.recipeY, node.corner.z, 0, recipe::Detail::Far, made);
+					level.sweeps.recipes.Add(node.recipeLevel, node.recipeX, node.recipeY, node.corner.z, 0, recipe::Detail::Far, made, 0, SweepFarDetail(node.level).narrowest);
 					const auto base = static_cast<std::uint32_t>(strips->vertices.size());
 					strips->vertices.insert(strips->vertices.end(), made.vertices.begin(), made.vertices.end());
 					for (auto& part : made.parts)
@@ -2629,6 +2640,26 @@ namespace gmx::client
 			}
 		}
 
+		/// The most ViewZoom gets: past it a view along the ground has more in it than it had zoomed out
+		constexpr double MostZoom = 8.0;
+
+		/// How many times bigger things are in the view being drawn than at the game's usual field of view: what's drawn by
+		/// distance goes by that much less of it. 1 when they're no bigger
+		double ViewZoom()
+		{
+			auto toClip = CurrentViewProjection();
+			if (!toClip)
+				return 1.0;
+			const auto& m = *toClip;
+			auto length = [&](std::size_t row) { return std::sqrt(double(m[row]) * m[row] + double(m[row + 1]) * m[row + 1] + double(m[row + 2]) * m[row + 2]); };
+			// one with no perspective has no w
+			if (length(12) < 0.5)
+				return 1.0;
+			// fov_desired 75, across a 4:3 screen
+			static const double usual = 4.0 / 3.0 / std::tan(75.0 * std::numbers::pi / 360.0);
+			return std::clamp(length(4) / usual, 1.0, MostZoom);
+		}
+
 		/// -gmx_lod_scale: how many times further than built for the LOD's nodes switch to their children. 1 by default
 		double LodScale()
 		{
@@ -3312,6 +3343,7 @@ namespace gmx::client
 				}
 			};
 			ground.watered.clear();
+			const double splitAt = GroundSplit * state.graphics->zoom;
 			std::vector<std::int32_t> stack(ground.roots.begin(), ground.roots.end());
 			while (!stack.empty())
 			{
@@ -3322,7 +3354,7 @@ namespace gmx::client
 					continue;
 				math::Vector3d nearest{std::clamp(eye.x, node.bounds.min.x, node.bounds.max.x), std::clamp(eye.y, node.bounds.min.y, node.bounds.max.y),
 					std::clamp(eye.z, node.bounds.min.z, node.bounds.max.z)};
-				bool split = node.level > 0 && math::Length(nearest - eye) < GroundSplit * node.size;
+				bool split = node.level > 0 && math::Length(nearest - eye) < splitAt * node.size;
 				if (split)
 				{
 					bool ready = true;
@@ -3409,6 +3441,7 @@ namespace gmx::client
 				return true;
 			};
 			std::vector<SeaArea> areas;
+			const double splitAt = GroundSplit * state.graphics->zoom;
 			std::vector<std::int32_t> stack(ground.roots.begin(), ground.roots.end());
 			while (!stack.empty())
 			{
@@ -3416,7 +3449,7 @@ namespace gmx::client
 				stack.pop_back();
 				const auto& box = node.bounds;
 				math::Vector3d nearest{std::clamp(eye.x, box.min.x, box.max.x), std::clamp(eye.y, box.min.y, box.max.y), std::clamp(eye.z, box.min.z, box.max.z)};
-				bool split = node.level > 0 && math::Length(nearest - eye) < GroundSplit * node.size;
+				bool split = node.level > 0 && math::Length(nearest - eye) < splitAt * node.size;
 				bool seen = false;
 				for (const auto& sea : level.seas)
 				{
@@ -3541,6 +3574,7 @@ namespace gmx::client
 				++timer.count;
 				if (node.mesh)
 					++ground.meshes;
+					++ground.made;
 			}
 			ground.requests.clear();
 			if (ground.meshes - ground.keptMeshes <= GroundMeshesKept)
@@ -3719,13 +3753,22 @@ namespace gmx::client
 			}
 		}
 
+		/// What DrawSweeps draws for: a view, a view's depth, which goes without what's far off as what's behind it's nearer, or
+		/// the sun's shadows
+		enum class SweepPass
+		{
+			Seen,
+			Depth,
+			Shadow,
+		};
+
 		/// Calls draw with each Drawn of the sweeps that are visible: the far nodes from their roots, a node as its strips
 		/// once the eye is as many times SweepReach from it as it has blocks a side, else its children, and a block within
-		/// SweepReach as its cells in full. What's wanted without meshes is asked for, seen or not, and what it's to take
-		/// over from is drawn until it's made
+		/// SweepReach as its cells in full. In a zoomed view what's seen counts as that much nearer. What's wanted without
+		/// meshes is asked for, seen or not, and what it's to take over from is drawn until it's made
 		template <class Draw, class DrawCell>
 		void DrawSweeps(State& state, const math::Vector3d& eye, const std::function<bool(const partition::Bounds&)>& visible, Draw&& draw, DrawCell&& drawCell,
-			bool nearOnly = false)
+			SweepPass pass = SweepPass::Seen)
 		{
 			auto& graphics = *state.graphics;
 			if (graphics.sweepFar.empty())
@@ -3749,6 +3792,8 @@ namespace gmx::client
 			};
 			auto show = [&](std::uint32_t index) {
 				graphics.sweeps[index].used = frame;
+				if (pass == SweepPass::Seen)
+					graphics.sweeps[index].viewed = frame;
 				for (const auto& drawn : graphics.sweeps[index].drawn)
 				{
 					if (visible(drawn.bounds))
@@ -3769,6 +3814,26 @@ namespace gmx::client
 				double distance = BoxDistance(eye, node.bounds);
 				double reach = SweepReach * static_cast<double>(1 << node.level);
 				bool seen = visible(node.bounds);
+				if (pass == SweepPass::Shadow)
+				{
+					if (distance > SweepShadowReach)
+						continue;
+					// as the view has it, or it would be in its own shadow
+					if (node.level == 0)
+					{
+						const std::array<std::uint32_t, 3> versions = {nodeCount + n, nodeCount * 2 + n, n};
+						const auto viewed = std::ranges::find_if(versions,
+							[&](std::uint32_t index) { return graphics.sweeps[index].made && graphics.sweeps[index].viewed + 2 >= frame; });
+						if (viewed != versions.end())
+						{
+							if (seen)
+								show(*viewed);
+							continue;
+						}
+					}
+				}
+				else if (seen)
+					distance /= graphics.zoom;
 				if (node.level == 0 && distance <= SweepReach)
 				{
 					bool plain = graphics.worldMeshes && distance > SweepFullReach;
@@ -3794,7 +3859,7 @@ namespace gmx::client
 				if (distance > reach || node.level == 0)
 				{
 					// what's hidden behind it, or in its shadow, is nearer
-					if (nearOnly)
+					if (pass == SweepPass::Depth)
 						continue;
 					// its meshes are asked for a little before they're seen
 					if ((seen || distance < reach * 2.0) && have(n) && seen)
@@ -4169,6 +4234,7 @@ namespace gmx::client
 			if (!shadow)
 				graphics.plantPixels = 0.5f * std::sqrt((*toClip)[4] * (*toClip)[4] + (*toClip)[5] * (*toClip)[5] + (*toClip)[6] * (*toClip)[6]);
 			view.pixels = graphics.plantPixels;
+			view.zoom = shadow ? 1.0 : graphics.zoom;
 			view.shadow = shadow;
 			view.hides = !shadow;
 			if (shadow)
@@ -4383,7 +4449,7 @@ namespace gmx::client
 				// only the LOD nodes the view drew. The others sit a little off the surface, and lit patches of them show
 				// through it
 				if (!state.graphics->lod.empty())
-					DrawLod(*state.level, *state.graphics, eye, LodScale(), within, draw);
+					DrawLod(*state.level, *state.graphics, eye, LodScale() * state.graphics->zoom, within, draw);
 				else
 				{
 					for (const auto& drawn : state.graphics->drawn)
@@ -4466,6 +4532,8 @@ namespace gmx::client
 			// a sun pass picks its detail by the main view's eye
 			auto eye = (sunEye ? *sunEye : view) + frame;
 			auto frustum = engine::ViewFrustum();
+			if (!sunEye)
+				state.graphics->zoom = ViewZoom();
 			if (!(flags & (ReflectionPass | RefractionPass)) && !sunEye)
 			{
 				state.view = ViewClearance{view.ToFloat(), Clearance(state, eye, ViewClearanceReach)};
@@ -4561,7 +4629,7 @@ namespace gmx::client
 						}
 					};
 					if (meshes && !state.graphics->lod.empty())
-						DrawLod(*state.level, *state.graphics, eye, LodScale() * (waterView ? WaterLodScale : depthOnly ? DepthLodScale : 1.0), visible,
+						DrawLod(*state.level, *state.graphics, eye, LodScale() * state.graphics->zoom * (waterView ? WaterLodScale : depthOnly ? DepthLodScale : 1.0), visible,
 								drawSeen);
 					else if (meshes)
 					{
@@ -4588,7 +4656,7 @@ namespace gmx::client
 								if (Profiling())
 									ProfileAdd(ProfilePart::SweepTriangles, 0.0, cell.triangles);
 							},
-							depthOnly);
+							sunEye ? SweepPass::Shadow : depthOnly ? SweepPass::Depth : SweepPass::Seen);
 						// a view that isn't the player's own would only get in the way of what was seen the last time
 						if (depthOnly || waterView || !platform::ShaderApi())
 							world.Flush();
@@ -4800,6 +4868,12 @@ namespace gmx::client
 			best = SeenWater{SeaWaterIds + static_cast<int>(i), inside, distance, sea.surface - frame.z, level.MaterialName(sea.surfaceMaterial)};
 		}
 		return best;
+	}
+
+	std::uint64_t GroundMeshesMade()
+	{
+		const auto& state = Current();
+		return state.graphics ? state.graphics->ground.made : 0;
 	}
 
 	bool SeaMaybeInView(const math::Vector3d& eye)

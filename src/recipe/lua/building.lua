@@ -4,7 +4,7 @@
 local Flat, Gabled, Hipped = 0, 1, 2
 local White = 4294967295
 local Plain = 2				-- texels in from a wall texture's top left corner, which has no window
-local Big, Tall = 700, 1500	-- half as long as this or as tall it keeps its outline where the rest are boxes
+local Big, Tall = 12, 25		-- half as long as this many of the finest there or as tall it keeps its outline where the rest are boxes
 local floor, max, min, sqrt = math.floor, math.max, math.min, math.sqrt
 
 local faces, at = List "material solid nx ny nz count", List "x y z u v colour"
@@ -222,7 +222,7 @@ local function box(material, x, y, ax, ay, long, short, low, high, rise, colour,
 end
 
 -- the big ones' walls and roofs, the rest as boxes that cover as much ground
-local function boxed(given, shared)
+local function boxed(given, shared, finest)
 	local buildings, styles, tints = given.buildings, shared.styles, shared.tints
 	local corners, boxes, big, some, first = List "group x y", List "group x y ax ay halflong halfshort area", List "yes", false, 0
 	for i = 1, buildings:count() do
@@ -236,7 +236,7 @@ local function boxed(given, shared)
 		local r = boxes:get(k)
 		local b = buildings:get(r.group)
 		local s = styles:get(b.style)
-		if r.halflong > Big or b.eave - b.ground > Tall then big:get(r.group).yes, some = 1, true
+		if r.halflong > max(finest, 59) * Big or b.eave - b.ground > max(finest, 59) * Tall then big:get(r.group).yes, some = 1, true
 		else
 			local by = sqrt(min(max(r.area / max(r.halflong * r.halfshort * 4, 1), 0.1), 1))
 			local long, short = r.halflong * by, r.halfshort * by
@@ -276,10 +276,10 @@ local function tiny(boxes, material)
 	steps.mesh(vertices, triangles)
 end
 
--- detail: 0 near, 1 a little way off, 2 further
-function Build(given, shared, detail)
+-- detail: 0 near, 1 a little way off, 2 further. finest: how small a thing can be and be seen there
+function Build(given, shared, detail, finest)
 	if given.boxes:count() > 0 then tiny(given.boxes, shared.styles:get(1).flat) end
 	if given.buildings:count() == 0 then return end
-	if detail == 2 then boxed(given, shared) else outlined(given, shared, detail == 0) end
+	if detail == 2 then boxed(given, shared, finest) else outlined(given, shared, detail == 0) end
 	steps.faces(faces, at)
 end

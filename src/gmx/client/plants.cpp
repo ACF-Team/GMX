@@ -25,6 +25,11 @@ namespace gmx::client
 		constexpr double Reach = 196608.0;
 		/// A square is let go this much further off than it's drawn
 		constexpr double Kept = 32768.0;
+		/// Zooming in reaches this many times further at most. Those out there go to video memory so many squares a view,
+		/// and are let go once they haven't been in this many
+		constexpr double MostZoom = 4.0;
+		constexpr int SquaresAhead = 24;
+		constexpr std::uint64_t PicksKept = 600;
 		constexpr int Levels = 4;
 		/// Of a map's plants, the most a model is made higher than it is
 		constexpr float MostScale = gmxmap::FoliageMostScale;
@@ -144,8 +149,8 @@ namespace gmx::client
 	Plants::~Plants()
 	{
 		std::vector<GmxWorldMesh> meshes = std::move(meshes_);
-		for (const auto& [index, mesh] : cells_)
-			meshes.push_back(mesh);
+		for (const auto& [index, held] : cells_)
+			meshes.push_back(held.mesh);
 		auto free = [meshes = std::move(meshes)] {
 			if (auto* api = platform::ShaderApi())
 			{
@@ -165,7 +170,9 @@ namespace gmx::client
 			return false;
 		std::vector<GmxPlantCell> cells;
 		std::vector<GmxWorldMesh> freed;
-		double reach = std::min(view.reach, Reach);
+		double reach = std::min(view.reach, Reach * std::clamp(view.zoom, 1.0, MostZoom));
+		int ahead = 0;
+		++picks_;
 		auto boundsOf = [&](const gmxmap::FoliageCell& cell) {
 			double x = cell.index[0] * gmxmap::FoliageCellSize, y = cell.index[1] * gmxmap::FoliageCellSize;
 			return partition::Bounds{{x - wide_, y - wide_, cell.low}, {x + gmxmap::FoliageCellSize + wide_, y + gmxmap::FoliageCellSize + wide_, cell.low + cell.step * gmxmap::FoliagePlaces + high_}};
@@ -173,20 +180,25 @@ namespace gmx::client
 		if (!view.shadow)
 		{
 			std::erase_if(cells_, [&](const auto& held) {
-				if (partition::DistanceTo(boundsOf(level_->foliageCells[held.first]), view.eye) <= Reach + Kept)
+				if (partition::DistanceTo(boundsOf(level_->foliageCells[held.first]), view.eye) <= Reach + Kept || held.second.used + PicksKept >= picks_)
 					return false;
-				if (held.second.place)
-					freed.push_back(held.second);
+				if (held.second.mesh.place)
+					freed.push_back(held.second.mesh);
 				return true;
 			});
 		}
 		math::Vector3d around{reach, reach, reach};
 		level_->ForEachFoliageCell(partition::Bounds{view.eye - around, view.eye + around}, [&](const gmxmap::FoliageCell& cell) {
 			auto bounds = boundsOf(cell);
-			if (partition::DistanceTo(bounds, view.eye) > reach || !visible(bounds))
+			double distance = partition::DistanceTo(bounds, view.eye);
+			if (distance > reach || !visible(bounds))
 				return;
-			auto [held, added] = cells_.try_emplace(static_cast<std::uint32_t>(&cell - level_->foliageCells.data()));
-			auto& mesh = held->second;
+			const auto index = static_cast<std::uint32_t>(&cell - level_->foliageCells.data());
+			if (distance > Reach && !cells_.contains(index) && ++ahead > SquaresAhead)
+				return;
+			auto [held, added] = cells_.try_emplace(index);
+			held->second.used = picks_;
+			auto& mesh = held->second.mesh;
 			if (added)
 			{
 				// as a world mesh of one triangle, the plants for its pieces

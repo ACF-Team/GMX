@@ -37,8 +37,9 @@ namespace gmx::recipe
 		Builder(const Builder&) = delete;
 		Builder& operator=(const Builder&) = delete;
 
-		/// A block's triangles added to out. sweeps: how many the square has. False with why, out as it was then
-		bool Build(const std::vector<std::uint8_t>& block, std::uint32_t sweeps, Detail detail, gmxsweep::Cell& out, std::string& error);
+		/// A block's triangles added to out. sweeps: how many the square has. finest: what's narrower than this many units is
+		/// too small to see from where it's drawn. False with why, out as it was then
+		bool Build(const std::vector<std::uint8_t>& block, std::uint32_t sweeps, Detail detail, gmxsweep::Cell& out, std::string& error, double finest = 0.0);
 
 		/// The materials it can draw with
 		const std::vector<std::uint32_t>& Materials() const { return drawn_; }

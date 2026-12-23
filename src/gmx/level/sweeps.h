@@ -102,7 +102,7 @@ namespace gmx::level
 		Recipes recipes;
 
 	private:
-		void AddRecipes(std::uint32_t cell, recipe::Detail detail, gmxsweep::Cell& made, std::uint32_t farLevel = 0) const;
+		void AddRecipes(std::uint32_t cell, recipe::Detail detail, gmxsweep::Cell& made, std::uint32_t farLevel = 0, double finest = 0.0) const;
 
 		static std::uint64_t Key(std::int32_t x, std::int32_t y)
 		{

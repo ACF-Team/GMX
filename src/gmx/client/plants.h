@@ -37,6 +37,8 @@ namespace gmx::client
 			float pixels = 0.0f;
 			/// Only this far from the eye
 			double reach = 1e300;
+			/// How many times bigger than usual things are in it
+			double zoom = 1.0;
 			/// A shadow, which is enough with less detail
 			bool shadow = false;
 			/// Leave out what's hidden behind the view's world
@@ -51,7 +53,14 @@ namespace gmx::client
 		std::shared_ptr<const level::Level> level_;
 		std::vector<std::string> materials_;
 		/// The squares in video memory, by their place in Level::foliageCells
-		std::unordered_map<std::uint32_t, GmxWorldMesh> cells_;
+		struct Held
+		{
+			GmxWorldMesh mesh{};
+			/// The Pick it was last in
+			std::uint64_t used = 0;
+		};
+		std::unordered_map<std::uint32_t, Held> cells_;
+		std::uint64_t picks_ = 0;
 		/// How far a plant reaches past its square, and how high
 		double wide_ = 0.0, high_ = 0.0;
 		std::vector<GmxWorldMesh> meshes_;

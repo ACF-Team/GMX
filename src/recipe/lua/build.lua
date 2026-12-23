@@ -54,10 +54,10 @@ local function named(from, count, names)
 	return out
 end
 -- shared once, a square's each time. Everything runs from the start for each square: nothing it did before can matter
-return function(sharedNames, givenNames, detail)
+return function(sharedNames, givenNames, detail, finest)
 	if not shared then shared = api.fixed(named(lists.shared, lists.shared_count, sharedNames)) end
 	local env = { math = api.math, List = List, steps = stepTable, random = random, shade = shade, tint = tint, type = type, error = error }
 	api.extend(env, api.Handle)
 	for _, chunk in ipairs(api.chunks) do setfenv(chunk, env)() end
-	env.Build(named(lists.given, lists.given_count, givenNames), shared, detail)
+	env.Build(named(lists.given, lists.given_count, givenNames), shared, detail, finest)
 end

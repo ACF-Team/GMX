@@ -58,6 +58,8 @@ namespace gmx::client
 		constexpr std::array<double, SunCascades> SliceEnds = {2048.0, 12288.0, 73728.0, 524288.0};
 		/// How far up the sun a cascade reaches past its sphere, for what casts into it from above
 		constexpr double CasterReach = 65536.0;
+		/// Frames the last cascade is kept for at least while the ground it has is loading
+		constexpr std::uint64_t FarFrames = 30;
 
 		/// The check's grid, a side
 		constexpr int CheckGrid = 64;
@@ -167,6 +169,8 @@ namespace gmx::client
 			std::array<std::optional<SunCascade>, SunCascades> kept;
 			/// The eye the last cascade was fitted to
 			math::Vector3d farEye;
+			/// GroundMeshesMade and frames when it was drawn
+			std::uint64_t farGround = 0, farFrame = 0;
 			/// The device resets when they were drawn: a reset loses what the textures held
 			int keptResets = 0;
 		};
@@ -606,10 +610,12 @@ namespace gmx::client
 			std::memcpy(&fields, mainView, sizeof(fields));
 			auto cascades = FitCascades(fields, *frame, *sun, quality.resolution);
 			// the further ones are drawn every few frames, and between times kept as they were drawn: the second every other
-			// frame, the third every fourth, the last when the eye moves a sixteenth of its reach. Any of them when the sun turns
-			// a tenth of a degree
+			// frame, the third every fourth, the last when the eye moves a sixteenth of its reach or there's
+			// finer ground than it had. Any of them when the sun turns a tenth of a degree
 			auto eye = math::Vector3d{fields.origin[0], fields.origin[1], fields.origin[2]} + *frame;
 			int resets = api->DeviceResets();
+			const auto ground = GroundMeshesMade();
+			const auto drawnFrame = static_cast<std::uint64_t>(state.frames);
 			constexpr std::array<int, SunCascades> Every = {1, 2, 4, 0};
 			std::array<bool, SunCascades> draw{};
 			for (int c = 0; c < SunCascades; ++c)
@@ -619,7 +625,8 @@ namespace gmx::client
 				bool fresh = !kept || resets != state.keptResets || math::Dot(kept->forward, cascade.forward) < std::cos(0.1 * std::numbers::pi / 180.0);
 				bool& now = draw[static_cast<std::size_t>(c)];
 				now = Every[static_cast<std::size_t>(c)] > 0 ? fresh || (state.frames + c) % Every[static_cast<std::size_t>(c)] == 0
-															: fresh || math::Distance(eye, state.farEye) > cascade.extent / 16.0;
+															: fresh || math::Distance(eye, state.farEye) > cascade.extent / 16.0 ||
+																 (ground != state.farGround && drawnFrame - state.farFrame >= FarFrames);
 				if (!now)
 					cascade = *kept;
 			}
@@ -647,7 +654,11 @@ namespace gmx::client
 					kept = cascades[static_cast<std::size_t>(c)];
 			}
 			if (draw[SunCascades - 1])
+			{
 				state.farEye = eye;
+				state.farGround = ground;
+				state.farFrame = drawnFrame;
+			}
 			state.keptResets = resets;
 			alignas(16) std::byte setup[ViewSetupCopy];
 			ProfileTimer timer(ProfilePart::SunCascades, std::count(draw.begin(), draw.begin() + quality.cascades, true));

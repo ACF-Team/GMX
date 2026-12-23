@@ -80,7 +80,7 @@ namespace gmx::recipe
 			return state_ != nullptr;
 		}
 
-		bool Build(const std::vector<std::uint8_t>& block, const gmxlists::Bounds& bounds, Detail detail, double seconds, gmxsweep::Cell& out, std::string& error)
+		bool Build(const std::vector<std::uint8_t>& block, const gmxlists::Bounds& bounds, Detail detail, double finest, double seconds, gmxsweep::Cell& out, std::string& error)
 		{
 			const auto room = [&](std::size_t l, std::uint32_t count) -> double* {
 				List* list = given_.given[l] = kit_.lists.Make(static_cast<std::uint32_t>(recipe_.lists[l].columns.size()));
@@ -112,7 +112,8 @@ namespace gmx::recipe
 					PushNames(L, recipe_.shared);
 					PushNames(L, recipe_.lists);
 					lua_pushnumber(L, static_cast<double>(detail));
-					return 3;
+					lua_pushnumber(L, finest);
+					return 4;
 				},
 				seconds, error);
 		}
@@ -165,7 +166,8 @@ namespace gmx::recipe
 		return worker->Start(limits, error) ? std::move(worker) : nullptr;
 	}
 
-	bool Builder::Build(const std::vector<std::uint8_t>& block, std::uint32_t sweeps, Detail detail, gmxsweep::Cell& out, std::string& error)
+	bool Builder::Build(const std::vector<std::uint8_t>& block, std::uint32_t sweeps, Detail detail, gmxsweep::Cell& out, std::string& error,
+		double finest)
 	{
 		if (recipe_.steps > gmxrecipes::Steps)
 		{
@@ -183,7 +185,7 @@ namespace gmx::recipe
 		std::vector<std::size_t> indices;
 		for (const auto& part : out.parts)
 			indices.push_back(part.indices.size());
-		if (worker->Build(block, bounds, detail, limits.seconds, out, error))
+		if (worker->Build(block, bounds, detail, finest, limits.seconds, out, error))
 		{
 			std::lock_guard lock(mutex_);
 			workers_.push_back(std::move(worker));

@@ -59,6 +59,9 @@ namespace gmx::client
 	/// Where the current map's light is on its lightmap pages. Null before its graphics are made. Main thread
 	const level::LightLayout* CurrentLightLayout();
 
+	/// How many meshes of the ground were made since the map loaded, coarse ones giving way to finer. Main thread
+	std::uint64_t GroundMeshesMade();
+
 	/// Binds a lightmap page for what's drawn next with material, the engine's white page for page -1. Main thread
 	void BindLightPage(void* context, void* material, int page);
 

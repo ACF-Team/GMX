@@ -233,6 +233,8 @@ namespace gmxsweep
 		float longest = 4096.0f;
 		/// Sections narrower than this are left out
 		float narrowest = 0.0f;
+		/// How far strips go on past their paths' ends
+		float overrun = 0.0f;
 	};
 
 	namespace detail
@@ -342,6 +344,15 @@ namespace gmxsweep
 				for (auto r : rowsKept)
 				{
 					const auto& row = rows[r];
+					float past[3] = {};
+					if (level.overrun > 0.0f && rowsKept.size() > 1 && (r == rowsKept.front() || r == rowsKept.back()))
+					{
+						const auto& from = rows[r == rowsKept.front() ? rowsKept[1] : rowsKept[rowsKept.size() - 2]].position;
+						const float along[3] = {row.position[0] - from[0], row.position[1] - from[1], row.position[2] - from[2]};
+						const float length = std::sqrt(along[0] * along[0] + along[1] * along[1] + along[2] * along[2]);
+						for (int axis = 0; axis < 3 && length > 1.0f; ++axis)
+							past[axis] = along[axis] / length * level.overrun;
+					}
 					float rightAxis[3], up[3];
 					for (int axis = 0; axis < 3; ++axis)
 					{
@@ -356,7 +367,7 @@ namespace gmxsweep
 						float x = side ? points[left].x - wider : points[right].x + wider, y = side ? leftY : rightY;
 						Vertex vertex;
 						for (int axis = 0; axis < 3; ++axis)
-							vertex.position[axis] = row.position[axis] + (rightAxis[axis] * x + up[axis] * y) * row.radius;
+							vertex.position[axis] = row.position[axis] + past[axis] + (rightAxis[axis] * x + up[axis] * y) * row.radius;
 						vertex.normal = normal;
 						vertex.uv[0] = (side ? leftAcross + wider : across[right] - wider) * row.radius / scaleU + sweep.shift[0];
 						vertex.uv[1] = v;

@@ -21,7 +21,7 @@ namespace gmx::recipe
 	{
 		gmxrecipes::Recipe recipe;
 		recipe.name = "building";
-		recipe.farLevels = 1;
+		recipe.farLevels = 2;
 		recipe.text.assign(embedded::building, embedded::buildingSize);
 		recipe.shared = {
 			{"styles", {Material("wall"), Material("shop"), Material("roofflat"), Material("roofpitched"), Material("flat"), Real("storeyheight"), Real("baywidth"),

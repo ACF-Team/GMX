@@ -127,10 +127,10 @@ namespace gmx::level
 		return built;
 	}
 
-	void Sweeps::AddRecipes(std::uint32_t cell, recipe::Detail detail, gmxsweep::Cell& made, std::uint32_t farLevel) const
+	void Sweeps::AddRecipes(std::uint32_t cell, recipe::Detail detail, gmxsweep::Cell& made, std::uint32_t farLevel, double finest) const
 	{
 		const auto& record = data_.cells[cell];
-		recipes.Add(0, record.index[0], record.index[1], record.base, record.sweepCount, detail, made, farLevel);
+		recipes.Add(0, record.index[0], record.index[1], record.base, record.sweepCount, detail, made, farLevel, finest);
 	}
 
 	BuiltSweeps Sweeps::Plain(std::uint32_t cell) const
@@ -152,7 +152,7 @@ namespace gmx::level
 		{
 			auto first = made.vertices.size();
 			gmxsweep::BuildFar(data_, cell, detail, made);
-			AddRecipes(cell, recipe::Detail::Far, made, farLevel);
+			AddRecipes(cell, recipe::Detail::Far, made, farLevel, detail.narrowest);
 			auto offset = CornerOf(cell) - corner;
 			for (auto v = first; v < made.vertices.size(); ++v)
 			{

@@ -139,17 +139,20 @@ namespace
 		return far;
 	}
 
-	/// Squares of them as boxes, a level at a time, the small ones a quarter as many and twice as wide each level up
+	/// Squares of them as boxes, a level at a time: the small ones half as many, then a quarter of that and twice as wide each
+	/// level up
 	std::size_t WriteFar( gmxrecipes::Writer &writer, std::uint32_t number, const gmxrecipes::Recipe &recipe, const std::vector<Far> &all )
 	{
 		std::size_t boxes = 0;
-		for ( std::uint32_t level = gmxmap::RecipeFarLevel; level < 24; level++ )
+		// where the game stops making them of the squares near
+		const std::uint32_t first = gmxmap::RecipeFarLevel + recipe.farLevels - 1;
+		for ( std::uint32_t level = first; level < 24; level++ )
 		{
-			const int up = (int)level - gmxmap::RecipeFarLevel;
+			const int up = (int)( level - first );
 			const double size = gmxmap::SweepCellSize * (double)( 1u << level );
 			// wide or tall ones stay as they are
-			const float times = (float)( 1u << up ), wide = 700.0f * times, tall = 1500.0f * times;
-			const std::uint32_t every = 1u << std::min( 2 * up, 30 );
+			const float times = (float)( 1u << up ) * 1.4142f, wide = 1000.0f * times, tall = 2100.0f * times;
+			const std::uint32_t every = 1u << std::min( 2 * up + 1, 30 );
 			std::map<std::pair<int, int>, std::vector<const Far *>> in;
 			for ( const Far &far : all )
 			{

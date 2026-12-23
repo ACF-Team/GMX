@@ -1,5 +1,6 @@
 #include "editor_qt/application.h"
 
+#include "editor/files.h"
 #include "editor_qt/area_host.h"
 #include "editor_qt/drag.h"
 #include "editor_qt/game_views.h"
@@ -23,6 +24,7 @@
 #include <QMessageBox>
 #include <QMouseEvent>
 #include <QSaveFile>
+#include <QStandardPaths>
 #include <QTimer>
 #include <QWindow>
 
@@ -38,7 +40,7 @@ namespace gmx::editor
 			return std::filesystem::path(text.toStdU16String());
 		}
 
-		QString TextOf(const std::filesystem::path& path)
+		QString Shown(const std::filesystem::path& path)
 		{
 			return QString::fromStdU16String(path.u16string());
 		}
@@ -99,6 +101,10 @@ namespace gmx::editor
 		}
 		editor.keymap.Read(store.Get("keymap"));
 		TakeSettings(editor, store);
+		for (const auto& path : Q(store.Get("recent")).split('\n', Qt::SkipEmptyParts))
+			editor.recent.push_back(PathOf(path));
+		editor.Open(LoadedMap::New(UnsavedFolder()));
+		Watch(*editor.File());
 		Look::Get().Use(store.Get("theme", "Light"), store.Number("scale", 1.0));
 		QApplication::setWindowIcon(Look::Get().IconOf("world", Color::Selected));
 		flush_ = new QTimer(this);
@@ -119,6 +125,7 @@ namespace gmx::editor
 	Application::~Application()
 	{
 		qApp->removeEventFilter(this);
+		afterSave_ = nullptr;
 		threads_.clear();
 		delete preferences_;
 		// windows of pulled out panels go with their hosts
@@ -158,8 +165,14 @@ namespace gmx::editor
 	void Application::Hook()
 	{
 		auto& window = editor.window;
-		window.newMap = [this] { AskToSave([this] { NewMap(); }); };
-		window.open = [this] { AskToSave([this] { ChooseMap(); }); };
+		// each asks for itself
+		auto ask = [this](std::function<void()> then) {
+			unwanted_.reset();
+			AskToSave(std::move(then));
+		};
+		window.newMap = [this, ask] { ask([this] { NewMap(); }); };
+		window.open = [this, ask] { ask([this] { ChooseMap(); }); };
+		window.openRecent = [this, ask](const std::filesystem::path& path) { ask([this, path] { OpenMap(path); }); };
 		window.save = [this] { SaveMap(false); };
 		window.saveAs = [this] { SaveMap(true); };
 		window.quit = [this] { main_->close(); };
@@ -206,6 +219,15 @@ namespace gmx::editor
 
 	void Application::Show(QWidget& window)
 	{
+		// what a crash left of a map that was never saved, when nothing else was asked for
+		if (&window == main_.get() && !std::exchange(shown_, true) && !opening_ && editor.File() && !editor.Changed())
+		{
+			Open({{}, {}, [folder = UnsavedFolder()]() -> std::expected<LoadedMap, std::string> {
+				if (auto map = LoadedMap::Recover(folder))
+					return std::move(*map);
+				return std::unexpected(std::string());
+			}, nullptr});
+		}
 		window.setAttribute(Qt::WA_ShowWithoutActivating, background);
 		if (background)
 			window.setWindowFlag(Qt::WindowDoesNotAcceptFocus);
@@ -398,112 +420,325 @@ namespace gmx::editor
 		QMetaObject::invokeMethod(this, std::move(fn), Qt::QueuedConnection);
 	}
 
-	void Application::LetGo(LoadedMap map)
+	std::filesystem::path Application::UnsavedFolder() const
 	{
+		return folder_.isEmpty() ? std::filesystem::path() : PathOf(folder_ + "/unsaved");
+	}
+
+	QString Application::Doing() const
+	{
+		if (const auto* now = next_ ? &*next_ : opening_ ? &*opening_ : nullptr; now && !now->name.isEmpty())
+			return "Opening \"" + now->name + "\"";
+		const auto* file = editor.File();
+		if (file && file->Saving())
+			return "Saving \"" + Q(editor.Name()) + "\"";
+		return file && file->AutosaveFails() ? "Autosave failed" : QString();
+	}
+
+	void Application::Watch(Session& session)
+	{
+		session.Watch([this] { Later([this] { main_->ShowDoing(); }); });
+	}
+
+	bool Application::IsUnwanted()
+	{
+		return unwanted_ == Asked(editor.File(), editor.Map().State());
+	}
+
+	void Application::LetGo(LoadedMap map, bool unwanted)
+	{
+		if (!map.session)
+			return;
+		map.session->Watch(nullptr);
+		if (unwanted)
+			map.session->Forget();
+		std::promise<void> closed;
+		closing_.push_back(closed.get_future().share());
 		// a big one takes a while, and may still be saving
-		threads_.emplace_back([map = std::make_unique<LoadedMap>(std::move(map))]() mutable { map.reset(); });
+		threads_.emplace_back([map = std::make_unique<LoadedMap>(std::move(map)), closed = std::move(closed)]() mutable {
+			map->session->Close();
+			closed.set_value();
+			map.reset();
+		});
+	}
+
+	void Application::Replace(LoadedMap map)
+	{
+		const bool unwanted = IsUnwanted();
+		unwanted_.reset();
+		passed_ = true;
+		auto* session = map.session.get();
+		Watch(*session);
+		// the same file may be the old one's still
+		std::promise<void> gone;
+		session->After(gone.get_future().share());
+		LetGo(editor.Open(std::move(map)), unwanted);
+		if (closing_.empty())
+			gone.set_value();
+		else
+		{
+			threads_.emplace_back([gone = std::move(gone), last = closing_.back()]() mutable {
+				last.wait();
+				gone.set_value();
+			});
+		}
 	}
 
 	void Application::NewMap()
 	{
-		LetGo(editor.Open(LoadedMap::New()));
+		Replace(LoadedMap::New(UnsavedFolder()));
 	}
 
 	void Application::OpenMap(const std::filesystem::path& path, std::function<void(bool)> done)
 	{
-		if (opening_)
+		// what's asked for already
+		if (opening_ && !next_ && SamePath(opening_->path, path) && !done)
 			return;
-		opening_ = true;
-		QGuiApplication::setOverrideCursor(Qt::BusyCursor);
-		threads_.emplace_back([this, path, done = std::move(done)] {
-			auto read = std::make_shared<std::expected<LoadedMap, std::string>>(LoadedMap::Read(path));
-			Later([this, read, done] {
-				opening_ = false;
-				QGuiApplication::restoreOverrideCursor();
-				if (!*read)
-					ShowError(Q(read->error()));
-				else
-				{
-					LetGo(editor.Open(std::move(**read)));
-					QStringList warnings;
-					for (const auto& warning : editor.File()->Warnings())
-						warnings.push_back(Q(warning));
-					if (!warnings.empty())
-						ShowError(warnings.join('\n'));
-				}
-				if (done)
-					done(read->has_value());
+		Open({Shown(path.filename()), path, nullptr, std::move(done)});
+	}
+
+	void Application::Open(Opening opening)
+	{
+		if (opening_)
+		{
+			// one at a time, two big ones wouldn't fit
+			if (auto other = std::exchange(next_, std::move(opening)); other && other->done)
+				other->done(false);
+			return main_->ShowDoing();
+		}
+		if (!opening.read)
+		{
+			auto* file = editor.File();
+			auto lock = file && SamePath(file->Path(), opening.path) ? file->Lock() : nullptr;
+			opening.read = [path = opening.path, lock, closing = closing_] {
+				for (const auto& closed : closing)
+					closed.wait();
+				return LoadedMap::Read(path, lock);
+			};
+		}
+		opening_ = std::move(opening);
+		passed_ = false;
+		if (!opening_->name.isEmpty())
+			QGuiApplication::setOverrideCursor(Qt::BusyCursor);
+		main_->ShowDoing();
+		threads_.emplace_back([this, read = opening_->read, saves = editor.File() ? editor.File()->Saves() : 0] {
+			auto map = std::make_shared<std::expected<LoadedMap, std::string>>(read());
+			Later([this, map, saves] {
+				const auto now = std::move(*opening_);
+				opening_.reset();
+				if (!now.name.isEmpty())
+					QGuiApplication::restoreOverrideCursor();
+				main_->ShowDoing();
+				Arrive(now, std::move(*map), saves);
 			});
 		});
+	}
+
+	void Application::Arrive(const Opening& opening, std::expected<LoadedMap, std::string> read, std::size_t saves)
+	{
+		auto finish = [done = opening.done](bool right) {
+			if (done)
+				done(right);
+		};
+		if (next_ || passed_)
+		{
+			if (read)
+				LetGo(std::move(*read), false);
+			finish(false);
+			if (next_)
+				Open(*std::exchange(next_, std::nullopt));
+			return;
+		}
+		if (!read)
+		{
+			if (!read.error().empty())
+				ShowError(Q(read.error()));
+			std::error_code error;
+			if (!opening.path.empty() && !std::filesystem::exists(LongPath(opening.path), error))
+			{
+				std::erase(editor.recent, opening.path);
+				KeepRecent();
+			}
+			return finish(false);
+		}
+		// not freed here when it isn't used after all
+		auto map = std::shared_ptr<LoadedMap>(new LoadedMap(std::move(*read)), [this](LoadedMap* left) {
+			LetGo(std::move(*left), false);
+			delete left;
+		});
+		// what was done while it was read
+		AskToSave([this, map, saves, opening, finish] {
+			auto* file = editor.File();
+			if (file && !opening.path.empty() && SamePath(file->Path(), opening.path) && file->Saves() != saves)
+				return OpenMap(opening.path, opening.done);
+			Replace(std::move(*map));
+			const auto& session = *editor.File();
+			if (!opening.path.empty())
+				AddRecent(opening.path);
+			Flush();
+			if (session.Recovered())
+				ShowMessage("Recovered");
+			if (const auto& warnings = session.Warnings(); !warnings.empty())
+			{
+				constexpr std::size_t Most = 10;
+				QStringList lines;
+				for (const auto& warning : std::span(warnings).first(std::min(Most, warnings.size())))
+					lines.push_back(Q(warning));
+				if (warnings.size() > Most)
+					lines.push_back("...");
+				ShowError(lines.join('\n'));
+			}
+			finish(true);
+		});
+	}
+
+	void Application::KeepRecent()
+	{
+		QStringList paths;
+		for (const auto& path : editor.recent)
+			paths.push_back(Shown(path));
+		store.Set("recent", paths.join('\n').toStdString());
+		SavePreferences();
+	}
+
+	void Application::AddRecent(const std::filesystem::path& path)
+	{
+		std::error_code error;
+		const auto whole = std::filesystem::absolute(path, error).make_preferred();
+		editor.AddRecent(error ? path : whole);
+		KeepRecent();
 	}
 
 	QString Application::DefaultFolder() const
 	{
-		return Q(store.Get("folder"));
+		const auto last = Q(store.Get("folder"));
+		return !last.isEmpty() && QDir(last).exists() ? last : QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation);
+	}
+
+	void Application::ChooseFile(bool save, const QString& at, std::function<void(const std::filesystem::path&)> then)
+	{
+		QFileDialog dialog(main_.get(), {}, at, "*" + Q(MapFile::Extension));
+		dialog.setAcceptMode(save ? QFileDialog::AcceptSave : QFileDialog::AcceptOpen);
+		dialog.setFileMode(save ? QFileDialog::AnyFile : QFileDialog::ExistingFile);
+		// it asks about a map that's there with the ending in place
+		dialog.setDefaultSuffix(Q(MapFile::Extension.substr(1)));
+		if (save)
+			dialog.selectFile(at);
+		if (dialog.exec() != QDialog::Accepted || dialog.selectedFiles().isEmpty())
+			return;
+		const auto file = dialog.selectedFiles().front();
+		store.Set("folder", QFileInfo(file).absolutePath().toStdString());
+		then(PathOf(file));
 	}
 
 	void Application::ChooseMap()
 	{
-		const auto file = QFileDialog::getOpenFileName(main_.get(), {}, DefaultFolder(), QString("*") + Q(MapFile::Extension));
-		if (file.isEmpty())
-			return;
-		store.Set("folder", QFileInfo(file).absolutePath().toStdString());
-		OpenMap(PathOf(file));
+		ChooseFile(false, DefaultFolder(), [this](const std::filesystem::path& path) { OpenMap(path); });
 	}
 
-	void Application::SaveMap(bool as)
+	void Application::SaveMap(bool as, bool over)
 	{
+		auto then = std::exchange(afterSave_, nullptr);
 		if (!editor.File())
 			return;
-		auto path = editor.File()->Path();
-		if (as || path.empty())
-		{
-			const auto start = path.empty() ? DefaultFolder() + "/" + Q(editor.Name()) + Q(MapFile::Extension) : TextOf(path);
-			auto file = QFileDialog::getSaveFileName(main_.get(), {}, start, QString("*") + Q(MapFile::Extension));
-			if (file.isEmpty())
-			{
-				afterSave_ = nullptr;
-				return;
-			}
-			if (!file.endsWith(Q(MapFile::Extension)))
-				file += Q(MapFile::Extension);
-			store.Set("folder", QFileInfo(file).absolutePath().toStdString());
-			path = PathOf(file);
-		}
-		editor.Save(path, [this, name = QFileInfo(TextOf(path)).fileName()](const std::expected<MapFile::Saved, std::string>& saved) {
-			Later([this, name, error = saved ? std::string() : saved.error()] {
-				auto then = std::exchange(afterSave_, nullptr);
-				editor.Tell(Editor::What::Tools);
-				Flush();
-				if (!error.empty())
-					return ShowError(Q(error));
-				ShowMessage("Saved \"" + name + "\"");
-				if (then)
-					then();
-			});
-		});
+		auto save = [this, over, &then](const std::filesystem::path& path) {
+			afterSave_ = std::move(then);
+			auto* file = editor.File();
+			file->Save(path, [this, file, path](const std::expected<MapFile::Saved, std::string>& saved) {
+				Later([this, file, path, outside = file->ChangedOutside(), error = saved ? std::string() : saved.error()] {
+					// let go of since
+					if (editor.File() != file)
+						return;
+					auto after = std::exchange(afterSave_, nullptr);
+					editor.Tell(Editor::What::Tools);
+					Flush();
+					if (error.empty())
+					{
+						AddRecent(path);
+						ShowMessage("Saved \"" + Shown(path.filename()) + "\"");
+						if (after)
+							after();
+					}
+					else if (outside)
+					{
+						Ask("Save", Q(error), QMessageBox::Save | QMessageBox::Cancel, "Overwrite", [this, after](int button) {
+							if (button != QMessageBox::Save)
+								return;
+							afterSave_ = after;
+							SaveMap(false, true);
+						});
+					}
+					else
+						ShowError(Q(error));
+				});
+			}, over);
+			editor.Tell(Editor::What::Tools);
+			main_->ShowDoing();
+		};
+		const auto path = editor.File()->Path();
+		if (!as && !path.empty())
+			return save(path);
+		ChooseFile(true, path.empty() ? DefaultFolder() + "/" + Q(editor.Name()) + Q(MapFile::Extension) : Shown(path), save);
+	}
+
+	void Application::Ask(const QString& title, const QString& text, QMessageBox::StandardButtons buttons, const QString& other, std::function<void(int)> then)
+	{
+		auto* box = new QMessageBox(QMessageBox::NoIcon, title, text, buttons, main_.get());
+		box->button(buttons & QMessageBox::Discard ? QMessageBox::Discard : QMessageBox::Save)->setText(other);
+		box->setAttribute(Qt::WA_DeleteOnClose);
+		QObject::connect(box, &QMessageBox::finished, this, then);
+		box->open();
 	}
 
 	void Application::AskToSave(std::function<void()> then)
 	{
-		if (!editor.Changed())
+		auto again = [this, then] { AskToSave(then); };
+		// it can still fail
+		if (auto* file = editor.File(); file && file->Saving())
+		{
+			afterSave_ = again;
+			return;
+		}
+		if (!editor.Changed() || IsUnwanted())
 			return then();
-		auto* box = new QMessageBox(QMessageBox::NoIcon, "Save", "Save changes before closing?", QMessageBox::Save | QMessageBox::Discard | QMessageBox::Cancel, main_.get());
-		box->button(QMessageBox::Discard)->setText("Don't Save");
-		box->setAttribute(Qt::WA_DeleteOnClose);
-		QObject::connect(box, &QMessageBox::finished, this, [this, then = std::move(then)](int button) {
+		Ask("Save", "Save changes before closing?", QMessageBox::Save | QMessageBox::Discard | QMessageBox::Cancel, "Don't Save", [this, again](int button) {
 			if (button == QMessageBox::Save)
 			{
-				afterSave_ = then;
+				afterSave_ = again;
 				SaveMap(false);
 			}
 			else if (button == QMessageBox::Discard)
 			{
-				editor.Discard();
-				then();
+				unwanted_ = Asked(editor.File(), editor.Map().State());
+				again();
 			}
 		});
-		box->open();
+	}
+
+	void Application::Quit()
+	{
+		unwanted_.reset();
+		AskToSave([this] {
+			leaving_ = true;
+			SavePreferences();
+			for (auto* window : QApplication::topLevelWidgets())
+				window->hide();
+			if (IsUnwanted() && editor.File())
+				editor.File()->Forget();
+			CloseFiles();
+			QCoreApplication::quit();
+		});
+	}
+
+	void Application::CloseFiles()
+	{
+		if (auto* file = editor.File())
+		{
+			file->Watch(nullptr);
+			file->Close();
+		}
+		for (const auto& closed : closing_)
+			closed.wait();
 	}
 
 	void Application::ShowError(const QString& text)

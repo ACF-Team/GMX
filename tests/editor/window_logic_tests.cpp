@@ -140,7 +140,7 @@ TEST(EditorCommands, MenusHaveOnlyRealOnes)
 			check(item.items);
 		}
 	};
-	check(WindowMenus());
+	check(WindowMenus(editor));
 	check(AreaMenu());
 	for (auto mode : {Mode::Object, Mode::Edit})
 	{

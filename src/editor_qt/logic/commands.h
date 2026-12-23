@@ -84,6 +84,8 @@ namespace gmx::editor
 		std::string command;
 		std::string text;
 		std::vector<MenuItem> items;
+		/// For one that's neither a command nor a menu
+		std::function<void()> run = {};
 
 		bool IsLine() const { return command.empty() && text.empty(); }
 	};

@@ -582,9 +582,9 @@ namespace gmx::editor
 				end -= wide + look.Px(20);
 			}
 			int x = look.Px(10);
-			if (!message.isEmpty())
+			if (const auto doing = app_.Doing(); !doing.isEmpty() || !message.isEmpty())
 			{
-				look.Text(painter, {x, 0, std::max(0, end - x), height()}, message, color);
+				look.Text(painter, {x, 0, std::max(0, end - x), height()}, doing.isEmpty() ? message : doing, color);
 				return;
 			}
 			const bool edit = app_.editor.mode == Mode::Edit;
@@ -671,10 +671,11 @@ namespace gmx::editor
 		auto* row = new QHBoxLayout(top);
 		row->setContentsMargins(look.Px(11), 0, look.Px(8), 0);
 		row->setSpacing(look.Px(6));
-		for (const auto& item : WindowMenus())
+		const auto menus = WindowMenus(app_.editor);
+		for (std::size_t i = 0; i < menus.size(); ++i)
 		{
-			auto* button = new Button(top, {}, Q(item.text), false, Button::Style::Menu);
-			button->menu = [this, items = item.items](QMenu& menu) { FillMenu(menu, app_, items); };
+			auto* button = new Button(top, {}, Q(menus[i].text), false, Button::Style::Menu);
+			button->menu = [this, i](QMenu& menu) { FillMenu(menu, app_, WindowMenus(app_.editor)[i].items); };
 			button->setFixedWidth(button->sizeHint().width());
 			row->addWidget(button);
 		}
@@ -843,6 +844,11 @@ namespace gmx::editor
 		status_->update();
 	}
 
+	void MainWindow::ShowDoing()
+	{
+		status_->update();
+	}
+
 	void MainWindow::ToggleTools()
 	{
 		const bool shown = tools_->isHidden();
@@ -857,14 +863,10 @@ namespace gmx::editor
 
 	void MainWindow::closeEvent(QCloseEvent* event)
 	{
-		if (closing_)
+		if (app_.Leaving())
 			return event->accept();
 		event->ignore();
-		app_.AskToSave([this] {
-			closing_ = true;
-			app_.SavePreferences();
-			QCoreApplication::quit();
-		});
+		app_.Quit();
 	}
 
 	PanelWindow::PanelWindow(Application& app, Areas areas)

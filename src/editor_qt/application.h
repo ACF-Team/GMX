@@ -4,14 +4,18 @@
 #include "editor_qt/logic/editor.h"
 #include "editor_qt/logic/store.h"
 
+#include <QMessageBox>
 #include <QObject>
 #include <QPoint>
 #include <QPointer>
 #include <QString>
 
+#include <expected>
 #include <filesystem>
 #include <functional>
+#include <future>
 #include <memory>
+#include <optional>
 #include <string>
 #include <thread>
 #include <vector>
@@ -65,13 +69,23 @@ namespace gmx::editor
 		Panel* Current() const;
 		void SetCurrent(Panel* panel);
 
+		// a map that goes for another keeps its autosave, unless it's saved or AskToSave's was told it isn't wanted
+
 		void NewMap();
-		/// On another thread. done is false when it couldn't be read
+		/// On another thread, and the open one stays until it's there. The last one asked for is the one that opens. done is
+		/// false when this didn't
 		void OpenMap(const std::filesystem::path& path, std::function<void(bool done)> done = nullptr);
 		void ChooseMap();
-		void SaveMap(bool as);
-		/// Asks about unsaved changes, then runs then
+		/// over: whatever another program did to its files
+		void SaveMap(bool as, bool over = false);
+		/// Runs then once the map can go: it's saved, or isn't wanted
 		void AskToSave(std::function<void()> then);
+		void Quit();
+		/// Waits until all that's to be on disk is. Nothing's kept from then on
+		void CloseFiles();
+		bool Leaving() const { return leaving_; }
+		/// What the status bar says for as long as it's so. Empty for nothing
+		QString Doing() const;
 
 		/// Makes every window again
 		void UseLook(const std::string& theme, double scale);
@@ -91,7 +105,31 @@ namespace gmx::editor
 
 	private:
 		void Hook();
-		void LetGo(LoadedMap map);
+		using Read = std::function<std::expected<LoadedMap, std::string>()>;
+		struct Opening
+		{
+			QString name;
+			/// Empty for a map that was never saved
+			std::filesystem::path path;
+			Read read;
+			std::function<void(bool)> done;
+		};
+		/// The open map as it is now, to know whether that's what was asked about
+		using Asked = std::pair<const Session*, std::uint64_t>;
+
+		void Watch(Session& session);
+		void Open(Opening opening);
+		void Arrive(const Opening& opening, std::expected<LoadedMap, std::string> read, std::size_t saves);
+		/// In place of the open one
+		void Replace(LoadedMap map);
+		/// Its autosave goes with it when it's unwanted
+		void LetGo(LoadedMap map, bool unwanted);
+		/// Whether that was the answer about the map as it is now
+		bool IsUnwanted();
+		void ChooseFile(bool save, const QString& at, std::function<void(const std::filesystem::path&)> then);
+		void Ask(const QString& title, const QString& text, QMessageBox::StandardButtons buttons, const QString& other, std::function<void(int)> then);
+		void AddRecent(const std::filesystem::path& path);
+		void KeepRecent();
 		/// On this object's thread
 		void Later(std::function<void()> fn);
 		/// Of a window's own parts. False when none was dragged
@@ -102,6 +140,7 @@ namespace gmx::editor
 		/// The object list the mouse is over, or any. Null for none
 		ObjectPanel* Objects() const;
 		QString DefaultFolder() const;
+		std::filesystem::path UnsavedFolder() const;
 
 		void ShowLevel();
 
@@ -114,7 +153,15 @@ namespace gmx::editor
 		unsigned told_ = 0;
 		QTimer* flush_ = nullptr;
 		std::vector<std::jthread> threads_;
-		bool opening_ = false;
+		/// Of maps let go of, until nothing of theirs is written any more
+		std::vector<std::shared_future<void>> closing_;
+		std::optional<Opening> opening_;
+		std::optional<Opening> next_;
+		/// The map was changed for another since that opening began
+		bool passed_ = false;
+		std::optional<Asked> unwanted_;
+		bool leaving_ = false;
+		bool shown_ = false;
 		bool cornerCursor_ = false;
 		std::function<void()> afterSave_;
 	};

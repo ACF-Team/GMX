@@ -6,7 +6,7 @@
 namespace gmx::editor
 {
 	/// Each with a name and its items
-	Menu WindowMenus();
+	Menu WindowMenus(const Editor& editor);
 	Menu ViewMenus(Mode mode);
 	/// For the right mouse button
 	Menu AreaMenu();

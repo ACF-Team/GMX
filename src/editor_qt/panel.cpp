@@ -163,8 +163,14 @@ namespace gmx::editor
 		{
 			if (item.IsLine())
 				menu.addSeparator();
+			else if (item.run)
+				QObject::connect(menu.addAction(Q(item.text).replace('&', "&&")), &QAction::triggered, &app, item.run, Qt::QueuedConnection);
 			else if (item.command.empty())
-				FillMenu(*menu.addMenu(Q(item.text)), app, item.items);
+			{
+				auto* inside = menu.addMenu(Q(item.text));
+				inside->setEnabled(!item.items.empty());
+				FillMenu(*inside, app, item.items);
+			}
 			else if (const auto* command = app.editor.commands.Find(item.command))
 			{
 				auto text = Q(command->text);

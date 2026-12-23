@@ -6,6 +6,8 @@
 #include <QApplication>
 #include <QStandardPaths>
 
+#include <cstdlib>
+
 int main(int argc, char** argv)
 {
 	QApplication qt(argc, argv);
@@ -27,5 +29,8 @@ int main(int argc, char** argv)
 	if (!arguments.contains("-lines"))
 		app.UseGame();
 	app.Show(app.Main());
-	return QApplication::exec();
+	const int code = QApplication::exec();
+	app.CloseFiles();
+	// freeing a big map takes longer than anyone waits
+	std::_Exit(code);
 }

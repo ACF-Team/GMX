@@ -39,6 +39,8 @@ namespace gmx::editor
 		void Keep();
 		/// In the status bar until something else happens
 		void ShowMessage(const QString& text);
+		/// What the program is doing goes over it
+		void ShowDoing();
 
 	protected:
 		void paintEvent(QPaintEvent*) override;
@@ -64,7 +66,6 @@ namespace gmx::editor
 		Bar* bar_ = nullptr;
 		Tools* tools_ = nullptr;
 		Status* status_ = nullptr;
-		bool closing_ = false;
 		bool shown_ = false;
 	};
 

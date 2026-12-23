@@ -64,10 +64,20 @@ namespace gmx::editor
 		AddMeshCommands();
 	}
 
-	LoadedMap LoadedMap::New()
+	LoadedMap LoadedMap::New(const std::filesystem::path& unsaved)
 	{
 		LoadedMap map;
-		map.session = std::make_unique<Session>();
+		map.session = std::make_unique<Session>(unsaved);
+		map.Prepare();
+		return map;
+	}
+
+	std::optional<LoadedMap> LoadedMap::Recover(const std::filesystem::path& unsaved)
+	{
+		LoadedMap map;
+		map.session = Session::Recover(unsaved);
+		if (!map.session)
+			return std::nullopt;
 		map.Prepare();
 		return map;
 	}
@@ -81,14 +91,13 @@ namespace gmx::editor
 		return map;
 	}
 
-	std::expected<LoadedMap, std::string> LoadedMap::Read(const std::filesystem::path& path)
+	std::expected<LoadedMap, std::string> LoadedMap::Read(const std::filesystem::path& path, std::shared_ptr<FileLock> lock)
 	{
-		auto opened = Session::Open(path);
+		auto opened = Session::Open(path, std::move(lock));
 		if (!opened)
 			return std::unexpected(opened.error());
 		LoadedMap map;
 		map.session = std::move(*opened);
-		map.name = TextOf(path.filename());
 		map.Prepare();
 		return map;
 	}
@@ -130,25 +139,20 @@ namespace gmx::editor
 		return was;
 	}
 
-	void Editor::Save(const std::filesystem::path& path, Session::Done done)
+	std::string Editor::Name() const
 	{
 		if (!map_.session)
-			return;
-		map_.session->Save(path, std::move(done));
-		map_.name = TextOf(path.filename());
-		Tell(What::Tools);
+			return map_.name;
+		const auto path = map_.session->Path();
+		return path.empty() ? "Untitled" : TextOf(path.filename());
 	}
 
-	void Editor::Discard()
+	void Editor::AddRecent(const std::filesystem::path& path)
 	{
-		if (!map_.session)
-			return;
-		const auto path = map_.session->Path();
-		Open(LoadedMap::New());
-		if (path.empty())
-			return;
-		std::error_code error;
-		std::filesystem::remove(std::filesystem::path(path).replace_extension() / "autosave", error);
+		std::erase_if(recent, [&](const std::filesystem::path& other) { return SamePath(other, path); });
+		recent.insert(recent.begin(), path);
+		if (recent.size() > MostRecent)
+			recent.resize(MostRecent);
 	}
 
 	void Editor::OnEdit(const Edit& edit)

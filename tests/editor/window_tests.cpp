@@ -2,6 +2,7 @@
 // names, when it does
 
 #include "editor_qt/area_host.h"
+#include "editor_qt/logic/menus.h"
 #include "editor_qt/logic/sample.h"
 #include "editor_qt/look.h"
 #include "editor_qt/object_panel.h"
@@ -12,12 +13,15 @@
 #include "editor_qt/widgets.h"
 #include "editor_qt/windows.h"
 
+#include <QAbstractButton>
 #include <QApplication>
 #include <QDir>
 #include <QElapsedTimer>
 #include <QKeyEvent>
+#include <QFileDialog>
 #include <QLineEdit>
 #include <QMenu>
+#include <QMessageBox>
 #include <QMouseEvent>
 #include <QScrollArea>
 #include <QScrollBar>
@@ -1329,53 +1333,217 @@ namespace
 		Settle(app);
 	}
 
+	/// Dialogs aren't put on the screen
+	class HideDialogs : public QObject
+	{
+	protected:
+		bool eventFilter(QObject* watched, QEvent* event) override
+		{
+			if (event->type() == QEvent::Polish && qobject_cast<QDialog*>(watched))
+				static_cast<QDialog*>(watched)->setAttribute(Qt::WA_DontShowOnScreen);
+			return false;
+		}
+	};
+
+	template <class Fn>
+	bool Until(Fn&& fn, int most = 20000)
+	{
+		QElapsedTimer time;
+		time.start();
+		while (!fn() && time.elapsed() < most)
+			QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+		return fn();
+	}
+
+	QMessageBox* Box()
+	{
+		for (auto* widget : QApplication::topLevelWidgets())
+		{
+			if (auto* box = qobject_cast<QMessageBox*>(widget); box && box->isVisible())
+				return box;
+		}
+		return nullptr;
+	}
+
+	/// Waits for a question and gives it an answer
+	void Answer(const char* text, int line)
+	{
+		Check(Until([] { return Box() != nullptr; }), "a question", line);
+		auto* box = Box();
+		if (!box)
+			return;
+		for (auto* button : box->buttons())
+		{
+			if (button->text().remove('&') == text)
+				return button->click();
+		}
+		Check(false, text, line);
+		box->reject();
+	}
+#define ANSWER(text) Answer(text, __LINE__)
+
+	/// For the next file dialog, null to cancel it
+	void ChooseNext(const QString& file)
+	{
+		QTimer::singleShot(100, qApp, [file] {
+			auto* dialog = qobject_cast<QFileDialog*>(QApplication::activeModalWidget());
+			CHECK(dialog);
+			if (!dialog)
+				return;
+			if (file.isNull())
+				return dialog->reject();
+			dialog->findChild<QLineEdit*>("fileNameEdit")->setText(file);
+			QMetaObject::invokeMethod(dialog, "accept");
+		});
+	}
+
 	void MapFileTests(Application& app)
 	{
 		QTemporaryDir folder;
-		const auto path = std::filesystem::path(folder.filePath("street.gmxmap").toStdU16String());
-		auto wait = [&](const bool& done) {
-			QElapsedTimer time;
-			time.start();
-			while (!done && time.elapsed() < 20000)
-				QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
-			CHECK(done);
+		auto& editor = app.editor;
+		auto at = [&](const char* name) { return std::filesystem::path(folder.filePath(name).toStdU16String()); };
+		auto add = [&](const char* name) {
+			editor.Map().Do("Add", [&](Document::Draft& draft) {
+				Object object;
+				object.name = name;
+				draft.Put(std::move(object));
+			});
 		};
+		auto has = [&](std::string_view name) {
+			bool found = false;
+			editor.Map().Objects().ForEach([&](const ObjectPtr& object) { found = found || object->name == name; });
+			return found;
+		};
+		auto save = [&](const std::filesystem::path& path) {
+			ChooseNext(QString::fromStdU16String(path.u16string()));
+			app.Run("file.save_as");
+			CHECK(Until([&] { return !editor.File()->Saving() && !editor.Changed(); }));
+			Settle(app);
+			CHECK(editor.File()->Path() == path);
+		};
+		auto opened = [&](const char* name) { return Until([&] { return editor.Name() == name; }); };
+		const auto street = at("street.gmxmap"), town = at("town.gmxmap");
+
+		add("one");
+		save(town);
+		CHECK(editor.Name() == "town.gmxmap");
 		app.NewMap();
-		app.editor.Map().Do("Add", [](Document::Draft& draft) { SampleMap()->Objects().ForEach([&](const ObjectPtr& object) { draft.Put(*object); }); });
-		CHECK(app.editor.Changed());
-		CHECK(app.editor.ObjectCount() == 226);
-		bool saved = false;
-		app.editor.Save(path, [&](const auto& result) { saved = result.has_value(); });
-		wait(saved);
-		CHECK(!app.editor.Changed());
+		editor.Map().Do("Add", [](Document::Draft& draft) { SampleMap()->Objects().ForEach([&](const ObjectPtr& object) { draft.Put(*object); }); });
+		CHECK(editor.Changed());
+		CHECK(editor.ObjectCount() == 226);
+		save(street);
+		CHECK(!editor.Changed());
+
 		// done after the last save, comes back
-		app.editor.Map().Do("Rename", [&](Document::Draft& draft) {
-			auto object = *app.editor.Tree().At(0).object;
+		editor.Map().Do("Rename", [&](Document::Draft& draft) {
+			auto object = *editor.Tree().At(0).object;
 			object.name = "Another name";
 			draft.Put(object);
 		});
-		app.editor.File()->Wait();
 		app.NewMap();
-		Settle(app);
-		CHECK(PanelOfKind<ViewPanel>(app)->state.camera.target == gmx::math::Vector3d{});
-		bool opened = false;
-		app.OpenMap(path, [&](bool right) { opened = right; });
-		wait(opened);
-		CHECK(app.editor.ObjectCount() == 226);
-		CHECK(app.editor.Name() == "street.gmxmap");
-		CHECK(app.editor.File()->Recovered() == 1);
+		CHECK(editor.Name() == "Untitled");
+		app.OpenMap(street);
+		CHECK(app.Doing() == "Opening \"street.gmxmap\"");
+		CHECK(opened("street.gmxmap"));
+		CHECK(app.Doing().isEmpty());
+		CHECK(editor.ObjectCount() == 226);
+		CHECK(editor.File()->Recovered() == 1);
+		CHECK(has("Another name"));
 		// every view looks where the player starts, one that's out of sight too
 		Settle(app);
 		for (auto* view : InsideOf<ViewPanel>(app.Main()))
 			CHECK(std::abs(view->state.camera.target.x + 420.0) < 1e-6);
-		CHECK(app.editor.Tree().At(0).object->name == "Another name");
-		app.editor.Discard();
-		opened = false;
-		app.OpenMap(path, [&](bool right) { opened = right; });
-		wait(opened);
-		CHECK(app.editor.File()->Recovered() == 0);
-		app.NewMap();
+
+		// not saved, and then no other one after all
+		ChooseNext({});
+		app.Run("file.open");
+		ANSWER("Don't Save");
 		Settle(app);
+		CHECK(editor.Name() == "street.gmxmap");
+		CHECK(editor.Changed());
+		CHECK(has("Another name"));
+		editor.File()->Wait();
+		CHECK(std::filesystem::exists(at("street") / "autosave"));
+		// one that can't be opened
+		app.Run("file.open");
+		ANSWER("Cancel");
+		editor.window.openRecent(at("nothing.gmxmap"));
+		ANSWER("Don't Save");
+		ANSWER("OK");
+		CHECK(editor.Name() == "street.gmxmap");
+		CHECK(has("Another name"));
+
+		// what's done while another one is read is asked about
+		editor.window.openRecent(town);
+		ANSWER("Don't Save");
+		add("while it opened");
+		ANSWER("Cancel");
+		Settle(app);
+		CHECK(editor.Name() == "street.gmxmap");
+		CHECK(has("while it opened"));
+		editor.window.openRecent(town);
+		ANSWER("Save");
+		CHECK(opened("town.gmxmap"));
+		CHECK(!editor.Changed());
+
+		// the last one asked for
+		app.OpenMap(street);
+		app.OpenMap(town);
+		app.OpenMap(street);
+		CHECK(opened("street.gmxmap"));
+		Settle(app);
+		CHECK(app.Doing().isEmpty());
+		CHECK(has("while it opened"));
+		app.OpenMap(town);
+		app.NewMap();
+		CHECK(Until([&] { return app.Doing().isEmpty(); }));
+		CHECK(editor.Name() == "Untitled");
+
+		// itself again, as it was saved
+		app.OpenMap(town);
+		CHECK(opened("town.gmxmap"));
+		add("not wanted");
+		editor.window.openRecent(town);
+		ANSWER("Don't Save");
+		CHECK(Until([&] { return !has("not wanted"); }));
+		CHECK(!editor.Changed());
+		add("wanted");
+		app.NewMap();
+		app.OpenMap(town);
+		CHECK(opened("town.gmxmap"));
+		CHECK(has("wanted"));
+		CHECK(!has("not wanted"));
+
+		// changed by something else
+		editor.File()->Wait();
+		{
+			QFile file(folder.filePath("town/objects/0.txt"));
+			CHECK(file.open(QIODevice::Append));
+			file.write("object 00000000000000ff\n");
+		}
+		app.Run("file.save");
+		ANSWER("Cancel");
+		CHECK(editor.Changed());
+		app.Run("file.save");
+		ANSWER("Overwrite");
+		CHECK(Until([&] { return !editor.Changed() && !editor.File()->Saving(); }));
+		Settle(app);
+
+		// the menu
+		CHECK(editor.recent.size() == 2);
+		CHECK(editor.recent.front().filename() == "town.gmxmap");
+		const auto file = WindowMenus(editor).front();
+		const auto recent = std::ranges::find(file.items, "Open Recent", &MenuItem::text);
+		CHECK(recent != file.items.end() && recent->items.size() == 2);
+		if (recent != file.items.end() && recent->items.size() == 2)
+			recent->items[1].run();
+		CHECK(opened("street.gmxmap"));
+
+		// one never saved stays through a crash, and goes when it isn't wanted
+		app.Run("file.new");
+		CHECK(editor.Name() == "Untitled");
+		add("never saved");
+		editor.File()->Wait();
 	}
 
 	void Speed(Application& app, std::size_t crates)
@@ -1574,7 +1742,32 @@ int main(int argc, char** argv)
 		MenuTests(app);
 		PictureTests(app);
 		ObjectListTests(app);
-		MapFileTests(app);
+	}
+	{
+		QCoreApplication::setAttribute(Qt::AA_DontUseNativeDialogs);
+		HideDialogs hide;
+		qt.installEventFilter(&hide);
+		QTemporaryDir settings;
+		auto start = [&] {
+			auto app = std::make_unique<Application>(settings.path());
+			app->background = true;
+			app->Main().setAttribute(Qt::WA_DontShowOnScreen);
+			app->Show(app->Main());
+			return app;
+		};
+		MapFileTests(*start());
+		auto app = start();
+		CHECK(Until([&] { return app->editor.Changed(); }));
+		CHECK(app->editor.File()->Recovered() == 1);
+		CHECK(app->editor.Name() == "Untitled");
+		CHECK(app->editor.recent.size() == 2);
+		app->Run("file.new");
+		ANSWER("Don't Save");
+		Settle(*app);
+		CHECK(!app->editor.Changed());
+		app.reset();
+		app = start();
+		CHECK(!Until([&] { return app->editor.Changed(); }, 500));
 	}
 	RestartTests();
 	std::printf(failures ? "%d failed\n" : "all right\n", failures);

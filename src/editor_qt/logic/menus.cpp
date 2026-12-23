@@ -1,5 +1,9 @@
 #include "editor_qt/logic/menus.h"
 
+#include "editor/files.h"
+
+#include <algorithm>
+
 namespace gmx::editor
 {
 	namespace
@@ -29,15 +33,31 @@ namespace gmx::editor
 		}
 	}
 
+	namespace
+	{
+		/// By name, and the folder too where two have the same one
+		Menu Recent(const Editor& editor)
+		{
+			Menu items;
+			for (const auto& path : editor.recent)
+			{
+				const auto name = path.filename();
+				const bool twice = std::ranges::count(editor.recent, name, [](const auto& other) { return other.filename(); }) > 1;
+				items.push_back({{}, TextOf(twice ? path.parent_path().filename() / name : name), {}, [open = editor.window.openRecent, path] { open(path); }});
+			}
+			return items;
+		}
+	}
+
 	Menu AreaMenu()
 	{
 		return {Run("area.split_horizontal"), Run("area.split_vertical"), Line, Run("area.to_window"), Run("area.maximize"), Run("area.close")};
 	}
 
-	Menu WindowMenus()
+	Menu WindowMenus(const Editor& editor)
 	{
 		return {
-			Sub("File", {Run("file.new"), Run("file.open"), Line, Run("file.save"), Run("file.save_as"), Line, Run("file.quit")}),
+			Sub("File", {Run("file.new"), Run("file.open"), Sub("Open Recent", Recent(editor)), Line, Run("file.save"), Run("file.save_as"), Line, Run("file.quit")}),
 			Sub("Edit", {Run("edit.undo"), Run("edit.redo"), Line, Run("edit.cut"), Run("edit.copy"), Run("edit.paste"), Line, Run("object.duplicate"), Run("object.delete"), Line,
 						 Run("object.group"), Run("object.ungroup"), Line, Run("edit.preferences")}),
 			Sub("Map", {Run("snap.toggle"), Run("grid.smaller"), Run("grid.bigger"), Run("texture.lock"), Line, Run("map.entity_report"), Run("map.check"), Run("map.information"),

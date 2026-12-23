@@ -73,17 +73,21 @@ namespace gmx::editor
 		/// Null for one made up, which has only a document
 		std::unique_ptr<Session> session;
 		std::unique_ptr<Document> document;
-		std::string name = "Untitled";
+		/// Of a made up one
+		std::string name;
 		std::unique_ptr<ObjectTree> tree;
 		std::unique_ptr<SpatialIndex> places;
 		std::size_t objects = 0;
 		/// Where a player starts, if there's a place for one
 		std::optional<math::Vector3d> start;
 
-		static LoadedMap New();
+		/// unsaved is where a map not saved yet has its autosave, empty for nowhere
+		static LoadedMap New(const std::filesystem::path& unsaved = {});
+		/// One an editor that stopped left there. None when there isn't
+		static std::optional<LoadedMap> Recover(const std::filesystem::path& unsaved);
 		static LoadedMap From(std::unique_ptr<Document> document, std::string name);
-		/// Takes as long as reading it does
-		static std::expected<LoadedMap, std::string> Read(const std::filesystem::path& path);
+		/// Takes as long as reading it does. As it was last saved with the lock of one that has it open
+		static std::expected<LoadedMap, std::string> Read(const std::filesystem::path& path, std::shared_ptr<FileLock> lock = nullptr);
 
 		Document& Map() const { return session ? session->Map() : *document; }
 
@@ -113,6 +117,7 @@ namespace gmx::editor
 		{
 			std::function<void()> newMap;
 			std::function<void()> open;
+			std::function<void(const std::filesystem::path&)> openRecent;
 			std::function<void()> save;
 			std::function<void()> saveAs;
 			std::function<void()> play;
@@ -143,13 +148,10 @@ namespace gmx::editor
 		LoadedMap Open(LoadedMap map);
 		/// Null for a made up map
 		Session* File() { return map_.session.get(); }
+		const Session* File() const { return map_.session.get(); }
 		/// Whether there's anything to save
 		bool Changed() const { return map_.session && map_.session->Changed(); }
-		const std::string& Name() const { return map_.name; }
-		/// Saves at path from then on. done is called on the saving thread
-		void Save(const std::filesystem::path& path, Session::Done done);
-		/// Lets go of the map, and of what wasn't saved
-		void Discard();
+		std::string Name() const;
 
 		Document& Map() { return map_.Map(); }
 		const Document& Map() const { return map_.Map(); }
@@ -214,6 +216,10 @@ namespace gmx::editor
 			bool on = true;
 		};
 		std::vector<Fgd> fgds;
+		/// Maps opened and saved, the last one first
+		std::vector<std::filesystem::path> recent;
+		void AddRecent(const std::filesystem::path& path);
+		static constexpr std::size_t MostRecent = 10;
 		Window window;
 		/// The one the mouse is over, or was last. Null for none
 		ViewState* view = nullptr;

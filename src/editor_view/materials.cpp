@@ -2,6 +2,7 @@
 
 #include "appframework/IAppSystem.h"
 #include "filesystem.h"
+#include "GarrysMod/IAddonSystem.h"
 #include "icvar.h"
 #include "materialsystem/imaterial.h"
 #include "materialsystem/imaterialsystem.h"
@@ -90,6 +91,36 @@ namespace gmx::editor_view
 			AddFiles(folder);
 		}
 
+		/// The workshop's, but for those turned off in the game
+		void AddWorkshop(const std::string& game)
+		{
+			auto* addons = files->Addons();
+			if (!addons)
+				return;
+			addons->Load();
+			const auto workshop = game + "/../../workshop/content/4000/";
+			WIN32_FIND_DATAA found;
+			const auto search = FindFirstFileA((workshop + "*").c_str(), &found);
+			if (search == INVALID_HANDLE_VALUE)
+				return;
+			int count = 0;
+			do
+			{
+				const auto id = std::strtoull(found.cFileName, nullptr, 10);
+				if (!id || !addons->ShouldMount(id))
+					continue;
+				const auto folder = workshop + found.cFileName + "/";
+				WIN32_FIND_DATAA file;
+				const auto inside = FindFirstFileA((folder + "*.gma").c_str(), &file);
+				if (inside == INVALID_HANDLE_VALUE)
+					continue;
+				count += addons->MountFile(folder + file.cFileName, nullptr, id, id, 0);
+				FindClose(inside);
+			} while (FindNextFileA(search, &found));
+			FindClose(search);
+			WriteLog(std::to_string(count) + " workshop addons");
+		}
+
 		/// garrysmod's own first, then addons', then the engine's and the mounted games'
 		void AddGameFiles(const std::string& game)
 		{
@@ -136,6 +167,7 @@ namespace gmx::editor_view
 				}
 			}
 			mounted->deleteThis();
+			AddWorkshop(game);
 			// stands in for what no mounted game has
 			AddFiles(game + "/garrysmod/fallbacks.vpk");
 		}
@@ -328,8 +360,9 @@ namespace gmx::editor_view
 			return "Garry's Mod has another material system";
 		files->Connect(Factory);
 		files->Init();
+		const auto started = GetTickCount64();
 		AddGameFiles(game);
-		WriteLog("game in " + game);
+		WriteLog("files of " + game + " in " + std::to_string(GetTickCount64() - started) + " ms");
 		materials->SetShaderAPI("gmx_shaderapi.dll");
 		materials->SetAdapter(0, 0);
 		if (!materials->Connect(Factory) || materials->Init() != INIT_OK)

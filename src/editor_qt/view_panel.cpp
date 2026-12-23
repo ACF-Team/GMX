@@ -233,11 +233,8 @@ namespace gmx::editor
 		shapes.lines = Grid();
 		const auto line = look(Color::ViewObject).rgba(), selected = look(Color::ViewSelected).rgba(), trigger = look(Color::ViewSelected).darker(125).rgba();
 		const QColor fill = look(Color::ViewBack);
-		for (const auto& box : BoxesIn(panel_.app.editor, shown_, panel_.state.shading, width(), height()))
+		for (const auto& box : BoxesIn(panel_.app.editor, shown_, panel_.state.shading, width(), height(), level))
 		{
-			// the level has the rest
-			if (level && !box.selected && !box.point && !box.trigger)
-				continue;
 			auto& to = box.selected ? shapes.over : shapes.lines;
 			for (const auto& edge : BoxEdges)
 				to.push_back({box.corners[edge[0]], box.corners[edge[1]], box.selected ? selected : box.trigger ? trigger : line, box.selected ? 2.0f : 1.0f});

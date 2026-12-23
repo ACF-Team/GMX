@@ -50,6 +50,7 @@ namespace gmx::editor
 	/// The grid a view shows and the axes on it. least is how near two lines come, in pixels
 	std::vector<ShapeLine> GridOf(const Camera& camera, const ViewState& state, double grid, int width, int height, double least, const GridColors& colors);
 
-	/// What's in a view, the far ones first. The smallest are left out when there are too many
-	std::vector<ShapeBox> BoxesIn(const Editor& editor, const Camera& camera, Shading shading, int width, int height);
+	/// What's in a view, the far ones first. The smallest are left out when there are too many. With level only what the
+	/// compiled map doesn't show: what's selected, and entities near the eye
+	std::vector<ShapeBox> BoxesIn(const Editor& editor, const Camera& camera, Shading shading, int width, int height, bool level = false);
 }

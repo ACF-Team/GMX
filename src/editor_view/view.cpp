@@ -250,7 +250,11 @@ namespace gmx::editor_view
 					return;
 				}
 				loading_ = true;
-				std::thread([this, load, path = std::filesystem::path(file)] {
+				std::thread([this, load, path = std::filesystem::path(file)]() mutable {
+					// the game's file system doesn't follow links, and what a map packs has its name in it
+					std::error_code error;
+					if (auto real = std::filesystem::canonical(path, error); !error)
+						path = std::move(real);
 					auto level = level::LoadFile(path, level::CurrentLightRange());
 					if (!level)
 						Log::Error("{}: {}", path.string(), level.error());

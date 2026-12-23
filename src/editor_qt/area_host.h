@@ -13,6 +13,7 @@
 namespace gmx::editor
 {
 	class Sidebar;
+	class ViewPanel;
 
 	/// A window's areas. They're resized by their edges, and from their corners split, joined, moved to another place or
 	/// window and pulled out into one of their own, as Blender's
@@ -38,6 +39,8 @@ namespace gmx::editor
 
 		void SetKind(int area, const std::string& kind);
 		int Split(int area, bool sideBySide, double at = 0.5);
+		/// area grows over the one beside it
+		void Join(int area, int over);
 		void Close(int area);
 		void Swap(int a, int b);
 		void Move(int area, int to, Areas::Where where);
@@ -47,7 +50,9 @@ namespace gmx::editor
 		void Maximize(int area);
 		/// Into a window of its own, with a copy left behind or not
 		void PullOut(int area, const QPoint& global, bool copy);
-		int Add(int beside, Areas::Where where, const std::string& kind, const std::string& state);
+		int Add(int beside, Areas::Where where, Areas::Area area);
+		/// A view was clicked, or its camera moved. Its group's sidebar is about it from then on
+		void Use(ViewPanel& view);
 
 		/// What letting go of a corner would do
 		struct Plan
@@ -57,6 +62,7 @@ namespace gmx::editor
 				Nothing,
 				Split,
 				Move,
+				Join,
 				Swap,
 				PullOut,
 			};
@@ -74,6 +80,8 @@ namespace gmx::editor
 		/// Before anything in the window gets it. True when it was for a corner
 		bool HandleCorner(const QMouseEvent& event);
 		bool HoldsCorner() const { return held_ != 0; }
+		/// Back to how it was. False when no corner or edge is dragged
+		bool CancelDrag();
 
 	protected:
 		void paintEvent(QPaintEvent*) override;
@@ -90,6 +98,8 @@ namespace gmx::editor
 		Rect Whole() const { return {0, 0, width(), height()}; }
 		std::optional<Areas::Edge> EdgeAt(const QPoint& at) const;
 		void Keep();
+		/// Takes a panel away, once nothing uses it
+		void Drop(Panel& panel);
 		void Arrange();
 		void ArrangeSidebars();
 		void ShowPlan(int area, const Plan& plan);
@@ -101,8 +111,8 @@ namespace gmx::editor
 		std::map<int, Panel*> panels_;
 		std::vector<Sidebar*> sidebars_;
 		Preview* preview_;
-		int full_ = 0;
 		std::optional<Areas::Edge> dragged_;
+		std::vector<double> before_;
 		int grabbed_ = 0;
 		/// The area whose corner is dragged
 		int held_ = 0;

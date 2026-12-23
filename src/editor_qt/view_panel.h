@@ -69,6 +69,7 @@ namespace gmx::editor
 		void DrawOverlay(QPainter& painter) const;
 		std::vector<Ball> Balls() const;
 		QPointF AxesMiddle() const;
+		bool HasAxes() const;
 		/// Zoom, pan and perspective, under the axes when there's room
 		QRect ToolAt(int i) const;
 		int ToolCount() const;
@@ -112,6 +113,7 @@ namespace gmx::editor
 	protected:
 		void resizeEvent(QResizeEvent*) override;
 		void enterEvent(QEnterEvent*) override;
+		bool eventFilter(QObject* watched, QEvent* event) override;
 
 	private:
 		class Header;
@@ -128,9 +130,10 @@ namespace gmx::editor
 	public:
 		Sidebar(Application& app, AreaHost& host);
 
-		/// top is the view it's at the top of
+		/// top is the view it's at the top of. Stays hidden when that's too small for it
 		void Show(ViewPanel& top, const QRect& group);
-		void Fill();
+		/// The View tab is about this one of the views
+		void Use(ViewPanel& view);
 		std::vector<ViewPanel*> views;
 
 	protected:
@@ -140,10 +143,17 @@ namespace gmx::editor
 
 	private:
 		QRect TabAt(int i) const;
+		ViewPanel& Used() const;
+		void Fill();
+		int Width() const;
 		void Fit();
 
 		Application& app_;
 		ViewPanel* top_ = nullptr;
+		/// Compared only, it may be gone
+		const ViewPanel* used_ = nullptr;
+		/// Whether the tab has anything in it
+		bool filled_ = false;
 		QRect group_;
 		QScrollArea* scroll_;
 		PropertyView* view_;

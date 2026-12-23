@@ -20,6 +20,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <functional>
 
 namespace gmx::editor
 {
@@ -259,6 +260,11 @@ namespace gmx::editor
 		return QPointF(width() - inset_ - look.Px(10 + 46), look.Px(44 + 46));
 	}
 
+	bool ViewCanvas::HasAxes() const
+	{
+		return width() - inset_ >= Look::Get().Px(200) && height() >= Look::Get().Px(150);
+	}
+
 	std::vector<ViewCanvas::Ball> ViewCanvas::Balls() const
 	{
 		const auto middle = AxesMiddle();
@@ -279,7 +285,8 @@ namespace gmx::editor
 
 	int ViewCanvas::ToolCount() const
 	{
-		return height() >= Look::Get().Px(600) ? 3 : 0;
+		const auto last = ToolAt(2);
+		return !short_ && last.bottom() + Look::Get().Px(10) <= height() && width() >= Look::Get().Px(200) ? 3 : 0;
 	}
 
 	QRect ViewCanvas::ToolAt(int i) const
@@ -302,11 +309,11 @@ namespace gmx::editor
 				lines.push_back(Q(cut));
 			else if (const auto* active = panel_.app.editor.Active(); active && !short_)
 				lines.push_back(Q(PathOf(panel_.app.editor, *active)));
-			const int left = look.Px(12);
+			const int left = look.Px(12), ball = HasAxes() ? look.Px(110) : left;
 			int y = look.Px(46);
 			for (const auto& text : lines)
 			{
-				const QRect line(left, y, std::max(0, width() - inset_ - left - look.Px(110)), look.Px(19));
+				const QRect line(left, y, std::max(0, width() - inset_ - left - ball), look.Px(19));
 				auto shadow = QColor(0, 0, 0, 110);
 				for (const auto& by : {QPoint(1, 1), QPoint(0, 1), QPoint(-1, 0), QPoint(1, 0), QPoint(0, 2)})
 					look.Text(painter, line.translated(by), text, shadow);
@@ -314,7 +321,7 @@ namespace gmx::editor
 				y += look.Px(19);
 			}
 		}
-		if (width() < look.Px(200) || height() < look.Px(150))
+		if (!HasAxes())
 			return;
 		const auto middle = AxesMiddle();
 		const double size = look.Px(9);
@@ -470,7 +477,7 @@ namespace gmx::editor
 				if (over >= 10)
 				{
 					const auto place = ToolAt(over - 10);
-					ShowTip({mapToGlobal(place.topLeft()), place.size()}, names[over - 10], over == 12 ? KeyTextOf(panel_.app, "view.perspective") : QString());
+					ShowTip({mapToGlobal(place.topLeft()), place.size()}, names[over - 10], over == 12 ? KeyTextOf(panel_.app, "view.perspective") : QString(), TipPlace::Beside);
 				}
 				else
 					HideTip();
@@ -580,7 +587,7 @@ namespace gmx::editor
 		}
 	}
 
-	/// A view's menus and buttons, as many as there's room for
+	/// A view's menus and buttons. What there's no room for is in the menus
 	class ViewPanel::Header : public QWidget
 	{
 	public:
@@ -594,12 +601,19 @@ namespace gmx::editor
 		{
 			if (mode_ != panel_.app.editor.mode)
 				return Make();
-			for (const auto& [button, command] : commands_)
-				button->SetOn(IsOn(command));
-			orientation_->SetText(Q(panel_.app.editor.orientation));
+			ShowState();
+			if (orientation_->HasText())
+				orientation_->SetText(Q(panel_.app.editor.orientation));
 		}
 
 	protected:
+		void ShowState()
+		{
+			for (const auto& [button, command] : commands_)
+				button->SetOn(IsOn(command));
+			shadings_->SetIcon(Q(panel_.app.editor.commands.Find(Shadings[static_cast<std::size_t>(panel_.state.shading)])->icon));
+		}
+
 		// over its own view, not the one the mouse was last over
 		bool IsOn(const std::string& command) const
 		{
@@ -618,6 +632,44 @@ namespace gmx::editor
 			return button;
 		}
 
+		static constexpr const char* Shadings[] = {"view.wireframe", "view.solid", "view.textured", "view.lit"};
+
+		void Overlays(QMenu& menu)
+		{
+			panel_.app.SetCurrent(&panel_);
+			FillMenu(menu, panel_.app, {{"view.overlays", {}, {}}, {}, {"view.grid", {}, {}}, {"view.axes", {}, {}}, {"view.text", {}, {}}});
+			StayOpen(menu);
+		}
+
+		void ShadingMenu(QMenu& menu)
+		{
+			panel_.app.SetCurrent(&panel_);
+			Menu items;
+			for (const auto* command : Shadings)
+				items.push_back({command, {}, {}});
+			FillMenu(menu, panel_.app, items);
+		}
+
+		void Orientations(QMenu& menu) { Choices(menu, {"Global", "Local", "Normal", "View"}, panel_.app.editor.orientation); }
+		void Pivots(QMenu& menu)
+		{
+			Choices(menu, {"Bounding Box Center", "3D Cursor", "Individual Origins", "Median Point", "Active Element"}, panel_.app.editor.pivot);
+		}
+
+		/// The View menu's end, with the buttons that aren't shown
+		void AddHidden(QMenu& menu)
+		{
+			menu.addSeparator();
+			if (shading_.front()->isHidden() && shadings_->isHidden())
+				ShadingMenu(*menu.addMenu("Viewport Shading"));
+			if (overlays_->isHidden())
+				Overlays(*menu.addMenu("Viewport Overlays"));
+			if (orientation_->isHidden())
+				Orientations(*menu.addMenu("Transform Orientations"));
+			if (pivot_->isHidden())
+				Pivots(*menu.addMenu("Pivot Point"));
+		}
+
 		Button* AddCommand(QWidget* parent, const std::string& command)
 		{
 			auto* button = CommandButton(parent, panel_.app, command, false);
@@ -625,7 +677,6 @@ namespace gmx::editor
 				panel_.app.SetCurrent(&panel_);
 				panel_.app.Run(command);
 			};
-			button->setEnabled(panel_.app.editor.commands.Find(command)->run != nullptr);
 			commands_.emplace_back(button, command);
 			return button;
 		}
@@ -667,7 +718,7 @@ namespace gmx::editor
 			mode_ = editor.mode;
 			const bool edit = mode_ == Mode::Edit;
 			left_.push_back(kind_);
-			auto* mode = Add(left_, new Button(this, edit ? "mesh" : "object", edit ? "Edit Mode" : "Object Mode", true));
+			auto* mode = modeButton_ = Add(left_, new Button(this, edit ? "mesh" : "object", edit ? "Edit Mode" : "Object Mode", true));
 			mode->menu = [this](QMenu& menu) { FillMenu(menu, panel_.app, {{"mode.object", {}, {}}, {"mode.edit", {}, {}}}); };
 			SetTip(*mode, "Mode", KeyTextOf(panel_.app, "mode.edit"));
 			if (edit)
@@ -675,39 +726,39 @@ namespace gmx::editor
 			for (const auto& item : ViewMenus(mode_))
 			{
 				auto* button = Add(menus_, new Button(this, {}, Q(item.text), false, Button::Style::Menu));
-				button->menu = [this, items = item.items](QMenu& menu) {
+				button->menu = [this, items = item.items, isView = item.text == "View"](QMenu& menu) {
 					panel_.app.SetCurrent(&panel_);
 					FillMenu(menu, panel_.app, items);
+					if (isView)
+						AddHidden(menu);
 				};
 			}
 			hamburger_ = new Button(this, "menu");
 			hamburger_->menu = [this](QMenu& menu) {
 				panel_.app.SetCurrent(&panel_);
 				FillMenu(menu, panel_.app, ViewMenus(mode_));
+				AddHidden(*menu.actions().front()->menu());
 			};
 			menus_.push_back(hamburger_);
 
 			orientation_ = Add(middle_, new Button(this, "global_axes", Q(editor.orientation), true));
 			SetTip(*orientation_, "Transform Orientations", ",");
-			orientation_->menu = [this](QMenu& menu) { Choices(menu, {"Global", "Local", "Normal", "View"}, panel_.app.editor.orientation); };
-			auto* pivot = Add(middle_, new Button(this, "pivot", {}, true));
-			SetTip(*pivot, "Pivot Point", ".");
-			pivot->menu = [this](QMenu& menu) {
-				Choices(menu, {"Bounding Box Center", "3D Cursor", "Individual Origins", "Median Point", "Active Element"}, panel_.app.editor.pivot);
-			};
+			orientation_->menu = [this](QMenu& menu) { Orientations(menu); };
+			pivot_ = Add(middle_, new Button(this, "pivot", {}, true));
+			SetTip(*pivot_, "Pivot Point", ".");
+			pivot_->menu = [this](QMenu& menu) { Pivots(menu); };
 
-			Add(right_, AddCommand(this, "view.walk"));
-			auto* overlays = Add(right_, new Button(this, "overlays", {}, true));
-			SetTip(*overlays, "Viewport Overlays");
-			overlays->menu = [this](QMenu& menu) {
-				panel_.app.SetCurrent(&panel_);
-				FillMenu(menu, panel_.app, {{"view.overlays", {}, {}}, {}, {"view.grid", {}, {}}, {"view.axes", {}, {}}, {"view.text", {}, {}}});
-			};
+			walk_ = Add(right_, AddCommand(this, "view.walk"));
+			overlays_ = Add(right_, new Button(this, "overlays", {}, true));
+			SetTip(*overlays_, "Viewport Overlays");
+			overlays_->menu = [this](QMenu& menu) { Overlays(menu); };
 			if (edit)
 				Add(right_, AddCommand(this, "mesh.xray"));
-			shading_.push_back(Joined({"view.wireframe", "view.solid", "view.textured", "view.lit"}));
-			for (const auto& [button, command] : commands_)
-				button->SetOn(IsOn(command));
+			shading_.push_back(Joined({std::begin(Shadings), std::end(Shadings)}));
+			shadings_ = Add(shading_, new Button(this, "lit", {}, true));
+			SetTip(*shadings_, "Viewport Shading");
+			shadings_->menu = [this](QMenu& menu) { ShadingMenu(menu); };
+			ShowState();
 			Place();
 		}
 
@@ -715,9 +766,7 @@ namespace gmx::editor
 		{
 			for (const auto& name : names)
 			{
-				auto* action = menu.addAction(name);
-				if (name.toStdString() == now)
-					action->setIcon(Look::Get().IconOf("check"));
+				auto* action = AddCheck(menu, name, name.toStdString() == now);
 				QObject::connect(action, &QAction::triggered, this, [this, name, &now] {
 					now = name.toStdString();
 					panel_.app.editor.Tell(Editor::What::Tools);
@@ -725,40 +774,52 @@ namespace gmx::editor
 			}
 		}
 
-		static int WidthOf(const std::vector<QWidget*>& widgets, int gap)
-		{
-			int width = 0;
-			for (const auto* widget : widgets)
-				width += widget->sizeHint().width() + gap;
-			return width;
-		}
-
+		/// Each step gives up a little more until it all fits
 		void Place()
 		{
 			const auto& look = Look::Get();
 			const int gap = look.Px(6), tall = look.Px(24), top = (height() - tall) / 2;
-			int room = width() - gap;
-			std::vector<QWidget*> names(menus_.begin(), menus_.end() - 1);
-			auto take = [&](const std::vector<QWidget*>& widgets, bool fits) {
-				const int wide = WidthOf(widgets, gap);
-				const bool shown = fits && wide <= room;
-				room -= shown ? wide : 0;
+			const auto& editor = panel_.app.editor;
+			const std::vector<QWidget*> names(menus_.begin(), menus_.end() - 1);
+			const auto show = [](const std::vector<QWidget*>& widgets, bool shown) {
 				for (auto* widget : widgets)
 					widget->setVisible(shown);
-				return shown;
 			};
-			// the shading buttons and the menus go last
-			const int menus = WidthOf(names, 0) + gap;
-			take(left_, true);
-			const bool named = WidthOf(shading_, gap) + menus <= room;
-			room -= named ? menus : WidthOf({hamburger_}, gap);
-			for (auto* widget : names)
-				widget->setVisible(named);
-			hamburger_->setVisible(!named && room > 0);
-			take(shading_, true);
-			const bool wide = width() >= look.Px(900);
-			take(right_, wide);
-			take(middle_, wide);
+			for (const auto* part : std::initializer_list<const std::vector<QWidget*>*>{&left_, &names, &middle_, &right_})
+				show(*part, true);
+			modeButton_->SetText(mode_ == Mode::Edit ? "Edit Mode" : "Object Mode");
+			orientation_->SetText(Q(editor.orientation));
+			shading_.front()->show();
+			shadings_->hide();
+			hamburger_->hide();
+
+			const auto widthOf = [&](const std::vector<QWidget*>& widgets, int after) {
+				int width = 0;
+				for (const auto* widget : widgets)
+					width += widget->isHidden() ? 0 : widget->sizeHint().width() + after;
+				return width;
+			};
+			const auto namesWidth = [&] { return names.front()->isHidden() ? 0 : widthOf(names, 0) + gap; };
+			const auto needed = [&] { return gap + widthOf(left_, gap) + namesWidth() + widthOf({hamburger_}, gap) + widthOf(middle_, gap) + widthOf(right_, gap) + widthOf(shading_, gap); };
+			const std::function<void()> steps[] = {
+				[&] { orientation_->SetText({}); },
+				[&] { show(middle_, false); },
+				[&] { walk_->hide(); },
+				[&] { modeButton_->SetText({}); },
+				[&] { show(names, false); hamburger_->show(); },
+				[&] { shading_.front()->hide(); shadings_->show(); },
+				[&] { show(right_, false); },
+				[&] { show(std::vector<QWidget*>(left_.begin() + 2, left_.end()), false); },
+				[&] { shadings_->hide(); },
+				[&] { modeButton_->hide(); },
+				[&] { hamburger_->hide(); },
+			};
+			for (const auto& step : steps)
+			{
+				if (needed() <= width())
+					break;
+				step();
+			}
 
 			int x = gap;
 			auto put = [&](QWidget* widget, int after) {
@@ -773,20 +834,14 @@ namespace gmx::editor
 				put(widget, 0);
 			put(hamburger_, gap);
 			const int leftEnd = x;
-			int rightWidth = 0;
-			for (const auto* part : {&right_, &shading_})
-			{
-				if (!part->front()->isHidden())
-					rightWidth += WidthOf(*part, gap);
-			}
-			x = std::max(leftEnd, width() - rightWidth);
-			const int rightStart = x;
+			const int rightStart = std::max(leftEnd, width() - widthOf(right_, gap) - widthOf(shading_, gap));
+			x = rightStart;
 			for (const auto* part : {&right_, &shading_})
 			{
 				for (auto* widget : *part)
 					put(widget, gap);
 			}
-			x = leftEnd + (rightStart - leftEnd - WidthOf(middle_, gap)) / 2;
+			x = leftEnd + (rightStart - leftEnd - widthOf(middle_, gap)) / 2;
 			for (auto* widget : middle_)
 				put(widget, gap);
 		}
@@ -797,16 +852,19 @@ namespace gmx::editor
 		void mousePressEvent(QMouseEvent*) override {}
 		void contextMenuEvent(QContextMenuEvent* event) override
 		{
-			panel_.app.SetCurrent(&panel_);
-			QMenu menu(this);
-			FillMenu(menu, panel_.app, AreaMenu());
-			menu.exec(event->globalPos());
+			panel_.OpenAreaMenu(event->globalPos());
 		}
 
 	private:
 		ViewPanel& panel_;
 		Button* kind_;
+		Button* modeButton_ = nullptr;
 		Button* orientation_ = nullptr;
+		Button* pivot_ = nullptr;
+		Button* walk_ = nullptr;
+		Button* overlays_ = nullptr;
+		/// All four in one
+		Button* shadings_ = nullptr;
 		Button* hamburger_ = nullptr;
 		Mode mode_ = Mode::Object;
 		std::vector<QWidget*> left_;
@@ -835,12 +893,10 @@ namespace gmx::editor
 		void Update(bool shown)
 		{
 			auto panel = shown ? LastOperation(panel_.app.editor) : std::nullopt;
+			shown_ = panel.has_value();
 			if (panel)
-			{
 				view_->Show({}, {std::move(*panel)});
-				Place();
-			}
-			setVisible(panel.has_value());
+			Place();
 		}
 
 		void Place()
@@ -849,6 +905,14 @@ namespace gmx::editor
 			layout()->activate();
 			const int tall = sizeHint().height();
 			setGeometry(look.Px(12), panel_.height() - look.Px(12) - tall, look.Px(268), tall);
+			Fit();
+		}
+
+		/// Only where there's still a view beside and above it
+		void Fit()
+		{
+			const auto& look = Look::Get();
+			setVisible(shown_ && panel_.width() >= width() * 3 / 2 && panel_.height() >= height() + ViewPanel::HeaderHeight() + look.Px(24 + 60));
 		}
 
 	protected:
@@ -858,6 +922,7 @@ namespace gmx::editor
 	private:
 		ViewPanel& panel_;
 		PropertyView* view_;
+		bool shown_ = false;
 	};
 
 	ViewPanel::ViewPanel(Application& app, AreaHost& host, int area, const std::string& text) : Panel(app, host, area), state(ViewState::Parse(text))
@@ -865,6 +930,7 @@ namespace gmx::editor
 		canvas_ = new ViewCanvas(*this);
 		operation_ = new Operation(*this);
 		header_ = new Header(*this, KindButton(this));
+		canvas_->installEventFilter(this);
 		if (!app.editor.view)
 			app.editor.view = &state;
 	}
@@ -891,6 +957,13 @@ namespace gmx::editor
 	{
 		Panel::enterEvent(event);
 		app.editor.view = &state;
+	}
+
+	bool ViewPanel::eventFilter(QObject*, QEvent* event)
+	{
+		if (event->type() == QEvent::MouseButtonPress)
+			host.Use(*this);
+		return false;
 	}
 
 	void ViewPanel::Tell(Editor::What)
@@ -926,21 +999,45 @@ namespace gmx::editor
 	{
 		top_ = &top;
 		group_ = group;
-		Fill();
-		show();
-		raise();
+		const auto& look = Look::Get();
+		const bool roomy = top.width() >= Width() * 2 && top.height() >= ViewPanel::HeaderHeight() + look.Px(3 * 58);
+		if (roomy)
+		{
+			Fill();
+			raise();
+		}
+		setVisible(roomy);
+	}
+
+	void Sidebar::Use(ViewPanel& view)
+	{
+		if (used_ == &view)
+			return;
+		used_ = &view;
+		if (!isHidden())
+			Fill();
+	}
+
+	ViewPanel& Sidebar::Used() const
+	{
+		const auto used = std::ranges::find(views, used_);
+		return used != views.end() ? **used : *top_;
 	}
 
 	void Sidebar::Fill()
 	{
 		if (!top_)
 			return;
-		// the View tab is about the view the mouse was over
-		auto* view = top_;
-		for (auto* each : views)
-			view = &each->state == app_.editor.view ? each : view;
-		view_->Show({}, SidebarPanels(app_.editor, view->state, top_->state.sidebarTab));
+		auto panels = SidebarPanels(app_.editor, Used().state, top_->state.sidebarTab);
+		filled_ = !panels.empty();
+		view_->Show({}, std::move(panels));
 		Fit();
+	}
+
+	int Sidebar::Width() const
+	{
+		const auto& look = Look::Get();
+		return std::clamp(top_->width() / 3, look.Px(180), look.Px(236));
 	}
 
 	void Sidebar::Fit()
@@ -948,19 +1045,20 @@ namespace gmx::editor
 		if (!top_)
 			return;
 		const auto& look = Look::Get();
-		const int wide = std::min(look.Px(236), group_.width());
+		// only the tabs when there's nothing in this one
+		const int wide = filled_ ? Width() : look.Px(24);
 		// not over the menus of the view under it, unless there's hardly any room
 		const int above = top_->height() - ViewPanel::HeaderHeight(), whole = std::max(0, group_.height() - ViewPanel::HeaderHeight());
 		const int most = above >= look.Px(200) ? above : whole;
 		if (view_->layout())
 			view_->layout()->activate();
-		const int inside = view_->sizeHint().height();
-		const int least = look.Px(3 * 58 + 8);
-		const int tall = std::min(most, std::max(least, inside + look.Px(18)));
+		const int inside = filled_ ? view_->sizeHint().height() + look.Px(18) : 0;
+		const int tall = std::min(most, std::max(look.Px(3 * 58), inside));
 		const QRect to(group_.right() + 1 - wide, group_.y() + ViewPanel::HeaderHeight(), wide, tall);
 		if (geometry() != to)
 			setGeometry(to);
-		scroll_->setGeometry(look.Px(10), look.Px(8), wide - look.Px(40), std::max(0, tall - look.Px(8)));
+		scroll_->setVisible(filled_);
+		scroll_->setGeometry(look.Px(10), look.Px(8), std::max(0, wide - look.Px(40)), std::max(0, tall - look.Px(8)));
 	}
 
 	QRect Sidebar::TabAt(int i) const
@@ -1007,6 +1105,6 @@ namespace gmx::editor
 
 	void Sidebar::enterEvent(QEnterEvent*)
 	{
-		app_.SetCurrent(top_);
+		app_.SetCurrent(&Used());
 	}
 }

@@ -90,6 +90,16 @@ namespace gmx::editor
 		}
 	}
 
+	void AreaHost::Drop(Panel& panel)
+	{
+		if (app_.Current() == &panel)
+			app_.SetCurrent(nullptr);
+		if (auto* view = dynamic_cast<ViewPanel*>(&panel); view && app_.editor.view == &view->state)
+			app_.editor.view = nullptr;
+		panel.hide();
+		panel.deleteLater();
+	}
+
 	std::string AreaHost::Text()
 	{
 		Keep();
@@ -99,16 +109,10 @@ namespace gmx::editor
 	void AreaHost::Set(Areas areas)
 	{
 		for (auto& [area, panel] : panels_)
-		{
-			panel->hide();
-			panel->deleteLater();
-			if (app_.Current() == panel)
-				app_.SetCurrent(nullptr);
-			if (auto* view = dynamic_cast<ViewPanel*>(panel); view && app_.editor.view == &view->state)
-				app_.editor.view = nullptr;
-		}
+			Drop(*panel);
 		panels_.clear();
-		full_ = 0;
+		dragged_.reset();
+		held_ = 0;
 		areas_ = std::move(areas);
 		Arrange();
 	}
@@ -137,6 +141,8 @@ namespace gmx::editor
 					if (current)
 						static_cast<ViewPanel*>(PanelOf(id))->state.sidebar = current->state.sidebar;
 				}
+				if (current)
+					Use(*current);
 			}
 		}
 		for (const auto& [id, panel] : panels_)
@@ -180,16 +186,10 @@ namespace gmx::editor
 		std::erase_if(panels_, [&](auto& each) {
 			if (areas_.Find(each.first))
 				return false;
-			if (app_.Current() == each.second)
-				app_.SetCurrent(nullptr);
-			if (auto* view = dynamic_cast<ViewPanel*>(each.second); view && app_.editor.view == &view->state)
-				app_.editor.view = nullptr;
-			each.second->hide();
-			each.second->deleteLater();
+			Drop(*each.second);
 			return true;
 		});
-		if (!areas_.Find(full_))
-			full_ = 0;
+		const int full = areas_.Full();
 		for (const auto& [id, rect] : placed)
 		{
 			auto& panel = panels_[id];
@@ -199,8 +199,8 @@ namespace gmx::editor
 				const auto* kind = KindOf(area->kind);
 				panel = (kind ? kind : &PanelKinds().front())->make(app_, *this, id, area->state);
 			}
-			const bool shown = !full_ || full_ == id;
-			const auto to = full_ == id ? this->rect() : Of(rect);
+			const bool shown = !full || full == id;
+			const auto to = full == id ? this->rect() : Of(rect);
 			panel->setGeometry(to);
 			panel->setVisible(shown);
 		}
@@ -244,7 +244,7 @@ namespace gmx::editor
 				auto* sidebar = sidebars_[used++];
 				sidebar->views = views;
 				sidebar->Show(*top, all);
-				covered = sidebar->geometry();
+				covered = sidebar->isHidden() ? QRect() : sidebar->geometry();
 			}
 			for (auto* view : views)
 			{
@@ -263,23 +263,26 @@ namespace gmx::editor
 		}
 	}
 
+	void AreaHost::Use(ViewPanel& view)
+	{
+		for (auto* sidebar : sidebars_)
+		{
+			if (std::ranges::find(sidebar->views, &view) != sidebar->views.end())
+				sidebar->Use(view);
+		}
+	}
+
 	void AreaHost::SetKind(int id, const std::string& kind)
 	{
-		auto* area = areas_.Find(id);
+		const auto* area = areas_.Find(id);
 		if (!area || area->kind == kind)
 			return;
 		Keep();
-		area->kind = kind;
-		area->state.clear();
-		if (auto* panel = PanelOf(id))
+		areas_.SetKind(id, kind);
+		if (auto panel = panels_.find(id); panel != panels_.end())
 		{
-			if (auto* view = dynamic_cast<ViewPanel*>(panel); view && app_.editor.view == &view->state)
-				app_.editor.view = nullptr;
-			if (app_.Current() == panel)
-				app_.SetCurrent(nullptr);
-			panel->hide();
-			panel->deleteLater();
-			panels_.erase(id);
+			Drop(*panel->second);
+			panels_.erase(panel);
 		}
 		Arrange();
 	}
@@ -287,7 +290,7 @@ namespace gmx::editor
 	int AreaHost::Split(int area, bool sideBySide, double at)
 	{
 		const auto rect = RectOf(area);
-		if (full_ || (sideBySide ? rect.width() < Areas::MinWidth * 2 + Areas::Gap : rect.height() < Areas::MinHeight * 2 + Areas::Gap))
+		if (areas_.Full() || (sideBySide ? rect.width() < Areas::MinWidth * 2 + Areas::Gap : rect.height() < Areas::MinHeight * 2 + Areas::Gap))
 			return 0;
 		Keep();
 		const int added = areas_.Split(area, sideBySide, at);
@@ -295,25 +298,24 @@ namespace gmx::editor
 		return added;
 	}
 
-	int AreaHost::Add(int beside, Areas::Where where, const std::string& kind, const std::string& state)
+	int AreaHost::Add(int beside, Areas::Where where, Areas::Area area)
 	{
 		Keep();
-		if (where == Areas::Where::Over)
+		if (auto panel = panels_.find(beside); where == Areas::Where::Over && panel != panels_.end())
 		{
-			if (auto panel = panels_.find(beside); panel != panels_.end())
-			{
-				if (app_.Current() == panel->second)
-					app_.SetCurrent(nullptr);
-				if (auto* view = dynamic_cast<ViewPanel*>(panel->second); view && app_.editor.view == &view->state)
-					app_.editor.view = nullptr;
-				panel->second->hide();
-				panel->second->deleteLater();
-				panels_.erase(panel);
-			}
+			Drop(*panel->second);
+			panels_.erase(panel);
 		}
-		const int added = areas_.Add(beside, where, kind, state);
+		const int added = areas_.Add(beside, where, std::move(area));
 		Arrange();
 		return added;
+	}
+
+	void AreaHost::Join(int area, int over)
+	{
+		Keep();
+		if (areas_.Join(area, over, Whole()) || areas_.Move(area, over, Areas::Where::Over))
+			Arrange();
 	}
 
 	void AreaHost::Close(int area)
@@ -341,16 +343,18 @@ namespace gmx::editor
 	void AreaHost::ToggleQuad(int area)
 	{
 		const auto* found = areas_.Find(area);
-		if (!found || found->kind != "view" || full_)
+		if (!found || found->kind != "view" || areas_.Full())
 			return;
 		for (const auto& group : areas_.Groups("view"))
 		{
 			if (group.size() != 4 || std::ranges::find(group, area) == group.end())
 				continue;
 			Keep();
+			// the one in perspective is what the others were made from
+			const auto kept = std::ranges::find_if(group, [&](int id) { return !ViewState::Parse(areas_.Find(id)->state).camera.orthographic; });
 			for (int id : group)
 			{
-				if (id != area)
+				if (id != (kept != group.end() ? *kept : group.front()))
 					areas_.Close(id);
 			}
 			Arrange();
@@ -373,7 +377,7 @@ namespace gmx::editor
 
 	void AreaHost::Maximize(int area)
 	{
-		full_ = full_ ? 0 : area;
+		areas_.SetFull(areas_.Full() ? 0 : area);
 		Arrange();
 	}
 
@@ -384,10 +388,10 @@ namespace gmx::editor
 		if (!area || (!copy && areas_.Count() == 1))
 			return;
 		const auto rect = RectOf(id);
-		const auto kind = area->kind, state = area->state;
+		const auto pulled = *area;
 		if (!copy)
 			Close(id);
-		app_.OpenWindow(kind, state, QRect(global - QPoint(Look::Get().Px(40), 0), rect.size()));
+		app_.OpenWindow(Areas(pulled), QRect(global - QPoint(Look::Get().Px(40), 0), rect.size()));
 	}
 
 	AreaHost::Plan AreaHost::PlanFor(int area, const QPoint& from, const QPoint& to, Qt::KeyboardModifiers keys) const
@@ -434,7 +438,9 @@ namespace gmx::editor
 		}
 		plan.what = Plan::What::Move;
 		const double nearest = std::min({x, 1.0 - x, y, 1.0 - y});
-		if (nearest < 0.25)
+		if (nearest >= 0.25 && plan.host == this)
+			plan.what = Plan::What::Join;
+		else if (nearest < 0.25)
 			plan.where = nearest == x ? Areas::Where::Left : nearest == 1.0 - x ? Areas::Where::Right : nearest == y ? Areas::Where::Above : Areas::Where::Below;
 		return plan;
 	}
@@ -448,7 +454,7 @@ namespace gmx::editor
 			const int x = rect.x() + static_cast<int>(plan.at * rect.width()), y = rect.y() + static_cast<int>(plan.at * rect.height());
 			preview_->Show({}, plan.sideBySide ? QLine(x, rect.top(), x, rect.bottom()) : QLine(rect.left(), y, rect.right(), y));
 		}
-		else if (plan.what == Plan::What::Move || plan.what == Plan::What::Swap)
+		else if (plan.what == Plan::What::Move || plan.what == Plan::What::Join || plan.what == Plan::What::Swap)
 		{
 			auto rect = plan.host->RectOf(plan.area);
 			const int halfWide = rect.width() / 2, halfTall = rect.height() / 2;
@@ -482,6 +488,9 @@ namespace gmx::editor
 		case Plan::What::Swap:
 			Swap(area, plan.area);
 			break;
+		case Plan::What::Join:
+			Join(area, plan.area);
+			break;
 		case Plan::What::PullOut:
 			PullOut(area, at, false);
 			break;
@@ -495,7 +504,7 @@ namespace gmx::editor
 					return;
 				Keep();
 				const auto moved = *areas_.Find(area);
-				plan.host->Add(plan.area, plan.where, moved.kind, moved.state);
+				plan.host->Add(plan.area, plan.where, moved);
 				Close(area);
 			}
 			break;
@@ -506,7 +515,7 @@ namespace gmx::editor
 
 	int AreaHost::CornerAt(const QPoint& at) const
 	{
-		if (full_)
+		if (areas_.Full())
 			return 0;
 		const int size = Look::Get().Px(7);
 		for (const auto& placed : areas_.Place(Whole()))
@@ -535,10 +544,7 @@ namespace gmx::editor
 		if (event.type() == QEvent::MouseMove)
 			ShowPlan(held_, PlanFor(held_, heldFrom_, to, event.modifiers()));
 		else if (event.type() == QEvent::MouseButtonPress && event.button() == Qt::RightButton)
-		{
-			held_ = 0;
-			HidePreviews();
-		}
+			CancelDrag();
 		else if (event.type() == QEvent::MouseButtonRelease && event.button() == Qt::LeftButton)
 		{
 			HidePreviews();
@@ -548,9 +554,25 @@ namespace gmx::editor
 		return true;
 	}
 
+	bool AreaHost::CancelDrag()
+	{
+		if (std::exchange(held_, 0))
+		{
+			HidePreviews();
+			return true;
+		}
+		if (!dragged_)
+			return false;
+		dragged_.reset();
+		unsetCursor();
+		areas_.SetShares(before_);
+		Arrange();
+		return true;
+	}
+
 	std::optional<Areas::Edge> AreaHost::EdgeAt(const QPoint& at) const
 	{
-		if (full_)
+		if (areas_.Full())
 			return std::nullopt;
 		for (const auto& edge : areas_.Edges(Whole()))
 		{
@@ -573,8 +595,11 @@ namespace gmx::editor
 	void AreaHost::mousePressEvent(QMouseEvent* event)
 	{
 		const auto at = event->position().toPoint();
+		if (event->button() == Qt::RightButton && CancelDrag())
+			return;
 		if (event->button() != Qt::LeftButton || !(dragged_ = EdgeAt(at)))
 			return;
+		before_ = areas_.Shares();
 		grabbed_ = dragged_->sideways ? at.y() - dragged_->rect.y : at.x() - dragged_->rect.x;
 	}
 
@@ -587,6 +612,8 @@ namespace gmx::editor
 			setCursor(!edge ? Qt::ArrowCursor : edge->sideways ? Qt::SplitVCursor : Qt::SplitHCursor);
 			return;
 		}
+		// from where it was, what it pushed on the way comes back
+		areas_.SetShares(before_);
 		areas_.Drag(*dragged_, (dragged_->sideways ? at.y() : at.x()) - grabbed_, Whole());
 		Arrange();
 	}
@@ -627,8 +654,8 @@ namespace gmx::editor
 		else
 			add("Horizontal Split", [this, a, part] { Split(a, false, part(a, false)); });
 		menu.addSeparator();
-		add(edge->sideways ? "Join Up" : "Join Left", [this, a, b] { Move(b, a, Areas::Where::Over); });
-		add(edge->sideways ? "Join Down" : "Join Right", [this, a, b] { Move(a, b, Areas::Where::Over); });
+		add(edge->sideways ? "Join Up" : "Join Left", [this, a, b] { Join(b, a); });
+		add(edge->sideways ? "Join Down" : "Join Right", [this, a, b] { Join(a, b); });
 		menu.addSeparator();
 		add("Swap Areas", [this, a, b] { Swap(a, b); });
 		menu.exec(event->globalPos());

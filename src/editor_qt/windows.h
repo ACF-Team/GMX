@@ -24,18 +24,23 @@ namespace gmx::editor
 		static const std::vector<std::string>& Layouts();
 		const std::string& Layout() const { return layout_; }
 		void SetLayout(const std::string& layout);
+		/// The current one's areas as they come with the editor
+		void ResetLayout();
 		/// Everything but the areas' arrangement is made again
 		void Again();
 		void Tell(Editor::What what);
 		void ToggleTools();
-		/// Puts the layouts in the preferences
+		/// Puts the layouts and where the windows are in the preferences
 		void Keep();
+		/// Puts the tools back while they're dragged. False when they aren't
+		bool CancelDrag();
 		/// In the status bar until something else happens
 		void ShowMessage(const QString& text);
 
 	protected:
 		void paintEvent(QPaintEvent*) override;
 		void closeEvent(QCloseEvent*) override;
+		void showEvent(QShowEvent*) override;
 
 	private:
 		class Tabs;
@@ -44,6 +49,9 @@ namespace gmx::editor
 		class Status;
 
 		void Make();
+		Areas AreasOf(const std::string& layout) const;
+		/// The pulled out ones from the last run
+		void OpenWindows();
 		static std::string DefaultLayout(const std::string& layout);
 
 		Application& app_;
@@ -54,6 +62,7 @@ namespace gmx::editor
 		Tools* tools_ = nullptr;
 		Status* status_ = nullptr;
 		bool closing_ = false;
+		bool shown_ = false;
 	};
 
 	/// A panel pulled out of the main window, and what's put beside it

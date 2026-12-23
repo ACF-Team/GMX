@@ -2,6 +2,7 @@
 
 #include "editor_qt/area_host.h"
 #include "editor_qt/game_views.h"
+#include "editor_qt/logic/settings.h"
 #include "editor_qt/logic/view_picture.h"
 #include "editor_qt/look.h"
 #include "editor_qt/preferences.h"
@@ -94,6 +95,7 @@ namespace gmx::editor
 			Look::Get().Load(folder_ + "/themes");
 		}
 		editor.keymap.Read(store.Get("keymap"));
+		TakeSettings(editor, store);
 		Look::Get().Use(store.Get("theme", "Light"), store.Number("scale", 1.0));
 		QApplication::setWindowIcon(Look::Get().IconOf("world", Color::Selected));
 		flush_ = new QTimer(this);
@@ -101,8 +103,6 @@ namespace gmx::editor
 		QObject::connect(flush_, &QTimer::timeout, this, [this] { Flush(); });
 		Hook();
 		main_ = std::make_unique<MainWindow>(*this);
-		const auto size = Q(store.Get("size", "1600 900")).split(' ');
-		main_->resize(std::clamp(size.value(0).toInt(), 640, 16384), std::clamp(size.value(1).toInt(), 400, 16384));
 		main_->Tell(Editor::What::Map);
 		editor.Watch([this](Editor::What what) {
 			told_ |= 1u << static_cast<unsigned>(what);
@@ -169,6 +169,7 @@ namespace gmx::editor
 			const auto count = static_cast<std::ptrdiff_t>(layouts.size());
 			main_->SetLayout(layouts[static_cast<std::size_t>((now + by + count) % count)]);
 		};
+		window.resetLayout = [this] { main_->ResetLayout(); };
 		window.toolbar = [this] { main_->ToggleTools(); };
 		// on the area the mouse is over
 		auto area = [this](auto fn) {
@@ -199,8 +200,14 @@ namespace gmx::editor
 
 	AreaHost& Application::OpenWindow(const std::string& kind, const std::string& state, const QRect& at)
 	{
-		auto* window = new PanelWindow(*this, Areas(kind, state));
-		window->setGeometry(at);
+		return OpenWindow(Areas(kind, state), at);
+	}
+
+	AreaHost& Application::OpenWindow(Areas areas, const QRect& at)
+	{
+		auto* window = new PanelWindow(*this, std::move(areas));
+		if (!at.isNull())
+			window->setGeometry(at);
 		Show(*window);
 		return window->Host();
 	}
@@ -264,7 +271,10 @@ namespace gmx::editor
 				continue;
 			const auto what = static_cast<Editor::What>(i);
 			if (what == Editor::What::Map)
+			{
 				ShowLevel();
+				TakeFgds(editor, store);
+			}
 			for (auto* host : std::vector(hosts_))
 				host->Tell(what);
 		}
@@ -328,10 +338,19 @@ namespace gmx::editor
 	bool Application::eventFilter(QObject* watched, QEvent* event)
 	{
 		if (watched->isWindowType())
+		{
+			if (event->type() == QEvent::KeyPress && static_cast<QKeyEvent*>(event)->key() == Qt::Key_Escape && CancelDrags())
+				return true;
 			return HandleCorners(*watched, *event);
+		}
 		if (event->type() != QEvent::KeyPress || !watched->isWidgetType())
 			return false;
 		return PressKey(*static_cast<QWidget*>(watched), *static_cast<QKeyEvent*>(event));
+	}
+
+	bool Application::CancelDrags()
+	{
+		return main_->CancelDrag() || std::ranges::any_of(hosts_, &AreaHost::CancelDrag);
 	}
 
 	void Application::Later(std::function<void()> fn)
@@ -461,6 +480,8 @@ namespace gmx::editor
 
 	void Application::UseLook(const std::string& theme, double scale)
 	{
+		if (theme == Look::Get().Current().name && scale == Look::Get().Scale())
+			return;
 		HideTip();
 		Look::Get().Use(theme, scale);
 		store.Set("theme", Look::Get().Current().name);
@@ -499,9 +520,8 @@ namespace gmx::editor
 	void Application::SavePreferences()
 	{
 		main_->Keep();
+		KeepSettings(editor, store);
 		store.Set("keymap", editor.keymap.Text());
-		if (!main_->isMaximized() && !main_->isFullScreen())
-			store.Set("size", std::to_string(main_->width()) + " " + std::to_string(main_->height()));
 		if (folder_.isEmpty())
 			return;
 		QDir().mkpath(folder_);

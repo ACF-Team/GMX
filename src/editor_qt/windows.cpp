@@ -12,6 +12,8 @@
 #include <QMenu>
 #include <QMouseEvent>
 #include <QPainter>
+#include <QScreen>
+#include <QTimer>
 #include <QVBoxLayout>
 
 #include <algorithm>
@@ -46,23 +48,72 @@ namespace gmx::editor
 		private:
 			bool sideways_;
 		};
+
+		/// "10 20 1600 900", with " max" for one that's maximized
+		std::string PlaceOf(const QWidget& window)
+		{
+			const auto at = window.isMaximized() || window.isFullScreen() ? window.normalGeometry() : window.geometry();
+			return QString("%1 %2 %3 %4%5").arg(at.x()).arg(at.y()).arg(at.width()).arg(at.height()).arg(window.isMaximized() ? " max" : "").toStdString();
+		}
+
+		/// Moved to where it can be reached, when the screen it was on is gone
+		QRect OnScreen(QRect at)
+		{
+			const auto all = QGuiApplication::screens();
+			// enough of its top to get hold of
+			const QRect top(at.x(), at.y(), at.width(), 24);
+			const auto reached = [&](const QScreen* screen) { const auto part = screen->availableGeometry().intersected(top); return part.width() >= std::min(40, at.width()) && part.height() >= 12; };
+			if (std::ranges::none_of(all, reached))
+			{
+				const auto screen = QGuiApplication::primaryScreen()->availableGeometry();
+				at.setSize(at.size().boundedTo(screen.size()));
+				at.moveCenter(screen.center());
+			}
+			return at;
+		}
+
+		void PutAt(QWidget& window, const std::string& place)
+		{
+			const auto parts = Q(place).split(' ');
+			if (parts.size() < 4)
+				return;
+			const auto number = [&](qsizetype i) { return std::clamp(parts[i].toInt(), -100000, 100000); };
+			window.setGeometry(OnScreen({number(0), number(1), std::max(1, number(2)), std::max(1, number(3))}));
+			if (parts.value(4) == "max")
+				window.setWindowState(Qt::WindowMaximized);
+		}
 	}
 
-	/// The names of the layouts
+	/// The names of the layouts, or only the current one with a list when there's no room
 	class MainWindow::Tabs : public QWidget
 	{
 	public:
 		Tabs(QWidget* parent, MainWindow& window) : QWidget(parent), window_(window)
 		{
+			setFixedHeight(Look::Get().Px(32));
+			setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
+			setMouseTracking(true);
+			Update();
+		}
+
+		void Update()
+		{
+			setMinimumWidth(WidthOf(window_.Layout()) + Arrow());
+			update();
+		}
+
+		QSize sizeHint() const override
+		{
 			int width = 0;
 			for (const auto& layout : Layouts())
 				width += WidthOf(layout);
-			setFixedSize(width, Look::Get().Px(32));
-			setMouseTracking(true);
+			return {width, Look::Get().Px(32)};
 		}
 
 	protected:
 		static int WidthOf(const std::string& layout) { return Look::Get().TextWidth(Q(layout)) + Look::Get().Px(28); }
+		static int Arrow() { return Look::Get().Px(20); }
+		bool Short() const { return width() < sizeHint().width(); }
 
 		int At(double x) const
 		{
@@ -79,6 +130,14 @@ namespace gmx::editor
 		{
 			const auto& look = Look::Get();
 			QPainter painter(this);
+			if (Short())
+			{
+				const QRect place(0, look.Px(4), minimumWidth(), look.Px(28));
+				painter.fillRect(place, look(Color::Window));
+				look.Text(painter, place.adjusted(look.Px(14), 0, -Arrow(), 0), Q(window_.Layout()), look(Color::Text));
+				look.Icon(painter, "down", QRect(place.right() + 1 - look.Px(24), place.y() + look.Px(6), look.Px(16), look.Px(16)), look(Color::Text));
+				return;
+			}
 			int x = 0;
 			for (int i = 0; i < static_cast<int>(Layouts().size()); ++i)
 			{
@@ -94,7 +153,16 @@ namespace gmx::editor
 
 		void mousePressEvent(QMouseEvent* event) override
 		{
-			if (const int i = At(event->position().x()); i >= 0 && event->button() == Qt::LeftButton)
+			if (event->button() != Qt::LeftButton)
+				return;
+			if (Short())
+			{
+				std::vector<Choice> layouts;
+				for (const auto& layout : Layouts())
+					layouts.push_back({layout, layout});
+				ChooseFrom(*this, layouts, window_.Layout(), [this](const std::string& to) { window_.SetLayout(to); });
+			}
+			else if (const int i = At(event->position().x()); i >= 0)
 				window_.SetLayout(Layouts()[static_cast<std::size_t>(i)]);
 		}
 
@@ -128,27 +196,32 @@ namespace gmx::editor
 			layout->setSpacing(look.Px(2));
 			for (const auto& group : TopBar())
 			{
+				auto& part = parts_.emplace_back();
 				for (const auto& command : group)
 				{
 					auto* button = CommandButton(this, app, command, true);
-					layout->addWidget(button);
+					part.push_back(button);
 					buttons_.emplace_back(button, command);
 					if (command == "grid.smaller")
-						layout->addWidget(MakeGrid());
+						part.push_back(MakeGrid());
 				}
-				layout->addWidget(new Divider(this, false));
+				part.push_back(new Divider(this, false));
+				for (auto* widget : part)
+					layout->addWidget(widget);
 			}
-			layout->addSpacing(look.Px(4));
-			auto* text = new Label(this);
-			layout->addWidget(text);
-			layout->addSpacing(look.Px(6));
+			label_ = new Label(this);
 			slider_ = new Slider(this, Editor::MinSpeed, Editor::MaxSpeed);
 			slider_->changed = [&app](double to) { app.editor.SetSpeed(to); };
-			layout->addWidget(slider_);
-			layout->addSpacing(look.Px(4));
 			speed_ = new NumberField(this, Speed());
 			speed_->setFixedWidth(look.Px(64));
-			layout->addWidget(speed_);
+			SetTip(*slider_, "Movement Speed");
+			SetTip(*speed_, "Movement Speed");
+			layout->addSpacing(look.Px(4));
+			for (auto* widget : std::initializer_list<QWidget*>{label_, slider_, speed_})
+			{
+				layout->addWidget(widget);
+				layout->addSpacing(look.Px(4));
+			}
 			layout->addStretch(1);
 			Update();
 		}
@@ -168,6 +241,32 @@ namespace gmx::editor
 		}
 
 	protected:
+		/// What's in menus too goes first when there's no room
+		void Fit()
+		{
+			const auto& look = Look::Get();
+			std::vector<std::vector<QWidget*>> order{{slider_}, {label_}, parts_[2], parts_[3], parts_[4], parts_[0], parts_[1]};
+			int width = look.Px(6 + 6 + 4 + 4 * 3);
+			const auto widthOf = [&](const std::vector<QWidget*>& widgets) {
+				int all = 0;
+				for (const auto* widget : widgets)
+					all += std::max(widget->minimumWidth(), widget->sizeHint().width()) + look.Px(2);
+				return all;
+			};
+			width += widthOf({slider_, label_, speed_});
+			for (const auto& part : parts_)
+				width += widthOf(part);
+			for (const auto& part : order)
+			{
+				const bool shown = width <= this->width();
+				width -= shown ? 0 : widthOf(part);
+				for (auto* widget : part)
+					widget->setVisible(shown);
+			}
+		}
+
+		void resizeEvent(QResizeEvent*) override { Fit(); }
+
 		class Label : public QWidget
 		{
 		public:
@@ -248,7 +347,9 @@ namespace gmx::editor
 	private:
 		Application& app_;
 		std::vector<std::pair<Button*, std::string>> buttons_;
+		std::vector<std::vector<QWidget*>> parts_;
 		GridBox* grid_ = nullptr;
+		Label* label_;
 		Slider* slider_;
 		NumberField* speed_;
 	};
@@ -262,6 +363,45 @@ namespace gmx::editor
 			setObjectName("tools");
 			setFixedWidth(Look::Get().Px(40));
 			Make();
+		}
+
+		/// "left", "right", or how far from the window's corner it is when it's pulled off
+		std::string Place() const
+		{
+			if (!isWindow())
+				return home_->layout()->indexOf(this) == 0 ? "left" : "right";
+			const auto at = pos() - home_->window()->pos();
+			return std::to_string(at.x()) + " " + std::to_string(at.y());
+		}
+
+		void Put(const std::string& place)
+		{
+			const auto parts = Q(place).split(' ');
+			auto* row = static_cast<QHBoxLayout*>(home_->layout());
+			const bool shown = !isHidden();
+			row->removeWidget(this);
+			if (parts.size() == 2)
+			{
+				PullOff();
+				move(OnScreen({home_->window()->pos() + QPoint(parts[0].toInt(), parts[1].toInt()), size()}).topLeft());
+			}
+			else
+			{
+				if (isWindow())
+					setParent(home_, Qt::Widget);
+				row->insertWidget(place == "right" ? row->count() : 0, this);
+			}
+			setVisible(shown);
+		}
+
+		bool CancelDrag()
+		{
+			if (!std::exchange(held_, std::nullopt))
+				return false;
+			if (isWindow())
+				releaseMouse();
+			Put(from_);
+			return true;
 		}
 
 		void Update()
@@ -300,6 +440,7 @@ namespace gmx::editor
 				{
 					auto* button = CommandButton(body_, app_, tool, true);
 					button->SetIconSize(20);
+					SetTip(*button, Q(app_.editor.commands.Find(tool)->text), KeyTextOf(app_, tool), TipPlace::Beside);
 					layout->addWidget(button);
 					buttons_.emplace_back(button, tool);
 				}
@@ -317,12 +458,21 @@ namespace gmx::editor
 			painter.fillRect(rect(), look(Color::Panel));
 			for (int x = look.Px(10); x < width() - look.Px(8); x += look.Px(5))
 				painter.fillRect(x, look.Px(5), look.Px(2), look.Px(2), look(Color::Check));
+			if (isWindow())
+			{
+				painter.setPen(look(Color::Line));
+				painter.drawRect(rect().adjusted(0, 0, -1, -1));
+			}
 		}
 
 		void mousePressEvent(QMouseEvent* event) override
 		{
-			if (event->button() == Qt::LeftButton && event->position().y() < Look::Get().Px(16))
-				held_ = event->position().toPoint();
+			if (event->button() == Qt::RightButton && CancelDrag())
+				return;
+			if (event->button() != Qt::LeftButton || event->position().y() >= Look::Get().Px(16))
+				return;
+			held_ = event->position().toPoint();
+			from_ = Place();
 		}
 
 		void mouseMoveEvent(QMouseEvent* event) override
@@ -334,10 +484,7 @@ namespace gmx::editor
 			{
 				if ((event->position().toPoint() - *held_).manhattanLength() < Look::Get().Px(20))
 					return;
-				const int tall = body_->sizeHint().height();
-				setParent(home_->window(), Qt::Tool | Qt::FramelessWindowHint);
-				setAttribute(Qt::WA_ShowWithoutActivating);
-				resize(width(), tall);
+				PullOff();
 				move(global - *held_);
 				show();
 				grabMouse();
@@ -355,11 +502,16 @@ namespace gmx::editor
 			const int near = Look::Get().Px(30);
 			if (!home_->rect().contains(at) || (at.x() > near && at.x() < home_->width() - near))
 				return;
-			auto* row = static_cast<QHBoxLayout*>(home_->layout());
-			setParent(home_, Qt::Widget);
-			row->removeWidget(this);
-			row->insertWidget(at.x() <= near ? 0 : row->count(), this);
+			Put(at.x() <= near ? "left" : "right");
 			show();
+		}
+
+		void PullOff()
+		{
+			const int tall = body_->sizeHint().height();
+			setParent(home_->window(), Qt::Tool | Qt::FramelessWindowHint);
+			setAttribute(Qt::WA_ShowWithoutActivating);
+			resize(width(), tall);
 		}
 
 	private:
@@ -368,6 +520,8 @@ namespace gmx::editor
 		QWidget* body_ = nullptr;
 		Mode mode_ = Mode::Object;
 		std::optional<QPoint> held_;
+		/// Where it was when it was taken hold of
+		std::string from_;
 		std::vector<std::pair<Button*, std::string>> buttons_;
 	};
 
@@ -439,7 +593,7 @@ namespace gmx::editor
 				state.camera.LookFrom(*side);
 			return Areas("view", state.Text()).Text();
 		};
-		const std::string side = " 0.198718 column(0.359408 objects{} 0.640592 properties{2})";
+		const std::string side = " 0.198718 column(0.359408 objects{} 0.640592 properties{1})";
 		const auto lit = view(Shading::Lit);
 		if (layout == "Modeling")
 		{
@@ -462,13 +616,16 @@ namespace gmx::editor
 		layout_ = app.store.Get("layout", "Layout");
 		if (std::ranges::find(Layouts(), layout_) == Layouts().end())
 			layout_ = "Layout";
+		resize(1600, 900);
+		PutAt(*this, app.store.Get("window"));
 		Make();
 	}
 
 	void MainWindow::Make()
 	{
 		const auto& look = Look::Get();
-		setMinimumSize(look.Px(640), look.Px(400));
+		// never more than the screen, a big scale has to be got out of again
+		setMinimumSize(QSize(look.Px(640), look.Px(400)).boundedTo(screen()->availableSize() * 0.9));
 		auto* all = new QVBoxLayout(this);
 		all->setContentsMargins(0, 0, 0, 0);
 		all->setSpacing(0);
@@ -486,19 +643,24 @@ namespace gmx::editor
 		{
 			auto* button = new Button(top, {}, Q(item.text), false, Button::Style::Menu);
 			button->menu = [this, items = item.items](QMenu& menu) { FillMenu(menu, app_, items); };
+			button->setFixedWidth(button->sizeHint().width());
 			row->addWidget(button);
 		}
 		row->addSpacing(look.Px(13));
 		tabs_ = new Tabs(top, *this);
 		row->addWidget(tabs_);
-		row->addStretch(1);
+		// after the tabs have what they need
+		row->addItem(new QSpacerItem(0, 0, QSizePolicy::MinimumExpanding));
 		auto* play = new Button(top, "play", "Play");
 		play->clicked = [this] { app_.Run("map.play"); };
 		SetTip(*play, "Play", KeyTextOf(app_, "map.play"));
 		play->setEnabled(app_.editor.commands.CanRun("map.play"));
+		play->setFixedWidth(play->sizeHint().width());
 		row->addWidget(play);
 		auto* how = new Button(top, "down");
 		how->setEnabled(play->isEnabled());
+		how->setFixedWidth(how->sizeHint().width());
+		SetTip(*how, "Play Options");
 		row->setSpacing(look.Px(6));
 		row->addSpacing(-look.Px(2));
 		row->addWidget(how);
@@ -514,11 +676,9 @@ namespace gmx::editor
 		across->setSpacing(Areas::Gap);
 		tools_ = new Tools(middle, app_);
 		across->addWidget(tools_);
-		auto areas = Areas::Parse(app_.store.Get("areas." + layout_, DefaultLayout(layout_)));
-		if (!areas)
-			areas = Areas::Parse(DefaultLayout(layout_));
-		host_ = new AreaHost(middle, app_, std::move(*areas), false);
+		host_ = new AreaHost(middle, app_, AreasOf(layout_), false);
 		across->addWidget(host_, 1);
+		tools_->Put(app_.store.Get("tools.place", "left"));
 		tools_->setVisible(app_.store.Is("tools", true));
 		all->addWidget(middle, 1);
 		all->addSpacing(Areas::Gap);
@@ -526,10 +686,61 @@ namespace gmx::editor
 		all->addWidget(status_);
 	}
 
+	Areas MainWindow::AreasOf(const std::string& layout) const
+	{
+		auto areas = Areas::Parse(app_.store.Get("areas." + layout));
+		return areas ? std::move(*areas) : std::move(*Areas::Parse(DefaultLayout(layout)));
+	}
+
 	void MainWindow::Keep()
 	{
-		app_.store.Set("layout", layout_);
-		app_.store.Set("areas." + layout_, host_->Text());
+		auto& store = app_.store;
+		store.Set("layout", layout_);
+		store.Set("areas." + layout_, host_->Text());
+		store.Set("tools.place", tools_->Place());
+		// before that the last run's are still there to be opened
+		if (!shown_)
+			return;
+		store.Set("window", PlaceOf(*this));
+		for (const auto& window : store.Under("windows."))
+			store.Remove("windows." + window);
+		int count = 0;
+		for (auto* host : app_.Hosts())
+		{
+			if (host->PulledOut())
+				store.Set("windows." + std::to_string(count++), PlaceOf(*host->window()) + "\n" + host->Text());
+		}
+	}
+
+	void MainWindow::OpenWindows()
+	{
+		for (const auto& name : app_.store.Under("windows."))
+		{
+			const auto text = app_.store.Get("windows." + name);
+			const auto line = text.find('\n');
+			if (auto areas = line != text.npos ? Areas::Parse(std::string_view(text).substr(line + 1)) : std::nullopt)
+				PutAt(*app_.OpenWindow(std::move(*areas), {}).window(), text.substr(0, line));
+		}
+	}
+
+	void MainWindow::showEvent(QShowEvent*)
+	{
+		if (std::exchange(shown_, true))
+			return;
+		tools_->setVisible(app_.store.Is("tools", true));
+		// in front of this one
+		QTimer::singleShot(0, this, [this] { OpenWindows(); });
+	}
+
+	void MainWindow::ResetLayout()
+	{
+		host_->Set(std::move(*Areas::Parse(DefaultLayout(layout_))));
+		app_.editor.Tell(Editor::What::View);
+	}
+
+	bool MainWindow::CancelDrag()
+	{
+		return tools_->CancelDrag();
 	}
 
 	void MainWindow::SetLayout(const std::string& layout)
@@ -538,9 +749,8 @@ namespace gmx::editor
 			return;
 		Keep();
 		layout_ = layout;
-		auto areas = Areas::Parse(app_.store.Get("areas." + layout_, DefaultLayout(layout_)));
-		host_->Set(areas ? std::move(*areas) : std::move(*Areas::Parse(DefaultLayout(layout_))));
-		tabs_->update();
+		host_->Set(AreasOf(layout_));
+		tabs_->Update();
 	}
 
 	void MainWindow::Again()
@@ -560,9 +770,10 @@ namespace gmx::editor
 		Make();
 		for (auto* widget : findChildren<QWidget*>(Qt::FindDirectChildrenOnly))
 		{
-			if (!old.contains(widget))
+			if (!old.contains(widget) && widget != tools_)
 				widget->show();
 		}
+		tools_->setVisible(app_.store.Is("tools", true));
 	}
 
 	void MainWindow::Tell(Editor::What)

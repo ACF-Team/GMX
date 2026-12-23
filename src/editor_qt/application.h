@@ -1,5 +1,6 @@
 #pragma once
 
+#include "editor_qt/logic/areas.h"
 #include "editor_qt/logic/editor.h"
 #include "editor_qt/logic/store.h"
 
@@ -54,6 +55,7 @@ namespace gmx::editor
 
 		/// A window with one panel
 		AreaHost& OpenWindow(const std::string& kind, const std::string& state, const QRect& at);
+		AreaHost& OpenWindow(Areas areas, const QRect& at);
 		void OpenPreferences(const std::string& section = {});
 		QWidget* Preferences() const { return preferences_; }
 		/// Where the mouse is, or null
@@ -91,6 +93,8 @@ namespace gmx::editor
 		void LetGo(LoadedMap map);
 		/// On this object's thread
 		void Later(std::function<void()> fn);
+		/// Of a window's own parts. False when none was dragged
+		bool CancelDrags();
 		bool HandleCorners(QObject& watched, QEvent& event);
 		bool PressKey(const QWidget& widget, QKeyEvent& event);
 		QString DefaultFolder() const;

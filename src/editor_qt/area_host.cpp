@@ -155,7 +155,8 @@ namespace gmx::editor
 		}
 		for (const auto& [id, panel] : panels_)
 		{
-			if (!panel->isHidden())
+			// one that's out of sight has to look at another map too
+			if (!panel->isHidden() || what == Editor::What::Map)
 				panel->Tell(what);
 		}
 		ArrangeSidebars();

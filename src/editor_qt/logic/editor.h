@@ -12,9 +12,11 @@
 #include <expected>
 #include <filesystem>
 #include <functional>
+#include <map>
 #include <memory>
 #include <optional>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace gmx::editor
@@ -75,6 +77,8 @@ namespace gmx::editor
 		std::unique_ptr<ObjectTree> tree;
 		std::unique_ptr<SpatialIndex> places;
 		std::size_t objects = 0;
+		/// Where a player starts, if there's a place for one
+		std::optional<math::Vector3d> start;
 
 		static LoadedMap New();
 		static LoadedMap From(std::unique_ptr<Document> document, std::string name);
@@ -96,6 +100,8 @@ namespace gmx::editor
 			/// Another map
 			Map,
 			Objects,
+			/// The search or filter of the object list
+			Rows,
 			Selection,
 			/// The tool, mode, grid and the like
 			Tools,
@@ -153,11 +159,24 @@ namespace gmx::editor
 		const Object* Active() const;
 		/// Itself or a folder it's in
 		bool IsHidden(const Object& object) const;
+		/// Those with an output that goes to a name, in order of their ids
+		std::vector<ObjectPtr> SendersTo(const SharedText& name) const;
 		std::size_t ObjectCount() const { return map_.objects; }
-		/// Without folders
+		const std::optional<math::Vector3d>& PlayerStart() const { return map_.start; }
+		/// Without folders, but with what's in the selected ones
 		std::size_t SelectedObjects() const;
+		/// Itself or a folder it's in
+		bool IsSelected(const Object& object) const;
+		/// As many of them as there are up to most, with what's in the selected folders. One can be there twice
+		std::vector<ObjectPtr> SomeSelected(std::size_t most) const;
 
+		/// add leaves the others, and takes it out when it's one already
 		void Select(Id id, bool add);
+		/// A click in a view, from its middle. Again at the same place selects what's behind. add makes a selected object
+		/// the active one first, as in Blender
+		void Click(const ViewState& in, const Camera& camera, double x, double y, bool add);
+		/// Selects what's there before a menu opens, when nothing there is yet
+		void ClickForMenu(const ViewState& in, const Camera& camera, double x, double y);
 		/// Adds a run of the object list
 		void SelectRows(std::size_t from, std::size_t to);
 		void Tell(What what);
@@ -199,6 +218,7 @@ namespace gmx::editor
 		ViewState* view = nullptr;
 
 		Mode mode = Mode::Object;
+		void SetMode(Mode to);
 		/// Vertices, edges, faces
 		int selectMode = 0;
 		std::string tool = "tool.select_box";
@@ -222,19 +242,45 @@ namespace gmx::editor
 		void AddMeshCommands();
 		void AddUnusable(const char* place, std::initializer_list<std::array<const char*, 3>> commands);
 		void OnEdit(const Edit& edit);
+		/// Edit Mode is only for the mesh it was started on
+		bool LeavesEditMode();
+		void Undo(bool again);
+		using SelectionPtr = std::shared_ptr<const Selection>;
+		SelectionPtr KeepSelection();
+		const std::vector<Id>& SelectedFolders() const;
 		std::vector<ObjectPtr> SelectedWithInside() const;
+		/// Each object that which gives true for, changed by fn. Both are called on several threads
+		void ChangeEach(std::string_view name, const std::function<bool(const Object&)>& which, const std::function<void(Object&)>& fn);
+		void SelectAll(bool invert);
 		void Delete(std::string_view name);
 		void Copy();
 		void Paste();
 		void Group();
 		void Ungroup();
-		void SetHidden(std::string_view name, const std::function<bool(const Object&)>& which, bool hidden);
 		void Duplicate();
 		void Put(std::string_view name, const std::vector<ObjectPtr>& objects);
 		Document::Fn Mover(Moved moved) const;
 
 		LoadedMap map_;
 		mutable std::optional<std::size_t> selectedObjects_;
+		mutable std::optional<std::vector<Id>> selectedFolders_;
+		/// By what their outputs go to. Made when it's asked for, and again after a big edit
+		mutable std::optional<std::unordered_map<SharedText, IdSet>> senders_;
+		/// The mesh in Edit Mode
+		Id editing_;
+		struct Clicked
+		{
+			Camera camera;
+			double x = 0.0;
+			double y = 0.0;
+		};
+		std::optional<Clicked> clicked_;
+		/// What was selected before and after each edit, by the state the edit leads to, for undo and redo
+		std::map<std::uint64_t, SelectionPtr> before_;
+		std::map<std::uint64_t, SelectionPtr> after_;
+		SelectionPtr kept_;
+		std::size_t keptIds_ = 0;
+		std::uint64_t lastState_ = 0;
 		std::vector<std::function<void(What)>> watchers_;
 		std::vector<ObjectPtr> clipboard_;
 		/// Whether the drag going on has an edit to make again

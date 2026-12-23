@@ -114,7 +114,7 @@ namespace gmx::editor
 
 		const auto warehouse = make.Folder("Warehouse");
 		make.Box(warehouse, "Walls", {-304, -64, 0}, {336, 320, 256}, {"brick/brickwall017a", "plaster/plasterwall034a"});
-		make.Box(warehouse, "Roll-up door", {-224, -60, 52}, {-64, -54, 136}, {"metal/metaldoor061a"},
+		make.Box(warehouse, "Roll-up door", {-224, -68, 52}, {-64, -62, 136}, {"metal/metaldoor061a"},
 			std::make_shared<const Entity>(Entity{"func_door",
 				{{"targetname", "warehouse_door"}, {"speed", "100"}, {"movedir", "-90 0 0"}, {"lip", "8"}, {"wait", "4"}, {"noise1", "doors/door_metal_large_open1.wav"},
 					{"rendercolor", "255 255 255"}, {"spawnflags", "32"}},

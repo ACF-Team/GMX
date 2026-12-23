@@ -283,18 +283,17 @@ namespace gmx::editor
 		{
 			PropertyPanel panel{"Inputs", {}, false, nullptr, nullptr};
 			const auto* name = KeyOf(*object.entity, "targetname");
-			panel.fill = [&editor, name = name ? name->Str() : std::string()] {
+			panel.fill = [&editor, name = name ? *name : SharedText()] {
 				std::vector<PropertyRow> rows;
 				auto list = Row({}, {}, PropertyRow::Form::List);
-				editor.Map().Objects().ForEach([&](const ObjectPtr& each) {
-					if (!each->entity || name.empty())
-						return;
+				for (const auto& each : name.empty() ? std::vector<ObjectPtr>() : editor.SendersTo(name))
+				{
 					for (const auto& output : each->entity->outputs)
 					{
 						if (output.target == name)
 							list.lines.push_back({each->name.Str(), output.name.Str(), output.input.Str()});
 					}
-				});
+				}
 				if (!list.lines.empty())
 					rows.push_back(std::move(list));
 				return rows;

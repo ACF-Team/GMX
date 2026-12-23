@@ -57,17 +57,23 @@ namespace gmx::editor
 		/// By a mouse's movement in pixels
 		void Turn(double x, double y);
 		void Pan(double x, double y, int height);
+		/// Zooming in stops this near the target, a little past where a perspective view starts
+		static constexpr double Nearest = 4.0;
 		/// What's under x and y at the target's distance stays there. Smaller than 1 goes nearer
 		void Zoom(double factor, double x, double y, int height);
-		/// Orthographic views only. Stops leaving things out once it's back before the box
-		void MoveThrough(int steps, double step, const Box& all);
+		/// Puts the target this far along Forward. The picture stays the same
+		void Reach(double depth);
+		/// Orthographic views only. low and high are where what's in the view starts and ends, along Forward from the
+		/// map's middle. It goes from one to the other in 16 to 64 steps, fewer the farther it's zoomed out, and leaves
+		/// nothing out again once it's back at the start
+		void MoveThrough(int steps, double grid, double low, double high, int height);
 		void Frame(const Box& box, int width, int height);
 		void LookFrom(Viewpoint side);
 		std::optional<Viewpoint> LooksFrom() const;
 
 		/// "Front Orthographic"
 		std::string Name() const;
-		/// "X -60" for a cut view from a side. Empty for any other
+		/// "X -60" for a cut view from a side, "Clip Start 128" for one that's turned. Empty when nothing's cut
 		std::string CutName() const;
 
 		std::string Text() const;

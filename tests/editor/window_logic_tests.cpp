@@ -1,5 +1,6 @@
 #include "editor_qt/logic/areas.h"
 #include "editor_qt/logic/menus.h"
+#include "editor_qt/logic/navigate.h"
 #include "editor_qt/logic/numbers.h"
 #include "editor_qt/logic/pages.h"
 #include "editor_qt/logic/sample.h"
@@ -276,22 +277,58 @@ TEST(EditorCamera, FrameFitsTheBox)
 
 TEST(EditorCamera, MovesThroughTheMap)
 {
-	const Box all{{-300, -200, -8}, {500, 700, 300}};
+	// from X 500 to -300, seen from the right
 	Camera camera;
 	camera.target = {3, 5, 7};
+	camera.distance = 100.0;
 	camera.LookFrom(Viewpoint::Right);
+	auto move = [&](int steps) { camera.MoveThrough(steps, 8.0, -500.0, 300.0, 600); };
 	EXPECT_EQ(camera.CutName(), "");
-	camera.MoveThrough(1, 8.0, all);
+	move(1);
 	EXPECT_EQ(camera.CutName(), "X 496");
-	camera.MoveThrough(3, 8.0, all);
-	EXPECT_EQ(camera.CutName(), "X 472");
 	// what's before the cut is left out
-	EXPECT_NEAR((camera.target + camera.Forward() * *camera.cut).x, 472.0, 1e-9);
-	camera.MoveThrough(-4, 8.0, all);
+	EXPECT_NEAR((camera.target + camera.Forward() * *camera.cut).x, 496.0, 1e-9);
+	move(-1);
 	EXPECT_FALSE(camera.cut);
+	int steps = 0;
+	for (std::string was = "none"; was != camera.CutName(); ++steps)
+	{
+		was = camera.CutName();
+		move(1);
+	}
+	// at the end there's still something left
+	EXPECT_LE(steps, 66);
+	EXPECT_GT((camera.target + camera.Forward() * *camera.cut).x, -300.0);
+	EXPECT_LT((camera.target + camera.Forward() * *camera.cut).x, -270.0);
+	move(-1000);
+	EXPECT_FALSE(camera.cut);
+
+	move(3);
+	camera.Turn(20.0, 10.0);
+	EXPECT_TRUE(camera.CutName().starts_with("Clip Start ")) << camera.CutName();
 	camera.orthographic = false;
-	camera.MoveThrough(4, 8.0, all);
+	camera.cut.reset();
+	move(4);
 	EXPECT_FALSE(camera.cut);
+}
+
+TEST(EditorCamera, ReachLeavesThePictureAlone)
+{
+	for (bool orthographic : {false, true})
+	{
+		Camera camera{{100, 200, 300}, 512.0, 20.0, 33.0, orthographic, 50.0, {}};
+		if (orthographic)
+			camera.cut = 40.0;
+		const Vector3d point{400, 250, 120};
+		const auto before = camera.See(point, 700);
+		const auto plane = camera.target + camera.Forward() * camera.cut.value_or(0.0);
+		camera.Reach(77.0);
+		const auto after = camera.See(point, 700);
+		EXPECT_NEAR(after.x, before.x, 1e-9);
+		EXPECT_NEAR(after.y, before.y, 1e-9);
+		if (orthographic)
+			Near(camera.target + camera.Forward() * *camera.cut, plane);
+	}
 }
 
 TEST(EditorCamera, TextRoundTrips)
@@ -303,6 +340,381 @@ TEST(EditorCamera, TextRoundTrips)
 	for (auto text : {"", "1 2 3", "a b c d e f g h", "1 2 3 -5 0 0 0 50", "1 2 3 4 5 6 7 50 9 10", "nan 0 0 1 0 0 0 50"})
 		EXPECT_FALSE(Camera::Parse(text)) << text;
 	EXPECT_EQ(Between(camera, Camera{}, 1.0), Camera{});
+}
+
+namespace
+{
+	/// An editor with boxes in it, and a view of them
+	struct Boxes
+	{
+		Editor editor;
+		ViewState view;
+
+		Boxes()
+		{
+			view.width = 1000;
+			view.height = 600;
+			view.shading = Shading::Solid;
+			view.camera = {{0, 0, 0}, 1000.0, 0.0, 0.0, false, 50.0, {}};
+		}
+
+		Id Add(std::string name, Vector3d low, Vector3d high, const char* classname = nullptr, Id folder = {})
+		{
+			Object object;
+			object.id = Id::New();
+			object.name = std::move(name);
+			object.folder = folder;
+			object.placement.origin = (low + high) * 0.5;
+			object.shape = BoxMesh((low - high) * 0.5, (high - low) * 0.5, {"dev/dev_measuregeneric01"});
+			if (classname)
+				object.entity = std::make_shared<const Entity>(Entity{classname, {}, {}});
+			editor.Map().Do("Add", [&](Document::Draft& draft) { draft.Put(object); });
+			return object.id;
+		}
+
+		void Click(double x, double y, bool add = false) { editor.Click(view, view.camera, x, y, add); }
+		std::string Active() const { return editor.Active() ? editor.Active()->name.Str() : std::string(); }
+	};
+}
+
+TEST(EditorNavigation, ZoomStopsInFrontOfTheFloor)
+{
+	Boxes boxes;
+	boxes.Add("Road", {-4000, -4000, -8}, {4000, 4000, 0});
+	auto& camera = boxes.view.camera;
+	camera.pitch = 35.0;
+	camera.target = {0, 0, -300};
+	for (int i = 0; i < 200; ++i)
+	{
+		const auto ray = camera.RayAt(120.0, 60.0, 600);
+		const auto under = ray.At(ray.from.z / -ray.along.z);
+		const double high = camera.Position().z;
+		ZoomAt(boxes.editor, boxes.view, 1.0 / 1.2, 120.0, 60.0);
+		EXPECT_GT(camera.Position().z, 0.0) << i;
+		EXPECT_LE(camera.Position().z, high);
+		const auto seen = camera.See(under, 600);
+		EXPECT_NEAR(seen.x, 120.0, 1e-3);
+		EXPECT_NEAR(seen.y, 60.0, 1e-3);
+	}
+	EXPECT_LT(camera.Position().z, 5.0);
+	// it still pans and comes out
+	const auto was = camera.Position();
+	ReachAt(boxes.editor, boxes.view, 0.0, 0.0);
+	camera.Pan(100.0, 0.0, 600);
+	EXPECT_GT(Length(camera.Position() - was), 4.0);
+	for (int i = 0; i < 40; ++i)
+		ZoomAt(boxes.editor, boxes.view, 1.2, 120.0, 60.0);
+	EXPECT_GT(camera.Position().z, 1000.0);
+}
+
+TEST(EditorNavigation, ZoomGoesThroughAWallToWhatsBehind)
+{
+	Boxes boxes;
+	boxes.Add("Wall", {0, -500, -500}, {16, 500, 500});
+	boxes.Add("Back", {600, -500, -500}, {616, 500, 500});
+	auto& camera = boxes.view.camera;
+	for (int i = 0; i < 200; ++i)
+		ZoomAt(boxes.editor, boxes.view, 1.0 / 1.2, 0.0, 0.0);
+	EXPECT_NEAR(camera.Position().x, 600.0 - Camera::Nearest, 0.1);
+}
+
+TEST(EditorNavigation, NothingThereIsNoDeadEnd)
+{
+	Boxes boxes;
+	auto& camera = boxes.view.camera;
+	camera.pitch = -30.0;
+	for (bool full : {false, true})
+	{
+		if (full)
+		{
+			boxes.Add("Crate", {-16, -16, 0}, {16, 16, 32});
+			camera.target = {0, 0, 200};
+		}
+		for (int i = 0; i < 300; ++i)
+		{
+			const auto was = camera.Position();
+			ZoomAt(boxes.editor, boxes.view, 1.0 / 1.2, 10.0, -20.0);
+			ASSERT_GT(Length(camera.Position() - was), 5.0) << i;
+		}
+		// nor is it thrown farther each time
+		EXPECT_LT(Length(camera.Position()), 20000.0);
+		const auto was = camera.Position();
+		ReachAt(boxes.editor, boxes.view, 0.0, 0.0);
+		camera.Pan(50.0, 0.0, 600);
+		EXPECT_GT(Length(camera.Position() - was), 2.0);
+	}
+}
+
+TEST(EditorNavigation, TurnsAroundWhatsInTheMiddle)
+{
+	Boxes boxes;
+	const auto crate = boxes.Add("Crate", {-50, -50, -50}, {50, 50, 50});
+	auto& view = boxes.view;
+	view.camera.Reach(4.0);
+	ReachMiddle(boxes.editor, view);
+	Near(view.camera.target, {-50, 0, 0});
+	// a framed one turns around its own middle
+	view.camera.Frame(boxes.editor.Places().BoundsOf(crate), 1000, 600);
+	ReachMiddle(boxes.editor, view);
+	Near(view.camera.target, {0, 0, 0});
+	// low over the ground, the horizon is no place to turn around
+	boxes.Add("Ground", {-1e6, -1e6, -1000}, {1e6, 1e6, -900});
+	view.camera = {{0, 0, -836}, 1.0, 0.1, 0.0, false, 50.0, {}};
+	ReachMiddle(boxes.editor, view);
+	EXPECT_LT(view.camera.distance, 1100.0);
+}
+
+TEST(EditorNavigation, CutsWhatsInTheView)
+{
+	Boxes boxes;
+	boxes.Add("Far away", {-90000, 60000, 0}, {-80000, 70000, 100});
+	boxes.Add("House", {-200, -200, 0}, {200, 200, 300});
+	boxes.view.camera = {{0, 0, 100}, 400.0, 0.0, 0.0, true, 50.0, {}};
+	boxes.view.camera.LookFrom(Viewpoint::Right);
+	CutThrough(boxes.editor, boxes.view, 1);
+	EXPECT_EQ(boxes.view.camera.CutName(), "X 192");
+	int steps = 1;
+	for (; boxes.view.camera.CutName() != "X 0" && steps < 100; ++steps)
+		CutThrough(boxes.editor, boxes.view, 1);
+	EXPECT_LE(steps, 12);
+	CutThrough(boxes.editor, boxes.view, 1000);
+	EXPECT_EQ(boxes.view.camera.CutName(), "X -192");
+}
+
+TEST(EditorNavigation, AMapOpensWithSomethingToSee)
+{
+	const Camera moved{{5000, 6000, 7000}, 3.0, -80.0, 10.0, false, 50.0, {}};
+	Editor editor;
+	EXPECT_EQ(StartOf(editor, moved), Camera{});
+	OpenSample(editor);
+	Near(StartOf(editor, moved).target, {-420, -420, 8});
+	// a view from the top stays one
+	auto top = moved;
+	top.LookFrom(Viewpoint::Top);
+	EXPECT_EQ(StartOf(editor, top).Name(), "Top Orthographic");
+
+	Boxes boxes;
+	boxes.Add("Crate", {9000, 9000, 0}, {9100, 9100, 100});
+	Near(StartOf(boxes.editor, moved).target, {9050, 9050, 50});
+	// far apart, one near the middle
+	boxes.Add("Crate", {200000, 0, 0}, {200100, 100, 100});
+	boxes.Add("Crate", {100000, 0, 0}, {100100, 100, 100});
+	Near(StartOf(boxes.editor, moved).target, {100050, 50, 50});
+}
+
+TEST(EditorSelection, IdsLikeASet)
+{
+	std::mt19937_64 random(3);
+	IdSet set;
+	std::set<std::uint64_t> right;
+	for (int i = 0; i < 60000; ++i)
+	{
+		// far more taken out at times
+		const Id id{1 + random() % 3000};
+		if (random() % 100 < (i / 10000 % 2 ? 90u : 30u))
+			EXPECT_EQ(set.erase(id), right.erase(id.value) == 1);
+		else
+			EXPECT_EQ(set.insert(id), right.insert(id.value).second);
+		ASSERT_EQ(set.size(), right.size());
+	}
+	std::set<std::uint64_t> has;
+	for (auto id : set)
+		has.insert(id.value);
+	EXPECT_EQ(has, right);
+	for (std::uint64_t i = 1; i <= 3000; ++i)
+		EXPECT_EQ(set.contains({i}), right.contains(i));
+	EXPECT_FALSE(set.insert({}));
+	EXPECT_FALSE(set.contains({}));
+}
+
+TEST(EditorSelection, ClicksCycleThroughWhatsBehind)
+{
+	Boxes boxes;
+	boxes.Add("Back", {500, -100, -100}, {600, 100, 100});
+	boxes.Add("Front", {0, -100, -100}, {10, 100, 100});
+	boxes.Add("Beside", {0, 200, -100}, {10, 400, 100});
+	boxes.Click(0, 0);
+	EXPECT_EQ(boxes.Active(), "Front");
+	boxes.Click(1, 1);
+	EXPECT_EQ(boxes.Active(), "Back");
+	boxes.Click(0, 0);
+	EXPECT_EQ(boxes.Active(), "Front");
+	// somewhere else or with the view moved it's the first again
+	boxes.Click(30, 0);
+	EXPECT_EQ(boxes.Active(), "Front");
+	boxes.view.camera.Turn(1.0, 0.0);
+	boxes.Click(30, 0);
+	EXPECT_EQ(boxes.Active(), "Front");
+	boxes.Click(0, 280);
+	EXPECT_TRUE(boxes.editor.selection.Empty());
+
+	// Shift adds, then makes it active, then takes it out
+	boxes.view.camera = {{0, 0, 0}, 1000.0, 0.0, 0.0, false, 50.0, {}};
+	boxes.Click(0, 0);
+	boxes.Click(-190, 0, true);
+	EXPECT_EQ(boxes.Active(), "Beside");
+	EXPECT_EQ(boxes.editor.selection.Size(), 2u);
+	boxes.Click(0, 0, true);
+	EXPECT_EQ(boxes.Active(), "Front");
+	EXPECT_EQ(boxes.editor.selection.Size(), 2u);
+	boxes.Click(0, 0, true);
+	EXPECT_EQ(boxes.Active(), "Beside");
+	EXPECT_EQ(boxes.editor.selection.Size(), 1u);
+}
+
+TEST(EditorSelection, LinesAreClickedOnTheLines)
+{
+	Boxes boxes;
+	boxes.Add("Trigger", {-100, -100, -100}, {0, 100, 100}, "trigger_multiple");
+	boxes.Add("Wall", {500, -900, -900}, {600, 900, 900});
+	const auto edge = boxes.view.camera.See({-100, -100, 50}, 600);
+	boxes.Click(edge.x + 2.0, edge.y);
+	EXPECT_EQ(boxes.Active(), "Trigger");
+	boxes.Click(0, 0);
+	EXPECT_EQ(boxes.Active(), "Wall");
+	boxes.Click(0, 0);
+	EXPECT_EQ(boxes.Active(), "Trigger");
+	boxes.view.shading = Shading::Wireframe;
+	const auto corner = boxes.view.camera.See({500, 900, 0}, 600);
+	boxes.Click(corner.x, corner.y);
+	EXPECT_EQ(boxes.Active(), "Wall");
+}
+
+TEST(EditorSelection, AMenuIsForWhatsUnderIt)
+{
+	Boxes boxes;
+	const auto back = boxes.Add("Back", {500, -100, -100}, {600, 100, 100});
+	boxes.Add("Front", {0, -100, -100}, {10, 100, 100});
+	auto click = [&](double x) { boxes.editor.ClickForMenu(boxes.view, boxes.view.camera, x, 0.0); };
+	click(400);
+	EXPECT_TRUE(boxes.editor.selection.Empty());
+	click(0);
+	EXPECT_EQ(boxes.Active(), "Front");
+	boxes.editor.Select(back, false);
+	click(0);
+	EXPECT_EQ(boxes.Active(), "Back");
+	click(400);
+	EXPECT_EQ(boxes.Active(), "Back");
+}
+
+TEST(EditorSelection, ThereIsAlwaysAnActiveOne)
+{
+	Editor editor;
+	OpenSample(editor);
+	const auto door = editor.selection.Active();
+	editor.commands.Run("select.invert");
+	EXPECT_EQ(editor.selection.Size(), 225u);
+	ASSERT_TRUE(editor.Active());
+	EXPECT_NE(editor.selection.Active(), door);
+	editor.commands.Run("select.none");
+	EXPECT_FALSE(editor.Active());
+	editor.commands.Run("select.all");
+	ASSERT_TRUE(editor.Active());
+	// taken out, active or not
+	editor.Select(door, false);
+	const auto walls = editor.Tree().At(*editor.Tree().RowOf(door) + 1).object->id;
+	editor.Select(walls, true);
+	editor.Select(door, true);
+	EXPECT_EQ(editor.selection.Size(), 1u);
+	EXPECT_EQ(editor.selection.Active(), walls);
+	editor.Select(door, true);
+	editor.Select(door, true);
+	EXPECT_EQ(editor.selection.Active(), walls);
+}
+
+TEST(EditorSelection, AFolderIsWhatsInIt)
+{
+	Editor editor;
+	OpenSample(editor);
+	const auto door = editor.selection.Active(), warehouse = editor.Active()->folder;
+	editor.Select(warehouse, false);
+	EXPECT_EQ(editor.SelectedObjects(), 6u);
+	EXPECT_TRUE(editor.IsSelected(*editor.Map().Objects().Find(door)));
+	editor.Select(door, true);
+	EXPECT_EQ(editor.SelectedObjects(), 6u);
+	const auto at = editor.Active()->placement.origin;
+	editor.Select(warehouse, false);
+	editor.MoveSelected({0, 0, 8}, false);
+	Near(editor.Map().Objects().Find(door)->placement.origin, at + Vector3d{0, 0, 8});
+	editor.commands.Run("select.invert");
+	EXPECT_EQ(editor.SelectedObjects(), 220u);
+}
+
+TEST(EditorSelection, UndoGivesItBack)
+{
+	Editor editor;
+	OpenSample(editor);
+	const auto door = editor.selection.Active(), warehouse = editor.Active()->folder;
+	auto& commands = editor.commands;
+	commands.Run("object.delete");
+	EXPECT_TRUE(editor.selection.Empty());
+	commands.Run("edit.undo");
+	EXPECT_EQ(editor.selection.Active(), door);
+	commands.Run("edit.redo");
+	EXPECT_TRUE(editor.selection.Empty());
+	commands.Run("edit.undo");
+
+	commands.Run("object.duplicate");
+	const auto copy = editor.selection.Active();
+	EXPECT_NE(copy, door);
+	editor.Select(warehouse, false);
+	commands.Run("object.hide");
+	commands.Run("edit.undo");
+	EXPECT_EQ(editor.selection.Active(), warehouse);
+	commands.Run("edit.undo");
+	EXPECT_EQ(editor.selection.Active(), door);
+	commands.Run("edit.redo");
+	EXPECT_TRUE(editor.Active());
+	for (auto id : editor.selection.Ids())
+		EXPECT_TRUE(editor.Map().Objects().Find(id));
+}
+
+TEST(EditorSelection, EditModeStaysOnItsMesh)
+{
+	Editor editor;
+	OpenSample(editor);
+	auto& commands = editor.commands;
+	const auto door = editor.selection.Active();
+	ASSERT_TRUE(commands.Run("mode.edit"));
+	for (auto command : {"edit.cut", "edit.copy", "object.delete", "object.duplicate", "object.group", "object.ungroup", "object.hide", "object.hide_unselected"})
+		EXPECT_FALSE(commands.CanRun(command)) << command;
+	ViewState view;
+	view.width = view.height = 500;
+	editor.Click(view, view.camera, 0.0, 0.0, false);
+	EXPECT_EQ(editor.selection.Active(), door);
+	EXPECT_EQ(editor.mode, Mode::Edit);
+	editor.Select(editor.Tree().At(*editor.Tree().RowOf(door) + 1).object->id, false);
+	EXPECT_EQ(editor.mode, Mode::Object);
+}
+
+TEST(EditorState, KnowsWhatsConnected)
+{
+	Editor editor;
+	OpenSample(editor);
+	const auto door = editor.selection.Active();
+	auto names = [&](const char* to) {
+		std::vector<std::string> found;
+		for (const auto& object : editor.SendersTo(to))
+			found.push_back(object->name.Str());
+		return found;
+	};
+	EXPECT_EQ(names("warehouse_door"), std::vector<std::string>{"Door trigger"});
+	EXPECT_EQ(names("awning_light"), std::vector<std::string>{"Roll-up door"});
+	EXPECT_TRUE(names("nothing").empty());
+	editor.ChangeObject("Outputs", false, door, [](Object& object) {
+		auto entity = *object.entity;
+		entity.outputs[1].target = "warehouse_door";
+		object.entity = std::make_shared<const Entity>(std::move(entity));
+	});
+	EXPECT_EQ(names("warehouse_door").size(), 2u);
+	EXPECT_EQ(names("awning_light").size(), 1u);
+	editor.commands.Run("object.delete");
+	EXPECT_EQ(names("warehouse_door").size(), 1u);
+	EXPECT_TRUE(names("awning_light").empty());
+	editor.commands.Run("edit.undo");
+	editor.commands.Run("edit.undo");
+	EXPECT_EQ(names("warehouse_door").size(), 1u);
+	EXPECT_EQ(names("awning_light").size(), 1u);
 }
 
 TEST(EditorAreas, SplitCloseAndSwap)

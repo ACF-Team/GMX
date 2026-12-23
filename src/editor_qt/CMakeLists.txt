@@ -5,6 +5,7 @@ set(logicSources
 	logic/commands.cpp
 	logic/keys.cpp
 	logic/menus.cpp
+	logic/navigate.cpp
 	logic/numbers.cpp
 	logic/object_tree.cpp
 	logic/pages.cpp

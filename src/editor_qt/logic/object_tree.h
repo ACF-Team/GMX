@@ -14,6 +14,8 @@ namespace gmx::editor
 {
 	/// An object with nothing in it but others
 	bool IsFolder(const Object& object);
+	/// An entity that's only drawn as lines
+	bool IsTrigger(const Object& object);
 
 	/// A map's objects in their folders as rows of a list: folders first, both by name. Follows the map's edits, so a change
 	/// costs what it touches, not what the map holds
@@ -57,8 +59,15 @@ namespace gmx::editor
 		void SetFilter(Filter filter);
 		bool Searching() const { return !search_.empty() || filter_ != nullptr; }
 
+		std::size_t FolderCount() const { return folders_.size() - 1; }
+		void ForEachFolder(const std::function<void(const Object&)>& fn) const;
+		/// Objects in a folder and in the folders in it, not the folders themselves
+		std::size_t ObjectsInside(Id folder) const;
 		/// Everything in a folder, deeper folders and itself too
-		void Inside(Id folder, const std::function<void(const Object&)>& fn) const;
+		void Inside(Id folder, const std::function<void(const Object&)>& fn, std::size_t most = static_cast<std::size_t>(-1)) const
+		{
+			InsideOf(folder, fn, most);
+		}
 
 	private:
 		struct Folder
@@ -78,6 +87,7 @@ namespace gmx::editor
 		using Folders = std::unordered_map<Id, Folder>;
 		using Additions = std::unordered_map<Folder*, std::vector<const Object*>>;
 
+		void InsideOf(Id folder, const std::function<void(const Object&)>& fn, std::size_t& most) const;
 		static bool Before(const Object& a, const Object& b);
 		static std::size_t RowsOf(const Folder& folder) { return 1 + (folder.open ? folder.rows : 0); }
 		void Build();

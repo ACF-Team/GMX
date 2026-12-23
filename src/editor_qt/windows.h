@@ -33,6 +33,8 @@ namespace gmx::editor
 		void Again();
 		void Tell(Editor::What what);
 		void ToggleTools();
+		/// The other layouts' views look at the start of the map that's open
+		void ForgetCameras();
 		/// Puts the layouts and where the windows are in the preferences
 		void Keep();
 		/// In the status bar until something else happens

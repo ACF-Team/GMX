@@ -772,6 +772,29 @@ namespace gmx::editor
 		app_.editor.Tell(Editor::What::View);
 	}
 
+	void MainWindow::ForgetCameras()
+	{
+		for (const auto& layout : Layouts())
+		{
+			auto areas = Areas::Parse(app_.store.Get("areas." + layout));
+			if (layout == layout_ || !areas)
+				continue;
+			for (const auto& placed : areas->Place({0, 0, 1000, 1000}))
+			{
+				auto* area = areas->Find(placed.id);
+				if (area->kind != "view")
+					continue;
+				auto view = ViewState::Parse(area->state);
+				const Camera fresh;
+				view.camera.target = fresh.target;
+				view.camera.distance = fresh.distance;
+				view.camera.cut.reset();
+				area->state = view.Text();
+			}
+			app_.store.Set("areas." + layout, areas->Text());
+		}
+	}
+
 	void MainWindow::SetLayout(const std::string& layout)
 	{
 		if (layout == layout_)

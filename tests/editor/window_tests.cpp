@@ -169,6 +169,12 @@ namespace
 		send(QEvent::MouseButtonRelease, to, Qt::LeftButton, Qt::NoButton);
 	}
 
+	void PressInWindow(QWidget& widget, int key)
+	{
+		QKeyEvent event(QEvent::KeyPress, key, {});
+		QCoreApplication::sendEvent(widget.window()->windowHandle(), &event);
+	}
+
 	Id Named(Application& app, const char* name)
 	{
 		Id found;
@@ -210,8 +216,13 @@ namespace
 			Mouse(canvas, QEvent::MouseButtonRelease, middle, Qt::MiddleButton, Qt::NoButton);
 			CHECK(camera == was);
 		}
+		const auto far = camera.Position();
 		Wheel(canvas, middle + QPointF(100, 50), {0, 120});
-		CHECK(camera.distance < start.distance);
+		CHECK(Dot(camera.Position() - far, camera.Forward()) > 10.0);
+		// up goes to the right
+		const auto side = camera.Position();
+		Wheel(canvas, middle, {0, 120}, Qt::ControlModifier);
+		CHECK(Dot(camera.Position() - side, camera.Right()) > 1.0);
 
 		Press(canvas, Qt::Key_1, Qt::KeypadModifier);
 		CHECK(camera.Name() == "Front Orthographic");
@@ -249,11 +260,24 @@ namespace
 		canvas.Go();
 		app.editor.Select({}, false);
 		Click(canvas, middle);
-		CHECK(app.editor.Active() && app.editor.Active()->name == "Walls");
+		CHECK(app.editor.Active() && app.editor.Active()->name == "Roll-up door");
 		app.editor.commands.Run("object.hide");
 		Click(canvas, middle);
-		CHECK(app.editor.Active() && app.editor.Active()->name == "Roll-up door");
+		CHECK(app.editor.Active() && app.editor.Active()->name == "Walls");
 		app.editor.commands.Run("edit.undo");
+		// again for what's behind
+		app.editor.Select({}, false);
+		Click(canvas, middle + QPointF(3, 0));
+		Click(canvas, middle + QPointF(3, 0));
+		CHECK(app.editor.Active() && app.editor.Active()->name == "Walls");
+
+		const auto still = camera;
+		// the axes only while they show
+		app.Run("view.overlays");
+		Settle(app);
+		Click(canvas, axes + QPointF(0, -look.Px(32)));
+		CHECK(camera == still);
+		app.Run("view.overlays");
 		camera = start;
 
 		const bool sidebar = view->state.sidebar;
@@ -680,12 +704,6 @@ namespace
 		Mouse(widget, QEvent::MouseButtonPress, from, Qt::LeftButton, Qt::LeftButton);
 		for (int i = 1; i <= 10; ++i)
 			Mouse(widget, QEvent::MouseMove, from + (to - from) * i / 10.0, Qt::NoButton, Qt::LeftButton);
-	}
-
-	void PressInWindow(QWidget& widget, int key)
-	{
-		QKeyEvent event(QEvent::KeyPress, key, {});
-		QCoreApplication::sendEvent(widget.window()->windowHandle(), &event);
 	}
 
 	template <class T>
@@ -1294,12 +1312,18 @@ namespace
 		});
 		app.editor.File()->Wait();
 		app.NewMap();
+		Settle(app);
+		CHECK(PanelOfKind<ViewPanel>(app)->state.camera.target == gmx::math::Vector3d{});
 		bool opened = false;
 		app.OpenMap(path, [&](bool right) { opened = right; });
 		wait(opened);
 		CHECK(app.editor.ObjectCount() == 226);
 		CHECK(app.editor.Name() == "street.gmxmap");
 		CHECK(app.editor.File()->Recovered() == 1);
+		// every view looks where the player starts, one that's out of sight too
+		Settle(app);
+		for (auto* view : InsideOf<ViewPanel>(app.Main()))
+			CHECK(std::abs(view->state.camera.target.x + 420.0) < 1e-6);
 		CHECK(app.editor.Tree().At(0).object->name == "Another name");
 		app.editor.Discard();
 		opened = false;
@@ -1353,17 +1377,51 @@ namespace
 		for (int i = 0; i < 10; ++i)
 			view->grab();
 		took("a view, drawn", 10);
+		app.editor.Select(folder, false);
+		app.Flush();
+		panel->grab();
+		took("select a folder");
+		app.Run("object.hide");
+		app.Flush();
+		took("hide a folder");
+		app.Run("edit.undo");
+		app.Flush();
+		took("undo it");
+		const auto middle = view->Canvas().rect().center();
+		time.restart();
+		for (int i = 0; i < 20; ++i)
+			Wheel(view->Canvas(), middle, {0, 120});
+		took("zoom", 20);
+		for (int i = 0; i < 20; ++i)
+			Click(view->Canvas(), middle);
+		took("click in the view", 20);
+		app.Run("view.right");
+		time.restart();
+		for (int i = 0; i < 20; ++i)
+			Wheel(view->Canvas(), middle, {120, 0}, Qt::AltModifier);
+		took("cut", 20);
 		app.Run("select.all");
 		took("select all, the map");
 		app.Flush();
 		took("select all");
+		app.Run("object.hide");
+		took("hide all, the map");
+		app.Flush();
+		took("hide all");
+		app.Run("edit.undo");
+		took("undo it, the map");
+		app.Flush();
+		took("undo it");
 		for (int i = 0; i < 10; ++i)
 			view->grab();
 		took("a view with all selected, drawn", 10);
-		InsideOf<SearchField>(*panel).front()->setText("crate_77");
-		app.Flush();
-		panel->grab();
-		took("search");
+		for (const char* text : {"c", "cr", "cra", "crate_77"})
+		{
+			InsideOf<SearchField>(*panel).front()->setText(text);
+			app.Flush();
+			panel->grab();
+			took(("search " + std::string(text)).c_str());
+		}
 		InsideOf<SearchField>(*panel).front()->clear();
 	}
 }

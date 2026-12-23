@@ -18,13 +18,9 @@ namespace gmx::editor
 		constexpr std::size_t MostBoxes = 8000;
 		/// More than these are only lines
 		constexpr std::size_t MostSolid = 2000;
-		/// How far from what a view looks at its entities show over a compiled map
+		/// How far from a camera its entities show over a compiled map, or from what an orthographic one looks at
 		constexpr double EntitiesWithin = 4096.0;
 
-		bool IsTrigger(const Object& object)
-		{
-			return object.entity && object.entity->classname.Str().starts_with("trigger");
-		}
 		bool IsPoint(const Object& object)
 		{
 			return std::holds_alternative<std::monostate>(object.shape);
@@ -48,7 +44,9 @@ namespace gmx::editor
 		std::vector<ShapeLine> drawn;
 		if (!state.overlays || (!state.grid && !state.axes))
 			return drawn;
-		const double units = camera.UnitsPerPixel(height);
+		// up close to something the ground around it still has one
+		const double away = camera.orthographic ? camera.distance : std::max({camera.distance, std::abs(camera.Position().z), 256.0});
+		const double units = camera.UnitsPerPixel(height) * away / camera.distance;
 		double fine = grid;
 		while (fine / units < least)
 			fine *= 2.0;
@@ -64,8 +62,9 @@ namespace gmx::editor
 		const std::size_t other = 3 - a - b;
 		const bool flat = side && camera.orthographic;
 		const double whole = std::hypot(width, height) * units * (flat ? 0.5 : 2.0);
-		// on what they lie on, never cut away
-		const double depth = flat ? camera.target[other] + (camera.cut ? camera.Forward()[other] * (*camera.cut + 1.0) : 0.0) : 0.0;
+		// in front of everything, as a floor would hide it from above
+		constexpr double before = -300000.0;
+		const double depth = flat ? camera.target[other] + camera.Forward()[other] * (camera.cut ? *camera.cut + 1.0 : before) : 0.0;
 		auto lines = [&](std::size_t along, std::size_t across, double step, ShapeColor color) {
 			// far away the fine ones would run into each other
 			const double reach = !flat && step < coarse ? whole * 0.25 : whole;
@@ -98,7 +97,7 @@ namespace gmx::editor
 				ShapeLine line;
 				line.from[axis] = camera.target[axis] - whole;
 				line.to[axis] = camera.target[axis] + whole;
-				if (flat && camera.cut)
+				if (flat)
 					line.from[other] = line.to[other] = depth;
 				line.color = colors.axes[axis];
 				line.width = flat ? 1.0f : 1.5f;
@@ -120,35 +119,30 @@ namespace gmx::editor
 		const auto forward = camera.Forward(), from = camera.Position();
 		const double units = camera.UnitsPerPixel(height);
 		std::vector<Found> found;
-		auto add = [&](ObjectPtr object) {
-			const auto world = editor.Places().BoundsOf(object->id);
+		auto add = [&](const ObjectPtr& object, const Box& world) {
 			const double radius = Length(world.Size()) * 0.5, depth = Dot(world.Centre() - from, forward);
 			const double pixel = camera.orthographic ? units : units * std::max(depth - radius, NearPlane) / camera.distance;
 			if (radius >= pixel * 1.5)
-				found.push_back({std::move(object), world, depth, radius / pixel});
+				found.push_back({object, world, depth, radius / pixel});
 		};
 		if (level)
 		{
 			Box near;
-			near.Add(camera.target - Vector3d{EntitiesWithin, EntitiesWithin, EntitiesWithin});
-			near.Add(camera.target + Vector3d{EntitiesWithin, EntitiesWithin, EntitiesWithin});
-			for (auto& seen : editor.Places().In(near))
+			const auto middle = camera.orthographic ? camera.target : camera.Position();
+			near.Add(middle - Vector3d{EntitiesWithin, EntitiesWithin, EntitiesWithin});
+			near.Add(middle + Vector3d{EntitiesWithin, EntitiesWithin, EntitiesWithin});
+			editor.Places().Each(Region(near), [&](const ObjectPtr& object, const Box& world) {
+				if ((IsPoint(*object) || IsTrigger(*object)) && !editor.IsSelected(*object))
+					add(object, world);
+			});
+			for (const auto& object : editor.SomeSelected(MostBoxes))
 			{
-				if ((IsPoint(*seen.object) || IsTrigger(*seen.object)) && !editor.selection.Has(seen.object->id))
-					add(std::move(seen.object));
-			}
-			std::size_t left = MostBoxes;
-			for (auto id = editor.selection.Ids().begin(); id != editor.selection.Ids().end() && left; ++id, --left)
-			{
-				if (auto object = editor.Map().Objects().Find(*id); object && !editor.Places().BoundsOf(*id).Empty())
-					add(std::move(object));
+				if (const auto world = editor.Places().BoundsOf(object->id); !world.Empty())
+					add(object, world);
 			}
 		}
 		else
-		{
-			for (auto& seen : editor.Places().In(camera.Sees(width, height)))
-				add(std::move(seen.object));
-		}
+			editor.Places().Each(camera.Sees(width, height), add);
 		if (found.size() > MostBoxes)
 		{
 			std::ranges::nth_element(found, found.begin() + MostBoxes, std::ranges::greater(), &Found::size);
@@ -182,7 +176,7 @@ namespace gmx::editor
 				box.corners[i] = turned ? math::VectorTransform(own.Corner(i), matrix) : own.Corner(i);
 			box.middle = each.world.Centre();
 			box.point = IsPoint(*each.object);
-			box.selected = editor.selection.Has(each.object->id);
+			box.selected = editor.IsSelected(*each.object);
 			box.trigger = IsTrigger(*each.object);
 			box.solid = solid && !box.point && !box.trigger;
 		}

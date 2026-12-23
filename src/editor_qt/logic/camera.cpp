@@ -115,28 +115,45 @@ namespace gmx::editor
 	void Camera::Zoom(double factor, double x, double y, int height)
 	{
 		const double units = UnitsPerPixel(height);
-		const double to = std::clamp(distance * factor, MinDistance, MaxDistance);
+		const double least = orthographic ? MinDistance : std::clamp(distance, MinDistance, Nearest);
+		const double to = std::clamp(distance * factor, least, MaxDistance);
 		factor = to / distance;
 		target += (Right() * (x * units) - Up() * (y * units)) * (1.0 - factor);
 		distance = to;
 	}
 
-	void Camera::MoveThrough(int steps, double step, const Box& all)
+	void Camera::Reach(double depth)
 	{
-		if (!orthographic || step <= 0.0 || all.Empty())
+		if (!orthographic)
+			depth = std::clamp(depth, MinDistance, MaxDistance);
+		const double by = depth - distance;
+		target += Forward() * by;
+		if (!orthographic)
+			distance = depth;
+		else if (cut)
+			*cut -= by;
+	}
+
+	void Camera::MoveThrough(int steps, double grid, double low, double high, int height)
+	{
+		if (!orthographic || grid <= 0.0 || !(high > low))
 			return;
-		const auto forward = Forward();
-		// along the view's axis from the origin, whole steps for a view from a side
-		const double middle = Dot(all.Centre() - target, forward);
-		const auto size = all.Size();
-		const double reach = (std::abs(forward.x) * size.x + std::abs(forward.y) * size.y + std::abs(forward.z) * size.z) * 0.5;
-		const double at = Dot(target, forward);
-		const double start = std::floor((at + middle - reach) / step) * step - at;
-		double next = cut ? std::round((at + *cut) / step) * step - at + steps * step : start + steps * step;
+		const double all = high - low;
+		const double want = std::clamp(UnitsPerPixel(height) * height / 16.0, all / 64.0, all / 16.0);
+		double step = grid;
+		while (step < want)
+			step *= 2.0;
+		while (step > all / 4.0)
+			step /= 2.0;
+		// along the view's axis from the middle, whole steps for a view from a side
+		const double at = Dot(target, Forward());
+		const double start = std::floor(low / step) * step, last = std::ceil(high / step) * step - step;
+		const double now = cut ? std::clamp(std::round((at + *cut) / step) * step, start, last) : start;
+		const double next = std::min(now + steps * step, last);
 		if (next <= start)
 			cut.reset();
 		else
-			cut = next;
+			cut = next - at;
 	}
 
 	void Camera::Frame(const Box& box, int width, int height)
@@ -185,7 +202,7 @@ namespace gmx::editor
 
 	std::string Camera::CutName() const
 	{
-		if (!orthographic || !cut || !LooksFrom())
+		if (!orthographic || !cut)
 			return {};
 		const auto forward = Forward();
 		const auto at = target + forward * *cut;
@@ -194,7 +211,7 @@ namespace gmx::editor
 			if (std::abs(forward[i]) == 1.0)
 				return std::string(1, "XYZ"[i]) + " " + NumberText(at[i]);
 		}
-		return {};
+		return "Clip Start " + NumberText(*cut, 1);
 	}
 
 	std::string Camera::Text() const
@@ -241,9 +258,13 @@ namespace gmx::editor
 	{
 		if (part >= 1.0)
 			return to;
+		// a turn stays around what it's around
+		auto start = from;
+		if (const double depth = Dot(to.target - from.Position(), from.Forward()); depth > Camera::Nearest)
+			start.Reach(depth);
 		auto camera = to;
-		camera.target = from.target + (to.target - from.target) * part;
-		camera.distance = from.distance * std::pow(to.distance / from.distance, part);
+		camera.target = start.target + (to.target - start.target) * part;
+		camera.distance = start.distance * std::pow(to.distance / start.distance, part);
 		camera.pitch = from.pitch + (to.pitch - from.pitch) * part;
 		camera.yaw = Wrapped(from.yaw + Wrapped(to.yaw - from.yaw) * part);
 		return camera;

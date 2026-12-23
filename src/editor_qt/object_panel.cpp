@@ -500,7 +500,7 @@ namespace gmx::editor
 			return kinds[object.entity ? 2 : std::holds_alternative<MeshPtr>(object.shape) ? 0 : std::holds_alternative<CurvePtr>(object.shape) ? 1 : 3];
 		});
 		filter_->SetOn(!all);
-		app.editor.Tell(Editor::What::Objects);
+		app.editor.Tell(Editor::What::Rows);
 	}
 
 	void ObjectPanel::Tell(Editor::What what)
@@ -508,7 +508,7 @@ namespace gmx::editor
 		// another map has a tree of its own
 		if (what == Editor::What::Map)
 			Filter();
-		if (what == Editor::What::Map || what == Editor::What::Objects || what == Editor::What::Selection)
+		if (what == Editor::What::Map || what == Editor::What::Objects || what == Editor::What::Rows || what == Editor::What::Selection)
 			list_->Update();
 		if (what == Editor::What::Map || what == Editor::What::Selection)
 			list_->Follow();

@@ -1,5 +1,7 @@
 #include "editor_qt/logic/editor.h"
 
+#include "editor_qt/logic/navigate.h"
+
 #include <algorithm>
 #include <cmath>
 
@@ -27,7 +29,9 @@ namespace gmx::editor
 					   std::function<bool()> canRun = nullptr, std::function<bool()> isOn = nullptr, bool repeats = false) {
 			commands.Add({id, text, place, ParseKeys(keys), icon, std::move(run), std::move(canRun), std::move(isOn), repeats});
 		};
-		auto selected = [this] { return !selection.Empty(); };
+		// Edit Mode has its own of these, for parts of the mesh
+		auto objectMode = [this] { return mode == Mode::Object; };
+		auto selected = [this] { return mode == Mode::Object && !selection.Empty(); };
 		constexpr auto* window_ = "Window";
 		constexpr auto* objects = "Object Mode";
 
@@ -36,11 +40,11 @@ namespace gmx::editor
 		add("file.save", "Save", window_, "Ctrl S", "save", [this] { window.save(); }, Has(window.save));
 		add("file.save_as", "Save As...", window_, "Ctrl Shift S", "", [this] { window.saveAs(); }, Has(window.saveAs));
 		add("file.quit", "Quit", window_, "Ctrl Q", "", [this] { window.quit(); }, Has(window.quit));
-		add("edit.undo", "Undo", window_, "Ctrl Z", "undo", [this] { Map().Undo(); }, [this] { return Map().NextUndo() != nullptr; }, nullptr, true);
-		add("edit.redo", "Redo", window_, "Ctrl Shift Z", "redo", [this] { Map().Redo(); }, [this] { return Map().NextRedo() != nullptr; }, nullptr, true);
+		add("edit.undo", "Undo", window_, "Ctrl Z", "undo", [this] { Undo(false); }, [this] { return Map().NextUndo() != nullptr; }, nullptr, true);
+		add("edit.redo", "Redo", window_, "Ctrl Shift Z", "redo", [this] { Undo(true); }, [this] { return Map().NextRedo() != nullptr; }, nullptr, true);
 		add("edit.cut", "Cut", window_, "Ctrl X", "cut", [this] { Copy(); Delete("Cut"); }, selected);
 		add("edit.copy", "Copy", window_, "Ctrl C", "copy", [this] { Copy(); }, selected);
-		add("edit.paste", "Paste", window_, "Ctrl V", "paste", [this] { Paste(); }, [this] { return !clipboard_.empty(); });
+		add("edit.paste", "Paste", window_, "Ctrl V", "paste", [this] { Paste(); }, [this] { return mode == Mode::Object && !clipboard_.empty(); });
 		add("edit.preferences", "Preferences...", window_, "Ctrl ,", "", [this] { window.preferences(); }, Has(window.preferences));
 		add("help.about_qt", "About Qt", window_, "", "", [this] { window.aboutQt(); }, Has(window.aboutQt));
 		AddUnusable(window_, {
@@ -68,53 +72,28 @@ namespace gmx::editor
 		add("grid.bigger", "Bigger Grid", window_, "]", "grid_bigger", [this] { SetGrid(std::exp2(std::floor(std::log2(grid)) + 1.0)); }, nullptr, nullptr, true);
 		add("texture.lock", "Texture Lock", window_, "Shift L", "lock", [this] { textureLock = !textureLock; Tell(What::Tools); }, nullptr, [this] { return textureLock; });
 
-		auto objectMode = [this] { return mode == Mode::Object; };
-		auto selectAll = [this](bool invert) {
-			std::unordered_set<Id> ids;
-			ids.reserve(ObjectCount());
-			std::unordered_map<Id, bool> folders;
-			Map().Objects().ForEach([&](const ObjectPtr& object) {
-				if (IsFolder(*object) || object->hidden || (invert && selection.Has(object->id)))
-					return;
-				auto [folder, added] = folders.try_emplace(object->folder, false);
-				if (added)
-					folder->second = IsHidden(*object);
-				if (!folder->second)
-					ids.insert(object->id);
-			});
-			selection.Set(std::move(ids));
-			Tell(What::Selection);
-		};
-		add("select.all", "All", objects, "A", "", [=] { selectAll(false); }, objectMode);
+		add("select.all", "All", objects, "A", "", [this] { SelectAll(false); }, objectMode);
 		add("select.none", "None", objects, "Alt A", "", [this] { Select({}, false); }, objectMode);
-		add("select.invert", "Invert", objects, "Ctrl I", "", [=] { selectAll(true); }, objectMode);
+		add("select.invert", "Invert", objects, "Ctrl I", "", [this] { SelectAll(true); }, objectMode);
 
 		add("object.group", "Group", objects, "Ctrl G", "group", [this] { Group(); }, selected);
 		add("object.ungroup", "Ungroup", objects, "Ctrl U", "ungroup", [this] { Ungroup(); }, [this] {
-			return std::ranges::any_of(selection.Ids(), [this](Id id) {
+			return mode == Mode::Object && std::ranges::any_of(selection.Ids(), [this](Id id) {
 				const auto& object = Map().Objects().Find(id);
 				return object && (IsFolder(*object) || object->folder);
 			});
 		});
 		add("object.hide", "Hide Selected", objects, "H", "hide", [this] {
-			SetHidden("Hide Selected", [this](const Object& object) { return selection.Has(object.id); }, true);
+			ChangeEach("Hide Selected", [this](const Object& object) { return !object.hidden && selection.Has(object.id); }, [](Object& object) { object.hidden = true; });
 			Select({}, false);
 		}, selected);
 		add("object.hide_unselected", "Hide Unselected", objects, "Shift H", "hide_unselected", [this] {
-			SetHidden("Hide Unselected", [this](const Object& object) {
-				if (IsFolder(object))
-					return false;
-				for (const auto* at = &object; at; at = at->folder ? Map().Objects().Find(at->folder).get() : nullptr)
-				{
-					if (selection.Has(at->id))
-						return false;
-				}
-				return true;
-			}, true);
+			SelectedFolders();
+			ChangeEach("Hide Unselected", [this](const Object& object) { return !object.hidden && !IsFolder(object) && !IsSelected(object); }, [](Object& object) { object.hidden = true; });
 		}, selected);
 		add("object.show_hidden", "Show Hidden Objects", objects, "Alt H", "eye", [this] {
-			SetHidden("Show Hidden Objects", [](const Object&) { return true; }, false);
-		});
+			ChangeEach("Show Hidden Objects", [](const Object& object) { return object.hidden; }, [](Object& object) { object.hidden = false; });
+		}, objectMode);
 		add("object.delete", "Delete", objects, "X, Delete", "", [this] { Delete("Delete"); }, selected);
 		auto active = [this] { return Active() != nullptr; };
 		add("object.rename", "Rename", window_, "F2", "", [this] { window.rename(); }, [this, active] { return window.rename && active(); });
@@ -136,13 +115,8 @@ namespace gmx::editor
 		});
 
 		auto isMesh = [this] { return Active() && std::holds_alternative<MeshPtr>(Active()->shape); };
-		auto setMode = [this](Mode to) {
-			mode = to;
-			tool = "tool.select_box";
-			Tell(What::Tools);
-		};
-		add("mode.edit", "Edit Mode", objects, "Tab", "mesh", [=] { setMode(Mode::Edit); }, isMesh, [this] { return mode == Mode::Edit; });
-		add("mode.object", "Object Mode", "Mesh", "Tab", "object", [=] { setMode(Mode::Object); }, nullptr, objectMode);
+		add("mode.edit", "Edit Mode", objects, "Tab", "mesh", [this] { SetMode(Mode::Edit); }, isMesh, [this] { return mode == Mode::Edit; });
+		add("mode.object", "Object Mode", "Mesh", "Tab", "object", [this] { SetMode(Mode::Object); }, nullptr, objectMode);
 
 		struct Tool
 		{
@@ -206,19 +180,31 @@ namespace gmx::editor
 			at.orthographic = !at.orthographic;
 			at.cut.reset();
 		}));
-		constexpr double turn = 15.0 / 0.4;
-		add("view.orbit_left", "Orbit Left", "Numpad 4", "", camera([=](Camera& at) { at.Turn(turn, 0.0); }), nullptr, true);
-		add("view.orbit_right", "Orbit Right", "Numpad 6", "", camera([=](Camera& at) { at.Turn(-turn, 0.0); }), nullptr, true);
-		add("view.orbit_up", "Orbit Up", "Numpad 8", "", camera([=](Camera& at) { at.Turn(0.0, turn); }), nullptr, true);
-		add("view.orbit_down", "Orbit Down", "Numpad 2", "", camera([=](Camera& at) { at.Turn(0.0, -turn); }), nullptr, true);
+		auto turned = [this, camera](double x, double y) {
+			return camera([=, this](Camera& at) {
+				constexpr double turn = 15.0 / 0.4;
+				ReachMiddle(*this, *view);
+				at.Turn(x * turn, y * turn);
+			});
+		};
+		add("view.orbit_left", "Orbit Left", "Numpad 4", "", turned(1.0, 0.0), nullptr, true);
+		add("view.orbit_right", "Orbit Right", "Numpad 6", "", turned(-1.0, 0.0), nullptr, true);
+		add("view.orbit_up", "Orbit Up", "Numpad 8", "", turned(0.0, 1.0), nullptr, true);
+		add("view.orbit_down", "Orbit Down", "Numpad 2", "", turned(0.0, -1.0), nullptr, true);
 		add("view.orbit_opposite", "Orbit Opposite", "Numpad 9", "", camera([](Camera& at) { at.yaw = at.yaw > 0.0 ? at.yaw - 180.0 : at.yaw + 180.0; }));
-		constexpr double pan = 32.0;
-		add("view.pan_left", "Pan Left", "Ctrl Numpad 4", "", camera([this](Camera& at) { at.Pan(pan, 0.0, view->height); }, false), nullptr, true);
-		add("view.pan_right", "Pan Right", "Ctrl Numpad 6", "", camera([this](Camera& at) { at.Pan(-pan, 0.0, view->height); }, false), nullptr, true);
-		add("view.pan_up", "Pan Up", "Ctrl Numpad 8", "", camera([this](Camera& at) { at.Pan(0.0, pan, view->height); }, false), nullptr, true);
-		add("view.pan_down", "Pan Down", "Ctrl Numpad 2", "", camera([this](Camera& at) { at.Pan(0.0, -pan, view->height); }, false), nullptr, true);
-		add("view.zoom_in", "Zoom In", "Numpad +", "", camera([](Camera& at) { at.Zoom(1.0 / 1.2, 0.0, 0.0, 1); }, false), nullptr, true);
-		add("view.zoom_out", "Zoom Out", "Numpad -", "", camera([](Camera& at) { at.Zoom(1.2, 0.0, 0.0, 1); }, false), nullptr, true);
+		auto panned = [this, camera](double x, double y) {
+			return camera([=, this](Camera& at) {
+				constexpr double pan = 32.0;
+				ReachAt(*this, *view, 0.0, 0.0);
+				at.Pan(x * pan, y * pan, view->height);
+			}, false);
+		};
+		add("view.pan_left", "Pan Left", "Ctrl Numpad 4", "", panned(1.0, 0.0), nullptr, true);
+		add("view.pan_right", "Pan Right", "Ctrl Numpad 6", "", panned(-1.0, 0.0), nullptr, true);
+		add("view.pan_up", "Pan Up", "Ctrl Numpad 8", "", panned(0.0, 1.0), nullptr, true);
+		add("view.pan_down", "Pan Down", "Ctrl Numpad 2", "", panned(0.0, -1.0), nullptr, true);
+		add("view.zoom_in", "Zoom In", "Numpad +", "", camera([this](Camera&) { ZoomAt(*this, *view, 1.0 / 1.2, 0.0, 0.0); }, false), nullptr, true);
+		add("view.zoom_out", "Zoom Out", "Numpad -", "", camera([this](Camera&) { ZoomAt(*this, *view, 1.2, 0.0, 0.0); }, false), nullptr, true);
 		add("view.sidebar", "Sidebar", "N", "", [this] { view->sidebar = !view->sidebar; Tell(What::View); }, [this] { return view && view->sidebar; });
 		commands.Add({"view.toolbar", "Toolbar", place, ParseKeys("T"), {}, [this] { window.toolbar(); }, Has(window.toolbar)});
 		commands.Add({"view.quad", "Toggle Quad View", place, ParseKeys("Ctrl Alt Q"), {}, [this] { window.quadView(); }, [this] { return view && window.quadView; }});

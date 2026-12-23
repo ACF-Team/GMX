@@ -294,7 +294,7 @@ namespace gmx::editor
 	{
 		flush_->stop();
 		const auto told = std::exchange(told_, 0);
-		for (unsigned i = 0; i < 5; ++i)
+		for (unsigned i = 0; i < 6; ++i)
 		{
 			if (!(told & (1u << i)))
 				continue;
@@ -302,6 +302,7 @@ namespace gmx::editor
 			if (what == Editor::What::Map)
 			{
 				ShowLevel();
+				main_->ForgetCameras();
 				TakeFgds(editor, store);
 			}
 			for (auto* host : std::vector(hosts_))

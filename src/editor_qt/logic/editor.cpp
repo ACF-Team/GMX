@@ -2,11 +2,17 @@
 
 #include "editor/bounds.h"
 #include "editor/files.h"
+#include "editor/runs.h"
+#include "editor_qt/logic/navigate.h"
 #include "editor_qt/logic/numbers.h"
 #include "gmx/math/transform.h"
 
 #include <algorithm>
+#include <cmath>
+#include <iterator>
 #include <thread>
+#include <unordered_map>
+#include <unordered_set>
 #include <utility>
 
 namespace gmx::editor
@@ -89,10 +95,20 @@ namespace gmx::editor
 
 	void LoadedMap::Prepare()
 	{
+		const SharedText player = "info_player_start";
+		bool found = false;
 		const auto& all = Map().Objects();
 		std::jthread other([&] { places = std::make_unique<SpatialIndex>(Map()); });
 		tree = std::make_unique<ObjectTree>(all);
-		all.ForEach([&](const ObjectPtr& object) { objects += !IsFolder(*object); });
+		all.ForEach([&](const ObjectPtr& object) {
+			objects += !IsFolder(*object);
+			if (!object->entity || found)
+				return;
+			// a team's will do
+			found = object->entity->classname == player;
+			if (found || (!start && object->entity->classname.Str().starts_with("info_player_")))
+				start = object->placement.origin;
+		});
 	}
 
 	LoadedMap Editor::Open(LoadedMap map)
@@ -101,6 +117,13 @@ namespace gmx::editor
 		selection.Clear();
 		mode = Mode::Object;
 		changed_ = false;
+		senders_.reset();
+		clicked_.reset();
+		before_.clear();
+		after_.clear();
+		kept_.reset();
+		keptIds_ = 0;
+		lastState_ = Map().State();
 		Map().Watch([this](const Edit& edit) { OnEdit(edit); });
 		Tell(What::Map);
 		Tell(What::Selection);
@@ -130,12 +153,36 @@ namespace gmx::editor
 
 	void Editor::OnEdit(const Edit& edit)
 	{
+		if (const auto state = Map().State(); state > lastState_)
+		{
+			lastState_ = state;
+			before_[state] = KeepSelection();
+		}
 		map_.tree->Apply(edit);
+		map_.objects = Map().Objects().Size() - map_.tree->FolderCount();
+		selectedObjects_.reset();
+		selectedFolders_.reset();
+		if (constexpr std::size_t big = 4096; edit.changes.size() > big)
+			senders_.reset();
+		for (std::size_t i = 0; senders_ && i < edit.changes.size(); ++i)
+		{
+			const auto& [before, after] = edit.changes[i];
+			if (before && after && before->entity == after->entity)
+				continue;
+			if (before && before->entity)
+			{
+				for (const auto& output : before->entity->outputs)
+					(*senders_)[output.target].erase(before->id);
+			}
+			if (after && after->entity)
+			{
+				for (const auto& output : after->entity->outputs)
+					(*senders_)[output.target].insert(after->id);
+			}
+		}
 		bool selected = false;
 		for (const auto& change : edit.changes)
 		{
-			map_.objects -= change.before && !IsFolder(*change.before);
-			map_.objects += change.after && !IsFolder(*change.after);
 			if (!change.after && selection.Has(change.Of()))
 			{
 				selection.Remove(change.Of());
@@ -146,8 +193,7 @@ namespace gmx::editor
 			moved_.reset();
 		if (!changing_)
 			changed_ = false;
-		if (mode == Mode::Edit && (!Active() || !std::holds_alternative<MeshPtr>(Active()->shape)))
-			mode = Mode::Object;
+		LeavesEditMode();
 		Tell(What::Objects);
 		if (selected)
 			Tell(What::Selection);
@@ -159,16 +205,45 @@ namespace gmx::editor
 		{
 			moved_.reset();
 			selectedObjects_.reset();
+			selectedFolders_.reset();
 			materialSlot = 0;
 			pickedOutput = -1;
 		}
-		if (what == What::Selection && mode == Mode::Edit && (!Active() || !std::holds_alternative<MeshPtr>(Active()->shape)))
-		{
-			mode = Mode::Object;
+		if (what == What::Selection && LeavesEditMode())
 			Tell(What::Tools);
-		}
 		for (const auto& watcher : watchers_)
 			watcher(what);
+	}
+
+	std::vector<ObjectPtr> Editor::SendersTo(const SharedText& name) const
+	{
+		if (!senders_)
+		{
+			senders_.emplace();
+			std::vector<std::vector<std::pair<SharedText, Id>>> found(Table::BucketCount);
+			ForEach(found.size(), 64, Threads::All, [&](std::size_t bucket) {
+				for (const auto& object : Map().Objects().At(bucket))
+				{
+					if (!object->entity)
+						continue;
+					for (const auto& output : object->entity->outputs)
+						found[bucket].emplace_back(output.target, object->id);
+				}
+			});
+			for (const auto& some : found)
+			{
+				for (const auto& [target, id] : some)
+					(*senders_)[target].insert(id);
+			}
+		}
+		std::vector<ObjectPtr> objects;
+		if (const auto place = senders_->find(name); place != senders_->end())
+		{
+			for (auto id : place->second)
+				objects.push_back(Map().Objects().Find(id));
+		}
+		std::ranges::sort(objects, {}, [](const ObjectPtr& object) { return object->id; });
+		return objects;
 	}
 
 	const Object* Editor::Active() const
@@ -188,33 +263,228 @@ namespace gmx::editor
 		return false;
 	}
 
-	std::size_t Editor::SelectedObjects() const
+	void Editor::SetMode(Mode to)
 	{
-		if (!selectedObjects_)
+		mode = to;
+		editing_ = to == Mode::Edit ? selection.Active() : Id{};
+		tool = "tool.select_box";
+		Tell(What::Tools);
+	}
+
+	bool Editor::LeavesEditMode()
+	{
+		if (mode != Mode::Edit || (Active() && selection.Active() == editing_ && std::holds_alternative<MeshPtr>(Active()->shape)))
+			return false;
+		mode = Mode::Object;
+		tool = "tool.select_box";
+		return true;
+	}
+
+	const std::vector<Id>& Editor::SelectedFolders() const
+	{
+		if (!selectedFolders_)
 		{
-			selectedObjects_ = 0;
-			for (auto id : selection.Ids())
+			auto& folders = selectedFolders_.emplace();
+			if (selection.Size() < map_.tree->FolderCount())
 			{
-				const auto& object = Map().Objects().Find(id);
-				*selectedObjects_ += object && !IsFolder(*object);
+				for (auto id : selection.Ids())
+				{
+					if (const auto& object = Map().Objects().Find(id); object && IsFolder(*object))
+						folders.push_back(id);
+				}
+			}
+			else
+			{
+				map_.tree->ForEachFolder([&](const Object& folder) {
+					if (selection.Has(folder.id))
+						folders.push_back(folder.id);
+				});
 			}
 		}
-		return *selectedObjects_;
+		return *selectedFolders_;
+	}
+
+	bool Editor::IsSelected(const Object& object) const
+	{
+		if (selection.Has(object.id))
+			return true;
+		if (SelectedFolders().empty())
+			return false;
+		const auto* at = &object;
+		for (int depth = 0; at && at->folder && depth < 64; ++depth)
+		{
+			if (selection.Has(at->folder))
+				return true;
+			at = Map().Objects().Find(at->folder).get();
+		}
+		return false;
+	}
+
+	std::vector<ObjectPtr> Editor::SomeSelected(std::size_t most) const
+	{
+		std::vector<ObjectPtr> some;
+		for (auto id = selection.Ids().begin(); id != selection.Ids().end() && some.size() < most; ++id)
+		{
+			const auto& object = Map().Objects().Find(*id);
+			if (!object || !IsFolder(*object))
+				some.push_back(object);
+			else
+				map_.tree->Inside(*id, [&](const Object& inner) { some.push_back(Map().Objects().Find(inner.id)); }, most - some.size());
+		}
+		std::erase(some, nullptr);
+		return some;
+	}
+
+	std::size_t Editor::SelectedObjects() const
+	{
+		if (selectedObjects_)
+			return *selectedObjects_;
+		const auto& folders = SelectedFolders();
+		auto inOne = [&](Id id) {
+			const auto& object = Map().Objects().Find(id);
+			const auto& folder = object && object->folder ? Map().Objects().Find(object->folder) : ObjectPtr();
+			return folder && IsSelected(*folder);
+		};
+		std::size_t count = selection.Size() - folders.size();
+		if (!folders.empty())
+		{
+			// one that's in a selected folder is counted there
+			if (count)
+			{
+				const IdSet all = selection.Ids();
+				for (auto id : all)
+					count -= !IsFolder(*Map().Objects().Find(id)) && inOne(id);
+			}
+			for (auto id : folders)
+				count += inOne(id) ? 0 : map_.tree->ObjectsInside(id);
+		}
+		selectedObjects_ = count;
+		return count;
 	}
 
 	void Editor::Select(Id id, bool add)
 	{
 		if (!add)
-		{
-			if (id)
-				selection.Only(id);
-			else
-				selection.Clear();
-		}
-		else if (selection.Has(id) && selection.Active() == id)
+			selection.Only(id);
+		else if (!id)
+			return;
+		else if (selection.Has(id))
 			selection.Remove(id);
-		else if (id)
+		else
 			selection.Add(id);
+		Tell(What::Selection);
+	}
+
+	void Editor::Click(const ViewState& in, const Camera& camera, double x, double y, bool add)
+	{
+		// parts of the mesh are picked there
+		if (mode == Mode::Edit)
+			return;
+		const auto found = SelectableAt(*this, in, camera, x, y);
+		const auto was = std::exchange(clicked_, std::nullopt);
+		if (found.empty())
+		{
+			if (!add)
+				Select({}, false);
+			return;
+		}
+		auto id = found.front()->id;
+		if (add)
+		{
+			if (!selection.Has(id) || selection.Active() == id)
+				return Select(id, true);
+			selection.Add(id);
+			return Tell(What::Selection);
+		}
+		if (was && was->camera == camera && std::hypot(was->x - x, was->y - y) <= 4.0 && selection.Size() == 1)
+		{
+			const auto now = std::ranges::find(found, selection.Active(), [](const ObjectPtr& object) { return object->id; });
+			if (now != found.end())
+				id = (now + 1 == found.end() ? found.front() : *(now + 1))->id;
+		}
+		clicked_ = Clicked{camera, x, y};
+		Select(id, false);
+	}
+
+	void Editor::ClickForMenu(const ViewState& in, const Camera& camera, double x, double y)
+	{
+		if (mode == Mode::Edit)
+			return;
+		const auto found = SelectableAt(*this, in, camera, x, y);
+		if (!found.empty() && std::ranges::none_of(found, [this](const ObjectPtr& object) { return IsSelected(*object); }))
+			Select(found.front()->id, false);
+	}
+
+	void Editor::SelectAll(bool invert)
+	{
+		SelectedFolders();
+		IdSet hidden;
+		map_.tree->ForEachFolder([&](const Object& folder) {
+			if (IsHidden(folder))
+				hidden.insert(folder.id);
+		});
+		std::vector<std::vector<Id>> found(Table::BucketCount);
+		ForEach(found.size(), 64, Threads::All, [&](std::size_t bucket) {
+			for (const auto& object : Map().Objects().At(bucket))
+			{
+				if (!object->hidden && !IsFolder(*object) && !hidden.contains(object->folder) && !(invert && IsSelected(*object)))
+					found[bucket].push_back(object->id);
+			}
+		});
+		IdSet ids;
+		ids.reserve(ObjectCount());
+		for (const auto& some : found)
+		{
+			for (auto id : some)
+				ids.insert(id);
+		}
+		const auto active = selection.Active();
+		selection.Set(std::move(ids));
+		// else one the list shows already
+		if (selection.Active() != active)
+		{
+			Id first;
+			map_.tree->Visit(0, 256, [&](std::size_t, const ObjectTree::Row& row) { first = !first && selection.Has(row.object->id) ? row.object->id : first; });
+			if (first)
+				selection.Add(first);
+		}
+		Tell(What::Selection);
+	}
+
+	Editor::SelectionPtr Editor::KeepSelection()
+	{
+		if (!kept_ || kept_->Version() != selection.Version())
+		{
+			kept_ = std::make_shared<const Selection>(selection);
+			keptIds_ += selection.Size() + 8;
+			// 16 bytes or so each
+			if (constexpr std::size_t most = 4'000'000; keptIds_ > most)
+			{
+				before_.clear();
+				after_.clear();
+				keptIds_ = selection.Size();
+			}
+		}
+		return kept_;
+	}
+
+	void Editor::Undo(bool again)
+	{
+		auto& map = Map();
+		auto state = map.State();
+		if (again)
+			map.Redo();
+		else
+		{
+			after_[state] = KeepSelection();
+			map.Undo();
+		}
+		const auto& from = again ? after_ : before_;
+		const auto kept = from.find(again ? map.State() : state);
+		if (kept == from.end() || kept->second->Version() == selection.Version())
+			return;
+		kept_ = kept->second;
+		selection = *kept_;
 		Tell(What::Selection);
 	}
 
@@ -250,10 +520,9 @@ namespace gmx::editor
 		return [this, moved](Document::Draft& draft) {
 			if (moved.by == Vector3d{})
 				return;
-			for (auto id : selection.Ids())
+			for (const auto& found : SelectedWithInside())
 			{
-				const auto& found = draft.Find(id);
-				if (!found || IsFolder(*found) || found->locked)
+				if (IsFolder(*found) || found->locked)
 					continue;
 				auto object = *found;
 				if (moved.local)
@@ -294,13 +563,25 @@ namespace gmx::editor
 
 	std::vector<ObjectPtr> Editor::SelectedWithInside() const
 	{
-		std::unordered_set<Id> ids;
-		for (auto id : selection.Ids())
-		{
-			ids.insert(id);
-			map_.tree->Inside(id, [&](const Object& object) { ids.insert(object.id); });
-		}
 		std::vector<ObjectPtr> objects;
+		if (SelectedObjects() > ObjectCount() / 16)
+		{
+			std::vector<std::vector<ObjectPtr>> found(Table::BucketCount);
+			ForEach(found.size(), 64, Threads::All, [&](std::size_t bucket) {
+				for (const auto& object : Map().Objects().At(bucket))
+				{
+					if (IsSelected(*object))
+						found[bucket].push_back(object);
+				}
+			});
+			objects.reserve(selection.Size());
+			for (auto& some : found)
+				std::ranges::move(some, std::back_inserter(objects));
+			return objects;
+		}
+		auto ids = selection.Ids();
+		for (auto id : SelectedFolders())
+			map_.tree->Inside(id, [&](const Object& object) { ids.insert(object.id); });
 		for (auto id : ids)
 		{
 			if (const auto& object = Map().Objects().Find(id))
@@ -316,11 +597,10 @@ namespace gmx::editor
 
 	void Editor::Delete(std::string_view editName)
 	{
-		auto objects = SelectedWithInside();
-		Map().Do(editName, [&](Document::Draft& draft) {
-			for (const auto& object : objects)
-				draft.Remove(object->id);
-		});
+		std::vector<gmx::editor::Change> changes;
+		for (auto& object : SelectedWithInside())
+			changes.push_back({std::move(object), nullptr});
+		Map().Do(editName, std::move(changes));
 	}
 
 	void Editor::Put(std::string_view editName, const std::vector<ObjectPtr>& objects)
@@ -328,7 +608,7 @@ namespace gmx::editor
 		std::unordered_map<Id, Id> ids;
 		for (const auto& object : objects)
 			ids.emplace(object->id, Id::New());
-		std::unordered_set<Id> added;
+		IdSet added;
 		Map().Do(editName, [&](Document::Draft& draft) {
 			for (const auto& object : objects)
 			{
@@ -347,8 +627,6 @@ namespace gmx::editor
 		selection.Set(std::move(added));
 		if (active != ids.end() && selection.Has(active->second))
 			selection.Add(active->second);
-		else if (!selection.Empty())
-			selection.Add(*selection.Ids().begin());
 		Tell(What::Selection);
 	}
 
@@ -400,7 +678,7 @@ namespace gmx::editor
 			else if (object && object->folder)
 				folders.insert(object->folder);
 		}
-		std::unordered_set<Id> freed;
+		IdSet freed;
 		Map().Do("Ungroup", [&](Document::Draft& draft) {
 			for (auto id : folders)
 			{
@@ -421,16 +699,22 @@ namespace gmx::editor
 		Tell(What::Selection);
 	}
 
-	void Editor::SetHidden(std::string_view editName, const std::function<bool(const Object&)>& which, bool hidden)
+	void Editor::ChangeEach(std::string_view editName, const std::function<bool(const Object&)>& which, const std::function<void(Object&)>& fn)
 	{
-		Map().Do(editName, [&](Document::Draft& draft) {
-			Map().Objects().ForEach([&](const ObjectPtr& found) {
-				if (found->hidden == hidden || !which(*found))
-					return;
-				auto object = *found;
-				object.hidden = hidden;
-				draft.Put(std::move(object));
-			});
+		std::vector<std::vector<gmx::editor::Change>> found(Table::BucketCount);
+		ForEach(found.size(), 64, Threads::All, [&](std::size_t bucket) {
+			for (const auto& object : Map().Objects().At(bucket))
+			{
+				if (!which(*object))
+					continue;
+				auto changed = std::make_shared<Object>(*object);
+				fn(*changed);
+				found[bucket].push_back({object, std::move(changed)});
+			}
 		});
+		std::vector<gmx::editor::Change> changes;
+		for (auto& some : found)
+			std::ranges::move(some, std::back_inserter(changes));
+		Map().Do(editName, std::move(changes));
 	}
 }

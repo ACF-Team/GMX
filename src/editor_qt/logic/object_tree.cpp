@@ -1,5 +1,6 @@
 #include "editor_qt/logic/object_tree.h"
 
+#include "editor/runs.h"
 #include "editor_qt/logic/properties.h"
 
 #include <algorithm>
@@ -94,6 +95,11 @@ namespace gmx::editor
 	bool IsFolder(const Object& object)
 	{
 		return object.shape.index() == 0 && !object.entity;
+	}
+
+	bool IsTrigger(const Object& object)
+	{
+		return object.entity && object.entity->classname.Str().starts_with("trigger");
 	}
 
 	bool ObjectTree::Before(const Object& a, const Object& b)
@@ -250,6 +256,16 @@ namespace gmx::editor
 	{
 		foundMade_ = false;
 		// objects whose place is the same only need the new pointer
+		const auto& changes = edit.changes;
+		std::vector<char> stays(changes.size());
+		Parts(changes.size(), [&](std::size_t first, std::size_t end) {
+			for (auto i = first; i < end; ++i)
+			{
+				const auto &before = changes[i].before, &after = changes[i].after;
+				stays[i] = before && after && before->folder == after->folder && before->name == after->name && !IsFolder(*before) && !IsFolder(*after);
+			}
+		});
+		const bool many = changes.size() * 16 > objects_.Size();
 		std::unordered_map<Folder*, std::vector<const gmx::editor::Change*>> same;
 		std::unordered_map<Folder*, std::vector<const Object*>> removed;
 		std::vector<const Object*> added;
@@ -259,16 +275,18 @@ namespace gmx::editor
 			auto folder = folders_.find(object.folder);
 			return folder != folders_.end() ? &folder->second : &root;
 		};
-		for (const auto& change : edit.changes)
+		for (std::size_t i = 0; i < changes.size(); ++i)
 		{
+			const auto& change = changes[i];
+			if (stays[i])
+			{
+				if (!many)
+					same[placeOf(*change.before)].push_back(&change);
+				continue;
+			}
 			const bool was = change.before && IsFolder(*change.before), is = change.after && IsFolder(*change.after);
 			if (was || is)
 				folders.push_back(&change);
-			if (change.before && !was && change.after && !is && change.before->folder == change.after->folder && change.before->name == change.after->name)
-			{
-				same[placeOf(*change.before)].push_back(&change);
-				continue;
-			}
 			if (change.before && !was)
 			{
 				auto* folder = placeOf(*change.before);
@@ -280,23 +298,39 @@ namespace gmx::editor
 				added.push_back(change.after.get());
 		}
 
-		for (auto& [folder, changes] : same)
+		auto renew = [&](std::vector<const Object*>& objects) {
+			Parts(objects.size(), [&](std::size_t first, std::size_t end) {
+				for (auto i = first; i < end; ++i)
+				{
+					// the ones that leave are taken out later
+					const auto& now = objects_.Find(objects[i]->id);
+					if (now && !IsFolder(*now) && now->folder == objects[i]->folder && now->name == objects[i]->name)
+						objects[i] = now.get();
+				}
+			});
+		};
+		if (many)
+		{
+			// small ones beside each other, a big one on every core
+			std::vector<Folder*> small;
+			for (auto& [id, folder] : folders_)
+			{
+				if (folder.objects.size() < ManyObjects)
+					small.push_back(&folder);
+				else
+					renew(folder.objects);
+			}
+			ForEach(small.size(), 8, Threads::All, [&](std::size_t i) { renew(small[i]->objects); });
+		}
+		for (auto& [folder, moved] : same)
 		{
 			auto& objects = folder->objects;
-			if (changes.size() * 16 > objects.size())
+			if (moved.size() * 16 > objects.size())
 			{
-				std::unordered_map<const Object*, const Object*> swaps;
-				swaps.reserve(changes.size());
-				for (auto* change : changes)
-					swaps.emplace(change->before.get(), change->after.get());
-				for (auto& object : objects)
-				{
-					if (auto swap = swaps.find(object); swap != swaps.end())
-						object = swap->second;
-				}
+				renew(objects);
 				continue;
 			}
-			for (auto* change : changes)
+			for (auto* change : moved)
 			{
 				auto place = std::ranges::lower_bound(objects, change->before.get(), [](const Object* a, const Object* b) { return Before(*a, *b); });
 				if (place != objects.end() && *place == change->before.get())
@@ -581,16 +615,40 @@ namespace gmx::editor
 		foundMade_ = false;
 	}
 
-	void ObjectTree::Inside(Id id, const std::function<void(const Object&)>& fn) const
+	void ObjectTree::ForEachFolder(const std::function<void(const Object&)>& fn) const
 	{
-		auto folder = folders_.find(id);
+		for (const auto& [id, folder] : folders_)
+		{
+			if (folder.object)
+				fn(*folder.object);
+		}
+	}
+
+	std::size_t ObjectTree::ObjectsInside(Id id) const
+	{
+		const auto folder = folders_.find(id);
 		if (folder == folders_.end())
+			return 0;
+		auto count = folder->second.objects.size();
+		for (const auto* inner : folder->second.folders)
+			count += ObjectsInside(inner->object->id);
+		return count;
+	}
+
+	void ObjectTree::InsideOf(Id id, const std::function<void(const Object&)>& fn, std::size_t& most) const
+	{
+		const auto place = folders_.find(id);
+		if (place == folders_.end())
 			return;
-		if (folder->second.object)
-			fn(*folder->second.object);
-		for (auto* object : folder->second.objects)
-			fn(*object);
-		for (auto* inner : folder->second.folders)
-			Inside(inner->object->id, fn);
+		const auto& folder = place->second;
+		if (folder.object && most)
+		{
+			fn(*folder.object);
+			--most;
+		}
+		for (std::size_t i = 0; i < folder.objects.size() && most; ++i, --most)
+			fn(*folder.objects[i]);
+		for (std::size_t i = 0; i < folder.folders.size() && most; ++i)
+			InsideOf(folder.folders[i]->object->id, fn, most);
 	}
 }

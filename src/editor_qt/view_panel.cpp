@@ -1,9 +1,9 @@
 #include "editor_qt/view_panel.h"
 
-#include "editor/pick.h"
 #include "editor_qt/area_host.h"
 #include "editor_qt/drag.h"
 #include "editor_qt/logic/menus.h"
+#include "editor_qt/logic/navigate.h"
 #include "editor_qt/logic/pages.h"
 #include "editor_qt/look.h"
 #include "editor_qt/property_view.h"
@@ -263,7 +263,7 @@ namespace gmx::editor
 
 	bool ViewCanvas::HasAxes() const
 	{
-		return width() - inset_ >= Look::Get().Px(200) && height() >= Look::Get().Px(150);
+		return panel_.state.overlays && width() - inset_ >= Look::Get().Px(200) && height() >= Look::Get().Px(150);
 	}
 
 	std::vector<ViewCanvas::Ball> ViewCanvas::Balls() const
@@ -287,7 +287,7 @@ namespace gmx::editor
 	int ViewCanvas::ToolCount() const
 	{
 		const auto last = ToolAt(2);
-		return !short_ && last.bottom() + Look::Get().Px(10) <= height() && width() >= Look::Get().Px(200) ? 3 : 0;
+		return HasAxes() && !short_ && last.bottom() + Look::Get().Px(10) <= height() ? 3 : 0;
 	}
 
 	QRect ViewCanvas::ToolAt(int i) const
@@ -412,65 +412,69 @@ namespace gmx::editor
 		}
 		QPainter painter(this);
 		painter.fillRect(rect(), Look::Get()(Color::ViewBack));
-		DrawGrid(painter);
+		const bool gridFirst = !shown_.orthographic || !shown_.LooksFrom();
+		if (gridFirst)
+			DrawGrid(painter);
 		DrawObjects(painter);
+		if (!gridFirst)
+			DrawGrid(painter);
 		DrawOverlay(painter);
 	}
 
-	void ViewCanvas::Pick(const QPointF& at, bool add)
+	void ViewCanvas::Start(Drag drag, Qt::MouseButton button)
 	{
-		auto& editor = panel_.app.editor;
-		const auto ray = shown_.RayAt(at.x() - width() / 2.0, at.y() - height() / 2.0, height());
-		PickChoice choice;
-		// curves are easier to hit than they're wide
-		const double units = shown_.UnitsPerPixel(height());
-		choice.reach = shown_.orthographic ? units * 5.0 : 0.0;
-		choice.slope = shown_.orthographic ? 0.0 : units * 5.0 / shown_.distance;
-		const auto hit = gmx::editor::Pick(editor.Map(), editor.Places(), ray, choice);
-		if (hit.object || !add)
-			editor.Select(hit.object ? hit.object->id : Id{}, add);
+		drag_ = drag;
+		zoomed_ = 0.0;
+		MouseDrag::Begin(*this, button, [this, was = panel_.state.camera] {
+			if (std::exchange(drag_, Drag::None) == Drag::Click)
+				return;
+			panel_.state.camera = was;
+			Changed();
+		});
+		const auto& editor = panel_.app.editor;
+		const auto at = FromMiddle(pressed_);
+		if (drag == Drag::Turn || drag == Drag::Axes)
+			ReachMiddle(editor, panel_.state);
+		else if (drag == Drag::Pan || drag == Drag::Zoom)
+			ReachAt(editor, panel_.state, at.x(), at.y());
+		zoomFrom_ = panel_.state.camera;
 	}
 
 	void ViewCanvas::mousePressEvent(QMouseEvent* event)
 	{
 		panel_.app.SetCurrent(&panel_);
+		setFocus(Qt::MouseFocusReason);
 		const auto at = event->position();
 		last_ = event->globalPosition();
 		pressed_ = at;
+		menu_ = event->button() == Qt::RightButton;
 		if (event->button() == Qt::MiddleButton)
-			drag_ = event->modifiers() & Qt::ShiftModifier ? Drag::Pan : event->modifiers() & Qt::ControlModifier ? Drag::Zoom : Drag::Turn;
+			Start(event->modifiers() & Qt::ShiftModifier ? Drag::Pan : event->modifiers() & Qt::ControlModifier ? Drag::Zoom : Drag::Turn, event->button());
 		else if (event->button() == Qt::LeftButton)
 		{
-			drag_ = Drag::Click;
-			if (over_ >= 10)
-			{
-				drag_ = over_ == 10 ? Drag::Zoom : over_ == 11 ? Drag::Pan : Drag::None;
-				if (over_ == 12)
-					panel_.app.Run("view.perspective");
-			}
-			else if (QLineF(at, AxesMiddle()).length() < Look::Get().Px(46))
-				drag_ = Drag::Axes;
+			if (over_ == 12)
+				panel_.app.Run("view.perspective");
+			else if (over_ >= 10)
+				Start(over_ == 10 ? Drag::Zoom : Drag::Pan, event->button());
+			else
+				Start(HasAxes() && QLineF(at, AxesMiddle()).length() < Look::Get().Px(46) ? Drag::Axes : Drag::Click, event->button());
 		}
-		if (drag_ == Drag::None)
-			return;
-		MouseDrag::Begin(*this, event->button(), [this, was = panel_.state.camera] {
-			drag_ = Drag::None;
-			panel_.state.camera = was;
-			Changed();
-		});
 	}
 
 	void ViewCanvas::mouseMoveEvent(QMouseEvent* event)
 	{
-		panel_.app.SetCurrent(&panel_);
 		const auto at = event->position();
+		panel_.app.SetCurrent(&panel_);
 		if (event->buttons() == Qt::NoButton)
 		{
 			int over = -1;
-			for (const auto& ball : Balls())
+			if (HasAxes())
 			{
-				if (QLineF(at, ball.at).length() <= Look::Get().Px(10))
-					over = ball.axis * 2 + !ball.front;
+				for (const auto& ball : Balls())
+				{
+					if (QLineF(at, ball.at).length() <= Look::Get().Px(10))
+						over = ball.axis * 2 + !ball.front;
+				}
 			}
 			for (int i = 0; i < ToolCount(); ++i)
 			{
@@ -503,7 +507,12 @@ namespace gmx::editor
 		if (drag_ == Drag::Pan)
 			camera.Pan(by.x(), by.y(), height());
 		else if (drag_ == Drag::Zoom)
-			camera.Zoom(std::pow(1.01, by.y()), pressed_.x() - width() / 2.0, pressed_.y() - height() / 2.0, height());
+		{
+			zoomed_ += by.y();
+			const auto from = FromMiddle(pressed_);
+			camera = zoomFrom_;
+			camera.Zoom(std::pow(1.01, zoomed_), from.x(), from.y(), height());
+		}
 		else
 		{
 			drag_ = Drag::Turn;
@@ -521,17 +530,21 @@ namespace gmx::editor
 
 	void ViewCanvas::mouseReleaseEvent(QMouseEvent* event)
 	{
-		const auto drag = std::exchange(drag_, Drag::None);
-		if (event->button() == Qt::RightButton)
+		auto& editor = panel_.app.editor;
+		const auto from = FromMiddle(event->position());
+		if (event->button() == Qt::RightButton && std::exchange(menu_, false) && drag_ == Drag::None)
 		{
+			editor.ClickForMenu(panel_.state, shown_, from.x(), from.y());
 			QMenu menu(this);
-			FillMenu(menu, panel_.app, ObjectMenu(panel_.app.editor.mode));
+			FillMenu(menu, panel_.app, ObjectMenu(editor.mode));
 			menu.exec(event->globalPosition().toPoint());
+			return;
 		}
+		const auto drag = std::exchange(drag_, Drag::None);
 		if (event->button() != Qt::LeftButton)
 			return;
 		if (drag == Drag::Click && QLineF(event->position(), pressed_).length() < 4.0)
-			Pick(event->position(), event->modifiers() & Qt::ShiftModifier);
+			editor.Click(panel_.state, shown_, from.x(), from.y(), event->modifiers() & Qt::ShiftModifier);
 		if (drag != Drag::Axes)
 			return;
 		// the nearest one is on top
@@ -553,34 +566,30 @@ namespace gmx::editor
 
 	void ViewCanvas::wheelEvent(QWheelEvent* event)
 	{
-		panel_.app.SetCurrent(&panel_);
 		// Alt turns it sideways
 		const auto delta = event->angleDelta();
 		double notches = (delta.y() != 0 ? delta.y() : delta.x()) / 120.0;
 		if (notches == 0.0)
 			return;
 		auto& editor = panel_.app.editor;
-		auto& camera = panel_.state.camera;
-		const auto at = event->position();
+		panel_.app.SetCurrent(&panel_);
+		auto& view = panel_.state;
+		const auto at = FromMiddle(event->position());
 		if (event->modifiers() & Qt::AltModifier)
+			CutThrough(editor, view, notches > 0.0 ? std::max(1, static_cast<int>(notches)) : std::min(-1, static_cast<int>(notches)));
+		else if (event->modifiers() & (Qt::ControlModifier | Qt::ShiftModifier))
 		{
-			if (!camera.orthographic)
-				return;
-			double step = editor.grid;
-			while (step / camera.UnitsPerPixel(height()) < 4.0)
-				step *= 2.0;
-			camera.MoveThrough(notches > 0.0 ? std::max(1, static_cast<int>(notches)) : std::min(-1, static_cast<int>(notches)), step, editor.Places().Bounds());
+			ReachAt(editor, view, at.x(), at.y());
+			// up goes right or up
+			const bool sideways = event->modifiers() & Qt::ControlModifier;
+			view.camera.Pan(sideways ? -notches * 40.0 : 0.0, sideways ? 0.0 : notches * 40.0, height());
 		}
-		else if (event->modifiers() & Qt::ControlModifier)
-			camera.Pan(notches * 40.0, 0.0, height());
-		else if (event->modifiers() & Qt::ShiftModifier)
-			camera.Pan(0.0, notches * 40.0, height());
 		else
 		{
 			if (panel_.app.store.Is("invert_zoom", false))
 				notches = -notches;
 			const bool toMouse = panel_.app.store.Is("zoom_to_mouse", true);
-			camera.Zoom(std::pow(1.2, -notches), toMouse ? at.x() - width() / 2.0 : 0.0, toMouse ? at.y() - height() / 2.0 : 0.0, height());
+			ZoomAt(editor, view, std::pow(1.2, -notches), toMouse ? at.x() : 0.0, toMouse ? at.y() : 0.0);
 		}
 		Changed();
 	}
@@ -938,6 +947,9 @@ namespace gmx::editor
 
 	ViewPanel::ViewPanel(Application& app, AreaHost& host, int area, const std::string& text) : Panel(app, host, area), state(ViewState::Parse(text))
 	{
+		// one that was never moved
+		if (const Camera fresh; state.camera.target == fresh.target && state.camera.distance == fresh.distance)
+			state.camera = StartOf(app.editor, state.camera);
 		canvas_ = new ViewCanvas(*this);
 		operation_ = new Operation(*this);
 		header_ = new Header(*this, KindButton(this));
@@ -977,8 +989,12 @@ namespace gmx::editor
 		return false;
 	}
 
-	void ViewPanel::Tell(Editor::What)
+	void ViewPanel::Tell(Editor::What what)
 	{
+		if (what == Editor::What::Rows)
+			return;
+		if (what == Editor::What::Map)
+			state.camera = StartOf(app.editor, state.camera);
 		header_->Update();
 		canvas_->Go();
 	}

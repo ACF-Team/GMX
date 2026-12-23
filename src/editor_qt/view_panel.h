@@ -69,12 +69,15 @@ namespace gmx::editor
 		void DrawOverlay(QPainter& painter) const;
 		std::vector<Ball> Balls() const;
 		QPointF AxesMiddle() const;
+		/// Whether they and the buttons under them show
 		bool HasAxes() const;
 		/// Zoom, pan and perspective, under the axes when there's room
 		QRect ToolAt(int i) const;
 		int ToolCount() const;
 		void Changed();
-		void Pick(const QPointF& at, bool add);
+		/// From the middle, as the camera has it
+		QPointF FromMiddle(const QPointF& at) const { return at - QPointF(width() / 2.0, height() / 2.0); }
+		void Start(Drag drag, Qt::MouseButton button);
 
 		ViewPanel& panel_;
 		std::unique_ptr<ViewPicture> picture_;
@@ -87,6 +90,10 @@ namespace gmx::editor
 		int inset_ = 0;
 		bool short_ = false;
 		Drag drag_ = Drag::None;
+		/// The camera a long zoom goes from, and how far the mouse has gone since
+		Camera zoomFrom_;
+		double zoomed_ = 0.0;
+		bool menu_ = false;
 		QPointF last_;
 		QPointF pressed_;
 		int over_ = -1;

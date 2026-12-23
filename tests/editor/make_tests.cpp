@@ -746,4 +746,17 @@ namespace gmx::editor
 		editor.cursor = view.camera.target + view.camera.Right() * 100000.0;
 		EXPECT_EQ(SpotToAdd(editor).point, middle);
 	}
+
+	TEST(EditorMake, EntitiesStayInsideTheMap)
+	{
+		Editor editor;
+		ViewState view;
+		view.width = view.height = 1000;
+		editor.view = &view;
+		editor.pointer.view = &view;
+		editor.cursor = view.camera.target = {0.0, 0.0, FarthestPlace};
+		ASSERT_TRUE(editor.commands.Run("add.entity"));
+		ASSERT_TRUE(editor.Active());
+		EXPECT_LE(editor.Active()->placement.origin.z, FarthestPlace);
+	}
 }

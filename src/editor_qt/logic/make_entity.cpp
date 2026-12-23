@@ -40,6 +40,8 @@ namespace gmx::editor
 		}
 		if (origin_)
 			object.placement.origin = *origin_;
+		for (std::size_t axis = 0; axis < 3; ++axis)
+			object.placement.origin[axis] = std::clamp(object.placement.origin[axis], -FarthestPlace, FarthestPlace);
 		shown_ = object.placement.origin;
 		stage.draft.Put(std::move(object));
 		Selection selection;

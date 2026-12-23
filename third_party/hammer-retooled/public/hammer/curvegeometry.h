@@ -2,7 +2,7 @@
 
 // The geometry a curve object makes, as Blender's legacy curves do (its curve_bevel.cc and displist.cc): a cross-section
 // (a round bevel, another curve, or a drawn profile, and the extrusion) swept along each spline, twisted, tilted and
-// scaled by its points' radius or a taper curve, and the pads where curves with Junctions on meet (curvecrossings.h).
+// scaled by its points' radius or a taper curve, and the pads where curves with Junctions on meet (MakeJoins).
 // Textured by distance in world units, as brush faces are.
 // C++17, for the compilers as well as an editor. Needs a DVector (x, y, z doubles with Dot, Cross, Length, Min and Max)
 // from "dvector.h"
@@ -448,9 +448,8 @@ namespace curvegeometry
 		std::vector<std::array<End, 2>> ends;
 		std::vector<JoinSurface> surfaces;
 	};
-	// Where each curve's sidewalks (closed sections beside its deck) are left out: under the decks of the others that
-	// cross it, and where another's sidewalk is there already
-	inline std::vector<CurveJoins> CrossingsOf( const std::vector<JoinCurve> &curves );
+	// Makes the joins of the curves with Junctions on, in the same order. gmx::recipe::Junctions is GMX's
+	using MakeJoins = std::function<std::vector<CurveJoins>( const std::vector<JoinCurve> & )>;
 
 	// A closed 2D spline's rows, filled
 	struct Fill
@@ -564,12 +563,12 @@ namespace curvegeometry
 	};
 	// Each of a file's curves with its settings read, and those the file has no geometry for resolved, their joins
 	// made as Hammer makes them. Without bKeepJoins each one's joins are let go once it's resolved
-	inline std::vector<FileCurve> ResolveFile( const std::vector<hammermesh::Curve> &curves, bool bKeepJoins = true );
+	inline std::vector<FileCurve> ResolveFile( const std::vector<hammermesh::Curve> &curves, const MakeJoins &makeJoins, bool bKeepJoins = true );
 	// Whether a mesh is what Hammer made, by its record. False with what differs
 	inline bool MatchesBuilt( const hammermesh::MeshData &mesh, const hammermesh::CurveBuilt &built, std::string *pWhy = nullptr );
 	// The geometry of the curves a file leaves to the compilers, into their baked meshes. False with why when one
 	// doesn't come out as Hammer's did
-	inline bool BuildFile( std::vector<hammermesh::Curve> &curves, std::string *pError = nullptr );
+	inline bool BuildFile( std::vector<hammermesh::Curve> &curves, const MakeJoins &makeJoins, std::string *pError = nullptr );
 
 	namespace detail
 	{
@@ -1607,7 +1606,7 @@ namespace curvegeometry
 	//-----------------------------------------------------------------------------
 	// A .meshes file's curves
 	//-----------------------------------------------------------------------------
-	inline std::vector<FileCurve> ResolveFile( const std::vector<hammermesh::Curve> &curves, bool bKeepJoins )
+	inline std::vector<FileCurve> ResolveFile( const std::vector<hammermesh::Curve> &curves, const MakeJoins &makeJoins, bool bKeepJoins )
 	{
 		std::vector<FileCurve> file( curves.size() );
 		std::unordered_map<int32_t, size_t> byId;
@@ -1642,7 +1641,7 @@ namespace curvegeometry
 			roads.push_back( { &curves[c].data, &file[c].settings, file[c].pBevel ? &file[c].pBevel->data : nullptr } );
 			roadCurve.push_back( c );
 		}
-		std::vector<CurveJoins> made = CrossingsOf( roads );
+		std::vector<CurveJoins> made = roads.empty() ? std::vector<CurveJoins>() : makeJoins( roads );
 		std::vector<const CurveJoins *> joins( curves.size(), nullptr );
 		for ( size_t k = 0; k < roadCurve.size(); k++ )
 		{
@@ -1705,9 +1704,9 @@ namespace curvegeometry
 	}
 
 
-	inline bool BuildFile( std::vector<hammermesh::Curve> &curves, std::string *pError )
+	inline bool BuildFile( std::vector<hammermesh::Curve> &curves, const MakeJoins &makeJoins, std::string *pError )
 	{
-		const std::vector<FileCurve> file = ResolveFile( curves );
+		const std::vector<FileCurve> file = ResolveFile( curves, makeJoins );
 		for ( size_t c = 0; c < curves.size(); c++ )
 		{
 			if ( !file[c].bResolved )
@@ -1724,5 +1723,3 @@ namespace curvegeometry
 		return true;
 	}
 }
-
-#include "hammer/curvecrossings.h"

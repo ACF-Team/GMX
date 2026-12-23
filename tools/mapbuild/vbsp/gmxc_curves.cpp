@@ -1,5 +1,6 @@
 #include "vbsp.h"
 #include "gmxc_curves.h"
+#include "recipe/sandbox.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -78,7 +79,14 @@ GmxcObjects &GmxcMapObjects( const char *pszSource )
 
 void GmxcResolveCurves( GmxcObjects &objects )
 {
-	objects.file = curvegeometry::ResolveFile( objects.curves, false );
+	try
+	{
+		objects.file = curvegeometry::ResolveFile( objects.curves, gmx::recipe::Junctions, false );
+	}
+	catch ( const std::exception &e )
+	{
+		Error( "gmxbsp: %s\n", e.what() );
+	}
 	int made = 0;
 	for ( size_t c = 0; c < objects.curves.size(); c++ )
 	{

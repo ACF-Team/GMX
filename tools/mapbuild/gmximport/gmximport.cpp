@@ -13,6 +13,7 @@
 
 #include "hammer/curvegeometry.h"
 #include "miniz.h"
+#include "recipe/sandbox.h"
 
 #include <algorithm>
 #include <atomic>
@@ -1249,7 +1250,15 @@ int main( int argc, char **argv )
 						settings[i] = roadSettings( road );
 						joining.push_back( { &shapes[i], &settings[i], profileOf.at( settings[i].nBevelObject ) } );
 					}
-					std::vector<curvegeometry::CurveJoins> joins = curvegeometry::CrossingsOf( joining );
+					std::vector<curvegeometry::CurveJoins> joins;
+					try
+					{
+						joins = gmx::recipe::JunctionsOnThisThread( joining );
+					}
+					catch ( const std::exception &e )
+					{
+						Fail( e.what() );
+					}
 					for ( size_t i = 0; i < near.size(); i++ )
 					{
 						if ( !joins[i].cuts.empty() )

@@ -5,6 +5,7 @@
 #include "dvector.h"
 #include "hammer/curvegeometry.h"
 #include "hammer/hammermesh.h"
+#include "recipe/sandbox.h"
 
 #include <cstdio>
 #include <cstdlib>
@@ -170,7 +171,16 @@ int main( int argc, char **argv )
 		return 1;
 	}
 	bytes = {};
-	if ( !curvegeometry::BuildFile( curves, &error ) )
+	bool built = false;
+	try
+	{
+		built = curvegeometry::BuildFile( curves, gmx::recipe::Junctions, &error );
+	}
+	catch ( const std::exception &e )
+	{
+		error = e.what();
+	}
+	if ( !built )
 	{
 		fprintf( stderr, "gmxcordonvmf: %s.meshes: %s\n", base( in ).c_str(), error.c_str() );
 		return 1;

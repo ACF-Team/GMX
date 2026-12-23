@@ -102,10 +102,11 @@ namespace gmx::editor
 			view,
 			Sub("Select", SelectMenu(mode)),
 			Sub("Add", AddMenu(mode)),
-			Sub("Mesh", {Sub("Transform", {Run("object.move"), Run("object.rotate"), Run("object.scale"), Run("object.mirror")}), Run("mesh.duplicate"), Run("mesh.extrude"), Line, Run("mesh.merge"), Run("mesh.split"), Run("mesh.separate"), Run("mesh.knife"), Line, Run("mesh.reveal"),
-						 Run("mesh.hide"), Run("mesh.hide_unselected"), Line, Run("mesh.delete")}),
-			Sub("Vertex", {Run("mesh.extrude_vertices"), Run("mesh.bevel_vertices"), Line, Run("mesh.connect"), Run("mesh.vertex_slide")}),
-			Sub("Edge", {Run("mesh.extrude_edges"), Run("mesh.bevel_edges"), Line, Run("mesh.loop_cut"), Run("mesh.edge_slide")}),
+			Sub("Mesh", {Sub("Transform", {Run("object.move"), Run("object.rotate"), Run("object.scale"), Run("object.mirror")}), Run("mesh.duplicate"), Run("mesh.extrude"), Line, Run("mesh.merge"), Run("mesh.split"), Run("mesh.separate"), Run("mesh.knife"), Line,
+						 Sub("Normals", {Run("mesh.flip"), Run("mesh.recalculate"), Run("mesh.recalculate_inside")}), Sub("Shading", {Run("mesh.shade_smooth"), Run("mesh.shade_auto"), Run("mesh.shade_flat")}), Line,
+						 Run("mesh.reveal"), Run("mesh.hide"), Run("mesh.hide_unselected"), Line, Sub("Clean Up", {Run("mesh.delete_loose"), Run("mesh.merge_distance"), Run("mesh.dissolve_degenerate")}), Run("mesh.delete")}),
+			Sub("Vertex", {Run("mesh.extrude_vertices"), Run("mesh.bevel_vertices"), Line, Run("mesh.make_face"), Run("mesh.connect"), Run("mesh.vertex_slide")}),
+			Sub("Edge", {Run("mesh.extrude_edges"), Run("mesh.bevel_edges"), Run("mesh.bridge"), Line, Run("mesh.loop_cut"), Run("mesh.edge_slide")}),
 			Sub("Face", ObjectMenu(mode)),
 			Sub("UV", {Run("uv.unwrap"), Line, Run("uv.cube"), Run("uv.from_view"), Line, Run("uv.reset")}),
 		};
@@ -114,7 +115,10 @@ namespace gmx::editor
 	Menu ObjectMenu(Mode mode)
 	{
 		if (mode == Mode::Edit)
-			return {Run("mesh.extrude"), Run("mesh.inset"), Line, Run("mesh.fill"), Line, Run("mesh.triangulate"), Run("mesh.to_quads"), Line, Run("mesh.flip")};
+		{
+			return {Run("mesh.extrude"), Run("mesh.extrude_normals"), Run("mesh.extrude_individual"), Line, Run("mesh.inset"), Run("mesh.poke"), Run("mesh.triangulate"), Run("mesh.to_quads"),
+				Run("mesh.solidify"), Line, Run("mesh.fill"), Run("mesh.grid_fill"), Line, Run("mesh.shade_smooth"), Run("mesh.shade_flat"), Line, Run("mesh.flip")};
+		}
 		if (mode == Mode::Sculpt)
 			return {Run("sculpt.radius"), Run("sculpt.strength"), Line, Run("sculpt.front_faces"), Line, Run("sculpt.subdivide")};
 		return {Sub("Transform", {Run("object.move"), Run("object.rotate"), Run("object.scale"), Run("object.mirror")}), Sub("Apply", ApplyMenu()), Line, Run("object.duplicate"), Run("object.join"), Run("object.rename"), Line,

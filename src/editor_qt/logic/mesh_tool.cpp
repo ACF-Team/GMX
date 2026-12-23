@@ -1,18 +1,32 @@
 #include "editor_qt/logic/mesh_tool.h"
 
+#include "editor_qt/logic/editor.h"
+
 namespace gmx::editor
 {
-	EditMesh OpenMesh(const hammermesh::MeshData& mesh, const MeshParts& parts)
+	namespace
 	{
-		auto opened = EditMesh::From(mesh);
 		// each kind as it is: what follows from what was worked out already
-		for (const auto v : parts.Vertices())
-			opened.SelectVertex(v, true);
-		for (const auto e : parts.Edges())
-			opened.SelectEdge(e, true);
-		for (const auto f : parts.Faces())
-			opened.SelectFace(f, true);
-		return opened;
+		EditMesh Marked(EditMesh mesh, const MeshParts& parts)
+		{
+			for (const auto v : parts.Vertices())
+				mesh.SelectVertex(v, true);
+			for (const auto e : parts.Edges())
+				mesh.SelectEdge(e, true);
+			for (const auto f : parts.Faces())
+				mesh.SelectFace(f, true);
+			return mesh;
+		}
+	}
+
+	EditMesh OpenMesh(const hammermesh::MeshData& mesh, const MeshParts& parts) { return Marked(EditMesh::From(mesh), parts); }
+
+	EditMesh OpenMesh(const Stage& stage)
+	{
+		const auto mesh = stage.Mesh();
+		if (mesh == stage.editor.EditedMesh())
+			return Marked(*stage.editor.EditMeshOf(), *stage.partsBefore);
+		return OpenMesh(*mesh, *stage.partsBefore);
 	}
 
 	std::pair<MeshPtr, MeshPartsPtr> CloseMesh(EditMesh& mesh, PartKind kind)

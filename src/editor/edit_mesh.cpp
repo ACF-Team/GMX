@@ -1258,12 +1258,23 @@ namespace gmx::editor
 	void EditMesh::Weights(std::uint32_t f, const Vector3d& point, std::vector<Weighted>& loops) const
 	{
 		loops.clear();
+		std::vector<Vector3d> corners;
 		for (auto l : FaceLoops(f))
+		{
 			loops.push_back({l, 0.0});
-		const std::size_t count = loops.size();
+			corners.push_back(Position(loops_[l].vertex));
+		}
+		std::vector<double> weights(loops.size());
+		Weights(corners, FaceNormal(f), point, weights);
+		for (std::size_t i = 0; i < loops.size(); ++i)
+			loops[i].weight = weights[i];
+	}
+
+	void EditMesh::Weights(std::span<const Vector3d> corners, const Vector3d& normal, const Vector3d& point, std::span<double> weights)
+	{
+		const std::size_t count = corners.size();
 		if (count < 3)
 			return;
-		const auto normal = FaceNormal(f);
 		// from the point, on the face's plane
 		std::array<Vector3d, 16> few;
 		std::vector<Vector3d> many;
@@ -1273,7 +1284,7 @@ namespace gmx::editor
 		double size = 0.0;
 		for (std::size_t i = 0; i < count; ++i)
 		{
-			arms[i] = Position(loops_[loops[i].index].vertex) - point;
+			arms[i] = corners[i] - point;
 			arms[i] -= normal * math::Dot(arms[i], normal);
 			size = std::max(size, math::Length(arms[i]));
 		}
@@ -1295,10 +1306,9 @@ namespace gmx::editor
 			}
 		}
 		auto onEdge = [&] {
-			for (auto& weighted : loops)
-				weighted.weight = 0.0;
-			loops[nearest].weight = 1.0 - nearestT;
-			loops[(nearest + 1) % count].weight = nearestT;
+			std::ranges::fill(weights, 0.0);
+			weights[nearest] = 1.0 - nearestT;
+			weights[(nearest + 1) % count] = nearestT;
 		};
 		if (normal == Vector3d() || !(std::sqrt(nearestDistance) > size * 1e-10))
 			return onEdge();
@@ -1313,15 +1323,15 @@ namespace gmx::editor
 		for (std::size_t i = 0; i < count; ++i)
 		{
 			const double after = half(i);
-			loops[i].weight = (before + after) / math::Length(arms[i]);
-			sum += loops[i].weight;
-			all += std::abs(loops[i].weight);
+			weights[i] = (before + after) / math::Length(arms[i]);
+			sum += weights[i];
+			all += std::abs(weights[i]);
 			before = after;
 		}
 		if (!(std::abs(sum) > all * 1e-9) || !std::isfinite(sum))
 			return onEdge();
-		for (auto& weighted : loops)
-			weighted.weight /= sum;
+		for (auto& weight : weights)
+			weight /= sum;
 	}
 
 	Float2 EditMesh::UvAt(std::uint32_t f, const Vector3d& point) const

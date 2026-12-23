@@ -477,6 +477,8 @@ namespace gmx::editor
 		/// How much each corner counts at a point in a face, adding up to 1 (mean value coordinates, on the face's plane).
 		/// Outside it they carry on. Along the nearest edge for a face without an area
 		void Weights(std::uint32_t f, const math::Vector3d& point, std::vector<Weighted>& loops) const;
+		/// The same for corners that aren't a face's, one weight each
+		static void Weights(std::span<const math::Vector3d> corners, const math::Vector3d& normal, const math::Vector3d& point, std::span<double> weights);
 		hammermesh::Float2 UvAt(std::uint32_t f, const math::Vector3d& point) const;
 		/// Colour, blend and group weights from several vertices, whose weights add up to 1
 		void MixVertex(std::uint32_t v, std::span<const Weighted> vertices);

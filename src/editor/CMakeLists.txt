@@ -6,6 +6,7 @@ add_library(gmx_editor STATIC
 	curve.cpp
 	document.cpp
 	edit_mesh.cpp
+	face_tools.cpp
 	files.cpp
 	heights.cpp
 	id.cpp
@@ -14,6 +15,9 @@ add_library(gmx_editor STATIC
 	import_shape.cpp
 	import_text.cpp
 	map_file.cpp
+	mesh_bevel.cpp
+	mesh_fill.cpp
+	mesh_offsets.cpp
 	mesh_parts.cpp
 	mesh_surface.cpp
 	mesh_tree.cpp

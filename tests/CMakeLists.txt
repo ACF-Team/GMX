@@ -102,11 +102,16 @@ add_executable(gmx_editor_tests
 	${PROJECT_SOURCE_DIR}/src/gmx/math/transform.cpp
 	editor/document_tests.cpp
 	editor/edit_mesh_tests.cpp
+	editor/bevel_tests.cpp
+	editor/face_operation_tests.cpp
+	editor/face_tools_tests.cpp
+	editor/fill_tests.cpp
 	editor/import_tests.cpp
 	editor/make_tests.cpp
 	editor/map_file_tests.cpp
 	editor/mesh_tree_tests.cpp
 	editor/operation_tests.cpp
+	editor/select_tests.cpp
 	editor/sculpt_mode_tests.cpp
 	editor/sculpt_tests.cpp
 	editor/select_tests.cpp

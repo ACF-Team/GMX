@@ -1,5 +1,6 @@
 #include "editor_qt/logic/editor.h"
 
+#include "editor_qt/logic/face_operations.h"
 #include "editor_qt/logic/navigate.h"
 
 #include <algorithm>
@@ -118,7 +119,7 @@ namespace gmx::editor
 				 Tool{"tool.rotate", "Rotate", "rotate", true}, Tool{"tool.scale", "Scale", "scale", true}, Tool{"tool.block", "Block Tool", "box", true, "Shift B"},
 				 Tool{"tool.clip", "Clipping Tool", "clip", true, "Shift X"}, Tool{"tool.curve", "Curve", "curve"}, Tool{"tool.entity", "Entity Tool", "entity", true, "Shift E"},
 				 Tool{"tool.material", "Texture Application", "paint", true, "Shift T"}, Tool{"tool.measure", "Measure", "measure", true, "Shift M"},
-				 Tool{"tool.extrude", "Extrude Region", "extrude"}, Tool{"tool.inset", "Inset Faces", "inset"}, Tool{"tool.bevel", "Bevel", "bevel"},
+				 Tool{"tool.extrude", "Extrude Region", "extrude", true}, Tool{"tool.inset", "Inset Faces", "inset", true}, Tool{"tool.bevel", "Bevel", "bevel", true},
 				 Tool{"tool.loop_cut", "Loop Cut", "loop_cut"}, Tool{"tool.knife", "Knife", "knife"}, Tool{"tool.poly_build", "Poly Build", "poly_build"},
 				 Tool{"tool.edge_slide", "Edge Slide", "edge_slide"}})
 		{
@@ -256,25 +257,16 @@ namespace gmx::editor
 			{"mesh.merge", "Merge", "M"},
 			{"mesh.split", "Split", "Y"},
 			{"mesh.separate", "Separate", "P"},
-			{"mesh.extrude_vertices", "Extrude Vertices", ""},
-			{"mesh.bevel_vertices", "Bevel Vertices", "Ctrl Shift B"},
 			{"mesh.connect", "Connect Vertex Path", "J"},
 			{"mesh.vertex_slide", "Slide Vertices", "Shift V"},
-			{"mesh.extrude_edges", "Extrude Edges", ""},
-			{"mesh.bevel_edges", "Bevel Edges", "Ctrl B"},
 			{"mesh.loop_cut", "Loop Cut and Slide", "Ctrl R"},
 			{"mesh.edge_slide", "Slide Edges", ""},
-			{"mesh.extrude", "Extrude Faces", "E"},
-			{"mesh.inset", "Inset Faces", "I"},
-			{"mesh.fill", "Fill", "Alt F"},
-			{"mesh.triangulate", "Triangulate Faces", "Ctrl T"},
-			{"mesh.to_quads", "Triangles to Quads", "Alt J"},
-			{"mesh.flip", "Flip", ""},
 			{"mesh.knife", "Knife Topology Tool", "K"},
 			{"uv.unwrap", "Unwrap", "U"},
 			{"uv.cube", "Cube Projection", ""},
 			{"uv.from_view", "Project from View", ""},
 			{"uv.reset", "Reset UVs", ""},
 		});
+		AddFaceCommands(*this);
 	}
 }

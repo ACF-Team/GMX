@@ -3,6 +3,7 @@ set(logicSources
 	logic/areas.cpp
 	logic/camera.cpp
 	logic/commands.cpp
+	logic/face_operations.cpp
 	logic/keys.cpp
 	logic/fly.cpp
 	logic/gizmo.cpp

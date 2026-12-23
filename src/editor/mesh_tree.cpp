@@ -137,7 +137,7 @@ namespace gmx::editor
 
 		constexpr std::size_t FaceRun = 4096;
 		// few enough pieces that starting threads costs more
-		constexpr std::size_t FewPieces = 48;
+		constexpr std::size_t FewPieces = 8;
 	}
 
 	bool MeshTree::Layout::Same(const MeshData& mesh) const
@@ -151,9 +151,9 @@ namespace gmx::editor
 		faces->firstArray = mesh.faceFirst;
 		faces->sizeArray = mesh.faceSize;
 		faces->cornerArray = mesh.cornerVerts;
-		faces->first = Pages(faces->firstArray);
-		faces->size = Pages(faces->sizeArray);
-		faces->cornerVerts = Pages(faces->cornerArray);
+		faces->first = ArrayPages(faces->firstArray);
+		faces->size = ArrayPages(faces->sizeArray);
+		faces->cornerVerts = ArrayPages(faces->cornerArray);
 		faces->cornerEdges = mesh.cornerEdges;
 		faces->edges = mesh.edges;
 		faces->count = mesh.FaceCount();
@@ -334,7 +334,7 @@ namespace gmx::editor
 			return nullptr;
 		std::shared_ptr<MeshTree> tree(new MeshTree(*this));
 		tree->positions_ = mesh.positions;
-		tree->pages_ = Pages(tree->positions_);
+		tree->pages_ = ArrayPages(tree->positions_);
 		const auto moved = tree->MovedFrom(*this, threads);
 		const auto& pieces = boxes_.Pieces();
 		if (moved.empty() || pieces.empty())
@@ -365,8 +365,26 @@ namespace gmx::editor
 			}
 		}
 
+		tree->Refit(*this, touched, threads);
+		return tree;
+	}
+
+	MeshTreePtr MeshTree::Moved(const MeshData& mesh, std::span<const std::uint32_t> pieces, Threads threads) const
+	{
+		if (mesh.positions.size() != positions_.size() || !layout_->Same(mesh))
+			return nullptr;
+		std::shared_ptr<MeshTree> tree(new MeshTree(*this));
+		tree->positions_ = mesh.positions;
+		tree->pages_ = ArrayPages(tree->positions_);
+		tree->Refit(*this, pieces, threads);
+		return tree;
+	}
+
+	void MeshTree::Refit(const MeshTree& before, std::span<const std::uint32_t> touched, Threads threads)
+	{
+		const auto& pieces = before.boxes_.Pieces();
 		std::vector<BoxTree::PiecePtr> changed(touched.size());
-		ForEach(touched.size(), 4, touched.size() < FewPieces ? Threads::One : threads, [&](std::size_t i) {
+		ForEach(touched.size(), 1, touched.size() < FewPieces ? Threads::One : threads, [&](std::size_t i) {
 			const auto p = touched[i];
 			const auto& triangles = *triangles_[p];
 			Box boxes[BoxTree::PieceItems];
@@ -378,17 +396,30 @@ namespace gmx::editor
 					for (auto vertex : triangles.all[t].vertices)
 					{
 						if (vertex != None)
-							boxes[place].Add(tree->At(vertex));
+							boxes[place].Add(At(vertex));
 					}
 				}
 			}
 			changed[i] = BoxTree::Refit(*pieces[p], std::span(boxes, pieces[p]->items.size()));
 			// polygons are cut by where their corners are
 			if (!triangles.first.empty() || changed[i]->items != pieces[p]->items)
-				tree->triangles_[p] = tree->TrianglesOf(*changed[i]);
+				triangles_[p] = TrianglesOf(*changed[i]);
 		});
-		tree->boxes_.ChangePieces(touched, changed);
-		return tree;
+		boxes_.ChangePieces(touched, changed);
+	}
+
+	std::vector<std::uint32_t> MeshTree::VerticesIn(std::size_t piece) const
+	{
+		std::vector<std::uint32_t> vertices;
+		for (const auto& triangle : triangles_[piece]->all)
+		{
+			for (const auto vertex : triangle.vertices)
+			{
+				if (vertex != None)
+					vertices.push_back(vertex);
+			}
+		}
+		return vertices;
 	}
 
 	bool MeshTree::FaceShown(std::uint32_t face, const Showing& showing) const

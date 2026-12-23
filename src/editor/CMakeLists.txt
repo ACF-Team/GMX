@@ -19,6 +19,7 @@ add_library(gmx_editor STATIC
 	mesh_tree.cpp
 	object.cpp
 	object_text.cpp
+	parallel.cpp
 	pick.cpp
 	region.cpp
 	session.cpp

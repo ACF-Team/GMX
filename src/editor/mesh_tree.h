@@ -1,5 +1,6 @@
 #pragma once
 
+#include "editor/array_pages.h"
 #include "editor/box_tree.h"
 #include "editor/region.h"
 
@@ -8,6 +9,7 @@
 #include <cstdint>
 #include <memory>
 #include <optional>
+#include <span>
 #include <utility>
 #include <vector>
 
@@ -70,11 +72,15 @@ namespace gmx::editor
 		bool Fits(const hammermesh::MeshData& mesh) const;
 		/// For the mesh with vertices moved: only what's around them is worked out again. Null when its faces aren't the same
 		std::shared_ptr<const MeshTree> Moved(const hammermesh::MeshData& mesh, Threads threads = Threads::All) const;
+		/// The same when it's known already which pieces' faces moved. Some more than those is fine
+		std::shared_ptr<const MeshTree> Moved(const hammermesh::MeshData& mesh, std::span<const std::uint32_t> pieces, Threads threads = Threads::All) const;
 		/// Moved so much that one made again finds things faster
 		bool Worn() const { return boxes_.Worn(); }
 
 		const Box& Bounds() const { return boxes_.Bounds(); }
 		const BoxTree& Boxes() const { return boxes_; }
+		/// The vertices of what's in one of its pieces, some more than once
+		std::vector<std::uint32_t> VerticesIn(std::size_t piece) const;
 		/// Whether both have the very same piece of the tree
 		bool Shares(const MeshTree& other, std::size_t piece) const;
 
@@ -98,32 +104,11 @@ namespace gmx::editor
 		bool Covered(const math::Vector3d& point, const Eye& eye, const Showing& showing, std::uint32_t vertex = None, std::uint32_t other = None) const;
 
 	private:
-		// An array's pages, for getting at its values faster
-		template <class T>
-		class Pages
-		{
-		public:
-			Pages() = default;
-			explicit Pages(const hammermesh::Array<T>& array)
-			{
-				std::size_t count;
-				for (std::size_t p = 0; p < array.PageCount(); ++p)
-					pages_.push_back(array.Page(p, count));
-			}
-
-			const T& operator[](std::size_t i) const { return pages_[i >> hammermesh::Array<T>::PageBits][i & (hammermesh::Array<T>::PageSize - 1)]; }
-			const T* Page(std::size_t page) const { return pages_[page]; }
-			std::size_t Count() const { return pages_.size(); }
-
-		private:
-			std::vector<const T*> pages_;
-		};
-
 		// What stays when vertices move. A tree's items are the faces, then the loose edges, then the loose vertices
 		struct Layout
 		{
 			hammermesh::Array<std::uint32_t> firstArray, sizeArray, cornerArray, cornerEdges;
-			Pages<std::uint32_t> first, size, cornerVerts;
+			ArrayPages<std::uint32_t> first, size, cornerVerts;
 			hammermesh::Array<hammermesh::EdgeVerts> edges;
 			std::vector<std::uint32_t> looseEdges, looseVertices;
 			std::uint32_t count = 0;
@@ -156,6 +141,7 @@ namespace gmx::editor
 		Box BoxOf(std::uint32_t item) const;
 		std::shared_ptr<const Triangles> TrianglesOf(const BoxTree::Piece& piece) const;
 		std::vector<std::uint32_t> MovedFrom(const MeshTree& before, Threads threads) const;
+		void Refit(const MeshTree& before, std::span<const std::uint32_t> touched, Threads threads);
 		math::Vector3d NormalOf(std::uint32_t face) const;
 		bool FaceShown(std::uint32_t face, const Showing& showing) const;
 		bool VertexShown(std::uint32_t vertex, const Showing& showing) const;
@@ -165,7 +151,7 @@ namespace gmx::editor
 
 		std::shared_ptr<const Layout> layout_;
 		hammermesh::Array<hammermesh::Double3> positions_;
-		Pages<hammermesh::Double3> pages_;
+		ArrayPages<hammermesh::Double3> pages_;
 		BoxTree boxes_;
 		std::vector<std::shared_ptr<const Triangles>> triangles_;
 	};

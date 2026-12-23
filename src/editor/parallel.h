@@ -6,15 +6,22 @@
 #include <exception>
 #include <mutex>
 #include <thread>
-#include <vector>
 
 namespace gmx::editor
 {
+	namespace detail
+	{
+		/// Calls work here and on up to so many other threads, and comes back once all are out of it
+		void OnThreads(std::size_t others, void (*work)(void*), void* data);
+	}
+
 	/// fn(i) for each i under count, on every core. Throws what the first fn to fail threw, once all have stopped
 	template <class Fn>
 	void Parallel(std::size_t count, Fn&& fn)
 	{
-		auto threads = std::min<std::size_t>(std::max(1u, std::thread::hardware_concurrency()), count);
+		if (!count)
+			return;
+		const auto threads = std::min<std::size_t>(std::max(1u, std::thread::hardware_concurrency()), count);
 		std::atomic<std::size_t> next = 0;
 		std::exception_ptr failed;
 		std::mutex mutex;
@@ -32,12 +39,7 @@ namespace gmx::editor
 				next = count;
 			}
 		};
-		{
-			std::vector<std::jthread> pool;
-			for (std::size_t i = 1; i < threads; ++i)
-				pool.emplace_back(work);
-			work();
-		}
+		detail::OnThreads(threads - 1, [](void* data) { (*static_cast<decltype(work)*>(data))(); }, &work);
 		if (failed)
 			std::rethrow_exception(failed);
 	}

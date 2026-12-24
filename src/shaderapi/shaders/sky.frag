@@ -6,54 +6,14 @@
 
 #include "air.glsl"
 #include "air_march.glsl"
+#include "random.glsl"
 
 layout( set = 0, binding = 8 ) uniform sampler2D sky;
+// what's behind the stars on each side of a cube, and how many more of them there are
+layout( set = 0, binding = 9 ) uniform sampler2DArray far;
 
 layout( location = 0 ) in vec2 at;
 layout( location = 0 ) out vec4 color;
-
-uvec3 Random( uvec3 v )
-{
-	// pcg3d, M. Jarzynski and M. Olano
-	v = v * 1664525u + 1013904223u;
-	v.x += v.y * v.z;
-	v.y += v.z * v.x;
-	v.z += v.x * v.y;
-	v ^= v >> 16u;
-	v.x += v.y * v.z;
-	v.y += v.z * v.x;
-	v.z += v.x * v.y;
-	return v;
-}
-
-vec3 Random01( uvec3 v )
-{
-	return vec3( Random( v ) >> 8u ) / 16777216.0;
-}
-
-float Noise( vec3 p )
-{
-	const vec3 i = floor( p ), f = p - i, w = f * f * ( 3.0 - 2.0 * f );
-	float sum = 0.0;
-	for ( int k = 0; k < 8; k++ )
-	{
-		const vec3 o = vec3( k & 1, ( k >> 1 ) & 1, k >> 2 ), s = mix( 1.0 - w, w, o );
-		sum += Random01( uvec3( ivec3( i + o ) + 4096 ) ).x * s.x * s.y * s.z;
-	}
-	return sum;
-}
-
-// The band of the galaxy, 0 to 1
-float Galaxy( vec3 way )
-{
-	const float over = dot( way, vec3( 0.0, 0.46, 0.888 ) );
-	const float band = exp( -over * over * 28.0 );
-	if ( band < 0.01 )
-		return 0.0;
-	const float clouds = Noise( way * 5.0 ) * 0.55 + Noise( way * 13.0 ) * 0.3 + Noise( way * 31.0 ) * 0.15;
-	const float dark = Noise( way * 9.0 + 40.0 ) * 0.6 + Noise( way * 23.0 + 40.0 ) * 0.4;
-	return band * smoothstep( 0.25, 0.8, clouds ) * ( 1.0 - 0.7 * exp( -over * over * 300.0 ) * smoothstep( 0.35, 0.6, dark ) );
-}
 
 vec3 Stars( vec3 way, float pixel )
 {
@@ -63,8 +23,9 @@ vec3 Stars( vec3 way, float pixel )
 	const vec2 flat_ = vec2( way[( axis + 1 ) % 3], way[( axis + 2 ) % 3] ) / abs( ahead );
 	const vec2 even = atan( flat_ ) * ( 4.0 / PI ) * 0.5 + 0.5;
 	const uint side = uint( axis * 2 ) + ( ahead < 0.0 ? 1u : 0u );
-	const float galaxy = Galaxy( way );
-	vec3 sum = vec3( 0.011, 0.0115, 0.014 ) * galaxy;
+	const vec4 behind = textureLod( far, vec3( even, float( side ) ), 0.0 );
+	const float galaxy = behind.a;
+	vec3 sum = behind.rgb;
 	const float cells[3] = float[]( 22.0, 58.0, 150.0 ), chance[3] = float[]( 0.05, 0.12, 0.2 ), brightest[3] = float[]( -0.5, 3.0, 4.8 ), dimmest[3] = float[]( 3.5, 5.0, 6.8 );
 	for ( int i = 0; i < 3; i++ )
 	{
@@ -105,14 +66,14 @@ void Disc( int s, vec3 way, inout vec3 sky_ )
 		const Atmosphere a = airs[i];
 		const Spot spot = SpotIn( a, way, 0.0 );
 		light *= ToStar( a, spot, vec3( 0.0 ), way, way, 0.0, 1e-7 );
-		glare *= ToStar( a, spot, vec3( 0.0 ), way, star, 0.0, stars[s].light.w );
+		glare *= ToStar( a, spot, vec3( 0.0 ), way, star, 0.0, max( stars[s].light.w, SETTING ) );
 	}
 	// the glow in an eye or a lens, less of it from a low sun
 	const float glares = max( glare.r, max( glare.g, glare.b ) ), near = max( off - size, 0.0 ) / max( stars[s].light.w, 0.00465 );
 	if ( glares > 0.0 )
 	{
 		const float close = ( 0.6 * exp( -near / 2.2 ) + 0.3 * exp( -near / 8.0 ) ) * mix( 0.6, 1.0, smoothstep( 0.02, 0.6, glares ) );
-		const float wide = 0.12 / ( 1.0 + near * near / 256.0 ) * max( 1.0 - off * 2.0, 0.0 );
+		const float ends = max( 1.0 - off * 2.0, 0.0 ), wide = 0.12 / ( 1.0 + near * near / 256.0 ) * ends * ends * ends;
 		const vec3 glow = pow( glare / glares, vec3( 0.45 ) ) * ( ( close + wide ) * smoothstep( 0.0, 0.01, glares ) );
 		sky_ += glow * max( 1.0 - sky_, vec3( 0.0 ) );
 	}
@@ -124,20 +85,6 @@ void Disc( int s, vec3 way, inout vec3 sky_ )
 		const vec3 shown = mix( pow( light / most, vec3( 0.18 ) ), vec3( 1.0 ), high ) * ( 1.0 - ( 1.0 - in_ ) * ( 1.0 - high ) * vec3( 0.0, 0.12, 0.3 ) );
 		sky_ = mix( sky_, max( shown, sky_ ), part );
 	}
-}
-
-// GmxAirFilm in dx9.slang
-vec3 Film( vec3 light )
-{
-	const float earthly = target.w;
-	light = max( light, vec3( 0.0 ) );
-	light = 0.33 * pow( mix( light, vec3( dot( light, vec3( 1.0 / 3.0 ) ) ), 0.1 ) / 0.27, vec3( 1.45 ) );
-	light = 0.78 * ( 1.0 - exp( -light / 0.78 ) );
-	light = ( light - 0.08 * dot( light, vec3( 1.0 / 3.0 ) ) ) / 0.92;
-	light = max( mix( vec3( dot( light, vec3( 0.2126, 0.7152, 0.0722 ) ) ), light, 1.22 ), vec3( 0.0 ) );
-	const float over = light.g - 0.46 * light.r - 0.54 * light.b, wide = 0.08 * max( light.r, max( light.g, light.b ) );
-	light.g = max( light.g - earthly * 0.5 * ( over + sqrt( over * over + wide * wide ) ), 0.0 );
-	return light;
 }
 
 void main()

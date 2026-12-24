@@ -12,9 +12,16 @@ layout( local_size_x = 8, local_size_y = 8 ) in;
 
 layout( set = 0, binding = 5, rgba16f ) uniform writeonly image2D made;
 
+// how many times it takes to make all of it, and which this is
+layout( push_constant ) uniform Slice
+{
+	int slices, slice;
+};
+
 void main()
 {
-	const ivec2 size = imageSize( made ), at = ivec2( gl_GlobalInvocationID.xy );
+	const ivec2 size = imageSize( made ), call = ivec2( gl_GlobalInvocationID.xy );
+	const ivec2 at = ivec2( call.x * slices + ( slice + call.y * 3 ) % slices, call.y );
 	if ( any( greaterThanEqual( at, size ) ) )
 		return;
 	const Atmosphere a = airs[0];
@@ -57,7 +64,7 @@ void main()
 			Go( way, t + 1.5 * dt, dt, 0, count.x, light, through );
 			t = next;
 		}
-		imageStore( lights, ivec3( at, z ), vec4( light, 1.0 ) );
+		imageStore( lights, ivec3( at, z ), vec4( Film( light ), 1.0 ) );
 		imageStore( lefts, ivec3( at, z ), vec4( through, 1.0 ) );
 	}
 }

@@ -2,6 +2,7 @@
 
 #include "gmx/client/draw_host.h"
 #include "gmx/client/land_look.h"
+#include "gmx/client/level_renderer.h"
 #include "gmx/client/render_space.h"
 #include "gmx/client/render_thread.h"
 #include "gmx/world/air_light.h"
@@ -31,6 +32,8 @@ namespace gmx::client
 		constexpr double Adapts = 0.55;
 		constexpr double LeastLight = 1e-7;
 		constexpr double DuskSize = 0.07;
+		/// air.glsl's SETTING
+		constexpr double SettingSize = 0.022;
 		/// The highest ground light is worked out for, as a share of the air's height
 		constexpr double GroundReach = 0.02;
 		/// How far a map's land fades out at its edges, as a share of half its size, for an eye that's up high over it. From
@@ -182,7 +185,7 @@ namespace gmx::client
 				{
 					// the eye doesn't blink when the last of the sun goes
 					through = seen.light->Through(height, rise, std::max(star.size, DuskSize));
-					near = seen.light->Through(low, rise, star.size);
+					near = seen.light->Through(low, rise, std::max(star.size, SettingSize));
 					sky = seen.light->Sky(height, rise);
 					nearSky = seen.light->Sky(low, rise);
 				}
@@ -281,6 +284,7 @@ namespace gmx::client
 			to.size = static_cast<float>(star.size);
 		}
 		const auto level = HostNow().Level();
+		out->waterFar = static_cast<float>(SeaMirrorsSky(eye, frame));
 		const auto land = level ? LandLookOf(*level) : LandLook{};
 		if (land.edges)
 		{

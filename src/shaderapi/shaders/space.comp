@@ -1,0 +1,47 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+
+// What's behind the stars, once: a cube's sides, as sky.frag's Stars goes over them
+
+#include "random.glsl"
+
+layout( local_size_x = 8, local_size_y = 8 ) in;
+
+layout( set = 0, binding = 4, rgba16f ) uniform writeonly image2DArray made;
+
+float Noise( vec3 p )
+{
+	const vec3 i = floor( p ), f = p - i, w = f * f * ( 3.0 - 2.0 * f );
+	float sum = 0.0;
+	for ( int k = 0; k < 8; k++ )
+	{
+		const vec3 o = vec3( k & 1, ( k >> 1 ) & 1, k >> 2 ), s = mix( 1.0 - w, w, o );
+		sum += Random01( uvec3( ivec3( i + o ) + 4096 ) ).x * s.x * s.y * s.z;
+	}
+	return sum;
+}
+
+// The band of the galaxy, 0 to 1
+float Galaxy( vec3 way )
+{
+	const float over = dot( way, vec3( 0.0, 0.46, 0.888 ) );
+	const float band = exp( -over * over * 28.0 );
+	if ( band < 0.01 )
+		return 0.0;
+	const float clouds = Noise( way * 5.0 ) * 0.55 + Noise( way * 13.0 ) * 0.3 + Noise( way * 31.0 ) * 0.15;
+	const float dark = Noise( way * 9.0 + 40.0 ) * 0.6 + Noise( way * 23.0 + 40.0 ) * 0.4;
+	return band * smoothstep( 0.25, 0.8, clouds ) * ( 1.0 - 0.7 * exp( -over * over * 300.0 ) * smoothstep( 0.35, 0.6, dark ) );
+}
+
+void main()
+{
+	const ivec3 size = imageSize( made ), at = ivec3( gl_GlobalInvocationID );
+	const vec2 flat_ = tan( ( ( vec2( at.xy ) + 0.5 ) / vec2( size.xy ) * 2.0 - 1.0 ) * 0.785398163 );
+	const int axis = at.z / 2;
+	vec3 way;
+	way[axis] = at.z % 2 != 0 ? -1.0 : 1.0;
+	way[( axis + 1 ) % 3] = flat_.x;
+	way[( axis + 2 ) % 3] = flat_.y;
+	const float galaxy = Galaxy( normalize( way ) );
+	imageStore( made, at, vec4( vec3( 0.011, 0.0115, 0.014 ) * galaxy, galaxy ) );
+}

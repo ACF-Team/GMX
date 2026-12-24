@@ -27,6 +27,8 @@ const float PI = 3.14159265;
 const int AIRS = 4, STARS = 4;
 const int FLAT = 0, BOX = 1, ISLAND = 2, PLANET = 3;
 const float HEIGHTS = 256.0;
+// How far around the horizon a star goes out, half of it in radians. Its own size is gone in a moment
+const float SETTING = 0.022;
 const vec2 THROUGH_SIZE = vec2( 256.0, 64.0 ), AGAIN_SIZE = vec2( 64.0, 32.0 );
 
 // lengths are in hundredths of the first atmosphere's height, places are from the eye

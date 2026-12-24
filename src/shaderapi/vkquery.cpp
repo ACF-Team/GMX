@@ -147,12 +147,58 @@ void CVkDevice::GpuStamp( int part, bool end )
 	if ( !m_bGpuFrameOpen )
 		return;
 	GpuTimeFrame_t &frame = m_GpuFrames[m_nGpuFrame];
-	if ( frame.stamps >= GPU_TIME_STAMPS - 1 )		// the last is the frame's end
+	if ( frame.stamps >= GPU_TIME_STAMPS - 2 )		// the last are a pass's and the frame's end
 		return;
 	vkCmdWriteTimestamp2( Cmd(), VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, m_TimestampPool, m_nGpuFrame * GPU_TIME_STAMPS + frame.stamps );
 	frame.part[frame.stamps] = (int8_t)part;
 	frame.end[frame.stamps] = end;
 	frame.stamps++;
+	if ( part >= 0 )
+	{
+		GpuPassEnd();
+		if ( end )
+			GpuPassStart( "after part %d", part );
+		else
+			GpuPassStart( "part %d", part );
+	}
+}
+
+uint32_t CVkDevice::GpuPassStamp()
+{
+	GpuTimeFrame_t &frame = m_GpuFrames[m_nGpuFrame];
+	vkCmdWriteTimestamp2( Cmd(), VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, m_TimestampPool, m_nGpuFrame * GPU_TIME_STAMPS + frame.stamps );
+	frame.part[frame.stamps] = -2;
+	return frame.stamps++;
+}
+
+void CVkDevice::GpuPassStart( const char *pFormat, ... )
+{
+	VK_LOCK();
+	if ( !m_bGpuFrameOpen || m_bGpuPassOpen )
+		return;
+	GpuTimeFrame_t &frame = m_GpuFrames[m_nGpuFrame];
+	if ( frame.passes >= GPU_TIME_PASSES || frame.stamps >= GPU_TIME_STAMPS - 3 )
+		return;
+	GpuTimePass_t &pass = frame.pass[frame.passes];
+	va_list args;
+	va_start( args, pFormat );
+	vsnprintf( pass.name, sizeof( pass.name ), pFormat, args );
+	va_end( args );
+	pass.draws = m_GpuCounts[0];
+	pass.from = GpuPassStamp();
+	m_bGpuPassOpen = true;
+}
+
+void CVkDevice::GpuPassEnd()
+{
+	VK_LOCK();
+	if ( !m_bGpuFrameOpen || !m_bGpuPassOpen )
+		return;
+	m_bGpuPassOpen = false;
+	GpuTimeFrame_t &frame = m_GpuFrames[m_nGpuFrame];
+	GpuTimePass_t &pass = frame.pass[frame.passes++];
+	pass.draws = m_GpuCounts[0] - pass.draws;
+	pass.to = GpuPassStamp();
 }
 
 void CVkDevice::GpuFrameStart()
@@ -171,6 +217,8 @@ void CVkDevice::GpuFrameStart()
 	m_nGpuFrame = next;
 	vkResetQueryPool( m_Device, m_TimestampPool, next * GPU_TIME_STAMPS, GPU_TIME_STAMPS );
 	frame.stamps = 0;
+	frame.passes = 0;
+	m_bGpuPassOpen = false;
 	m_bGpuFrameOpen = true;
 	GpuStamp( -1, false );
 }
@@ -180,6 +228,7 @@ void CVkDevice::GpuFrameEnd()
 	VK_LOCK();
 	if ( !m_bGpuFrameOpen )
 		return;
+	GpuPassEnd();
 	GpuTimeFrame_t &frame = m_GpuFrames[m_nGpuFrame];
 	vkCmdWriteTimestamp2( Cmd(), VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, m_TimestampPool, m_nGpuFrame * GPU_TIME_STAMPS + frame.stamps );
 	frame.part[frame.stamps] = -1;
@@ -213,6 +262,8 @@ void CVkDevice::GpuFramesRead()
 		for ( uint32_t i = 0; i < frame.stamps; i++ )
 		{
 			int part = frame.part[i];
+			if ( part == -2 )
+				continue;
 			if ( part < 0 )
 			{
 				if ( frame.end[i] )
@@ -234,6 +285,14 @@ void CVkDevice::GpuFramesRead()
 		done.scopes = frame.counts[1];
 		done.transitions = frame.counts[2];
 		done.submits = frame.counts[3];
+		m_GpuDonePasses.RemoveAll();
+		for ( int i = 0; i < frame.passes; i++ )
+		{
+			GmxGpuPass &pass = m_GpuDonePasses[m_GpuDonePasses.AddToTail()];
+			memcpy( pass.name, frame.pass[i].name, sizeof( pass.name ) );
+			pass.ms = (float)( ( ticks[frame.pass[i].to] - ticks[frame.pass[i].from] ) * msPerTick );
+			pass.draws = frame.pass[i].draws;
+		}
 		m_GpuDone = done;
 		m_nGpuDoneSubmission = frame.submission;
 		m_bGpuDoneNew = true;
@@ -249,4 +308,13 @@ bool CVkDevice::GpuFrameDone( GmxGpuFrame &frame )
 	frame = m_GpuDone;
 	m_bGpuDoneNew = false;
 	return true;
+}
+
+int CVkDevice::GpuPasses( GmxGpuPass *passes, int max )
+{
+	VK_LOCK();
+	const int count = MIN( max, m_GpuDonePasses.Count() );
+	for ( int i = 0; i < count; i++ )
+		passes[i] = m_GpuDonePasses[i];
+	return count;
 }

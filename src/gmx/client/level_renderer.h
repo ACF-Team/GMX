@@ -109,6 +109,11 @@ namespace gmx::client
 	/// False when the last view the map was drawn into, from near an eye in the frame, had no sea's surface in or near
 	/// it. Main thread
 	bool SeaMaybeInView(const math::Vector3d& eye, const math::Vector3d& frame);
+	/// How high over a sea, or how far from the nearest of it in view, what it mirrors isn't drawn any more. The second is
+	/// GmxWaterFar's in dx9.slang
+	inline constexpr double SeaMirrorHigh = 6000.0, SeaMirrorFar = 16384.0;
+	/// How much of what the seas in view mirror is only the sky, 1 for all of it. Main thread
+	double SeaMirrorsSky(const math::Vector3d& eye, const math::Vector3d& frame);
 	/// Whether a box in the frame reaches into that sea, under its surface. Main thread
 	bool BoxInSea(int id, const math::Vector3d& mins, const math::Vector3d& maxs, const math::Vector3d& frame);
 }

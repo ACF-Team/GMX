@@ -7,9 +7,14 @@
 
 #include <array>
 #include <atomic>
+#include <algorithm>
 #include <chrono>
+#include <format>
+#include <map>
 #include <mutex>
 #include <string>
+#include <utility>
+#include <vector>
 
 namespace gmx::client
 {
@@ -57,6 +62,9 @@ namespace gmx::client
 			double frameSum = 0.0;
 			double worstFrame = 0.0;
 			long long frames = 0;
+			/// The GPU's passes this second, in a frame's order
+			std::vector<std::pair<std::string, std::pair<double, long long>>> passes;
+			long long passFrames = 0;
 		};
 
 		State& Current()
@@ -79,6 +87,13 @@ namespace gmx::client
 				Log::Info("profile:   {}: {:.2f} ms and {:.1f} a frame, in the slowest {:.2f} ms and {}", Names[p], state.second.milliseconds[p] / frames,
 					static_cast<double>(state.second.counts[p]) / frames, state.worst.milliseconds[p], state.worst.counts[p]);
 			}
+			for (const auto& [name, sum] : state.passes)
+			{
+				Log::Info("profile:   pass {}: {:.3f} ms, {:.0f} draws", name, sum.first / static_cast<double>(state.passFrames),
+					static_cast<double>(sum.second) / static_cast<double>(state.passFrames));
+			}
+			state.passes.clear();
+			state.passFrames = 0;
 		}
 	}
 
@@ -149,6 +164,20 @@ namespace gmx::client
 				state.frame.counts[static_cast<std::size_t>(part)] += count;
 			};
 			add(ProfilePart::GpuFrame, gpu.frame, 0);
+			std::array<GmxGpuPass, 96> passes;
+			const int count = api->GpuPasses(passes.data(), static_cast<int>(passes.size()));
+			++state.passFrames;
+			std::map<std::string, int> seen;
+			for (int i = 0; i < count; ++i)
+			{
+				// the third of the same name goes with the third of other frames
+				const auto name = std::format("{} #{}", passes[static_cast<std::size_t>(i)].name, ++seen[passes[static_cast<std::size_t>(i)].name]);
+				auto found = std::ranges::find(state.passes, name, &decltype(state.passes)::value_type::first);
+				if (found == state.passes.end())
+					found = state.passes.emplace(state.passes.end(), name, std::pair{0.0, 0ll});
+				found->second.first += passes[static_cast<std::size_t>(i)].ms;
+				found->second.second += passes[static_cast<std::size_t>(i)].draws;
+			}
 			for (int p = 0; p < GpuParts; ++p)
 				add(static_cast<ProfilePart>(static_cast<int>(FirstGpuPart) + p), gpu.parts[p], 0);
 			add(ProfilePart::Draws, 0.0, gpu.draws);

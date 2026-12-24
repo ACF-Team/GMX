@@ -10,6 +10,7 @@
 #include "air_skylight_comp.h"
 #include "air_sky_comp.h"
 #include "air_volume_comp.h"
+#include "space_comp.h"
 #include "sky_vert.h"
 #include "sky_frag.h"
 
@@ -60,7 +61,7 @@ static const AirQuality_t s_AirQualities[] = {
 	{ { 96, 64, 65 }, { 384, 256 }, 64.0f },
 };
 
-static const uint32_t THROUGH_SIZE[2] = { 256, 64 }, AGAIN_SIZE[2] = { 64, 32 };
+static const uint32_t THROUGH_SIZE[2] = { 256, 64 }, AGAIN_SIZE[2] = { 64, 32 }, SPACE_SIZE = 512;
 
 // what's already hazed in what they read, or isn't in the view at all
 static bool HasOwnAir( const char *pName )
@@ -149,6 +150,11 @@ bool CVkDevice::InitAir()
 		return m_AirLayout != VK_NULL_HANDLE;
 	m_bAirTried = true;
 	m_pAirConstants = new AirConstants_t();
+	for ( AirSky_t &sky : m_AirSkies )
+	{
+		sky.pShown = new AirConstants_t();
+		sky.pNext = new AirConstants_t();
+	}
 	VkFormatProperties format;
 	vkGetPhysicalDeviceFormatProperties( m_Physical, VK_FORMAT_R32G32B32A32_SFLOAT, &format );
 	if ( !( format.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT ) || !( format.optimalTilingFeatures & VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT ) )
@@ -156,7 +162,7 @@ bool CVkDevice::InitAir()
 		Warning( "vk13: no atmospheres, the graphics card doesn't filter 32 bit floats\n" );
 		return false;
 	}
-	VkDescriptorSetLayoutBinding b[9] = {};
+	VkDescriptorSetLayoutBinding b[10] = {};
 	for ( uint32_t i = 0; i < ARRAYSIZE( b ); i++ )
 	{
 		b[i].binding = i;
@@ -185,7 +191,7 @@ bool CVkDevice::InitAir()
 	vkCreateSampler( m_Device, &sci, nullptr, &m_AirSkySampler );
 	const struct { const uint32_t *code; size_t size; } passes[AIR_PASSES] = {
 		{ g_AirThroughCS, sizeof( g_AirThroughCS ) }, { g_AirAgainCS, sizeof( g_AirAgainCS ) }, { g_AirSkylightCS, sizeof( g_AirSkylightCS ) },
-		{ g_AirSkyCS, sizeof( g_AirSkyCS ) }, { g_AirVolumeCS, sizeof( g_AirVolumeCS ) } };
+		{ g_AirSkyCS, sizeof( g_AirSkyCS ) }, { g_AirVolumeCS, sizeof( g_AirVolumeCS ) }, { g_SpaceCS, sizeof( g_SpaceCS ) } };
 	bool bMade = m_AirSampler && m_AirSkySampler;
 	for ( int i = 0; i < AIR_PASSES && bMade; i++ )
 	{
@@ -194,7 +200,17 @@ bool CVkDevice::InitAir()
 	}
 	bMade = bMade && MakeAirImage( m_AirHeights, VK_IMAGE_VIEW_TYPE_2D_ARRAY, VK_FORMAT_R32G32B32A32_SFLOAT, GMX_AIR_HEIGHTS, 1, 1, GMX_AIRS * 3 ) &&
 		MakeAirImage( m_AirThroughs, VK_IMAGE_VIEW_TYPE_2D_ARRAY, VK_FORMAT_R32G32B32A32_SFLOAT, THROUGH_SIZE[0], THROUGH_SIZE[1], 1, GMX_AIRS ) &&
-		MakeAirImage( m_AirAgains, VK_IMAGE_VIEW_TYPE_2D_ARRAY, VK_FORMAT_R32G32B32A32_SFLOAT, AGAIN_SIZE[0], AGAIN_SIZE[1], 1, GMX_AIRS * 2 );
+		MakeAirImage( m_AirAgains, VK_IMAGE_VIEW_TYPE_2D_ARRAY, VK_FORMAT_R32G32B32A32_SFLOAT, AGAIN_SIZE[0], AGAIN_SIZE[1], 1, GMX_AIRS * 2 ) &&
+		MakeAirImage( m_AirSpace, VK_IMAGE_VIEW_TYPE_2D_ARRAY, VK_FORMAT_R16G16B16A16_SFLOAT, SPACE_SIZE, SPACE_SIZE, 1, 6 );
+	if ( bMade )
+	{
+		const AirImage_t *made[4] = { &m_AirSpace };
+		VkCommandBuffer cmd = Cmd();
+		vkCmdBindPipeline( cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_AirPipelines[AIR_SPACE] );
+		PushAir( VK_PIPELINE_BIND_POINT_COMPUTE, nullptr, false, made, nullptr );
+		vkCmdDispatch( cmd, SPACE_SIZE / 8, SPACE_SIZE / 8, 6 );
+		FullBarrier();
+	}
 	if ( !bMade )
 	{
 		Warning( "vk13: no atmospheres, their passes couldn't be made\n" );
@@ -205,7 +221,8 @@ bool CVkDevice::InitAir()
 
 void CVkDevice::ShutdownAir()
 {
-	for ( AirImage_t *p : { &m_AirHeights, &m_AirThroughs, &m_AirAgains, &m_AirSky, &m_AirLights, &m_AirLefts } )
+	for ( AirImage_t *p : { &m_AirHeights, &m_AirThroughs, &m_AirAgains, &m_AirSpace, &m_AirSkies[0].images[0], &m_AirSkies[0].images[1], &m_AirSkies[1].images[0],
+			 &m_AirSkies[1].images[1], &m_AirLights, &m_AirLefts } )
 		FreeAirImage( *p );
 	for ( VkPipeline &p : m_AirPipelines )
 	{
@@ -224,6 +241,12 @@ void CVkDevice::ShutdownAir()
 	m_AirSetLayout = VK_NULL_HANDLE;
 	delete m_pAir;
 	delete m_pAirConstants;
+	for ( AirSky_t &sky : m_AirSkies )
+	{
+		delete sky.pShown;
+		delete sky.pNext;
+		sky = {};
+	}
 	m_pAir = nullptr;
 	m_pAirConstants = nullptr;
 	m_bAir = false;
@@ -246,8 +269,8 @@ void CVkDevice::SetAir( const GmxAir *pAir, int nQuality )
 
 void CVkDevice::PushAir( VkPipelineBindPoint point, const VkDescriptorBufferInfo *pConstants, bool bTables, const AirImage_t *const *ppMade, const AirImage_t *pSky )
 {
-	VkWriteDescriptorSet writes[9];
-	VkDescriptorImageInfo images[9];
+	VkWriteDescriptorSet writes[10];
+	VkDescriptorImageInfo images[10];
 	uint32_t n = 0;
 	auto write = [&]( uint32_t binding, VkDescriptorType type ) -> VkWriteDescriptorSet & {
 		VkWriteDescriptorSet &w = writes[n++];
@@ -275,7 +298,10 @@ void CVkDevice::PushAir( VkPipelineBindPoint point, const VkDescriptorBufferInfo
 			image( 4 + i, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, VK_NULL_HANDLE, *ppMade[i] );
 	}
 	if ( pSky )
+	{
 		image( 8, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, m_AirSkySampler, *pSky );
+		image( 9, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, m_AirSampler, m_AirSpace );
+	}
 	m_pfnPushDescriptorSet( Cmd(), point, m_AirLayout, 0, n, writes );
 }
 
@@ -346,8 +372,9 @@ static AirSeen_t SeeAir( const GmxAtmosphere &air, int index, const double ( &ey
 		s.height = MAX( away - air.seaLevel, 0.0 );
 	}
 	else // under the sea is where a sea's reflection is seen from
-		s.height = fabs( s.local[2] - air.seaLevel );
-	s.height = MAX( s.height, air.top * 1e-6 );
+		s.height = air.shape == GMX_AIR_FLAT ? s.local[2] - air.seaLevel : fabs( s.local[2] - air.seaLevel );
+	if ( fabs( s.height ) < air.top * 1e-6 )
+		s.height = air.top * 1e-6;
 	for ( int i = 0; i < 3; i++ )
 		s.up[i] = air.place[0][i] * from[0] + air.place[1][i] * from[1] + air.place[2][i] * from[2];
 	s.in = s.height < air.top;
@@ -356,6 +383,84 @@ static AirSeen_t SeeAir( const GmxAtmosphere &air, int index, const double ( &ey
 	else if ( air.shape == GMX_AIR_ISLAND )
 		s.in = s.in && s.local[0] * s.local[0] + s.local[1] * s.local[1] + s.local[2] * s.local[2] < air.extents[0] * air.extents[0];
 	return s;
+}
+
+// Whether the sky around an eye is the same but for what can't be seen, from another height or with the stars elsewhere.
+// slack for how many times that
+static bool SameSky( const AirConstants_t &a, const AirConstants_t &b, float slack )
+{
+	auto near_ = [slack]( float x, float y, float by ) { return fabsf( x - y ) <= by * slack; };
+	if ( a.count[1] != b.count[1] || a.count[2] != b.count[2] || a.volume[3] != b.volume[3] || memcmp( a.night, b.night, sizeof( float ) * 3 ) ||
+		memcmp( a.ground, b.ground, sizeof( float ) * 3 ) )
+		return false;
+	for ( int i = 0; i < a.count[1]; i++ )
+	{
+		const auto &x = a.airs[i], &y = b.airs[i];
+		if ( memcmp( x.size, y.size, sizeof( x.size ) ) || memcmp( x.extents, y.extents, sizeof( x.extents ) ) || ( x.up[3] < 0.0f ) != ( y.up[3] < 0.0f ) ||
+			!near_( x.up[3], y.up[3], 0.003f * ( fabsf( x.up[3] ) + 0.3f ) ) )
+			return false;
+		const bool bWide = x.size[2] == GMX_AIR_FLAT || x.size[2] == GMX_AIR_PLANET;
+		for ( int k = 0; k < 3; k++ )
+		{
+			if ( !near_( x.up[k], y.up[k], 1e-4f ) )
+				return false;
+			// a round one is the same all around
+			for ( int j = 0; j < 4 && !bWide; j++ )
+			{
+				if ( !near_( x.rows[k][j], y.rows[k][j], j < 3 ? 1e-4f : 0.002f * x.extents[0] ) )
+					return false;
+			}
+		}
+	}
+	for ( int i = 0; i < a.count[2]; i++ )
+	{
+		const auto &x = a.stars[i], &y = b.stars[i];
+		const float away = x.way[3] != 0.0f ? sqrtf( x.way[0] * x.way[0] + x.way[1] * x.way[1] + x.way[2] * x.way[2] ) : 1.0f;
+		if ( x.way[3] != y.way[3] || x.light[3] != y.light[3] )
+			return false;
+		for ( int k = 0; k < 3; k++ )
+		{
+			if ( !near_( x.way[k], y.way[k], 3e-4f * away ) || !near_( x.light[k], y.light[k], 0.003f * fabsf( x.light[k] ) ) )
+				return false;
+		}
+	}
+	return true;
+}
+
+// The sky around the eye, when the one there is doesn't do
+void CVkDevice::MakeAirSky( const AirConstants_t &now, int nIn, const int *pAirs, uint32_t w, uint32_t h )
+{
+	m_nAirSky = now.airs[0].up[3] < 0.0f;
+	AirSky_t &sky = m_AirSkies[m_nAirSky];
+	bool bSameTables = true;
+	for ( int i = 0; i < nIn; i++ )
+	{
+		bSameTables = bSameTables && sky.made[i] == m_pAir->atmospheres[pAirs[i]].made;
+		sky.made[i] = m_pAir->atmospheres[pAirs[i]].made;
+	}
+	// what changes slowly is made a slice each time, and isn't seen before it's whole
+	const bool bNear = bSameTables && SameSky( now, *sky.pShown, 20.0f );
+	if ( !bNear )
+		sky.slices = 0;
+	else if ( !sky.slices && SameSky( now, *sky.pShown, 1.0f ) )
+		return;
+	if ( !sky.slices )
+		*sky.pNext = now;
+	const int slice[2] = { bNear ? AIR_SKY_SLICES : 1, sky.slices };
+	UploadSlice_t upload = Upload( sizeof( now ), MAX( (VkDeviceSize)16, m_Props.limits.minUniformBufferOffsetAlignment ) );
+	memcpy( upload.ptr, sky.pNext, sizeof( now ) );
+	const VkDescriptorBufferInfo constants = { upload.buffer, upload.offset, sizeof( now ) };
+	const AirImage_t *made[4] = { nullptr, &sky.images[!sky.shown] };
+	VkCommandBuffer cmd = Cmd();
+	vkCmdBindPipeline( cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_AirPipelines[AIR_SKY] );
+	PushAir( VK_PIPELINE_BIND_POINT_COMPUTE, &constants, true, made, nullptr );
+	vkCmdPushConstants( cmd, m_AirLayout, VK_SHADER_STAGE_COMPUTE_BIT | VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof( slice ), slice );
+	vkCmdDispatch( cmd, ( w / slice[0] + 7 ) / 8, ( h + 7 ) / 8, 1 );
+	if ( ++sky.slices < slice[0] )
+		return;
+	sky.slices = 0;
+	sky.shown = !sky.shown;
+	V_swap( sky.pShown, sky.pNext );
 }
 
 // What the air does in the view that's drawn now, when that isn't there yet
@@ -389,10 +494,18 @@ bool CVkDevice::AirView()
 	memcpy( m_AirMadeGround, air.ground, sizeof( air.ground ) );
 	if ( m_nAirSized != m_nAirQuality )
 	{
-		for ( AirImage_t *p : { &m_AirSky, &m_AirLights, &m_AirLefts } )
+		for ( AirImage_t *p : { &m_AirSkies[0].images[0], &m_AirSkies[0].images[1], &m_AirSkies[1].images[0], &m_AirSkies[1].images[1], &m_AirLights, &m_AirLefts } )
 			FreeAirImage( *p );
 		const uint32_t *v = quality.volume;
-		if ( !MakeAirImage( m_AirSky, VK_IMAGE_VIEW_TYPE_2D, VK_FORMAT_R16G16B16A16_SFLOAT, quality.sky[0], quality.sky[1], 1, 1 ) ||
+		bool bMade = true;
+		for ( AirSky_t &sky : m_AirSkies )
+		{
+			for ( AirImage_t &image : sky.images )
+				bMade = bMade && MakeAirImage( image, VK_IMAGE_VIEW_TYPE_2D, VK_FORMAT_R16G16B16A16_SFLOAT, quality.sky[0], quality.sky[1], 1, 1 );
+			memset( sky.pShown, 0, sizeof( *sky.pShown ) );
+			sky.slices = 0;
+		}
+		if ( !bMade ||
 			!MakeAirImage( m_AirLights, VK_IMAGE_VIEW_TYPE_3D, VK_FORMAT_R16G16B16A16_SFLOAT, v[0], v[1], v[2], 1 ) ||
 			!MakeAirImage( m_AirLefts, VK_IMAGE_VIEW_TYPE_3D, VK_FORMAT_R16G16B16A16_SFLOAT, v[0], v[1], v[2], 1 ) )
 		{
@@ -523,9 +636,8 @@ bool CVkDevice::AirView()
 		float x[3], y[3];
 		for ( int row = 0; row < 2; row++ )
 		{
-			const float *r = a.rows[row], along = r[0] * a.up[0] + r[1] * a.up[1] + r[2] * a.up[2];
 			for ( int k = 0; k < 3; k++ )
-				x[k] = r[k] - a.up[k] * along;
+				x[k] = ( k == row ? 1.0f : 0.0f ) - a.up[k] * a.up[row];
 			const float length = x[0] * x[0] + x[1] * x[1] + x[2] * x[2];
 			for ( float &v : x )
 				v /= sqrtf( MAX( length, 1e-12f ) );
@@ -571,10 +683,10 @@ bool CVkDevice::AirView()
 		FullBarrier();
 		if ( nIn )
 		{
-			const AirImage_t *made[4] = { nullptr, &m_AirSky };
-			vkCmdBindPipeline( cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_AirPipelines[AIR_SKY] );
-			PushAir( VK_PIPELINE_BIND_POINT_COMPUTE, &constants, true, made, nullptr );
-			vkCmdDispatch( cmd, ( quality.sky[0] + 7 ) / 8, ( quality.sky[1] + 7 ) / 8, 1 );
+			int airs[GMX_AIRS];
+			for ( int i = 0; i < nIn; i++ )
+				airs[i] = seen[i].index;
+			MakeAirSky( c, nIn, airs, quality.sky[0], quality.sky[1] );
 		}
 		const AirImage_t *made[4] = { nullptr, nullptr, &m_AirLights, &m_AirLefts };
 		vkCmdBindPipeline( cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_AirPipelines[AIR_VOLUME] );
@@ -632,6 +744,7 @@ bool CVkDevice::AirForDraw( DxsoState_t &state )
 	memcpy( state.airLand, m_AirLand, sizeof( m_AirLand ) );
 	memcpy( state.airSky, m_AirSkyAxes, sizeof( m_AirSkyAxes ) );
 	memcpy( state.airWorld, m_AirWorldAxes, sizeof( m_AirWorldAxes ) );
+	state.airWorld[2][3] = m_pAir->waterFar;
 	// on something facing up
 	state.airWorld[1][3] = 1.0f;
 	if ( m_GmxSun.sky[3] != 0.0f )
@@ -749,7 +862,7 @@ void CVkDevice::DrawAirSky( const float *pView, const float *pProjection, float 
 		memcpy( slice.ptr, &c, sizeof( c ) );
 		const VkDescriptorBufferInfo constants = { slice.buffer, slice.offset, sizeof( c ) };
 		vkCmdBindPipeline( cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline );
-		PushAir( VK_PIPELINE_BIND_POINT_GRAPHICS, &constants, true, nullptr, &m_AirSky );
+		PushAir( VK_PIPELINE_BIND_POINT_GRAPHICS, &constants, true, nullptr, &AirSky() );
 		const float w = (float)MAX( 1u, m_Viewport.Width ), h = (float)MAX( 1u, m_Viewport.Height );
 		const VkViewport viewport = { (float)m_Viewport.X, (float)m_Viewport.Y + h, w, -h, 0.0f, 1.0f };
 		vkCmdSetViewport( cmd, 0, 1, &viewport );

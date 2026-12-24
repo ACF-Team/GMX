@@ -971,6 +971,11 @@ public:
 		return s_pDevice && s_pDevice->GpuFrameDone( frame );
 	}
 
+	int GpuPasses( GmxGpuPass *passes, int max ) override
+	{
+		return s_pDevice ? s_pDevice->GpuPasses( passes, max ) : 0;
+	}
+
 	int MemoryHeaps( GmxMemoryHeap *heaps, int max ) override
 	{
 		if ( !s_pDevice )

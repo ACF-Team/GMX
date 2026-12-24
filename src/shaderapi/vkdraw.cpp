@@ -1153,7 +1153,7 @@ bool CVkDevice::PrepareDraw( D3DPRIMITIVETYPE type )
 		image( DXSO_BINDING_GMX_AIR + i, air );
 	}
 	if ( psVar.air )
-		image( DXSO_BINDING_GMX_SKY, { m_AirSkySampler, m_AirSky.view, VK_IMAGE_LAYOUT_GENERAL } );
+		image( DXSO_BINDING_GMX_SKY, { m_AirSkySampler, AirSky().view, VK_IMAGE_LAYOUT_GENERAL } );
 	else if ( !( cache.bindings & ( 1u << DXSO_BINDING_GMX_SKY ) ) )
 		image( DXSO_BINDING_GMX_SKY, { m_GmxCompareSampler, DummyTexture( DXSO_SAMPLER_2D )->View( false ), VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL } );
 	if ( nWrites )

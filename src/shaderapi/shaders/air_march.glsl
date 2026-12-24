@@ -110,7 +110,7 @@ vec3 ToStar( Atmosphere a, Spot spot, vec3 p, vec3 way, vec3 star, float dt, flo
 	const float a0 = mu - turn - HorizonAt( radius, max( h - climb, 0.0 ) ), a1 = mu + turn - HorizonAt( radius, max( h + climb, 0.0 ) );
 	const float least = min( a0, a1 ) - size, most = max( a0, a1 ) + size;
 	const float lit = clamp( most / ( most - least ), 0.0, 1.0 );
-	return lit > 0.0 ? ThroughAt( h, mu, radius, top, a.size.w ) * lit : vec3( 0.0 );
+	return lit > 0.0 ? ThroughAt( h, mu, radius, top, a.size.w ) * ( lit * lit * ( 3.0 - 2.0 * lit ) ) : vec3( 0.0 );
 }
 
 // One step of a ray, through the atmospheres from first on
@@ -146,7 +146,7 @@ void Go( vec3 way, float t, float dt, int first, int end, inout vec3 light, inou
 		vec3 straight = vec3( 1.0 ), again = vec3( 0.0 );
 		for ( int i = 0; i < count.x; i++ )
 		{
-			straight *= ToStar( airs[i], spots[i], p, spots[i].way, star, dt, stars[s].light.w );
+			straight *= ToStar( airs[i], spots[i], p, spots[i].way, star, dt, max( stars[s].light.w, SETTING ) );
 			if ( each[i].g > 0.0 )
 				again += each[i] * AgainAt( spots[i].h, dot( spots[i].up, star ), airs[i].size.y, airs[i].size.w );
 		}
@@ -210,14 +210,30 @@ bool Look( vec3 way, int first, int end, float steps, inout vec3 light, inout ve
 	return true;
 }
 
-// The sky around the eye is kept by the way around and how far over or under the horizon
+// The sky around the eye is kept by the way around and how far over or under the horizon. Around from the world's own
+// axes: an atmosphere can spin
 vec3 SkyAcross( Atmosphere a )
 {
-	const vec3 x = a.rows[0].xyz - a.up.xyz * dot( a.rows[0].xyz, a.up.xyz ), y = a.rows[1].xyz - a.up.xyz * dot( a.rows[1].xyz, a.up.xyz );
+	const vec3 x = vec3( 1.0, 0.0, 0.0 ) - a.up.xyz * a.up.x, y = vec3( 0.0, 1.0, 0.0 ) - a.up.xyz * a.up.y;
 	return normalize( dot( x, x ) > 0.01 ? x : y );
 }
 
 float HorizonDip( Atmosphere a )
 {
 	return atan( sqrt( max( a.up.w * ( a.up.w + 2.0 * a.size.x ), 0.0 ) ), a.size.x );
+}
+
+// The light as a photograph has it: more contrast, bright colours go over into white, and no green between a sunset's
+// orange and the blue over it. GmxAirFilm in dx9.slang does the same
+vec3 Film( vec3 light )
+{
+	const float earthly = target.w;
+	light = max( light, vec3( 0.0 ) );
+	light = 0.33 * pow( mix( light, vec3( dot( light, vec3( 1.0 / 3.0 ) ) ), 0.1 ) / 0.27, vec3( 1.45 ) );
+	light = 0.78 * ( 1.0 - exp( -light / 0.78 ) );
+	light = ( light - 0.08 * dot( light, vec3( 1.0 / 3.0 ) ) ) / 0.92;
+	light = max( mix( vec3( dot( light, vec3( 0.2126, 0.7152, 0.0722 ) ) ), light, 1.22 ), vec3( 0.0 ) );
+	const float over = light.g - 0.46 * light.r - 0.54 * light.b, wide = 0.08 * max( light.r, max( light.g, light.b ) );
+	light.g = max( light.g - earthly * 0.5 * ( over + sqrt( over * over + wide * wide ) ), 0.0 );
+	return light;
 }

@@ -113,7 +113,7 @@ vec3 gmx_air(vec4 color)
 	float f = clamp((x * steps * steps - i * i) / (2.0 * i + 1.0), 0.0, 1.0);
 	vec3 size = vec3(textureSize(airLights, 0));
 	vec3 at = (vec3(clamp(ray * airRay.xy + airRay.zw, 0.0, 1.0) * (size.xy - 1.0), i + f) + 0.5) / size;
-	vec3 light = air_film(textureLod(airLights, at, 0.0).rgb) * air.y, left = textureLod(airLefts, at, 0.0).rgb;
+	vec3 light = textureLod(airLights, at, 0.0).rgb * air.y, left = textureLod(airLefts, at, 0.0).rgb;
 	vec3 c = air.z != 0.0 ? color.rgb : pow(max(color.rgb, vec3(0.0)), vec3(2.2));
 	int mode = int(air.x);
 	vec3 way = vec3(ray, 1.0) / gl_FragCoord.w, behind = vec3(0.0);

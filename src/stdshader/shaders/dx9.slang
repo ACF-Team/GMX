@@ -84,7 +84,8 @@ float4 tex2D( Sampler2DShadow s, float2 t ) { return s.SampleCmp( t, 0 ).xxxx; }
 	float4 dx9_airVolume;		// where the volume starts, 1 / how far it goes, its steps, how far land fades out at its edges
 	float4 dx9_airLand[2];		// from the way there times how far ahead it is to a place on the map's land, -1 to 1
 	float4 dx9_airSky[3];		// from the way there to around and up in the sky, w 1 / how far ahead the view ends, the horizon's dip, 1 for air like Earth's
-	float4 dx9_airWorld[3];		// the same from a way in the world, w 1 for an eye that's in the air, how bright the day is
+	float4 dx9_airWorld[3];		// the same from a way in the world, w 1 for an eye that's in the air, how bright the day is,
+								// how much of what water mirrors is only the sky
 };
 
 // HLSL matrices are column major, each register is a column
@@ -256,8 +257,7 @@ float4 dx9_output( float4 color )
 [[vk::binding( 30, 0 )]] Sampler3D gmx_airLefts;
 [[vk::binding( 31, 0 )]] Sampler2D gmx_airAround;
 
-// The air's light as a photograph has it: more contrast, bright colours go over into white. Has to agree with sky.frag's
-// Film and vkdxso.cpp's air_film
+// air_march.glsl's Film, for the sky's table. Has to agree with that and vkdxso.cpp's air_film
 float3 GmxAirFilm( float3 light )
 {
 	float earthly = dx9_airSky[2].w;
@@ -316,7 +316,7 @@ GmxAirAt GmxAirTo( float4 fragCoord )
 	gmx_airLights.GetDimensions( w, h, d );
 	float3 size = float3( w, h, d );
 	float3 at = ( float3( saturate( ray * dx9_airRay.xy + dx9_airRay.zw ) * ( size.xy - 1.0 ), i + f ) + 0.5 ) / size;
-	air.light = GmxAirFilm( gmx_airLights.SampleLevel( at, 0.0 ).rgb ) * dx9_air.y;
+	air.light = gmx_airLights.SampleLevel( at, 0.0 ).rgb * dx9_air.y;
 	air.left = gmx_airLefts.SampleLevel( at, 0.0 ).rgb;
 	// where the view or the map's land ends it goes over into what's drawn past it
 	float3 way = float3( ray, 1.0 ) / fragCoord.w;
@@ -345,6 +345,13 @@ float3 GmxAirToEye( float4 fragCoord )
 	float3 way = float3( fragCoord.xy * dx9_airPixel.xy + dx9_airPixel.zw, 1.0 );
 	return -normalize( dx9_airWorld[0].xyz * dot( dx9_airSky[0].xyz, way ) + dx9_airWorld[1].xyz * dot( dx9_airSky[1].xyz, way ) +
 		dx9_airWorld[2].xyz * dot( dx9_airSky[2].xyz, way ) );
+}
+
+// How much of what water mirrors there is only the sky
+float GmxWaterFar( float4 fragCoord )
+{
+	float away = length( float3( fragCoord.xy * dx9_airPixel.xy + dx9_airPixel.zw, 1.0 ) ) / fragCoord.w;
+	return max( dx9_airWorld[2].w, smoothstep( 8192.0, 16384.0, away ) );
 }
 
 // How bright a cubemap is to be, which was taken by day

@@ -318,6 +318,15 @@ float4 main( PS_INPUT i ) : SV_Target
 		}
 	}
 
+	// from far off it mirrors the sky, nobody draws its reflection and refraction then
+	float flFar = DX9_AIR != 0 && bAboveWater && ( bReflect || bRefract ) && dx9_airWorld[0].w != 0.0 ? GmxWaterFar( i.fragCoord ) : 0.0;
+	if ( flFar > 0.0 )
+	{
+		waterFogDepthValue = lerp( waterFogDepthValue, 1.0, flFar );
+		float3 mirrored = GmxAirMirrored( reflect( -GmxAirToEye( i.fragCoord ), normalize( vNormal.xyz ) ) );
+		vReflectColor.rgb = lerp( vReflectColor.rgb, GmxAirOver( mirrored * vReflectTint.rgb, i.fragCoord ), flFar );
+	}
+
 	// Fresnel term
 	HALF fNdotV = saturate( dot( vEyeVect, vNormal.xyz ) );
 	HALF fFresnel = dx_pow5( 1.0 - fNdotV );
@@ -346,7 +355,7 @@ float4 main( PS_INPUT i ) : SV_Target
 		// what it reflects and refracts is hazed already
 		if ( DX9_AIR != 0 && ( bReflect || bRefract ) )
 			vFogLight.rgb = GmxAirOver( vFogLight.rgb, i.fragCoord );
-		vRefractColor = lerp( vRefractColor, vFogLight, saturate( waterFogDepthValue - 0.05f ) );
+		vRefractColor = lerp( vRefractColor, vFogLight, max( saturate( waterFogDepthValue - 0.05f ), flFar ) );
 	}
 	else
 	{

@@ -575,6 +575,7 @@ public:
 	void GpuTiming( bool bOn );
 	void GpuStamp( int part, bool end );
 	bool GpuFrameDone( GmxGpuFrame &frame );
+	int GpuPasses( GmxGpuPass *passes, int max );
 
 	CVkSurface *BackBuffer() const { return m_pBackBuffer; }
 	UINT AdapterIndex() const { return m_nAdapter; }
@@ -797,6 +798,7 @@ private:
 		AIR_SKYLIGHT,
 		AIR_SKY,
 		AIR_VOLUME,
+		AIR_SPACE,
 		AIR_PASSES
 	};
 	bool InitAir();
@@ -813,7 +815,7 @@ private:
 	int m_nAirQuality = 0, m_nAirSized = 0;			// what the view's images are made for
 	unsigned long long m_AirMade[GMX_AIRS] = {};	// what each layer of the tables is of
 	float m_AirMadeGround[3] = {};
-	AirImage_t m_AirHeights = {}, m_AirThroughs = {}, m_AirAgains = {}, m_AirSky = {}, m_AirLights = {}, m_AirLefts = {};
+	AirImage_t m_AirHeights = {}, m_AirThroughs = {}, m_AirAgains = {}, m_AirSpace = {}, m_AirLights = {}, m_AirLefts = {};
 	VkDescriptorSetLayout m_AirSetLayout = VK_NULL_HANDLE;
 	VkPipelineLayout m_AirLayout = VK_NULL_HANDLE;
 	VkSampler m_AirSampler = VK_NULL_HANDLE, m_AirSkySampler = VK_NULL_HANDLE;
@@ -827,6 +829,20 @@ private:
 	CUtlVector<SkyPipeline_t> m_SkyPipelines;
 	// the view the sky and the volume are of
 	bool m_bAirViewMade = false;
+	// A sky around the eye, and the next one, which is made a slice at a time
+	enum { AIR_SKY_SLICES = 8 };
+	struct AirSky_t
+	{
+		AirImage_t images[2];
+		int shown;
+		struct AirConstants_t *pShown, *pNext;	// what they're made for
+		unsigned long long made[GMX_AIRS];
+		int slices;								// of the next one there are, 0 without one
+	};
+	AirSky_t m_AirSkies[2] = {};				// the second is seen from under the sea
+	int m_nAirSky = 0;
+	const AirImage_t &AirSky() const { return m_AirSkies[m_nAirSky].images[m_AirSkies[m_nAirSky].shown]; }
+	void MakeAirSky( const struct AirConstants_t &constants, int nIn, const int *pAirs, uint32_t w, uint32_t h );
 	float m_AirViewRow[12] = {};
 	AirProjection_t m_AirProjection = {};
 	float m_AirVolume[4] = {}, m_AirLand[2][4] = {}, m_AirSkyAxes[3][4] = {}, m_AirWorldAxes[3][4] = {};	// DxsoState_t's
@@ -955,7 +971,13 @@ private:
 	CVkQuery *m_pActiveOcclusion;
 
 	// frames being timed, each with its own stretch of the timestamp pool
-	enum { GPU_TIME_FRAMES = 4, GPU_TIME_STAMPS = 512 };
+	enum { GPU_TIME_FRAMES = 4, GPU_TIME_STAMPS = 512, GPU_TIME_PASSES = 96 };
+	struct GpuTimePass_t
+	{
+		char name[32];
+		uint32_t from, to;		// stamps
+		int draws;				// before it, then in it
+	};
 	struct GpuTimeFrame_t
 	{
 		uint64_t submission;
@@ -964,7 +986,12 @@ private:
 		bool end[GPU_TIME_STAMPS];
 		int counts[4];
 		bool pending;
+		int passes;
+		GpuTimePass_t pass[GPU_TIME_PASSES];
 	};
+	uint32_t GpuPassStamp();
+	void GpuPassStart( const char *pFormat, ... );
+	void GpuPassEnd();
 	void GpuFrameStart();
 	void GpuFrameEnd();
 	void GpuFramesRead();
@@ -975,6 +1002,8 @@ private:
 	bool m_bGpuFrameOpen;
 	int m_GpuCounts[4];					// draws, scopes, transitions, submits
 	GmxGpuFrame m_GpuDone;
+	CUtlVector<GmxGpuPass> m_GpuDonePasses;
+	bool m_bGpuPassOpen = false;
 	bool m_bGpuDoneNew;
 	uint64_t m_nGpuDoneSubmission;
 

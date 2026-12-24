@@ -1434,6 +1434,12 @@ void CVkDevice::BeginRendering()
 
 	ri.renderArea.extent = { w, h };
 	ri.layerCount = 1;
+	if ( m_bGpuFrameOpen )
+	{
+		CVkTexture *pInto = m_pRenderTargets[0] ? m_pRenderTargets[0]->Texture() : m_pDepthStencil ? m_pDepthStencil->Texture() : nullptr;
+		GpuPassEnd();
+		GpuPassStart( "%ux%u x%d format %d", w, h, pInto ? MAX( (int)pInto->m_MultiSample, 1 ) : 0, pInto ? (int)pInto->Format() : 0 );
+	}
 	vkCmdBeginRendering( Cmd(), &ri );
 	m_GpuCounts[1]++;
 	m_bRendering = true;
@@ -1452,6 +1458,7 @@ void CVkDevice::EndRendering()
 		CloseOcclusionSlot( m_pActiveOcclusion );
 	vkCmdEndRendering( m_Cmd );
 	m_bRendering = false;
+	GpuPassEnd();
 }
 
 static bool IntersectRect( RECT &a, const RECT &b )

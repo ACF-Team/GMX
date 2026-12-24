@@ -1,5 +1,6 @@
 #include "gmx/client/sea_water.h"
 
+#include "gmx/client/air.h"
 #include "gmx/client/draw_host.h"
 #include "gmx/client/game_files.h"
 #include "gmx/client/level_renderer.h"
@@ -140,7 +141,7 @@ namespace gmx::client
 		{
 			auto water = SeaSeenFrom(eye, Frame());
 			// the engine draws a reflection for any water it's told of that's near enough or $forceexpensive
-			if (!water || (!water->eyeIn && !SeaMaybeInView(eye, Frame())))
+			if (!water || (!water->eyeIn && (!SeaMaybeInView(eye, Frame()) || (HasAir() && SeaMirrorsSky(eye, Frame()) >= 1.0))))
 				return false;
 			const auto& material = Seen(water->material, water->eyeIn);
 			if (!material.material)

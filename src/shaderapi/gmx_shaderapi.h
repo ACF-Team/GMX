@@ -50,6 +50,14 @@ struct GmxGpuFrame
 	int submits;
 };
 
+// A stretch of a frame the GPU finished: a rendering scope or what's between them
+struct GmxGpuPass
+{
+	char name[32];
+	float ms;
+	int draws;
+};
+
 // One of the device's memory heaps, as the allocator sees it
 struct GmxMemoryHeap
 {
@@ -256,6 +264,7 @@ struct GmxAir
 	float ground[3];			// what share of light the ground gives back where nothing's drawn
 	double landMin[2], landMax[2];	// the map's land in the frame. What's drawn there fades into what's past its edges
 	float landFade;				// how far from them, as a share of half its size. 0 for not at all
+	float waterFar;				// 1 when nobody draws what water mirrors, and it's to be the sky, down to 0
 };
 
 class IGmxShaderApi
@@ -288,6 +297,8 @@ public:
 	virtual void GpuTimer( int part, bool end ) = 0;
 	// The newest frame the GPU finished while timing, false when none came since the last call
 	virtual bool GpuFrameDone( GmxGpuFrame &frame ) = 0;
+	// That frame's passes in order, how many went into passes
+	virtual int GpuPasses( GmxGpuPass *passes, int max ) = 0;
 	// Up to max of the device's heaps into heaps, how many there are
 	virtual int MemoryHeaps( GmxMemoryHeap *heaps, int max ) = 0;
 

@@ -5094,6 +5094,30 @@ namespace gmx::client
 		return !sight.known || !sight.areas.empty();
 	}
 
+	double SeaMirrorsSky(const math::Vector3d& eye, const math::Vector3d& frame)
+	{
+		auto over = [](double from, double to, double at) {
+			const double t = std::clamp((at - from) / (to - from), 0.0, 1.0);
+			return t * t * (3.0 - 2.0 * t);
+		};
+		const auto water = SeaSeenFrom(eye, frame);
+		if (!water || water->eyeIn)
+			return 0.0;
+		const auto at = eye + frame;
+		const double high = over(SeaMirrorHigh * 0.5, SeaMirrorHigh, eye.z - water->height);
+		const auto& state = Current();
+		if (!state.seaSight || !state.graphics || !state.seaSight->known || state.seaSight->areas.empty() ||
+			state.seaSight->frame + 1 < state.graphics->ground.frame || math::Length(at - state.seaSight->eye) > SeaSightMove)
+			return high;
+		double nearest = std::numeric_limits<double>::infinity();
+		for (const auto& area : state.seaSight->areas)
+		{
+			const double dx = std::max({area.x0 - at.x, 0.0, at.x - area.x1}), dy = std::max({area.y0 - at.y, 0.0, at.y - area.y1});
+			nearest = std::min(nearest, std::hypot(dx, dy, eye.z - water->height));
+		}
+		return std::max(high, over(SeaMirrorFar * 0.5, SeaMirrorFar, nearest));
+	}
+
 	std::optional<SeenWater> SeaById(int id, const math::Vector3d& frame)
 	{
 		const auto& state = Current();

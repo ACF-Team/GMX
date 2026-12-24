@@ -14,10 +14,21 @@ float SidePart( float at, float end, float fade )
 	return t * t * ( 3.0 - 2.0 * t );
 }
 
+// Over flat land seen from high up it's flat too, the land goes on past where a planet's would end
+float LandRadius( Atmosphere a )
+{
+	return int( a.size.z ) == FLAT ? a.extents.x : a.size.x;
+}
+
 Spot SpotIn( Atmosphere a, vec3 way, float t )
 {
 	Spot s;
-	const float r = a.size.x + a.up.w, mu = dot( a.up.xyz, way );
+#ifdef OVER_LAND
+	const float r = LandRadius( a ) + a.up.w;
+#else
+	const float r = a.size.x + a.up.w;
+#endif
+	const float mu = dot( a.up.xyz, way );
 	s.h = Climb( r, a.up.w, mu, t );
 	s.up = normalize( a.up.xyz * r + way * t );
 	s.mu = dot( s.up, way );
@@ -113,12 +124,27 @@ vec3 ToStar( Atmosphere a, Spot spot, vec3 p, vec3 way, vec3 star, float dt, flo
 	return lit > 0.0 ? ThroughAt( h, mu, radius, top, a.size.w ) * ( lit * lit * ( 3.0 - 2.0 * lit ) ) : vec3( 0.0 );
 }
 
+// Where a view's volume starts along a way, and how far it goes on: into the first atmosphere to its ground, or all the same
+vec2 Reach( vec3 way )
+{
+	if ( volume.y >= 0.0 )
+		return volume.xy;
+	const Atmosphere a = airs[0];
+	const float h = a.up.w, r = LandRadius( a ), b = dot( way, a.up.xyz ) * ( r + h ), down = max( -b, 0.0 );
+	const float outer = ( h - a.size.y ) * ( h + a.size.y + 2.0 * r ), inner = h * ( h + 2.0 * r );
+	if ( outer > 0.0 && ( b >= 0.0 || b * b <= outer ) )
+		return vec2( 0.0, -volume.y );
+	const float from = outer > 0.0 ? outer / ( down + sqrt( b * b - outer ) ) : 0.0;
+	const float to = b < 0.0 && b * b >= inner ? inner / ( down + sqrt( b * b - inner ) ) : outer > 0.0 ? down : b < 0.0 ? sqrt( max( inner, 0.0 ) ) : volume.x;
+	return vec2( from, max( to - from, -volume.y ) );
+}
+
 // One step of a ray, through the atmospheres from first on
 void Go( vec3 way, float t, float dt, int first, int end, inout vec3 light, inout vec3 through )
 {
 	const vec3 p = way * t;
 	vec3 gas = vec3( 0.0 ), haze = vec3( 0.0 ), lost = vec3( 0.0 ), each[AIRS];
-	float forward = 0.0;
+	float forward = 0.0, blue = 0.0;
 	Spot spots[AIRS];
 	for ( int i = 0; i < count.x; i++ )
 	{
@@ -133,11 +159,13 @@ void Go( vec3 way, float t, float dt, int first, int end, inout vec3 light, inou
 		haze += m.haze * part;
 		lost += m.lost * part;
 		forward += m.haze.g * m.forward * part;
+		blue += m.haze.g * m.blue * part;
 		each[i] = ( m.gas + m.haze ) * part;
 	}
 	if ( lost.r + lost.g + lost.b <= 0.0 )
 		return;
 	forward /= max( haze.g, 1e-12 );
+	blue /= max( haze.g, 1e-12 );
 	vec3 give = night.rgb * ( gas + haze );
 	for ( int s = 0; s < count.z; s++ )
 	{
@@ -151,7 +179,7 @@ void Go( vec3 way, float t, float dt, int first, int end, inout vec3 light, inou
 				again += each[i] * AgainAt( spots[i].h, dot( spots[i].up, star ), airs[i].size.y, airs[i].size.w );
 		}
 		// a surface gives back all of what falls on it here, not that over pi
-		give += PI * stars[s].light.rgb * ( straight * ( gas * GasPhase( c ) + haze * HazePhase( c, forward ) ) + again );
+		give += PI * stars[s].light.rgb * ( straight * ( gas * GasPhase( c ) + haze * HazePhase( c, forward, blue ) ) + again );
 	}
 	const vec3 left = exp( -lost * dt );
 	light += through * give * ( 1.0 - left ) / max( lost, vec3( 1e-9 ) );

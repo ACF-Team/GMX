@@ -55,6 +55,13 @@ namespace gmx::world
 			const double d = std::max(1.0 + g * g - 2.0 * g * c, 1e-4);
 			return 3.0 / (8.0 * Pi) * (1.0 - g * g) / (2.0 + g * g) * (1.0 + c * c) / (d * std::sqrt(d));
 		}
+		/// For red, green and blue
+		Vector3d HazePhase(double c, double g, double blue)
+		{
+			if (blue == 0.0)
+				return Vector3d{1.0, 1.0, 1.0} * HazePhase(c, g);
+			return {HazePhase(c, std::clamp(g - blue * 0.5, -0.98, 0.98)), HazePhase(c, g), HazePhase(c, std::clamp(g + blue * 0.5, -0.98, 0.98))};
+		}
 
 		class Hash
 		{
@@ -79,6 +86,7 @@ namespace gmx::world
 				Add(makeup.hazeTaken);
 				Add(makeup.taken);
 				Add(makeup.hazeForward);
+				Add(makeup.hazeBlue);
 			}
 			std::uint64_t Value() const { return value_ ? value_ : 1; }
 
@@ -138,6 +146,7 @@ namespace gmx::world
 			forward += layer.makeup.hazeForward * layer.makeup.haze.y * part;
 		}
 		at.hazeForward = std::clamp(weight > 0.0 ? forward / weight : air.makeup.hazeForward, -0.98, 0.98);
+		at.hazeBlue = air.makeup.hazeBlue;
 		at.lost = at.gas + at.haze + taken;
 		return at;
 	}
@@ -191,7 +200,8 @@ namespace gmx::world
 		const double t = at - static_cast<double>(i);
 		const auto& a = air_[i];
 		const auto& b = air_[i + 1];
-		return {a.gas + (b.gas - a.gas) * t, a.haze + (b.haze - a.haze) * t, a.lost + (b.lost - a.lost) * t, a.hazeForward + (b.hazeForward - a.hazeForward) * t};
+		return {a.gas + (b.gas - a.gas) * t, a.haze + (b.haze - a.haze) * t, a.lost + (b.lost - a.lost) * t, a.hazeForward + (b.hazeForward - a.hazeForward) * t,
+			a.hazeBlue + (b.hazeBlue - a.hazeBlue) * t};
 	}
 
 	double AirLight::HorizonAt(double height) const
@@ -328,7 +338,7 @@ namespace gmx::world
 				const auto air = At(h);
 				const double star = (ray.r * up + mid * c) / (radius_ + h);
 				const auto left = Exp(-air.lost * step), toStar = ThroughKept(h, star), again = Again(h, star);
-				const auto give = Times(toStar, air.gas * GasPhase(c) + air.haze * HazePhase(c, air.hazeForward)) + Times(again, air.gas + air.haze);
+				const auto give = Times(toStar, air.gas * GasPhase(c) + Times(air.haze, HazePhase(c, air.hazeForward, air.hazeBlue))) + Times(again, air.gas + air.haze);
 				for (std::size_t k = 0; k < 3; ++k)
 					sum[k] += air.lost[k] > 0.0 ? through[k] * give[k] * (1.0 - left[k]) / air.lost[k] : 0.0;
 				through = Times(through, left);

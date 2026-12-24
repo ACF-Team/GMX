@@ -862,7 +862,7 @@ private:
 		bool made;
 		float row[12];
 		AirProjection_t projection;
-		float volume[4], land[2][4], skyAxes[3][4], worldAxes[3][4];	// DxsoState_t's
+		float volume[4], shell[2][4], land[2][4], skyAxes[3][4], worldAxes[3][4];	// DxsoState_t's
 		int seen;
 		int sky;														// in m_AirSkies
 		struct AirConstants_t *pConstants;

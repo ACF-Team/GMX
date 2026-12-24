@@ -220,6 +220,7 @@ struct GmxAirHeight
 	float gas[3];				// scattered by gas, and by haze
 	float haze[3];
 	float hazeForward;
+	float hazeBlue;				// how much further forward for blue than for red
 	float lost[3];				// all that's scattered or swallowed
 };
 

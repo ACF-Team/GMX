@@ -3,6 +3,9 @@
 
 // What the air does in one view: SKY all around the eye, else in front of it, step by step
 
+#ifndef SKY
+#define OVER_LAND
+#endif
 #include "air.glsl"
 #include "air_march.glsl"
 
@@ -53,12 +56,13 @@ void main()
 	const vec2 flat_ = ( vec2( at ) / vec2( size.xy - 1 ) * vec2( 2.0, -2.0 ) + vec2( -1.0, 1.0 ) + middle.xy ) * vec2( view[0].w, view[1].w );
 	const vec3 way = normalize( view[0].xyz * flat_.x + view[1].xyz * flat_.y + view[2].xyz );
 	vec3 light = vec3( 0.0 ), through = vec3( 1.0 );
-	float t = volume.x;
+	const vec2 reach = Reach( way );
+	float t = reach.x;
 	for ( int z = 0; z < size.z; z++ )
 	{
 		if ( z > 0 )
 		{
-			const float s = float( z ) / float( size.z - 1 ), next = volume.x + volume.y * s * s;
+			const float s = float( z ) / float( size.z - 1 ), next = reach.x + reach.y * s * s;
 			const float dt = 0.5 * ( next - t );
 			Go( way, t + 0.5 * dt, dt, 0, count.x, light, through );
 			Go( way, t + 1.5 * dt, dt, 0, count.x, light, through );

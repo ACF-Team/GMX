@@ -112,7 +112,20 @@ void air_at(vec2 pixel, float ahead, out vec3 light, out vec3 left, out float go
 {
 	vec2 ray = pixel * airPixel.xy + airPixel.zw;
 	float away = length(vec3(ray, 1.0)) * ahead;
-	float steps = airVolume.z, x = clamp((away - airVolume.x) * airVolume.y, 0.0, 1.0);
+	float from = airVolume.x, over = airVolume.y;
+	if (airShell[1].w > 0.0)
+	{
+		float b = dot(airShell[0].xyz, vec3(ray, 1.0)) / length(vec3(ray, 1.0)), down = max(-b, 0.0), outer = airShell[1].x, inner = airShell[1].y;
+		from = 0.0;
+		over = airShell[1].z;
+		if (outer <= 0.0 || (b < 0.0 && b * b > outer))
+		{
+			from = outer > 0.0 ? outer / (down + sqrt(b * b - outer)) : 0.0;
+			over = max((b < 0.0 && b * b >= inner ? inner / (down + sqrt(b * b - inner)) : outer > 0.0 ? down : b < 0.0 ? sqrt(max(inner, 0.0)) : airShell[0].w) - from, over);
+		}
+		over = 1.0 / over;
+	}
+	float steps = airVolume.z, x = clamp((away - from) * over, 0.0, 1.0);
 	float i = min(floor(sqrt(x) * steps), steps - 1.0);
 	float f = clamp((x * steps * steps - i * i) / (2.0 * i + 1.0), 0.0, 1.0);
 	vec3 size = vec3(textureSize(airLights, 0));
@@ -935,7 +948,7 @@ bool CDxsoTranslator::Run( std::string &glsl, DxsoShaderInfo_t &info, std::strin
 
 	g += Fmt( "layout(std140, set = 0, binding = %d) uniform Consts\n{\n\tvec4 c[%d];\n\tivec4 i[16];\n\tuvec4 b[4];\n};\n\n",
 		IsPixel() ? DXSO_BINDING_PS_CONSTS : DXSO_BINDING_VS_CONSTS, IsPixel() ? 224 : 256 );
-	g += Fmt( "layout(std140, set = 0, binding = %d) uniform State\n{\n\tvec4 halfPixel;\n\tvec4 fogColor;\n\tvec4 fogParams;\n\tivec4 fogMode;\n\tivec4 alphaTest;\n\tvec4 alphaRef;\n\tivec4 clipMask;\n\tvec4 clipPlanes[8];\n\tvec4 depth;\n\tvec4 depthRow;\n\tvec4 air;\n\tvec4 airPixel;\n\tvec4 airRay;\n\tvec4 airVolume;\n\tvec4 airLand[2];\n\tvec4 airSky[3];\n\tvec4 airWorld[3];\n};\n\n", DXSO_BINDING_STATE );
+	g += Fmt( "layout(std140, set = 0, binding = %d) uniform State\n{\n\tvec4 halfPixel;\n\tvec4 fogColor;\n\tvec4 fogParams;\n\tivec4 fogMode;\n\tivec4 alphaTest;\n\tvec4 alphaRef;\n\tivec4 clipMask;\n\tvec4 clipPlanes[8];\n\tvec4 depth;\n\tvec4 depthRow;\n\tvec4 air;\n\tvec4 airPixel;\n\tvec4 airRay;\n\tvec4 airVolume;\n\tvec4 airShell[2];\n\tvec4 airLand[2];\n\tvec4 airSky[3];\n\tvec4 airWorld[3];\n};\n\n", DXSO_BINDING_STATE );
 
 	for ( int i = 0; i < 16; i++ )
 	{

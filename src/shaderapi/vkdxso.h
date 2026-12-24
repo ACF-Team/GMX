@@ -121,6 +121,8 @@ struct DxsoState_t
 	float airPixel[4];		// from a pixel to the way there, one unit ahead: scale, then what's added
 	float airRay[4];		// from that to where it is across the volume
 	float airVolume[4];		// where the volume starts, 1 / how far it goes, its steps, how far land fades out at its edges
+	float airShell[2][4];	// up in the way there times how far it is to the planet's middle, w how far the volume goes at most. Then the squares of
+							// how far the air's and the ground's edges are off, how far it goes at least, 1 for a round one, else airVolume's
 	float airLand[2][4];	// from the way there times how far ahead it is to a place on the map's land, -1 to 1
 	float airSky[3][4];		// from the way there to around and up in the sky, w 1 / how far ahead the view ends, the horizon's dip, 1 for air like Earth's
 	float airWorld[3][4];	// the same from a way in the world, w 1 for an eye that's in the air, how bright the day is, how much of what

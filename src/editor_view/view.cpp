@@ -429,7 +429,7 @@ namespace gmx::editor_view
 				camera.zNear = frame.nearest;
 				// as far as the game sees, from high up there's no less
 				if (client::HasAir())
-					camera.zFar = 1 << 23;
+					camera.zFar = 1 << 30;
 				// depths near enough each other for clay's light
 				if (frame.halfHeight > 0.0 && frame.look == Look::Clay)
 				{

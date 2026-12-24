@@ -149,6 +149,7 @@
 	haze(float) : "Haze" : "1" : "1: Earth's"
 	hazedark(float) : "Haze Darkness" : "1"
 	hazeforward(float) : "Haze Glow" : "0.8" : "Around the sun, -1 to 1"
+	hazeblue(float) : "Blue Glow" : "0" : "How blue that is. Mars: 0.2"
 	hazefalloff(float) : "Haze Fall Off" : "0" : "0: Earth's"
 	ozonecolor(color255) : "Ozone Color" : "255 184 1" : "The light it takes"
 	ozone(float) : "Ozone" : "1" : "1: Earth's"

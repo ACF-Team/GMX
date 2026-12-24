@@ -41,6 +41,7 @@ namespace gmx::world
 			{"haze", "Haze", Number, One(1.0)},
 			{"hazedark", "HazeDark", Number, One(1.0)},
 			{"hazeforward", "HazeForward", Number, One(0.8)},
+			{"hazeblue", "HazeBlue", Number, One(0.0)},
 			{"hazefalloff", "HazeFallOff", Number, One(0.0)},
 			{"ozonecolor", "OzoneColor", Color, OzoneOrange},
 			{"ozone", "Ozone", Number, One(1.0)},
@@ -180,6 +181,7 @@ namespace gmx::world
 			air.makeup.haze = keys.Tint(HazeColor, Haze) * (EarthHaze / metre);
 			air.makeup.hazeTaken = math::Vector3d{1.0, 1.0, 1.0} * (keys.Amount(Haze) * keys.Amount(HazeDark) * EarthHazeTaken / metre);
 			air.makeup.hazeForward = std::clamp(keys.One(HazeForward), -0.99, 0.99);
+			air.makeup.hazeBlue = std::clamp(keys.One(HazeBlue), -1.0, 1.0);
 			if (keys.Amount(Ozone) > 0.0)
 			{
 				AirLayer ozone;

@@ -37,6 +37,8 @@ namespace gmx::world
 		math::Vector3d taken;
 		/// How far on ahead haze scatters, -1 to 1
 		double hazeForward = 0.8;
+		/// How much further on ahead it scatters blue than red, half of it to each
+		double hazeBlue = 0.0;
 	};
 
 	/// One change to the air between two heights

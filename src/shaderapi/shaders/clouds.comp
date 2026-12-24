@@ -128,10 +128,11 @@ void Parts( int i, vec3 way, float far, inout Part parts[CLOUDS * 2], inout int 
 }
 
 // What the air in front of a place does to it, as every pixel shader has it
-void AirBefore( vec2 at, float t, out vec3 light, out vec3 left )
+void AirBefore( vec2 at, vec3 way, float t, out vec3 light, out vec3 left )
 {
 	const vec3 size = vec3( textureSize( lights, 0 ) );
-	const float x = sqrt( clamp( ( t - volume.x ) / volume.y, 0.0, 1.0 ) ) * ( size.z - 1.0 );
+	const vec2 reach = Reach( way );
+	const float x = sqrt( clamp( ( t - reach.x ) / reach.y, 0.0, 1.0 ) ) * ( size.z - 1.0 );
 	const vec3 p = ( vec3( clamp( at, 0.0, 1.0 ) * ( size.xy - 1.0 ), x ) + 0.5 ) / size;
 	light = textureLod( lights, p, 0.0 ).rgb;
 	left = textureLod( lefts, p, 0.0 ).rgb;
@@ -354,7 +355,7 @@ void main()
 		return;
 	}
 	vec3 before, left;
-	AirBefore( ( vec2( pixel ) + 0.5 ) / vec2( sizes.zw ), away, before, left );
+	AirBefore( ( vec2( pixel ) + 0.5 ) / vec2( sizes.zw ), way, away, before, left );
 	const float share = 1.0 - through;
 	imageStore( made, at, vec4( ( CloudFilm( light ) * left + before ) * share, through ) );
 	imageStore( madeAway, at, vec4( away / slant, ahead, 0.0, 0.0 ) );

@@ -21,6 +21,7 @@ namespace gmx::world
 		/// All that's scattered or swallowed
 		math::Vector3d lost;
 		double hazeForward = 0.0;
+		double hazeBlue = 0.0;
 	};
 	AirAtHeight AirMakeupAt(const Atmosphere& air, double height);
 

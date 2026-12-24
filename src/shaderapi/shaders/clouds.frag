@@ -34,7 +34,8 @@ float Shaded( vec3 along, float ahead )
 	const float dark = ( 1.0 - through ) * 0.9 * sun / max( sun + sky, 1e-9 );
 	// and the haze in front of it isn't darker
 	const vec3 size = vec3( textureSize( lights, 0 ) );
-	const float t = length( along ) * ahead, z = sqrt( clamp( ( t - volume.x ) / volume.y, 0.0, 1.0 ) ) * ( size.z - 1.0 );
+	const vec2 reach = Reach( normalize( along ) );
+	const float t = length( along ) * ahead, z = sqrt( clamp( ( t - reach.x ) / reach.y, 0.0, 1.0 ) ) * ( size.z - 1.0 );
 	const vec3 place = ( vec3( ( vec2( at.x, -at.y ) * 0.5 + 0.5 ) * ( size.xy - 1.0 ), z ) + 0.5 ) / size;
 	const float left = textureLod( lefts, place, 0.0 ).g * 0.25, light = textureLod( lights, place, 0.0 ).g;
 	return 1.0 - dark * left / max( left + light, 1e-6 );

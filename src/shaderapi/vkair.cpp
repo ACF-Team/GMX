@@ -77,6 +77,15 @@ int CVkShader::OwnAir() const
 	return m_nOwnAir;
 }
 
+// What the haze over land curves by. Flat land goes on past where a planet's would end, so from high up it's as good as flat
+static double LandRadius( const GmxAtmosphere &air, double flHeight )
+{
+	if ( air.shape != GMX_AIR_FLAT )
+		return air.radius;
+	const double t = clamp( ( flHeight / air.top - 0.3 ) / 0.7, 0.0, 1.0 );
+	return air.radius * pow( 10.0, 3.0 * t * t * ( 3.0 - 2.0 * t ) );
+}
+
 bool CVkDevice::MakeAirImage( AirImage_t &image, VkImageViewType type, VkFormat format, uint32_t w, uint32_t h, uint32_t d, uint32_t layers )
 {
 	VkImageCreateInfo ci = { VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO };
@@ -351,7 +360,8 @@ void CVkDevice::MakeAirTables( int nLayer )
 			pOut[( GMX_AIR_HEIGHTS + i ) * 4 + c] = h.haze[c] * flUnit;
 			pOut[( GMX_AIR_HEIGHTS * 2 + i ) * 4 + c] = h.lost[c] * flUnit;
 		}
-		pOut[i * 4 + 3] = pOut[( GMX_AIR_HEIGHTS * 2 + i ) * 4 + 3] = 0.0f;
+		pOut[i * 4 + 3] = 0.0f;
+		pOut[( GMX_AIR_HEIGHTS * 2 + i ) * 4 + 3] = h.hazeBlue;
 		pOut[( GMX_AIR_HEIGHTS + i ) * 4 + 3] = h.hazeForward;
 	}
 	VkCommandBuffer cmd = Cmd();
@@ -617,7 +627,10 @@ bool CVkDevice::AirView()
 			near_ = MAX( away, 0.0 );
 		}
 		const bool bWide = a.shape == GMX_AIR_FLAT || a.shape == GMX_AIR_PLANET;
-		flFar = MAX( flFar, bWide ? 1.2 * sqrt( MAX( s.height, 0.0 ) * ( MAX( s.height, 0.0 ) + 2.0 * a.radius ) ) : near_ + far_ );
+		const double flLand = LandRadius( a, s.height );
+		if ( a.shape == GMX_AIR_FLAT )
+			out.extents[0] = (float)( flLand * flScale );
+		flFar = MAX( flFar, bWide ? 1.2 * sqrt( MAX( s.height, 0.0 ) * ( MAX( s.height, 0.0 ) + 2.0 * flLand ) ) : near_ + far_ );
 		flFirst = MIN( flFirst, near_ );
 		flLast = MAX( flLast, near_ + far_ );
 	}
@@ -650,6 +663,21 @@ bool CVkDevice::AirView()
 	const double flCorner = sqrt( 1.0 + (double)now.half[0] * now.half[0] + (double)now.half[1] * now.half[1] );
 	if ( m_DepthRow[2] != 0.0f )
 		flFar = MIN( flFar, fabs( (double)m_DepthRow[1] / m_DepthRow[2] ) );
+	// a round one is gone through from where it's come into to the ground, and only the nearest 2^23 units for less
+	const bool bRound = nSeen && c.airs[0].size[0] > 0.0f && ( air.atmospheres[seen[0].index].shape == GMX_AIR_FLAT || air.atmospheres[seen[0].index].shape == GMX_AIR_PLANET ) &&
+		( seen[0].in || nSeen == 1 );
+	memset( view.shell, 0, sizeof( view.shell ) );
+	if ( bRound )
+	{
+		const double h = seen[0].height, r = LandRadius( air.atmospheres[seen[0].index], h ), top = air.atmospheres[seen[0].index].top;
+		for ( int k = 0; k < 3; k++ )
+			view.shell[0][k] = (float)( ( c.airs[0].up[0] * c.view[k][0] + c.airs[0].up[1] * c.view[k][1] + c.airs[0].up[2] * c.view[k][2] ) * ( r + h ) );
+		view.shell[0][3] = (float)flFar;
+		view.shell[1][0] = (float)( ( h - top ) * ( h + top + 2.0 * r ) );
+		view.shell[1][1] = (float)( h * ( h + 2.0 * r ) );
+		view.shell[1][2] = 8388608.0f;
+		view.shell[1][3] = 1.0f;
+	}
 	flFirst = MIN( flFirst, flFar );
 	flLast = MIN( flLast, flFar * flCorner );
 	view.volume[0] = (float)flFirst;
@@ -657,6 +685,11 @@ bool CVkDevice::AirView()
 	view.volume[2] = (float)( quality.volume[2] - 1 );
 	c.volume[0] = (float)( flFirst * flScale );
 	c.volume[1] = (float)( MAX( flLast - flFirst, 1.0 ) * flScale );
+	if ( bRound )
+	{
+		c.volume[0] = (float)( flFar * flScale );
+		c.volume[1] = (float)( -8388608.0 * flScale );
+	}
 	c.volume[2] = view.volume[2];
 	c.volume[3] = quality.steps;
 	for ( int k = 0; k < 3; k++ )
@@ -790,6 +823,7 @@ bool CVkDevice::AirForDraw( DxsoState_t &state )
 		state.airRay[2 + i] = 0.5f - 0.5f * flip * v.middle[i];
 	}
 	memcpy( state.airVolume, m_pAirView->volume, sizeof( m_pAirView->volume ) );
+	memcpy( state.airShell, m_pAirView->shell, sizeof( m_pAirView->shell ) );
 	memcpy( state.airLand, m_pAirView->land, sizeof( m_pAirView->land ) );
 	memcpy( state.airSky, m_pAirView->skyAxes, sizeof( m_pAirView->skyAxes ) );
 	memcpy( state.airWorld, m_pAirView->worldAxes, sizeof( m_pAirView->worldAxes ) );

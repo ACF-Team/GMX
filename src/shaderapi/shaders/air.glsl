@@ -37,7 +37,7 @@ struct Atmosphere
 	vec4 up;			// at the eye, w how high that is
 	vec4 size;			// the ground's radius, the air's height, its shape, its tables' layer
 	vec4 rows[3];		// to its own space, w where the eye is in it
-	vec4 extents;		// w how far inside its sides it fades out
+	vec4 extents;		// w how far inside its sides it fades out. x a flat one's radius over the land
 };
 
 struct Star
@@ -52,7 +52,7 @@ layout( std140, set = 0, binding = 0 ) uniform Air
 	Star stars[STARS];
 	vec4 view[3];		// right, up and ahead, w the picture's half size one unit ahead
 	vec4 middle;		// xy where ahead is in the picture, z how wide a pixel of the clouds' is one unit ahead
-	vec4 volume;		// where it starts, how far it goes, its steps, the sky's steps
+	vec4 volume;		// where it starts, how far it goes, its steps, the sky's steps. Or Reach's, how far at most, and under 0 how far at least
 	vec4 night;			// the light there's always, w how bright the stars are
 	vec4 space[3];		// turns the stars, w what's behind them
 	vec4 ground;		// what the ground gives back, w a pixel's size in radians
@@ -60,7 +60,7 @@ layout( std140, set = 0, binding = 0 ) uniform Air
 	ivec4 count;		// atmospheres, how many of those the eye's in, stars
 };
 
-// three layers each: scattered by gas, scattered by haze and how far ahead, all that's lost
+// three layers each: scattered by gas, scattered by haze and how far ahead, all that's lost and how much further ahead blue goes
 layout( set = 0, binding = 1 ) uniform sampler2DArray heights;
 layout( set = 0, binding = 2 ) uniform sampler2DArray throughs;
 // light scattered more than once, then the sky's on the ground
@@ -69,14 +69,15 @@ layout( set = 0, binding = 3 ) uniform sampler2DArray agains;
 struct Medium
 {
 	vec3 gas, haze, lost;
-	float forward;
+	float forward, blue;
 };
 
 Medium MediumAt( float h, float top, float layer )
 {
 	const float u = ( sqrt( clamp( h / top, 0.0, 1.0 ) ) * ( HEIGHTS - 1.0 ) + 0.5 ) / HEIGHTS;
 	const vec4 haze = textureLod( heights, vec3( u, 0.5, layer * 3.0 + 1.0 ), 0.0 );
-	return Medium( textureLod( heights, vec3( u, 0.5, layer * 3.0 ), 0.0 ).rgb, haze.rgb, textureLod( heights, vec3( u, 0.5, layer * 3.0 + 2.0 ), 0.0 ).rgb, haze.a );
+	const vec4 lost = textureLod( heights, vec3( u, 0.5, layer * 3.0 + 2.0 ), 0.0 );
+	return Medium( textureLod( heights, vec3( u, 0.5, layer * 3.0 ), 0.0 ).rgb, haze.rgb, lost.rgb, haze.a, lost.a );
 }
 
 // How high it is after t from h, going up by mu. r is the radius at h
@@ -141,9 +142,10 @@ float GasPhase( float c )
 }
 
 // Cornette and Shanks
-float HazePhase( float c, float g )
+vec3 HazePhase( float c, float forward, float blue )
 {
-	const float k = 3.0 / ( 8.0 * PI ) * ( 1.0 - g * g ) / ( 2.0 + g * g ), d = max( 1.0 + g * g - 2.0 * g * c, 1e-4 );
+	const vec3 g = clamp( forward + blue * vec3( -0.5, 0.0, 0.5 ), -0.98, 0.98 );
+	const vec3 k = 3.0 / ( 8.0 * PI ) * ( 1.0 - g * g ) / ( 2.0 + g * g ), d = max( 1.0 + g * g - 2.0 * g * c, vec3( 1e-4 ) );
 	return k * ( 1.0 + c * c ) / ( d * sqrt( d ) );
 }
 

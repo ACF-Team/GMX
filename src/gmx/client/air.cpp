@@ -183,6 +183,7 @@ namespace gmx::client
 				put(to.haze, from.haze);
 				put(to.lost, from.lost);
 				to.hazeForward = static_cast<float>(from.hazeForward);
+				to.hazeBlue = static_cast<float>(from.hazeBlue);
 			}
 		}
 

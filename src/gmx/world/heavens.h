@@ -78,6 +78,7 @@ namespace gmx::world
 			Haze,
 			HazeDark,
 			HazeForward,
+			HazeBlue,
 			HazeFallOff,
 			OzoneColor,
 			Ozone,

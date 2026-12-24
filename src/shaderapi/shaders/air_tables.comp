@@ -90,7 +90,7 @@ void main()
 #ifdef AGAIN
 			const vec3 give = toStar * ( m.gas + m.haze ) / ( 4.0 * PI );
 #else
-			const vec3 give = toStar * ( m.gas * GasPhase( c ) + m.haze * HazePhase( c, m.forward ) ) + AgainAt( height, starAt, top, layer ) * ( m.gas + m.haze );
+			const vec3 give = toStar * ( m.gas * GasPhase( c ) + m.haze * HazePhase( c, m.forward, m.blue ) ) + AgainAt( height, starAt, top, layer ) * ( m.gas + m.haze );
 #endif
 			const vec3 left = exp( -m.lost * dt ), over = ( 1.0 - left ) / max( m.lost, 1e-9 );
 			light += through * give * over;

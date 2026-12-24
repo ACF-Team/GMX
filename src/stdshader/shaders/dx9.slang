@@ -82,6 +82,8 @@ float4 tex2D( Sampler2DShadow s, float2 t ) { return s.SampleCmp( t, 0 ).xxxx; }
 	float4 dx9_airPixel;		// from a pixel to the way there, one unit ahead: scale, then what's added
 	float4 dx9_airRay;			// from that to where it is across the volume
 	float4 dx9_airVolume;		// where the volume starts, 1 / how far it goes, its steps, how far land fades out at its edges
+	float4 dx9_airShell[2];		// up in the way there times how far it is to the planet's middle, w how far the volume goes at most. Then the squares of
+								// how far the air's and the ground's edges are off, how far it goes at least, 1 for a round one, else airVolume's
 	float4 dx9_airLand[2];		// from the way there times how far ahead it is to a place on the map's land, -1 to 1
 	float4 dx9_airSky[3];		// from the way there to around and up in the sky, w 1 / how far ahead the view ends, the horizon's dip, 1 for air like Earth's
 	float4 dx9_airWorld[3];		// the same from a way in the world, w 1 for an eye that's in the air, how bright the day is,
@@ -308,7 +310,20 @@ GmxAirAt GmxAirTo( float4 fragCoord )
 	GmxAirAt air;
 	float2 ray = fragCoord.xy * dx9_airPixel.xy + dx9_airPixel.zw;
 	float away = length( float3( ray, 1.0 ) ) / fragCoord.w;
-	float steps = dx9_airVolume.z, x = saturate( ( away - dx9_airVolume.x ) * dx9_airVolume.y );
+	float from = dx9_airVolume.x, over = dx9_airVolume.y;
+	if ( dx9_airShell[1].w > 0.0 )
+	{
+		float b = dot( dx9_airShell[0].xyz, float3( ray, 1.0 ) ) / length( float3( ray, 1.0 ) ), down = max( -b, 0.0 ), outer = dx9_airShell[1].x, inner = dx9_airShell[1].y;
+		from = 0.0;
+		over = dx9_airShell[1].z;
+		if ( outer <= 0.0 || ( b < 0.0 && b * b > outer ) )
+		{
+			from = outer > 0.0 ? outer / ( down + sqrt( b * b - outer ) ) : 0.0;
+			over = max( ( b < 0.0 && b * b >= inner ? inner / ( down + sqrt( b * b - inner ) ) : outer > 0.0 ? down : b < 0.0 ? sqrt( max( inner, 0.0 ) ) : dx9_airShell[0].w ) - from, over );
+		}
+		over = 1.0 / over;
+	}
+	float steps = dx9_airVolume.z, x = saturate( ( away - from ) * over );
 	// its steps get longer with the square of the way, straight in between
 	float i = min( floor( sqrt( x ) * steps ), steps - 1.0 );
 	float f = saturate( ( x * steps * steps - i * i ) / ( 2.0 * i + 1.0 ) );

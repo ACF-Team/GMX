@@ -168,11 +168,17 @@ if(WIN32)
 		set(mapCompiler COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_FILE:gmxbsp> ${CMAKE_BINARY_DIR}/editor)
 		set(mapCompilerTarget gmxbsp)
 	endif()
+	# windeployqt only knows the option when Qt has the module
+	find_package(Qt6 QUIET OPTIONAL_COMPONENTS Svg)
+	set(noSvg)
+	if(TARGET Qt6::Svg)
+		set(noSvg --no-svg)
+	endif()
 	add_custom_target(gmx_editor_folder
 		COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_BINARY_DIR}/editor
 		COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_FILE:gmx_editor_qt> ${CMAKE_BINARY_DIR}/editor
 		COMMAND ${CMAKE_COMMAND} -E copy_if_different ${inter_license_SOURCE_DIR}/LICENSE.txt ${CMAKE_BINARY_DIR}/editor/Inter-LICENSE.txt
-		COMMAND Qt6::windeployqt --no-translations --no-compiler-runtime --no-system-d3d-compiler --no-system-dxc-compiler --no-opengl-sw --no-svg --no-network
+		COMMAND Qt6::windeployqt --no-translations --no-compiler-runtime --no-system-d3d-compiler --no-system-dxc-compiler --no-opengl-sw ${noSvg} --no-network
 			--skip-plugin-types imageformats,iconengines,generic,networkinformation,tls,styles ${CMAKE_BINARY_DIR}/editor/gmx_editor.exe
 		# Windows has its own
 		COMMAND ${CMAKE_COMMAND} -E rm -f ${CMAKE_BINARY_DIR}/editor/icuuc.dll

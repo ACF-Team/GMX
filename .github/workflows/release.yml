@@ -69,15 +69,9 @@ jobs:
           name: win64
 
       - name: Configure
-        run: cmake --preset windows -DCMAKE_MSVC_DEBUG_INFORMATION_FORMAT=Embedded -DCMAKE_POLICY_DEFAULT_CMP0141=NEW -DGMX_RELEASE=${{ needs.number.outputs.release }}
+        run: cmake --preset windows -DCMAKE_MSVC_DEBUG_INFORMATION_FORMAT=Embedded -DCMAKE_POLICY_DEFAULT_CMP0141=NEW -DGMX_BUILD_TESTS=OFF -DGMX_RELEASE=${{ needs.number.outputs.release }}
 
-      - name: Build
-        run: cmake --build --preset windows-release
-
-      - name: Test
-        run: ctest --preset windows-release -j 4
-
-      - name: Lay out packages
+      - name: Build the packages
         run: cmake --build --preset windows-release --target packages
 
       - uses: actions/upload-artifact@v4
@@ -92,6 +86,42 @@ jobs:
         if: ${{ !cancelled() }}
         with:
           name: win64
+
+  # Everything, without whole-program optimization: the links are most of the time otherwise
+  tests:
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: lukka/get-cmake@latest
+        with:
+          cmakeVersion: "^4.0.0"
+
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      # Vulkan and the shader compilers, for gmx_shaderapi, gmx_stdshader and gmxrad's lighting on the GPU
+      - uses: ./.github/actions/vulkan-sdk
+
+      - uses: ./.github/actions/compile-cache
+        with:
+          name: tests
+
+      - name: Configure
+        run: cmake --preset windows -DCMAKE_MSVC_DEBUG_INFORMATION_FORMAT=Embedded -DCMAKE_POLICY_DEFAULT_CMP0141=NEW -DGMX_LTCG=OFF
+
+      - name: Build
+        run: cmake --build --preset windows-release
+
+      - name: Test
+        run: ctest --preset windows-release -j 4
+
+      # when something failed too
+      - uses: ./.github/actions/compile-cache/keep
+        if: ${{ !cancelled() }}
+        with:
+          name: tests
 
   # On its own: a release doesn't wait for it, and isn't stopped by it
   editor:
@@ -121,7 +151,7 @@ jobs:
           name: editor
 
       - name: Configure
-        run: cmake --preset windows -DCMAKE_MSVC_DEBUG_INFORMATION_FORMAT=Embedded -DCMAKE_POLICY_DEFAULT_CMP0141=NEW -DGMX_BUILD_EDITOR=ON "-DCMAKE_PREFIX_PATH=$env:QT_ROOT_DIR"
+        run: cmake --preset windows -DCMAKE_MSVC_DEBUG_INFORMATION_FORMAT=Embedded -DCMAKE_POLICY_DEFAULT_CMP0141=NEW -DGMX_LTCG=OFF -DGMX_BUILD_EDITOR=ON "-DCMAKE_PREFIX_PATH=$env:QT_ROOT_DIR"
 
       - name: Build
         run: cmake --build --preset windows-release --target gmx_editor_folder gmx_editor_window_tests
@@ -186,7 +216,7 @@ jobs:
           name: linux64
 
   publish:
-    needs: [number, win64, linux64]
+    needs: [number, win64, tests, linux64]
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/download-artifact@v4

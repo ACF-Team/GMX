@@ -22,6 +22,8 @@ endif()
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
+# nothing here is a C++ module, and sccache keeps nothing GCC compiles with a module map
+set(CMAKE_CXX_SCAN_FOR_MODULES OFF)
 
 # The C++ runtime is built into every binary. Players can have an older one than the build's, or none
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")

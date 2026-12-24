@@ -31,6 +31,47 @@ jobs:
       # Vulkan and the shader compilers, for gmx_shaderapi, gmx_stdshader and gmxrad's lighting on the GPU
       - uses: ./.github/actions/vulkan-sdk
 
+      - uses: ./.github/actions/compile-cache
+        with:
+          name: win64
+
+      - name: Configure
+        run: cmake --preset windows -DCMAKE_MSVC_DEBUG_INFORMATION_FORMAT=Embedded -DCMAKE_POLICY_DEFAULT_CMP0141=NEW -DGMX_BUILD_TESTS=OFF
+
+      - name: Build the packages
+        run: cmake --build --preset windows-release --target packages
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: win64-packages
+          path: |
+            build/windows/packages/*.zip
+            build/windows/packages/*.exe
+
+      # when something failed too
+      - uses: ./.github/actions/compile-cache/keep
+        if: ${{ !cancelled() }}
+        with:
+          name: win64
+
+  # Everything, without whole-program optimization: the links are most of the time otherwise
+  tests:
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@v4
+
+      # CMakePresets.json asks for CMake 4
+      - uses: lukka/get-cmake@latest
+        with:
+          cmakeVersion: "^4.0.0"
+
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      # Vulkan and the shader compilers, for gmx_shaderapi, gmx_stdshader and gmxrad's lighting on the GPU
+      - uses: ./.github/actions/vulkan-sdk
+
       # Core, Gui and Widgets, for the editor
       - uses: jurplel/install-qt-action@v4
         with:
@@ -40,10 +81,10 @@ jobs:
 
       - uses: ./.github/actions/compile-cache
         with:
-          name: win64
+          name: tests
 
       - name: Configure
-        run: cmake --preset windows -DCMAKE_MSVC_DEBUG_INFORMATION_FORMAT=Embedded -DCMAKE_POLICY_DEFAULT_CMP0141=NEW -DGMX_BUILD_EDITOR=ON "-DCMAKE_PREFIX_PATH=$env:QT_ROOT_DIR"
+        run: cmake --preset windows -DCMAKE_MSVC_DEBUG_INFORMATION_FORMAT=Embedded -DCMAKE_POLICY_DEFAULT_CMP0141=NEW -DGMX_LTCG=OFF -DGMX_BUILD_EDITOR=ON "-DCMAKE_PREFIX_PATH=$env:QT_ROOT_DIR"
 
       - name: Build
         run: cmake --build --preset windows-release
@@ -51,16 +92,6 @@ jobs:
       # tests that need the game's binaries skip themselves
       - name: Test
         run: ctest --preset windows-release -j 4
-
-      - name: Lay out packages
-        run: cmake --build --preset windows-release --target packages
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: win64-packages
-          path: |
-            build/windows/packages/*.zip
-            build/windows/packages/*.exe
 
       - name: Lay out the editor
         run: cmake --build --preset windows-release --target gmx_editor_folder
@@ -74,7 +105,7 @@ jobs:
       - uses: ./.github/actions/compile-cache/keep
         if: ${{ !cancelled() }}
         with:
-          name: win64
+          name: tests
 
   linux64:
     runs-on: ubuntu-24.04

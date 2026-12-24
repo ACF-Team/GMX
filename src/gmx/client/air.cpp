@@ -16,6 +16,7 @@
 #include <cstring>
 #include <future>
 #include <memory>
+#include <utility>
 #include <vector>
 
 namespace gmx::client
@@ -51,8 +52,18 @@ namespace gmx::client
 			bool used = false;
 		};
 
+		/// The sky's light on something facing up, worked out not long ago
+		struct SkyThen
+		{
+			std::weak_ptr<const world::AirLight> light;
+			double height = 0.0, up = 0.0;
+			Vector3d sky;
+		};
+
 		struct State
 		{
+			std::array<SkyThen, 8> skies;
+			std::size_t nextSky = 0;
 			std::vector<Kept> kept;
 			/// Views being drawn now, one can have others in it
 			std::vector<std::shared_ptr<const GmxAir>> views;
@@ -95,6 +106,20 @@ namespace gmx::client
 			else if (kept.light->Version() != version && !kept.making.valid())
 				kept.making = std::async(std::launch::async, [air] { return std::make_shared<const world::AirLight>(air); });
 			return kept;
+		}
+
+		/// Sky, again only when the height or the star has changed enough to see
+		Vector3d SkyOn(const std::shared_ptr<const world::AirLight>& light, double top, double height, double up)
+		{
+			auto& state = Current();
+			for (const auto& then : state.skies)
+			{
+				if (std::abs(then.up - up) < 5e-5 && std::abs(then.height - height) < 0.002 * (height + top * 2e-4) && then.light.lock() == light)
+					return then.sky;
+			}
+			auto& then = state.skies[state.nextSky++ % state.skies.size()];
+			then = {light, height, up, light->Sky(height, up)};
+			return then.sky;
 		}
 
 		Vector3d ToOwn(const math::Matrix3x4d& place, const Vector3d& position)
@@ -163,7 +188,7 @@ namespace gmx::client
 		struct Seen
 		{
 			const world::Atmosphere* air = nullptr;
-			const world::AirLight* light = nullptr;
+			std::shared_ptr<const world::AirLight> light;
 			double cover = 0.0;
 		};
 
@@ -186,8 +211,8 @@ namespace gmx::client
 					// the eye doesn't blink when the last of the sun goes
 					through = seen.light->Through(height, rise, std::max(star.size, DuskSize));
 					near = seen.light->Through(low, rise, std::max(star.size, SettingSize));
-					sky = seen.light->Sky(height, rise);
-					nearSky = seen.light->Sky(low, rise);
+					sky = SkyOn(seen.light, seen.air->top, height, rise);
+					nearSky = SkyOn(seen.light, seen.air->top, low, rise);
 				}
 				brightest = std::max(brightest, Brightness(star.light));
 				there += Brightness(Times(star.light, through)) * (0.5 + 0.5 * std::max(rise, 0.0)) + Brightness(Times(star.light, sky));
@@ -264,7 +289,7 @@ namespace gmx::client
 		for (auto& each : seen)
 		{
 			const auto& kept = Keep(state, *each.air);
-			each.light = kept.light.get();
+			each.light = kept.light;
 			Put(out->atmospheres[out->atmosphereCount++], *each.air, kept, frame);
 		}
 		double adapted = 1.0;

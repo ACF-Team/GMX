@@ -555,6 +555,10 @@ bool CVkDevice::PrepareDraw( D3DPRIMITIVETYPE type )
 	// no pixel shader draws depth only, as DepthWrite does when nothing needs its colour
 	static const DxsoShaderInfo_t s_NoPixelShader = {};
 	bool bDepthOnly = !m_pPixelShader;
+	// the world has nothing cut out of it but by the alpha test
+	if ( !bDepthOnly && !m_RenderStates[D3DRS_ALPHATESTENABLE] && m_pPixelShader->IsNative() && IsGmxCascadeTarget() &&
+		!V_strncmp( m_pPixelShader->NativeName(), "lightmapped", 11 ) )
+		bDepthOnly = true;
 	const bool bColor = !bDepthOnly && ( m_RenderStates[D3DRS_COLORWRITEENABLE] & 0xF );
 	// lines don't hide each other, and what a cut out surface is cut by is in its own shader
 	if ( m_bPlain && ( ( bColor && m_RenderStates[D3DRS_ALPHABLENDENABLE] ) || ( !bColor && m_PlainLook.lines ) ) )

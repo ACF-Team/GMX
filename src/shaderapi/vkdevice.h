@@ -685,7 +685,13 @@ private:
 	VkQueue m_Queue;
 	uint32_t m_QueueFamily;
 	VmaAllocator m_Allocator;
-	VkCommandPool m_CmdPool;
+	// each has a pool of its own, which goes back faster than the buffer does
+	struct CmdPool_t
+	{
+		VkCommandBuffer cmd;
+		VkCommandPool pool;
+	};
+	CUtlVector<CmdPool_t> m_CmdPools;
 
 	VkCommandBuffer m_Cmd;					// recording, or null
 	VkCommandBuffer m_UploadCmd;			// copies into buffers m_Cmd's draws don't read, submitted ahead of it, or null

@@ -41,7 +41,6 @@ CVkDevice::CVkDevice()
 	m_Queue = VK_NULL_HANDLE;
 	m_QueueFamily = 0;
 	m_Allocator = nullptr;
-	m_CmdPool = VK_NULL_HANDLE;
 	m_Cmd = VK_NULL_HANDLE;
 	m_UploadCmd = VK_NULL_HANDLE;
 	m_nSubmission = 1;
@@ -299,12 +298,6 @@ bool CVkDevice::Init( CVkAdapters *pAdapters, UINT adapter, HWND hWnd, D3DPRESEN
 	if ( vmaCreateAllocator( &aci, &m_Allocator ) != VK_SUCCESS )
 		return false;
 
-	VkCommandPoolCreateInfo pci = { VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO };
-	pci.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
-	pci.queueFamilyIndex = m_QueueFamily;
-	if ( vkCreateCommandPool( m_Device, &pci, nullptr, &m_CmdPool ) != VK_SUCCESS )
-		return false;
-
 	ResetState();
 	if ( !InitDraw() || !InitQueries() )
 		return false;
@@ -417,8 +410,9 @@ ULONG CVkDevice::Release()
 		Retire();
 		for ( VkFence f : m_FreeFences )
 			vkDestroyFence( m_Device, f, nullptr );
-		if ( m_CmdPool )
-			vkDestroyCommandPool( m_Device, m_CmdPool, nullptr );
+		for ( const CmdPool_t &p : m_CmdPools )
+			vkDestroyCommandPool( m_Device, p.pool, nullptr );
+		m_CmdPools.RemoveAll();
 		if ( m_Allocator )
 		{
 			RetireWorld( true );
@@ -497,14 +491,25 @@ VkCommandBuffer CVkDevice::NewCmd()
 	{
 		cmd = m_FreeCmds.Tail();
 		m_FreeCmds.RemoveMultipleFromTail( 1 );
+		for ( const CmdPool_t &p : m_CmdPools )
+		{
+			if ( p.cmd == cmd )
+				vkResetCommandPool( m_Device, p.pool, 0 );
+		}
 	}
 	else
 	{
+		VkCommandPoolCreateInfo pci = { VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO };
+		pci.flags = VK_COMMAND_POOL_CREATE_TRANSIENT_BIT;
+		pci.queueFamilyIndex = m_QueueFamily;
+		VkCommandPool pool = VK_NULL_HANDLE;
+		vkCreateCommandPool( m_Device, &pci, nullptr, &pool );
 		VkCommandBufferAllocateInfo ai = { VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO };
-		ai.commandPool = m_CmdPool;
+		ai.commandPool = pool;
 		ai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
 		ai.commandBufferCount = 1;
 		vkAllocateCommandBuffers( m_Device, &ai, &cmd );
+		m_CmdPools.AddToTail( { cmd, pool } );
 	}
 	VkCommandBufferBeginInfo bi = { VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO };
 	bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
@@ -598,12 +603,10 @@ void CVkDevice::Retire()
 		m_FreeFences.AddToTail( s.fence );
 		if ( s.cmd )
 		{
-			vkResetCommandBuffer( s.cmd, 0 );
 			m_FreeCmds.AddToTail( s.cmd );
 		}
 		if ( s.upload )
 		{
-			vkResetCommandBuffer( s.upload, 0 );
 			m_FreeCmds.AddToTail( s.upload );
 		}
 		m_InFlight.Remove( 0 );

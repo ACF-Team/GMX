@@ -26,10 +26,11 @@
 
 // a disc of taps, a texel and a half across, turned per quarter texel of the cascade so its steps become noise that
 // stays put on the ground as the view moves
+// The first four are the furthest apart: when they agree the rest does
 static const float2 gmx_sunTaps[12] = {
-	float2( -0.326, -0.406 ), float2( -0.840, -0.074 ), float2( -0.696, 0.457 ), float2( -0.203, 0.621 ),
-	float2( 0.962, -0.195 ), float2( 0.473, -0.480 ), float2( 0.519, 0.767 ), float2( 0.185, -0.893 ),
-	float2( 0.507, 0.064 ), float2( 0.896, 0.412 ), float2( -0.322, -0.933 ), float2( -0.792, -0.598 ) };
+	float2( 0.962, -0.195 ), float2( 0.185, -0.893 ), float2( -0.840, -0.074 ), float2( 0.519, 0.767 ),
+	float2( -0.696, 0.457 ), float2( -0.792, -0.598 ), float2( 0.473, -0.480 ), float2( -0.326, -0.406 ),
+	float2( 0.507, 0.064 ), float2( 0.896, 0.412 ), float2( -0.322, -0.933 ), float2( -0.203, 0.621 ) };
 // the low quality's four
 static const float2 gmx_sunTapsLow[4] = { float2( -0.6, -0.2 ), float2( 0.2, -0.6 ), float2( 0.6, 0.2 ), float2( -0.2, 0.6 ) };
 
@@ -84,6 +85,8 @@ float GmxSunVisibility( float3 position, float3 normal, out int cascade )
 			float2 tap = taps == 4 ? gmx_sunTapsLow[t] : gmx_sunTaps[t];
 			float2 offset = float2( tap.x * turn.x - tap.y * turn.y, tap.x * turn.y + tap.y * turn.x ) * ( 1.5 * pitch );
 			lit += GmxSunCompare( c, uvd.xy + offset, depth );
+			if ( t == 3 && ( lit <= 0.0 || lit >= 4.0 ) )
+				return lit * 0.25;
 		}
 		return lit / float( taps );
 	}

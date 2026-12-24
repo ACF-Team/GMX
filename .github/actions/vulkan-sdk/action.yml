@@ -1,0 +1,51 @@
+name: Install the Vulkan SDK
+description: Installs LunarG's Vulkan SDK on a Windows runner and sets VULKAN_SDK
+
+inputs:
+  version:
+    description: The SDK's version
+    default: 1.4.363.0
+  # from https://sdk.lunarg.com/sdk/sha/<version>/windows/vulkan_sdk.exe.txt
+  sha256:
+    description: The SHA-256 of that version's installer
+    default: 94a82d378f7a5e3e54c9db7d2fb7016af136e14ac0a18dbf0f2f67a36352d141
+
+runs:
+  using: composite
+  steps:
+    - id: cache
+      uses: actions/cache@v5
+      with:
+        path: ${{ runner.temp }}/VulkanSDK
+        key: vulkan-sdk-windows-${{ inputs.version }}-${{ inputs.sha256 }}
+
+    # The installer has to run, 7z can't unpack all of it
+    - name: Install
+      if: steps.cache.outputs.cache-hit != 'true'
+      shell: pwsh
+      env:
+        SDK_VERSION: ${{ inputs.version }}
+        SDK_SHA256: ${{ inputs.sha256 }}
+      run: |
+        $ErrorActionPreference = 'Stop'
+        $installer = "$env:RUNNER_TEMP\vulkan_sdk.exe"
+        curl.exe --fail --silent --show-error --location --retry 3 --output $installer "https://sdk.lunarg.com/sdk/download/$env:SDK_VERSION/windows/vulkan_sdk.exe"
+        if ($LASTEXITCODE -ne 0) { throw "Couldn't download the Vulkan SDK $env:SDK_VERSION" }
+        $hash = (Get-FileHash $installer -Algorithm SHA256).Hash
+        if ($hash -ne $env:SDK_SHA256) { throw "The Vulkan SDK's installer has the SHA-256 $hash, not $env:SDK_SHA256" }
+
+        # copy_only: no registry changes, no shortcuts
+        $arguments = '--root', "$env:RUNNER_TEMP\VulkanSDK", '--accept-licenses', '--default-answer', '--confirm-command', 'install', 'copy_only=1'
+        $install = Start-Process $installer -ArgumentList $arguments -NoNewWindow -Wait -PassThru
+        if ($install.ExitCode -ne 0) { throw "The Vulkan SDK's installer failed with $($install.ExitCode)" }
+        Remove-Item $installer
+
+    - name: Set VULKAN_SDK
+      shell: pwsh
+      run: |
+        $sdk = "$env:RUNNER_TEMP\VulkanSDK"
+        foreach ($file in 'Include\vulkan\vulkan.h', 'Lib\vulkan-1.lib', 'Bin\glslangValidator.exe', 'Bin\slangc.exe', 'Bin\shaderc_shared.dll', 'Bin\dxc.exe') {
+          if (-not (Test-Path "$sdk\$file")) { throw "The Vulkan SDK has no $file" }
+        }
+        "VULKAN_SDK=$sdk" >> $env:GITHUB_ENV
+        "$sdk\Bin" >> $env:GITHUB_PATH

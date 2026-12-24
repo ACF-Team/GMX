@@ -59,11 +59,8 @@ jobs:
         with:
           arch: x64
 
-      # dxc and Vulkan's headers, for gmxrad's lighting on the GPU
-      - uses: humbletim/install-vulkan-sdk@v1.2
-        with:
-          version: latest
-          cache: true
+      # Vulkan and the shader compilers, for gmx_shaderapi, gmx_stdshader and gmxrad's lighting on the GPU
+      - uses: ./.github/actions/vulkan-sdk
 
       - name: Configure
         run: cmake --preset windows -DGMX_RELEASE=${{ needs.number.outputs.release }}
@@ -98,10 +95,7 @@ jobs:
         with:
           arch: x64
 
-      - uses: humbletim/install-vulkan-sdk@v1.2
-        with:
-          version: latest
-          cache: true
+      - uses: ./.github/actions/vulkan-sdk
 
       # Core, Gui and Widgets
       - uses: jurplel/install-qt-action@v4

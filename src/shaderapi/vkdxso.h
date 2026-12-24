@@ -40,7 +40,7 @@ struct DxsoVariant_t
 	uint32_t depthSamplers = 0;			// bound textures that are depth formats, d3d9 does pcf on those
 	uint32_t vsOutputs = 0;				// ps: what the vertex shader writes, the rest reads as zero
 	uint32_t psReads = 0;				// vs: what a native ps reads that the vs doesn't write, written as zero
-	uint32_t air = 0;					// ps: 1 with an atmosphere's haze
+	uint32_t air = 0;					// GMX_AIR_BY_PIXEL (ps) or GMX_AIR_BY_VERTEX (both) with an atmosphere's haze
 	uint32_t plants = 0;				// ps: the target's samples for plants, which blend from one level of detail into the next
 };
 
@@ -64,6 +64,13 @@ enum
 
 // Specialization constant of a native ps that's 1 with an atmosphere's haze
 #define DXSO_CONSTANT_AIR 100
+
+// Where haze is looked up
+enum
+{
+	GMX_AIR_BY_PIXEL = 1,
+	GMX_AIR_BY_VERTEX,
+};
 
 // How haze goes on what a draw writes, by how it's blended
 enum
@@ -100,7 +107,7 @@ bool DxsoToGLSL( const uint32_t *pCode, const DxsoVariant_t &variant, std::strin
 // Layout of the per draw state block both shader stages read, std140
 struct DxsoState_t
 {
-	float halfPixel[4];		// xy added to the position, times w
+	float halfPixel[4];		// xy added to the position, times w, zw the viewport's corner
 	float fogColor[4];
 	float fogParams[4];		// start, end, density, 1 / ( end - start )
 	int fogMode[4];			// x: 0 off, 1 vertex fog, 2 table fog; y: table D3DFOGMODE; z: table uses w

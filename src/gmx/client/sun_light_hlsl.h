@@ -1,11 +1,13 @@
 #pragma once
 
-// The sun and the sky's light for the pixel shaders gmx.dll compiles itself, a literal to put among theirs. SunRegisters
-// gives c16 on, and GmxShaderApi's SunForShaders s8 on
+// The sun and the sky's light for the shaders gmx.dll compiles itself, a literal to put among theirs. SunRegisters gives
+// c16 on, and GmxShaderApi's SunForShaders s8 on, or s0 on of a vertex shader's with SUN_BY_VERTEX
 
 #include "shaderapi/gmx_shaderapi.h"
 
 #include <cstring>
+
+#include <d3d9.h>
 
 #define GMX_SUN_LIGHT_HLSL R"(
 // the sun: the way to it, w 1 while its shadow maps are bound; its light; each cascade's three rows, taking a point of
@@ -19,10 +21,17 @@ float4 sunTerms : register(c31);
 // the sky's light on a face turned up and the ground's on one turned down, 0 when the cubes have the ambient light
 float4 skyLight : register(c32);
 float4 groundLight : register(c33);
+#ifdef SUN_BY_VERTEX
+sampler2D sunCascade0 : register(s0);
+sampler2D sunCascade1 : register(s1);
+sampler2D sunCascade2 : register(s2);
+sampler2D sunCascade3 : register(s3);
+#else
 sampler2D sunCascade0 : register(s8);
 sampler2D sunCascade1 : register(s9);
 sampler2D sunCascade2 : register(s10);
 sampler2D sunCascade3 : register(s11);
+#endif
 
 // Where a point is in a cascade, off its surface by a texel or two. False outside it
 bool SunCascadeAt(int c, float3 position, float3 normal, float facing, out float3 uvd)
@@ -88,6 +97,7 @@ namespace gmx::client
 	inline constexpr unsigned SunFirstRegister = 16;
 	inline constexpr unsigned SunRegisterCount = 18;
 	inline constexpr int SunFirstSampler = 8;
+	inline constexpr int SunFirstVertexSampler = D3DVERTEXTEXTURESAMPLER0;
 
 	/// GMX_SUN_LIGHT_HLSL's registers. cascades: whether its shadow maps are there to read
 	inline void SunRegisters(const GmxSunConstants& sun, bool cascades, float (&constants)[SunRegisterCount][4])

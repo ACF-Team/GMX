@@ -977,6 +977,12 @@ public:
 			s_pDevice->SetSpace( sides, size );
 	}
 
+	void SetHazeByVertex( bool byVertex ) override
+	{
+		if ( s_pDevice )
+			s_pDevice->SetHazeByVertex( byVertex );
+	}
+
 	void CountSeen( bool end ) override
 	{
 		if ( s_pDevice )

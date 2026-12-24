@@ -34,6 +34,9 @@ enum
 	USAGE_BINORMAL, USAGE_TESSFACTOR, USAGE_POSITIONT, USAGE_COLOR, USAGE_FOG, USAGE_DEPTH, USAGE_SAMPLE,
 };
 
+// Two of the positions only a vs 3.0 could have more of
+static const int AIR_LIGHT_LOCATION = 24;
+
 int DxsoVaryingLocation( int usage, int index )
 {
 	switch ( usage )
@@ -104,20 +107,21 @@ vec3 air_behind(vec3 way)
 	return air_film(textureLod(airAround, vec2(atan(dot(airSky[1].xyz, way), dot(airSky[0].xyz, way)) / 6.28318531, (up >= 0.0 ? rows - 0.5 - s : rows + 0.5 + s) / (rows * 2.0)), 0.0).rgb);
 }
 
-vec3 gmx_air(vec4 color)
+// At a pixel and how far ahead. gone is how much of what's there is the sky behind it instead
+void air_at(vec2 pixel, float ahead, out vec3 light, out vec3 left, out float gone, out vec3 behind)
 {
-	vec2 ray = gl_FragCoord.xy * airPixel.xy + airPixel.zw;
-	float away = length(vec3(ray, 1.0)) / gl_FragCoord.w;
+	vec2 ray = pixel * airPixel.xy + airPixel.zw;
+	float away = length(vec3(ray, 1.0)) * ahead;
 	float steps = airVolume.z, x = clamp((away - airVolume.x) * airVolume.y, 0.0, 1.0);
 	float i = min(floor(sqrt(x) * steps), steps - 1.0);
 	float f = clamp((x * steps * steps - i * i) / (2.0 * i + 1.0), 0.0, 1.0);
 	vec3 size = vec3(textureSize(airLights, 0));
 	vec3 at = (vec3(clamp(ray * airRay.xy + airRay.zw, 0.0, 1.0) * (size.xy - 1.0), i + f) + 0.5) / size;
-	vec3 light = textureLod(airLights, at, 0.0).rgb * air.y, left = textureLod(airLefts, at, 0.0).rgb;
-	vec3 c = air.z != 0.0 ? color.rgb : pow(max(color.rgb, vec3(0.0)), vec3(2.2));
-	int mode = int(air.x);
-	vec3 way = vec3(ray, 1.0) / gl_FragCoord.w, behind = vec3(0.0);
-	float gone = smoothstep(0.7, 1.0, way.z * airSky[0].w);
+	light = textureLod(airLights, at, 0.0).rgb * air.y;
+	left = textureLod(airLefts, at, 0.0).rgb;
+	vec3 way = vec3(ray, 1.0) * ahead;
+	behind = vec3(0.0);
+	gone = smoothstep(0.7, 1.0, way.z * airSky[0].w);
 	if (airVolume.w > 0.0)
 	{
 		vec2 land = abs(vec2(dot(airLand[0].xyz, way) + airLand[0].w, dot(airLand[1].xyz, way) + airLand[1].w));
@@ -125,6 +129,28 @@ vec3 gmx_air(vec4 color)
 	}
 	if (gone > 0.0)
 		behind = air_behind(normalize(way)) * air.y;
+}
+)";
+
+static const char *DXSO_AIR_PIXEL = R"(
+vec3 air_shown(vec3 c, float left)
+{
+	c = air.z != 0.0 ? c : pow(max(c, vec3(0.0)), vec3(1.0 / 2.2));
+	if (air.w != 0.0)
+	{
+		vec3 slope = air.z != 0.0 ? max(2.2 * pow(max(c, vec3(0.0)), vec3(0.545)), vec3(0.0774)) : vec3(1.0);
+		c += (fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))) - 0.5) * air.w * (1.0 - left) * slope;
+	}
+	return c;
+}
+
+vec3 gmx_air(vec4 color)
+{
+	vec3 light, left, behind;
+	float gone;
+	air_at(gl_FragCoord.xy, 1.0 / gl_FragCoord.w, light, left, gone, behind);
+	vec3 c = air.z != 0.0 ? color.rgb : pow(max(color.rgb, vec3(0.0)), vec3(2.2));
+	int mode = int(air.x);
 	if (mode == 1)
 		c = mix(c * left + light, behind, gone);
 	else if (mode == 2)
@@ -138,13 +164,7 @@ vec3 gmx_air(vec4 color)
 		float seen = left.g * 0.25 / max(left.g * 0.25 + light.g, 1e-6);
 		return mix(vec3(none), color.rgb, seen);
 	}
-	c = air.z != 0.0 ? c : pow(max(c, vec3(0.0)), vec3(1.0 / 2.2));
-	if (air.w != 0.0)
-	{
-		vec3 slope = air.z != 0.0 ? max(2.2 * pow(max(c, vec3(0.0)), vec3(0.545)), vec3(0.0774)) : vec3(1.0);
-		c += (fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))) - 0.5) * air.w * (1.0 - left.g) * slope;
-	}
-	return c;
+	return air_shown(c, left.g);
 }
 )";
 
@@ -1004,6 +1024,15 @@ bool CDxsoTranslator::Run( std::string &glsl, DxsoShaderInfo_t &info, std::strin
 			}
 		}
 
+		if ( m_Variant.air == GMX_AIR_BY_VERTEX )
+		{
+			g += Fmt( "layout(location = %d) out vec3 airLight;\nlayout(location = %d) out vec3 airLeft;\n", AIR_LIGHT_LOCATION, AIR_LIGHT_LOCATION + 1 );
+			epilog +=
+				"\t{\n\t\tfloat ahead = max(pos.w, 1.0), gone;\n\t\tvec3 light, left, behind;\n"
+				"\t\tair_at(halfPixel.zw + (pos.xy / ahead * 0.5 + vec2(0.5, -0.5)) / halfPixel.xy, ahead, light, left, gone, behind);\n"
+				"\t\tairLight = mix(light, behind, gone);\n\t\tairLeft = left * (1.0 - gone);\n\t}\n";
+		}
+
 		// d3d9 clips against user planes in clip space
 		// spelled out so there's no cull distance taking a slot
 		g += "out gl_PerVertex\n{\n\tvec4 gl_Position;\n\tfloat gl_PointSize;\n\tfloat gl_ClipDistance[8];\n};\n";
@@ -1094,11 +1123,12 @@ bool CDxsoTranslator::Run( std::string &glsl, DxsoShaderInfo_t &info, std::strin
 					"\t}\n";
 			}
 			std::string air;
-			if ( m_Variant.air )
-			{
-				g += Fmt( "layout(set = 0, binding = %d) uniform sampler3D airLights;\nlayout(set = 0, binding = %d) uniform sampler3D airLefts;\n"
-					"layout(set = 0, binding = %d) uniform sampler2D airAround;\n", DXSO_BINDING_GMX_AIR, DXSO_BINDING_GMX_AIR + 1, DXSO_BINDING_GMX_SKY );
+			if ( m_Variant.air == GMX_AIR_BY_PIXEL )
 				air = "\toC0.rgb = gmx_air(oC0);\n";
+			else if ( m_Variant.air == GMX_AIR_BY_VERTEX )
+			{
+				g += Fmt( "layout(location = %d) in vec3 airLight;\nlayout(location = %d) in vec3 airLeft;\n", AIR_LIGHT_LOCATION, AIR_LIGHT_LOCATION + 1 );
+				air = "\toC0.rgb = air_shown((air.z != 0.0 ? oC0.rgb : pow(max(oC0.rgb, vec3(0.0)), vec3(2.2))) * airLeft + airLight, airLeft.g);\n";
 			}
 			std::string blend;
 			if ( m_Variant.plants && m_Info.major < 3 )
@@ -1128,7 +1158,13 @@ bool CDxsoTranslator::Run( std::string &glsl, DxsoShaderInfo_t &info, std::strin
 		g += "bvec4 p0 = bvec4(false);\n";
 	g += DXSO_HELPERS;
 	if ( m_Variant.air )
+	{
+		g += Fmt( "layout(set = 0, binding = %d) uniform sampler3D airLights;\nlayout(set = 0, binding = %d) uniform sampler3D airLefts;\n"
+			"layout(set = 0, binding = %d) uniform sampler2D airAround;\n", DXSO_BINDING_GMX_AIR, DXSO_BINDING_GMX_AIR + 1, DXSO_BINDING_GMX_SKY );
 		g += DXSO_AIR;
+		if ( IsPixel() )
+			g += DXSO_AIR_PIXEL;
+	}
 
 	for ( int l : m_Labels )
 		g += Fmt( "void L%d();\n", l );

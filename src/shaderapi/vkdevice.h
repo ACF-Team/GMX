@@ -578,6 +578,7 @@ public:
 	bool GpuFrameDone( GmxGpuFrame &frame );
 	int GpuPasses( GmxGpuPass *passes, int max );
 	void CountSeen( bool bEnd );
+	void SetHazeByVertex( bool bByVertex ) { m_bHazeByVertex = bByVertex; }
 	long long Seen() const { return m_nSeen; }
 
 	CVkSurface *BackBuffer() const { return m_pBackBuffer; }
@@ -941,6 +942,7 @@ private:
 	bool m_bDepthRow = false;
 	float m_flDepthNearer = 0.0f;
 	bool m_bPlain = false;
+	bool m_bHazeByVertex = false;
 	GmxPlainLook m_PlainLook = {};
 	VkShaderModule m_PlainModule = VK_NULL_HANDLE;	// made when it's first needed
 	// an editor's marks (vkmarks.cpp), made when they're first drawn

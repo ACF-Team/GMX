@@ -591,7 +591,9 @@ bool CVkDevice::PrepareDraw( D3DPRIMITIVETYPE type )
 	}
 	DxsoState_t shaderState;
 	memset( &shaderState, 0, sizeof( shaderState ) );
-	psVar.air = bColor && !bPlain && AirForDraw( shaderState );
+	psVar.air = bColor && !bPlain && AirForDraw( shaderState ) ? GMX_AIR_BY_PIXEL : 0;
+	if ( psVar.air && m_bHazeByVertex && shaderState.air[0] == GMX_AIR_WHOLE && !m_pVertexShader->IsNative() && !m_pPixelShader->IsNative() )
+		vsVar.air = psVar.air = GMX_AIR_BY_VERTEX;
 	VkShaderModule vs = m_pVertexShader->Module( vsVar );
 	VkShaderModule ps = bDepthOnly ? VK_NULL_HANDLE : m_pPixelShader->Module( psVar );
 	if ( !vs || ( !ps && !bDepthOnly ) )
@@ -1050,6 +1052,8 @@ bool CVkDevice::PrepareDraw( D3DPRIMITIVETYPE type )
 	DxsoState_t *state = &shaderState;
 	state->halfPixel[0] = 1.0f / MAX( 1u, m_Viewport.Width );
 	state->halfPixel[1] = -1.0f / MAX( 1u, m_Viewport.Height );
+	state->halfPixel[2] = (float)m_Viewport.X;
+	state->halfPixel[3] = (float)m_Viewport.Y;
 	if ( rs[D3DRS_FOGENABLE] )
 	{
 		DWORD fc = rs[D3DRS_FOGCOLOR];
@@ -1359,7 +1363,8 @@ bool CVkDevice::GmxSunForShaders( GmxSun_t &sun, int nFirstSampler )
 	{
 		const DWORD sampler = nFirstSampler + i;
 		// read as depth: a translated shader's compiler doesn't keep a lookup's depth to compare with
-		m_nGmxRawCascades |= 1u << sampler;
+		if ( sampler < 16 )
+			m_nGmxRawCascades |= 1u << sampler;
 		SetTexture( sampler, m_pGmxCascades[i] ? m_pGmxCascades[i] : m_pGmxNoCascade );
 		SetSamplerState( sampler, D3DSAMP_MINFILTER, D3DTEXF_POINT );
 		SetSamplerState( sampler, D3DSAMP_MAGFILTER, D3DTEXF_POINT );

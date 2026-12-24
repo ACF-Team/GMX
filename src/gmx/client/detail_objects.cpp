@@ -723,6 +723,7 @@ namespace gmx::client
 		constexpr const char* ShaderSource = R"(
 #define RankFade 1.34
 #define SUN_ONE_TAP
+#define SUN_BY_VERTEX
 float4 viewProjection[4] : register(c0);
 // the cell's corner, in the view's frame, and how much of it there is yet
 float4 cellCorner : register(c4);
@@ -730,6 +731,9 @@ float4 cellCorner : register(c4);
 float4 eye : register(c5);
 // x the distance all are drawn to, y the reach, z the most a sprite grows, w where they start fading
 float4 lod : register(c8);
+// the light on open ground now, on a map that's lit live. Where the sun's shadows aren't known
+float4 liveLight : register(c9);
+)" GMX_SUN_LIGHT_HLSL R"(
 
 struct VsIn
 {
@@ -747,12 +751,11 @@ struct VsOut
 	float4 position : POSITION;
 	float4 uvFog : TEXCOORD0;
 	float4 colourFade : TEXCOORD1;
-	float3 place : TEXCOORD2;
 	// all the type's sprites' mean colour, and how much of that it has
-	float4 mean : TEXCOORD3;
+	float4 mean : TEXCOORD2;
 	// the ground's colour for a sprite as light as they mostly are, and how much of it this has
-	float4 ground : TEXCOORD4;
-	float3 tint : TEXCOORD5;
+	float4 ground : TEXCOORD3;
+	float3 tint : TEXCOORD4;
 };
 
 // a byte each, square roots
@@ -782,13 +785,19 @@ VsOut Vs(VsIn v)
 	float4 world = float4(base + right * local.x + float3(0, 0, local.y), 1);
 	o.position = float4(dot(viewProjection[0], world), dot(viewProjection[1], world), dot(viewProjection[2], world), dot(viewProjection[3], world));
 	// past its share: behind the near plane, clipped away
-	if (fade <= 0)
+	float3 light = 0;
+	[branch] if (fade <= 0)
 		o.position = float4(0, 0, -1, 1);
+	else
+	{
+		// as the ground it's on is
+		const float3 up = float3(0, 0, 1);
+		light = sunTerms.z > 0.5 ? SkyLight(up) + SunLight(world.xyz, up) : liveLight.rgb + liveLight.w;
+	}
 	o.uvFog = float4(lerp(v.uv.x, v.uv.z, v.corner.x), lerp(v.uv.w, v.uv.y, v.corner.y), o.position.z, world.z);
 	// darker down among the rest
 	float3 colour = v.colour.rgb * lerp(lerp(0.55, 0.85, saturate(distance / 3072.0)), 1.0, sqrt(v.corner.y));
-	o.colourFade = float4(colour, fade);
-	o.place = world.xyz;
+	o.colourFade = float4(colour * light, fade);
 	o.mean = float4(Unpacked(v.colour.w), 0.85 * smoothstep(500.0, 2800.0, distance));
 	o.ground = float4(Unpacked(v.ground.x) * v.ground.w, v.ground.z * lerp(1.0, 0.7, v.corner.y));
 	o.tint = Unpacked(v.ground.y) * 4.0;
@@ -800,9 +809,6 @@ float4 fogParams : register(c2);
 float4 fogColour : register(c3);
 // x the eye's height, y the tone mapping scale
 float4 eyeAndScale : register(c4);
-// the light on open ground now, on a map that's lit live. Where the sun's shadows aren't known
-float4 liveLight : register(c5);
-)" GMX_SUN_LIGHT_HLSL R"(
 
 // common_ps_fxc.h's CalcPixelFogFactor and BlendPixelFog
 float3 Fogged(float3 colour, float4 uvFog)
@@ -836,10 +842,7 @@ float4 Ps(VsOut i, float2 pixel : VPOS) : COLOR
 	albedo.rgb = lerp(albedo.rgb * i.tint, grounded, i.ground.w);
 	// one like another far off, as the ground under them is there
 	albedo.rgb = lerp(albedo.rgb, i.mean.rgb, i.mean.w);
-	// as the ground it's on is
-	const float3 up = float3(0, 0, 1);
-	float3 light = sunTerms.z > 0.5 ? SkyLight(up) + SunLight(i.place, up) : liveLight.rgb + liveLight.w;
-	return float4(Fogged(albedo.rgb * i.colourFade.rgb * light * eyeAndScale.y, i.uvFog), 1.0);
+	return float4(Fogged(albedo.rgb * i.colourFade.rgb * eyeAndScale.y, i.uvFog), 1.0);
 }
 )";
 
@@ -1131,16 +1134,16 @@ float4 Ps(VsOut i, float2 pixel : VPOS) : COLOR
 			const float lod[4] = {static_cast<float>(DetailFullDensity), static_cast<float>(reach), MostGrowth, static_cast<float>(fadeStart)};
 			device.SetVertexShaderConstantF(8, lod, 1);
 			device.SetPixelShaderConstantF(2, fog.data(), 3);
-			device.SetPixelShaderConstantF(5, live.data(), 1);
+			device.SetVertexShaderConstantF(9, live.data(), 1);
 			{
 				float constants[SunRegisterCount][4]{};
 				GmxSunConstants sun{};
 				if (auto* api = HostNow().ShaderApi())
 				{
-					bool cascades = api->SunForShaders(sun, SunFirstSampler);
+					bool cascades = api->SunForShaders(sun, SunFirstVertexSampler);
 					SunRegisters(sun, cascades, constants);
 				}
-				device.SetPixelShaderConstantF(SunFirstRegister, constants[0], SunRegisterCount);
+				device.SetVertexShaderConstantF(SunFirstRegister, constants[0], SunRegisterCount);
 			}
 			device.SetRenderState(D3DRS_ZENABLE, D3DZB_TRUE);
 			device.SetRenderState(D3DRS_ZWRITEENABLE, TRUE);
@@ -1162,6 +1165,8 @@ float4 Ps(VsOut i, float2 pixel : VPOS) : COLOR
 			device.SetSamplerState(0, D3DSAMP_ADDRESSU, D3DTADDRESS_CLAMP);
 			device.SetSamplerState(0, D3DSAMP_ADDRESSV, D3DTADDRESS_CLAMP);
 			device.SetSamplerState(0, D3DSAMP_SRGBTEXTURE, TRUE);
+			if (auto* api = HostNow().ShaderApi())
+				api->SetHazeByVertex(true);
 			for (const auto& [distance, cell, count] : drawn)
 			{
 				if (!cell->gpu && !cell->gpuTried)
@@ -1187,6 +1192,8 @@ float4 Ps(VsOut i, float2 pixel : VPOS) : COLOR
 				device.SetStreamSourceFreq(1, D3DSTREAMSOURCE_INSTANCEDATA | 1u);
 				device.DrawIndexedPrimitive(D3DPT_TRIANGLELIST, 0, 0, 4, 0, 2);
 			}
+			if (auto* api = HostNow().ShaderApi())
+				api->SetHazeByVertex(false);
 			device.SetStreamSourceFreq(0, 1);
 			device.SetStreamSourceFreq(1, 1);
 			device.SetStreamSource(1, nullptr, 0, 0);

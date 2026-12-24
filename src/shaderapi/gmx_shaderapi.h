@@ -371,4 +371,7 @@ public:
 	// Render thread, in order with the drawing: the sky of the last SetAir behind all that's in the view. The view's
 	// matrices are rows for column vectors, scale is what its colours are multiplied by
 	virtual void DrawAirSky( const float *view, const float *projection, float scale ) = 0;
+	// Render thread, in order with the drawing: the draws after it have their haze looked up at their corners, for what's
+	// small and there's much of
+	virtual void SetHazeByVertex( bool byVertex ) = 0;
 };

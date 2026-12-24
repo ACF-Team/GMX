@@ -95,6 +95,8 @@ target_include_directories(gmx_tests SYSTEM PRIVATE ${PROJECT_SOURCE_DIR}/third_
 # the vector hammer/curvegeometry.h works in
 target_include_directories(gmx_tests PRIVATE ${PROJECT_SOURCE_DIR}/tools/mapbuild/gmxcordonvmf)
 gmx_configure_target(gmx_tests)
+# GCC says it of every EXPECT in an if without braces
+target_compile_options(gmx_tests PRIVATE $<$<CXX_COMPILER_ID:GNU>:-Wno-dangling-else>)
 
 # Something for the module watcher to see get loaded
 add_library(gmx_test_module SHARED fixtures/test_module.cpp)
@@ -144,7 +146,6 @@ add_executable(gmx_editor_tests
 target_compile_definitions(gmx_editor_tests PRIVATE GMX_EDITOR_THEMES_DIR="${PROJECT_SOURCE_DIR}/src/editor_qt/themes")
 target_link_libraries(gmx_editor_tests PRIVATE gmx_editor_logic GTest::gtest_main)
 gmx_configure_target(gmx_editor_tests)
-# GCC says it of every EXPECT in an if without braces
 target_compile_options(gmx_editor_tests PRIVATE $<$<CXX_COMPILER_ID:GNU>:-Wno-dangling-else>)
 gtest_discover_tests(gmx_editor_tests DISCOVERY_TIMEOUT 60)
 

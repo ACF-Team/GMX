@@ -403,7 +403,12 @@ void CVkDevice::DrawClouds( const GmxClouds &clouds, const float *pView, const f
 	}
 	for ( int i = 0; i < (int)SHADOWS; i++ )
 	{
-		const double wide = s_ShadowWidths[i] / ( c.clouds[0].places[2][3] * s_Repeats[2] ), texel = wide * 2.0 / SHADOW_SIZE / flUnits;
+		double wide = s_ShadowWidths[i] / ( c.clouds[0].places[2][3] * s_Repeats[2] );
+		// from high up the last has all that's under it, in steps: its texels stay where they are
+		const double seen = 2.5 * ( air.airs[0].up[3] - c.clouds[0].shell[0] );
+		if ( i == SHADOWS - 1 && seen > wide )
+			wide *= exp2( ceil( 2.0 * log2( seen / wide ) ) * 0.5 );
+		const double texel = wide * 2.0 / SHADOW_SIZE / flUnits;
 		c.shadowWide[i] = (float)wide;
 		for ( int r = 0; r < 2; r++ )
 		{
@@ -422,6 +427,7 @@ void CVkDevice::DrawClouds( const GmxClouds &clouds, const float *pView, const f
 		for ( int j = 0; j < 3; j++ )
 			turn[r][j] = first.place[r][j];
 	}
+	const double high_ = air.airs[0].up[3];
 	const AirProjection_t view = { { 1.0f / m_Projection[0], 1.0f / m_Projection[1] }, { m_Projection[2], m_Projection[3] } };
 	auto &past = m_CloudPast;
 	if ( past.there )
@@ -447,8 +453,12 @@ void CVkDevice::DrawClouds( const GmxClouds &clouds, const float *pView, const f
 		c.pastView[2] = past.projection.middle[0];
 		// ten clouds off. No view has its middle off up or down
 		c.pastView[3] = (float)( 10.0 / ( c.clouds[0].places[2][3] * s_Repeats[2] ) );
-		// somewhere else
-		c.count[3] = moved < c.clouds[0].shell[1] * c.clouds[0].shell[1];
+		// how many pixels the nearest go by in a picture: a block may wait for twelve
+		const float *shell = c.clouds[0].shell;
+		const double off = MAX( MAX( shell[0] - high_, high_ - shell[0] - shell[1] ), shell[1] * 0.3 );
+		const double by = sqrt( moved ) / off * 0.5 * size.height / view.half[1];
+		// none from somewhere else
+		c.count[3] = moved >= shell[1] * shell[1] ? 0 : by > 0.3 ? 3 : by > 0.08 ? 2 : 1;
 	}
 	past.there = true;
 	past.picture = nPicture;

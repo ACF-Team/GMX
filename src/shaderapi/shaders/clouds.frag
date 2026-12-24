@@ -27,7 +27,7 @@ float Shaded( vec3 along, float ahead )
 	const float mu = dot( its.up, star ), over = its.h - c.shell.x;
 	if ( int( c.shell.z ) != 0 || count.z == 0 || over >= c.shell.y || mu <= 0.0 )
 		return 1.0;
-	float through = exp( -ShadowAt( p - star * ( over / max( mu, 0.1 ) ) ) );
+	float through = 1.0 - ShadowAt( p - star * ( over / max( mu, 0.1 ) ) );
 	through = mix( through, 1.0, clamp( over / c.shell.y, 0.0, 1.0 ) );
 	// the sky still lights it
 	const float sun = dot( ThroughAt( its.h, mu, a.size.x, a.size.y, a.size.w ), vec3( 0.3, 0.6, 0.1 ) ) * mu, sky = dot( SkylightAt( its.h, mu, a.size.y, a.size.w ), vec3( 0.3, 0.6, 0.1 ) );

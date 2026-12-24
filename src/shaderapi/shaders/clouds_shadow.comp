@@ -36,5 +36,5 @@ void main()
 			deep += max( ShapeAt( c, a, p + star * ( k * dt ), apart, high ), 0.0 ) * dt * c.shell.w * 0.5;
 		}
 	}
-	imageStore( made, call, vec4( deep ) );
+	imageStore( made, call, vec4( 1.0 - exp( -deep ) ) );
 }

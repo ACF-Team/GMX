@@ -330,9 +330,10 @@ void main()
 	if ( any( greaterThanEqual( at, sizes.xy ) ) )
 		return;
 	const ivec2 pixel = min( at * 2 + ivec2( cloudCount.y & 1, ( cloudCount.y >> 1 ) & 1 ), sizes.zw - 1 );
-	// a block at a time takes its turn: every other time, and one in four for what's far off or clear
+	// a block at a time takes its turn: every other time, and one in four for what's far off or clear. Not when
+	// they go by fast
 	const int turn = ( ( at.x >> 3 ) + ( at.y >> 3 ) * 2 + ( cloudCount.y >> 2 ) ) & 3;
-	if ( cloudCount.w != 0 && ( ( turn & 1 ) != 0 || ( turn != 0 && texelFetch( keptAway, pixel, 0 ).x > pastView.w ) ) && KeptAround( at * 2 ) )
+	if ( ( cloudCount.w == 1 || cloudCount.w == 2 ) && ( ( turn & 1 ) != 0 || ( turn != 0 && cloudCount.w == 1 && texelFetch( keptAway, pixel, 0 ).x > pastView.w ) ) && KeptAround( at * 2 ) )
 	{
 		imageStore( made, at, vec4( 0.0, 0.0, 0.0, -1.0 ) );
 		imageStore( madeAway, at, vec4( 1e30, 0.0, 0.0, 0.0 ) );

@@ -22,7 +22,7 @@ layout( std140, set = 0, binding = 6 ) uniform Clouds
 	vec4 depths;		// from depth to how far ahead: a / ( depth - b ), then units to lengths, what counts as endlessly far
 	ivec4 port;			// the view's corner and size in the depth buffer
 	ivec4 sizes;		// what's traced, and what's kept
-	ivec4 cloudCount;	// layers, which pixel of four and whose turn it is, the depth buffer's samples, 1 when there's a last picture
+	ivec4 cloudCount;	// layers, which pixel of four and whose turn it is, the depth buffer's samples, 0 without a last picture, 1 when blocks take turns, 2 when every other does, 3 when none do
 	vec4 quality;		// most steps, how much steps grow by, light steps, how far the picture's own noise goes on
 	vec4 shadowAcross;	// the shadows' maps lie flat under the eye, along these two
 	vec4 shadowUp;
@@ -220,22 +220,21 @@ float DensityAt( Cloud c, Atmosphere a, vec3 p, float shape, float high, float n
 #ifdef SHADOWED
 layout( set = 0, binding = 12 ) uniform sampler2D shadows;
 
-// How much cloud is in the first star's way to a place at their underside's height
+// How much of the first star's light the clouds take from a place at their underside's height
 float ShadowAt( vec3 q )
 {
 	const vec2 flat_ = vec2( dot( shadowAcross.xyz, q ), dot( shadowUp.xyz, q ) );
-	float deep = 0.0;
-	for ( int i = 0; i < SHADOWS; i++ )
+	float taken = 0.0, left = 1.0;
+	for ( int i = 0; i < SHADOWS && left > 0.0; i++ )
 	{
 		const vec2 there = ( flat_ - shadowMiddle[i].xy ) / shadowWide[i];
-		const float off = max( abs( there.x ), abs( there.y ) );
-		if ( off >= 0.97 )
+		const float share = left * ( 1.0 - smoothstep( 0.8, 0.97, max( abs( there.x ), abs( there.y ) ) ) );
+		if ( share <= 0.0 )
 			continue;
 		const vec2 uv = there * 0.5 + 0.5;
-		deep = textureLod( shadows, vec2( uv.x, ( uv.y + float( i ) ) / float( SHADOWS ) ), 0.0 ).r;
-		// the widest fades out
-		return i == SHADOWS - 1 ? deep * ( 1.0 - smoothstep( 0.8, 0.97, off ) ) : deep;
+		taken += share * textureLod( shadows, vec2( uv.x, ( uv.y + float( i ) ) / float( SHADOWS ) ), 0.0 ).r;
+		left -= share;
 	}
-	return deep;
+	return taken;
 }
 #endif

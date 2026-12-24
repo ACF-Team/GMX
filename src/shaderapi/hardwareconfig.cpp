@@ -175,16 +175,32 @@ CHardwareConfig::CHardwareConfig()
 
 //-----------------------------------------------------------------------------
 
+static bool ( *s_pGmxHdrMap )() = nullptr;
+
+void SetGmxHdrMap( bool ( *pIsHdr )() )
+{
+	s_pGmxHdrMap = pIsHdr;
+}
+
+// The engine has HDR off without baked HDR light, and compares with GetHDREnabled before it sets it
+static bool GmxHdrMap()
+{
+	if ( !s_pGmxHdrMap || !s_pGmxHdrMap() )
+		return false;
+	static ConVarRef mat_hdr_level( "mat_hdr_level" );
+	return mat_hdr_level.IsValid() && mat_hdr_level.GetInt() >= 2;
+}
+
 bool CHardwareConfig::GetHDREnabled( void ) const
 {
 //	printf("\n CHardwareConfig::GetHDREnabled returning m_bHDREnabled value of %s on %8x", m_bHDREnabled?"true":"false", this );
-	return m_bHDREnabled;
+	return m_bHDREnabled || GmxHdrMap();
 }
 
 void CHardwareConfig::SetHDREnabled( bool bEnable )
 {
 //	printf("\n CHardwareConfig::SetHDREnabled setting m_bHDREnabled to value of %s on %8x", bEnable?"true":"false",  this );
-	m_bHDREnabled = bEnable;
+	m_bHDREnabled = bEnable || GmxHdrMap();
 }
 
 

@@ -324,6 +324,8 @@ float4 main( PS_INPUT i ) : SV_Target
 	{
 		waterFogDepthValue = lerp( waterFogDepthValue, 1.0, flFar );
 		float3 mirrored = GmxAirMirrored( reflect( -GmxAirToEye( i.fragCoord ), normalize( vNormal.xyz ) ) );
+		// integer HDR draws reflections at a quarter and has 4 times that in the tint
+		mirrored *= LINEAR_LIGHT_SCALE * ( cLightScale.z > 1.0 ? 0.25 : 1.0 );
 		vReflectColor.rgb = lerp( vReflectColor.rgb, GmxAirOver( mirrored * vReflectTint.rgb, i.fragCoord ), flFar );
 	}
 

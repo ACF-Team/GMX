@@ -11,11 +11,13 @@
 #include "gmx/engine/client_view_patch.h"
 #include "gmx/engine/double_queries.h"
 #include "gmx/engine/game_files.h"
+#include "gmx/engine/map_files_patch.h"
 #include "gmx/log.h"
 #include "gmx/memory/code.h"
 #include "gmx/platform/d3d9_device_patch.h"
 #include "gmx/platform/module.h"
 #include "gmx/platform/shader_api_patch.h"
+#include "shaderapi/gmx_shaderapi.h"
 
 #include <algorithm>
 #include <cstring>
@@ -145,6 +147,8 @@ namespace gmx::client
 	{
 		static GameHost host;
 		SetDrawHost(host);
+		if (auto* api = platform::ShaderApi())
+			api->SetHdrMap(&engine::LastOpenedIsLitLive);
 		if (auto started = StartLevelRenderer(); !started)
 			return started;
 		FindFullbright(host);

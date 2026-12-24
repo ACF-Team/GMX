@@ -47,6 +47,28 @@ namespace gmx::level
 		return {};
 	}
 
+	bool FileIsLitLive(const std::vector<std::uint8_t>& fingerprint, const FileReader& read)
+	{
+		if (fingerprint.size() < sizeof(gmxmap::StockHeader) + sizeof(gmxmap::Directory))
+			return false;
+		gmxmap::Directory directory;
+		std::memcpy(&directory, fingerprint.data() + fingerprint.size() - sizeof(directory), sizeof(directory));
+		if (directory.magic != gmxmap::DirectoryMagic || directory.version != gmxmap::DirectoryVersion)
+			return false;
+		gmxmap::StoredLump stored;
+		stored.lump = gmxmap::WorldLump;
+		stored.entry = directory.lumps[gmxmap::WorldLump];
+		constexpr std::uint64_t Most = 1 << 16;
+		gmxmap::Bytes bytes;
+		std::string error;
+		if (stored.entry.length > Most || !read(stored.entry.offset, static_cast<std::size_t>(stored.entry.length), stored.data) ||
+			!gmxmap::Unpack(stored, bytes, &error) || bytes.size() < sizeof(gmxmap::World))
+			return false;
+		gmxmap::World world;
+		std::memcpy(&world, bytes.data(), sizeof(world));
+		return world.lighting == gmxmap::Realtime;
+	}
+
 	std::expected<std::shared_ptr<Level>, std::string> LoadFile(const std::string& name, const std::vector<std::uint8_t>& fingerprint, const FileReader& read,
 		FileReader later, LightRange range, VertexUse use)
 	{

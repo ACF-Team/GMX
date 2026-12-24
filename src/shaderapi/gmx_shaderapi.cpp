@@ -6,6 +6,7 @@
 
 #include "gmx_shaderapi.h"
 #include "vkdevice.h"
+#include "hardwareconfig.h"
 #include "vk_mem_alloc.h"
 
 #include <atomic>
@@ -975,6 +976,11 @@ public:
 	{
 		if ( s_pDevice )
 			s_pDevice->SetSpace( sides, size );
+	}
+
+	void SetHdrMap( bool ( *isHdr )() ) override
+	{
+		SetGmxHdrMap( isHdr );
 	}
 
 	void SetHazeByVertex( bool byVertex ) override

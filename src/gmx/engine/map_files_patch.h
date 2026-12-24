@@ -39,6 +39,9 @@ namespace gmx::engine
 	/// map it is, and GMX reads its world the first time this asks for it. Every other level GMX has read is let go
 	std::shared_ptr<const level::Level> LastOpenedLevel();
 
+	/// Whether that map is lit live. Its world isn't read for it
+	bool LastOpenedIsLitLive();
+
 	/// Lets go of a level once its map is over: it's read again the next time its map is opened
 	void ForgetLevel(const level::Level* level);
 

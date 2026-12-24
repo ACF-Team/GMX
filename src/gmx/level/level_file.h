@@ -22,6 +22,9 @@ namespace gmx::level
 	/// Empty for a file that isn't a GMX map
 	std::vector<std::uint8_t> FileFingerprint(const FileReader& read);
 
+	/// Whether the map with that fingerprint is lit live, from its WORLD lump alone
+	bool FileIsLitLive(const std::vector<std::uint8_t>& fingerprint, const FileReader& read);
+
 	/// The level in the file, each of its lumps read as it's wanted and let go of. later reads the same file for as long as
 	/// the level's there, on any thread, and is false once it's changed
 	std::expected<std::shared_ptr<Level>, std::string> LoadFile(const std::string& name, const std::vector<std::uint8_t>& fingerprint, const FileReader& read,

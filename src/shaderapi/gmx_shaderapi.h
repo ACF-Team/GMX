@@ -374,4 +374,7 @@ public:
 	// Render thread, in order with the drawing: the draws after it have their haze looked up at their corners, for what's
 	// small and there's much of
 	virtual void SetHazeByVertex( bool byVertex ) = 0;
+
+	// Asked whether the map is HDR where the engine says it isn't, for one without baked light. Main thread, null for never
+	virtual void SetHdrMap( bool ( *isHdr )() ) = 0;
 };

@@ -283,5 +283,8 @@ protected:
 //-----------------------------------------------------------------------------
 extern CHardwareConfig *g_pHardwareConfig;
 
+// IGmxShaderApi::SetHdrMap
+void SetGmxHdrMap( bool ( *pIsHdr )() );
+
 
 #endif // HARDWARECONFIG_H

@@ -68,6 +68,7 @@ namespace gmx::engine
 			std::string name;
 			std::string path;
 			std::optional<std::string> pathId;
+			bool litLive = false;
 		};
 
 		/// The game's numbers the hooks use (map_files_sites.h), for this build
@@ -238,16 +239,19 @@ namespace gmx::engine
 			return [base, file](std::uint64_t offset, std::size_t length, std::vector<std::uint8_t>& out) { return ReadAt(base, file, static_cast<std::size_t>(offset), length, out); };
 		}
 
-		/// Whether the file at path is a GMX map, from its fingerprint
-		bool IsGmxMap(void* fileSystem, const char* path, const char* pathId)
+		/// The file at path if it's a GMX map, from its fingerprint
+		std::optional<PendingLevel> GmxMapAt(void* fileSystem, const std::string& name, const char* path, const char* pathId)
 		{
 			void* file = Current().openEx(fileSystem, path, "rb", 0, pathId, nullptr);
 			if (!file)
-				return false;
+				return std::nullopt;
 			auto* base = BaseOf(fileSystem);
-			bool gmx = !level::FileFingerprint(ReaderOf(base, file)).empty();
+			auto read = ReaderOf(base, file);
+			std::optional<PendingLevel> map;
+			if (auto fingerprint = level::FileFingerprint(read); !fingerprint.empty())
+				map = PendingLevel{fileSystem, name, path, pathId ? std::optional<std::string>(pathId) : std::nullopt, level::FileIsLitLive(fingerprint, read)};
 			Slot<CloseFn>(base, Offsets().closeSlot)(base, file);
-			return gmx;
+			return map;
 		}
 
 		/// A stretch of the GMX map at path again, if the file is still the one fingerprint is of
@@ -425,10 +429,10 @@ namespace gmx::engine
 			auto& state = Current();
 			// a GMX map is a stock map the engine reads as it is. Its world is read once the engine loads it: Lua's
 			// file.Exists and file.Size open files too
-			if (IsGmxMap(fileSystem, path, pathId))
+			if (auto map = GmxMapAt(fileSystem, *name, path, pathId))
 			{
 				std::scoped_lock lock(state.mutex);
-				state.lastOpened = PendingLevel{fileSystem, *name, path, pathId ? std::optional<std::string>(pathId) : std::nullopt};
+				state.lastOpened = std::move(map);
 				return std::nullopt;
 			}
 			auto data = ReadIfGmx(fileSystem, path, pathId);
@@ -546,6 +550,13 @@ namespace gmx::engine
 		std::erase_if(state.levels, [level](const auto& entry) { return entry.second.level.get() == level; });
 		if (level && state.lastOpened && state.lastOpened->name == level->name)
 			state.lastOpened.reset();
+	}
+
+	bool LastOpenedIsLitLive()
+	{
+		auto& state = Current();
+		std::scoped_lock lock(state.mutex);
+		return state.lastOpened && state.lastOpened->litLive;
 	}
 
 	std::shared_ptr<const level::Level> LastOpenedLevel()

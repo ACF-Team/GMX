@@ -53,7 +53,7 @@ struct GmxGpuFrame
 // A stretch of a frame the GPU finished: a rendering scope or what's between them
 struct GmxGpuPass
 {
-	char name[32];
+	char name[64];
 	float ms;
 	int draws;
 };
@@ -292,7 +292,7 @@ public:
 	virtual int SunQuality() = 0;
 
 	// Starts or stops timing frames on the GPU
-	virtual void GpuTiming( bool on ) = 0;
+	virtual void GpuTiming( bool on, bool shaders ) = 0;
 	// Render thread, in order with the drawing: starts or ends a stretch of the frame counted to part
 	virtual void GpuTimer( int part, bool end ) = 0;
 	// The newest frame the GPU finished while timing, false when none came since the last call
@@ -337,6 +337,11 @@ public:
 	virtual void CullPlants( const GmxPlantCell *cells, int count, const GmxPlantView &view ) = 0;
 	// Until it's called with -1, a mesh drawn is a batch's plants instead, as with SetWorldDraws
 	virtual void SetPlantDraws( int batch ) = 0;
+
+	// Render thread, in order with the drawing: what's drawn between the two is counted
+	virtual void CountSeen( bool end ) = 0;
+	// Any thread: how many samples of that were seen some frames ago, -1 while nobody knows
+	virtual long long Seen() = 0;
 
 	// Render thread, in order with the drawing: the draws after it are ground with these, or not with null
 	virtual void SetGround( const GmxGroundConstants *ground ) = 0;

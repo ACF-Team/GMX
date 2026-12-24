@@ -123,6 +123,7 @@ namespace gmx::client
 		if (state.on)
 			return;
 		std::string words;
+		bool shaders = false;
 		for (const auto& word : skips)
 		{
 			words += " " + word;
@@ -132,6 +133,8 @@ namespace gmx::client
 				state.skipped[static_cast<std::size_t>(ProfilePart::Ground)] = true;
 			else if (word == "noprops")
 				state.skipped[static_cast<std::size_t>(ProfilePart::Props)] = true;
+			else if (word == "shaders")
+				shaders = true;
 		}
 		std::scoped_lock lock(state.mutex);
 		state.frame = state.second = state.worst = {};
@@ -142,7 +145,7 @@ namespace gmx::client
 		state.until = state.since + std::chrono::seconds(seconds);
 		state.on = true;
 		if (auto* api = HostNow().ShaderApi())
-			api->GpuTiming(true);
+			api->GpuTiming(true, shaders);
 		Log::Info("profile: started for {} s{}", seconds, words);
 		HostNow().LogDeviceMemory();
 	}
@@ -164,7 +167,7 @@ namespace gmx::client
 				state.frame.counts[static_cast<std::size_t>(part)] += count;
 			};
 			add(ProfilePart::GpuFrame, gpu.frame, 0);
-			std::array<GmxGpuPass, 96> passes;
+			std::array<GmxGpuPass, 384> passes;
 			const int count = api->GpuPasses(passes.data(), static_cast<int>(passes.size()));
 			++state.passFrames;
 			std::map<std::string, int> seen;
@@ -214,7 +217,7 @@ namespace gmx::client
 			for (auto& skipped : state.skipped)
 				skipped = false;
 			if (api)
-				api->GpuTiming(false);
+				api->GpuTiming(false, false);
 			Log::Info("profile: stopped");
 		}
 	}

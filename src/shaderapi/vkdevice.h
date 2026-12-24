@@ -4,6 +4,7 @@
 
 #pragma once
 
+#include <atomic>
 #include <windows.h>
 #include <d3d9types.h>
 #include <d3d9caps.h>
@@ -572,10 +573,12 @@ public:
 	void SetGmxSunOnModel( bool bOn );
 
 	// GMX's frame timing on the GPU, in vkquery.cpp
-	void GpuTiming( bool bOn );
+	void GpuTiming( bool bOn, bool bShaders );
 	void GpuStamp( int part, bool end );
 	bool GpuFrameDone( GmxGpuFrame &frame );
 	int GpuPasses( GmxGpuPass *passes, int max );
+	void CountSeen( bool bEnd );
+	long long Seen() const { return m_nSeen; }
 
 	CVkSurface *BackBuffer() const { return m_pBackBuffer; }
 	UINT AdapterIndex() const { return m_nAdapter; }
@@ -815,7 +818,7 @@ private:
 	int m_nAirQuality = 0, m_nAirSized = 0;			// what the view's images are made for
 	unsigned long long m_AirMade[GMX_AIRS] = {};	// what each layer of the tables is of
 	float m_AirMadeGround[3] = {};
-	AirImage_t m_AirHeights = {}, m_AirThroughs = {}, m_AirAgains = {}, m_AirSpace = {}, m_AirLights = {}, m_AirLefts = {};
+	AirImage_t m_AirHeights = {}, m_AirThroughs = {}, m_AirAgains = {}, m_AirSpace = {};
 	VkDescriptorSetLayout m_AirSetLayout = VK_NULL_HANDLE;
 	VkPipelineLayout m_AirLayout = VK_NULL_HANDLE;
 	VkSampler m_AirSampler = VK_NULL_HANDLE, m_AirSkySampler = VK_NULL_HANDLE;
@@ -827,8 +830,6 @@ private:
 		VkPipeline pipeline;
 	};
 	CUtlVector<SkyPipeline_t> m_SkyPipelines;
-	// the view the sky and the volume are of
-	bool m_bAirViewMade = false;
 	// A sky around the eye, and the next one, which is made a slice at a time
 	enum { AIR_SKY_SLICES = 8 };
 	struct AirSky_t
@@ -840,14 +841,24 @@ private:
 		int slices;								// of the next one there are, 0 without one
 	};
 	AirSky_t m_AirSkies[2] = {};				// the second is seen from under the sea
-	int m_nAirSky = 0;
-	const AirImage_t &AirSky() const { return m_AirSkies[m_nAirSky].images[m_AirSkies[m_nAirSky].shown]; }
+	const AirImage_t &AirSky() const { return m_AirSkies[m_pAirView->sky].images[m_AirSkies[m_pAirView->sky].shown]; }
 	void MakeAirSky( const struct AirConstants_t &constants, int nIn, const int *pAirs, uint32_t w, uint32_t h );
-	float m_AirViewRow[12] = {};
-	AirProjection_t m_AirProjection = {};
-	float m_AirVolume[4] = {}, m_AirLand[2][4] = {}, m_AirSkyAxes[3][4] = {}, m_AirWorldAxes[3][4] = {};	// DxsoState_t's
-	int m_nAirSeen = 0;
-	struct AirConstants_t *m_pAirConstants = nullptr;
+	// What the air does in one view. A frame has the game's and what its water mirrors
+	struct AirView_t
+	{
+		AirImage_t lights, lefts;
+		bool made;
+		float row[12];
+		AirProjection_t projection;
+		float volume[4], land[2][4], skyAxes[3][4], worldAxes[3][4];	// DxsoState_t's
+		int seen;
+		int sky;														// in m_AirSkies
+		struct AirConstants_t *pConstants;
+		uint32_t used;
+	};
+	AirView_t m_AirViews[2] = {};
+	AirView_t *m_pAirView = &m_AirViews[0];		// the last one drawn into
+	uint32_t m_nAirViewsUsed = 0;
 	bool m_bViewRow = false;
 	float m_ViewRow[12] = {};		// the view matrix, its rows
 	float m_Projection[4] = {};		// across, up, and where ahead is
@@ -971,10 +982,10 @@ private:
 	CVkQuery *m_pActiveOcclusion;
 
 	// frames being timed, each with its own stretch of the timestamp pool
-	enum { GPU_TIME_FRAMES = 4, GPU_TIME_STAMPS = 512, GPU_TIME_PASSES = 96 };
+	enum { GPU_TIME_FRAMES = 4, GPU_TIME_STAMPS = 1024, GPU_TIME_PASSES = 384 };
 	struct GpuTimePass_t
 	{
-		char name[32];
+		char name[64];
 		uint32_t from, to;		// stamps
 		int draws;				// before it, then in it
 	};
@@ -1003,7 +1014,14 @@ private:
 	int m_GpuCounts[4];					// draws, scopes, transitions, submits
 	GmxGpuFrame m_GpuDone;
 	CUtlVector<GmxGpuPass> m_GpuDonePasses;
+	CVkQuery *m_pSeen[4] = {};			// CountSeen's, of the last frames
+	int m_nSeenQuery = 0;
+	bool m_bCountingSeen = false;
+	std::atomic<long long> m_nSeen = -1;
 	bool m_bGpuPassOpen = false;
+	bool m_bGpuShaders = false;			// each pixel shader's draws are a pass
+	const void *m_pGpuPassShader = nullptr;
+	void GpuPassShader( const char *pWhat );
 	bool m_bGpuDoneNew;
 	uint64_t m_nGpuDoneSubmission;
 

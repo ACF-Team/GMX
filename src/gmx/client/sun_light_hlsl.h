@@ -37,15 +37,19 @@ bool SunCascadeAt(int c, float3 position, float3 normal, float facing, out float
 	return inside;
 }
 
-// Four taps round a point of a shadow map, each compared with the point's depth
+// Four taps round a point of a shadow map, each compared with the point's depth. One for what's small and there's much of
 float SunTaps(sampler2D map, float3 uvd)
 {
+#ifdef SUN_ONE_TAP
+	return step(uvd.z, tex2Dlod(map, float4(uvd.xy, 0, 0)).r);
+#else
 	float reach = 1.5 * sunTerms.x;
 	float lit = step(uvd.z, tex2Dlod(map, float4(uvd.xy + float2(-0.6, -0.2) * reach, 0, 0)).r);
 	lit += step(uvd.z, tex2Dlod(map, float4(uvd.xy + float2(0.2, -0.6) * reach, 0, 0)).r);
 	lit += step(uvd.z, tex2Dlod(map, float4(uvd.xy + float2(0.6, 0.2) * reach, 0, 0)).r);
 	lit += step(uvd.z, tex2Dlod(map, float4(uvd.xy + float2(-0.2, 0.6) * reach, 0, 0)).r);
 	return lit * 0.25;
+#endif
 }
 
 float3 SkyLight(float3 normal)
@@ -66,13 +70,13 @@ float3 SunLight(float3 position, float3 normal)
 	if (sunDirection.w > 0.5)
 	{
 		float3 uvd;
-		if (SunCascadeAt(0, position, normal, facing, uvd))
+		[branch] if (SunCascadeAt(0, position, normal, facing, uvd))
 			lit = SunTaps(sunCascade0, uvd);
-		else if (SunCascadeAt(1, position, normal, facing, uvd))
+		else [branch] if (SunCascadeAt(1, position, normal, facing, uvd))
 			lit = SunTaps(sunCascade1, uvd);
-		else if (SunCascadeAt(2, position, normal, facing, uvd))
+		else [branch] if (SunCascadeAt(2, position, normal, facing, uvd))
 			lit = SunTaps(sunCascade2, uvd);
-		else if (SunCascadeAt(3, position, normal, facing, uvd))
+		else [branch] if (SunCascadeAt(3, position, normal, facing, uvd))
 			lit = SunTaps(sunCascade3, uvd);
 	}
 	return sunColour.rgb * (facing * lit);

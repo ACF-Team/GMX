@@ -954,10 +954,10 @@ public:
 		return true;
 	}
 
-	void GpuTiming( bool on ) override
+	void GpuTiming( bool on, bool shaders ) override
 	{
 		if ( s_pDevice )
-			s_pDevice->GpuTiming( on );
+			s_pDevice->GpuTiming( on, shaders );
 	}
 
 	void GpuTimer( int part, bool end ) override
@@ -969,6 +969,17 @@ public:
 	bool GpuFrameDone( GmxGpuFrame &frame ) override
 	{
 		return s_pDevice && s_pDevice->GpuFrameDone( frame );
+	}
+
+	void CountSeen( bool end ) override
+	{
+		if ( s_pDevice )
+			s_pDevice->CountSeen( end );
+	}
+
+	long long Seen() override
+	{
+		return s_pDevice ? s_pDevice->Seen() : -1;
 	}
 
 	int GpuPasses( GmxGpuPass *passes, int max ) override

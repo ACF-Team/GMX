@@ -1,6 +1,7 @@
 #include "gmx/client/detail_objects.h"
 
 #include "gmx/client/draw_host.h"
+#include "gmx/client/frame_profile.h"
 #include "gmx/client/game_files.h"
 #include "gmx/client/render_thread.h"
 #include "gmx/client/sun_light_hlsl.h"
@@ -543,6 +544,8 @@ namespace gmx::client
 			for (const auto& instance : cell->instances)
 				reach = std::max({reach, static_cast<double>(std::abs(instance.extent[0])), static_cast<double>(std::abs(instance.extent[1]))});
 			reach *= MostGrowth;
+			// from afar only the first ones are drawn
+			std::ranges::sort(cell->instances, {}, [](const Instance& instance) { return instance.place[3]; });
 			cell->bounds.min.x -= reach;
 			cell->bounds.min.y -= reach;
 			cell->bounds.max.x += reach;
@@ -719,6 +722,7 @@ namespace gmx::client
 
 		constexpr const char* ShaderSource = R"(
 #define RankFade 1.34
+#define SUN_ONE_TAP
 float4 viewProjection[4] : register(c0);
 // the cell's corner, in the view's frame, and how much of it there is yet
 float4 cellCorner : register(c4);
@@ -1055,20 +1059,43 @@ float4 Ps(VsOut i, float2 pixel : VPOS) : COLOR
 			RetireCells(state);
 			OnRenderThread([](IDirect3DDevice9&) { ReleaseShared(GpuNow()); });
 		}
-		const double share = HostNow().DetailDistance();
-		const double reach = state.reach * share, fadeStart = state.fadeStart * share;
+		const double playerShare = HostNow().DetailDistance();
+		const double reach = state.reach * playerShare, fadeStart = state.fadeStart * playerShare;
 		if (reach <= 0.0)
 			return;
 		UpdateCells(state, eye, reach);
 
-		std::vector<std::shared_ptr<Cell>> drawn;
+		struct Drawn
+		{
+			double distance;
+			std::shared_ptr<Cell> cell;
+			UINT count;
+		};
+		std::vector<Drawn> drawn;
 		for (const auto& [key, cell] : state.views[state.view].cells)
 		{
-			if (!cell->instances.empty() && visible(cell->bounds))
-				drawn.push_back(cell);
+			if (cell->instances.empty() || !visible(cell->bounds))
+				continue;
+			const auto& box = cell->bounds;
+			const double distance =
+				math::Length(eye - math::Vector3d{std::clamp(eye.x, box.min.x, box.max.x), std::clamp(eye.y, box.min.y, box.max.y), std::clamp(eye.z, box.min.z, box.max.z)});
+			// the shader's share for the nearest one there could be
+			const double share = std::min(DetailFullDensity * DetailFullDensity / std::max(distance * distance, 1.0), 1.0) *
+				std::clamp((reach - distance) / std::max(reach - fadeStart, 1.0), 0.0, 1.0);
+			const auto end = std::ranges::lower_bound(cell->instances, static_cast<float>(share * FadePast * FadePast * 1.001), {},
+				[](const Instance& instance) { return instance.place[3]; });
+			if (end != cell->instances.begin())
+				drawn.push_back({distance, cell, static_cast<UINT>(end - cell->instances.begin())});
 		}
 		if (drawn.empty())
 			return;
+		// the nearest hide the ones behind them
+		std::ranges::sort(drawn, {}, &Drawn::distance);
+		if (Profiling())
+		{
+			for (const auto& each : drawn)
+				ProfileAdd(ProfilePart::Details, 0.0, each.count);
+		}
 		auto viewProjection = CurrentViewProjection();
 		if (!viewProjection)
 			return;
@@ -1135,7 +1162,7 @@ float4 Ps(VsOut i, float2 pixel : VPOS) : COLOR
 			device.SetSamplerState(0, D3DSAMP_ADDRESSU, D3DTADDRESS_CLAMP);
 			device.SetSamplerState(0, D3DSAMP_ADDRESSV, D3DTADDRESS_CLAMP);
 			device.SetSamplerState(0, D3DSAMP_SRGBTEXTURE, TRUE);
-			for (const auto& cell : drawn)
+			for (const auto& [distance, cell, count] : drawn)
 			{
 				if (!cell->gpu && !cell->gpuTried)
 				{
@@ -1156,7 +1183,7 @@ float4 Ps(VsOut i, float2 pixel : VPOS) : COLOR
 					static_cast<float>(static_cast<double>(cell->key.y) * cell->key.Size() - frame.y), static_cast<float>(-frame.z), std::clamp(std::chrono::duration<float>(now - cell->since).count() / 0.8f, 0.0f, 1.0f)};
 				device.SetVertexShaderConstantF(4, corner, 1);
 				device.SetStreamSource(1, cell->gpu, 0, sizeof(Instance));
-				device.SetStreamSourceFreq(0, D3DSTREAMSOURCE_INDEXEDDATA | static_cast<UINT>(cell->instances.size()));
+				device.SetStreamSourceFreq(0, D3DSTREAMSOURCE_INDEXEDDATA | count);
 				device.SetStreamSourceFreq(1, D3DSTREAMSOURCE_INSTANCEDATA | 1u);
 				device.DrawIndexedPrimitive(D3DPT_TRIANGLELIST, 0, 0, 4, 0, 2);
 			}

@@ -630,6 +630,8 @@ bool CVkDevice::PrepareDraw( D3DPRIMITIVETYPE type )
 		}
 	}
 	BeginRendering();
+	if ( m_bGpuShaders )
+		GpuPassShader( m_nPlantBatch >= 0 ? "plants " : m_nWorldDraws ? "world " : "" );
 	VkCommandBuffer cmd = Cmd();
 
 	// pipeline
@@ -1145,7 +1147,7 @@ bool CVkDevice::PrepareDraw( D3DPRIMITIVETYPE type )
 	{
 		VkDescriptorImageInfo &air = airImgs[i];
 		if ( psVar.air )
-			air = { m_AirSampler, i ? m_AirLefts.view : m_AirLights.view, VK_IMAGE_LAYOUT_GENERAL };
+			air = { m_AirSampler, i ? m_pAirView->lefts.view : m_pAirView->lights.view, VK_IMAGE_LAYOUT_GENERAL };
 		else if ( !( cache.bindings & ( 1u << ( DXSO_BINDING_GMX_AIR + i ) ) ) )
 			air = { m_GmxCompareSampler, DummyTexture( DXSO_SAMPLER_VOLUME )->View( false ), VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
 		else

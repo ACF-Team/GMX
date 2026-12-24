@@ -2,6 +2,7 @@
 // handed out again once the submission that last wrote it is done.
 
 #include "vkdevice.h"
+#include "inativeshaders.h"
 
 #include "tier0/dbg.h"
 
@@ -44,6 +45,12 @@ void CVkDevice::ShutdownQueries()
 	if ( m_OcclusionPool )
 		vkDestroyQueryPool( m_Device, m_OcclusionPool, nullptr );
 	m_OcclusionPool = VK_NULL_HANDLE;
+	for ( CVkQuery *&p : m_pSeen )
+	{
+		if ( p )
+			p->Release();
+		p = nullptr;
+	}
 	if ( m_TimestampPool )
 		vkDestroyQueryPool( m_Device, m_TimestampPool, nullptr );
 	m_TimestampPool = VK_NULL_HANDLE;
@@ -133,9 +140,10 @@ bool CVkDevice::OcclusionResult( CVkQuery *pQuery, uint64_t *pSamples )
 // GMX's frame timing. A frame's stamps go from just after one present to just before the next, in its own stretch of
 // the pool, reset from the host once the submission that last wrote it is done
 //-----------------------------------------------------------------------------
-void CVkDevice::GpuTiming( bool bOn )
+void CVkDevice::GpuTiming( bool bOn, bool bShaders )
 {
 	VK_LOCK();
+	m_bGpuShaders = bShaders;
 	m_bGpuTiming = bOn && m_TimestampPool;
 	if ( !m_bGpuTiming )
 		m_bGpuFrameOpen = false;
@@ -187,6 +195,18 @@ void CVkDevice::GpuPassStart( const char *pFormat, ... )
 	pass.draws = m_GpuCounts[0];
 	pass.from = GpuPassStamp();
 	m_bGpuPassOpen = true;
+	m_pGpuPassShader = nullptr;
+}
+
+void CVkDevice::GpuPassShader( const char *pWhat )
+{
+	if ( !m_bGpuFrameOpen || ( m_bGpuPassOpen && m_pGpuPassShader == m_pPixelShader ) )
+		return;
+	CVkTexture *pInto = m_pRenderTargets[0] ? m_pRenderTargets[0]->Texture() : nullptr;
+	GpuPassEnd();
+	GpuPassStart( "%ux%u x%d %s%s", m_RenderSize.width, m_RenderSize.height, pInto ? MAX( (int)pInto->m_MultiSample, 1 ) : 0, pWhat,
+		!m_pPixelShader ? "no shader" : m_pPixelShader->m_pNative ? m_pPixelShader->m_pNative->name : "translated" );
+	m_pGpuPassShader = m_pPixelShader;
 }
 
 void CVkDevice::GpuPassEnd()
@@ -198,6 +218,12 @@ void CVkDevice::GpuPassEnd()
 	GpuTimeFrame_t &frame = m_GpuFrames[m_nGpuFrame];
 	GpuTimePass_t &pass = frame.pass[frame.passes++];
 	pass.draws = m_GpuCounts[0] - pass.draws;
+	// by what drew last in it
+	if ( !m_bGpuShaders && pass.draws && m_pPixelShader && m_pPixelShader->m_pNative )
+	{
+		const int used = V_strlen( pass.name );
+		V_snprintf( pass.name + used, sizeof( pass.name ) - used, " %s", m_pPixelShader->m_pNative->name );
+	}
 	pass.to = GpuPassStamp();
 }
 
@@ -317,4 +343,30 @@ int CVkDevice::GpuPasses( GmxGpuPass *passes, int max )
 	for ( int i = 0; i < count; i++ )
 		passes[i] = m_GpuDonePasses[i];
 	return count;
+}
+
+// How many samples of what's drawn between the two calls are seen, a few frames later
+void CVkDevice::CountSeen( bool bEnd )
+{
+	VK_LOCK();
+	CVkQuery *&pQuery = m_pSeen[m_nSeenQuery];
+	if ( bEnd )
+	{
+		if ( pQuery && m_bCountingSeen )
+			pQuery->Issue( D3DISSUE_END );
+		m_bCountingSeen = false;
+		m_nSeenQuery = ( m_nSeenQuery + 1 ) % ARRAYSIZE( m_pSeen );
+		return;
+	}
+	for ( int i = 0; i < ARRAYSIZE( m_pSeen ); i++ )
+	{
+		CVkQuery *pOlder = m_pSeen[( m_nSeenQuery + i ) % ARRAYSIZE( m_pSeen )];
+		DWORD samples = 0;
+		if ( pOlder && pOlder->GetData( &samples, sizeof( samples ), 0 ) == S_OK )
+			m_nSeen = samples;
+	}
+	if ( !pQuery && FAILED( CreateQuery( D3DQUERYTYPE_OCCLUSION, &pQuery ) ) )
+		return;
+	// somebody else's is counting
+	m_bCountingSeen = !m_pActiveOcclusion && SUCCEEDED( pQuery->Issue( D3DISSUE_BEGIN ) );
 }

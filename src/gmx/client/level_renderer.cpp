@@ -4915,7 +4915,13 @@ namespace gmx::client
 				bound = nullptr;
 			}
 			if (waters)
+			{
+				auto* api = sunEye ? nullptr : HostNow().ShaderApi();
+				const bool counts = api && QueueOnRenderThread([api] { api->CountSeen(false); });
 				DrawWaters(state, c, frame, eye);
+				if (counts)
+					QueueOnRenderThread([api] { api->CountSeen(true); });
+			}
 		};
 		// water's surface, not into its own reflection or refraction
 		bool waters = (flags & WaterSurfacePass) && !waterView;
@@ -5103,6 +5109,9 @@ namespace gmx::client
 		const auto water = SeaSeenFrom(eye, frame);
 		if (!water || water->eyeIn)
 			return 0.0;
+		// behind hills, or under the land
+		if (auto* api = HostNow().ShaderApi(); api && api->Seen() == 0)
+			return 1.0;
 		const auto at = eye + frame;
 		const double high = over(SeaMirrorHigh * 0.5, SeaMirrorHigh, eye.z - water->height);
 		const auto& state = Current();

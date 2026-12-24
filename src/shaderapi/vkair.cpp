@@ -149,7 +149,8 @@ bool CVkDevice::InitAir()
 	if ( m_bAirTried )
 		return m_AirLayout != VK_NULL_HANDLE;
 	m_bAirTried = true;
-	m_pAirConstants = new AirConstants_t();
+	for ( AirView_t &view : m_AirViews )
+		view.pConstants = new AirConstants_t();
 	for ( AirSky_t &sky : m_AirSkies )
 	{
 		sky.pShown = new AirConstants_t();
@@ -222,7 +223,7 @@ bool CVkDevice::InitAir()
 void CVkDevice::ShutdownAir()
 {
 	for ( AirImage_t *p : { &m_AirHeights, &m_AirThroughs, &m_AirAgains, &m_AirSpace, &m_AirSkies[0].images[0], &m_AirSkies[0].images[1], &m_AirSkies[1].images[0],
-			 &m_AirSkies[1].images[1], &m_AirLights, &m_AirLefts } )
+			 &m_AirSkies[1].images[1], &m_AirViews[0].lights, &m_AirViews[0].lefts, &m_AirViews[1].lights, &m_AirViews[1].lefts } )
 		FreeAirImage( *p );
 	for ( VkPipeline &p : m_AirPipelines )
 	{
@@ -240,7 +241,11 @@ void CVkDevice::ShutdownAir()
 	m_AirLayout = VK_NULL_HANDLE;
 	m_AirSetLayout = VK_NULL_HANDLE;
 	delete m_pAir;
-	delete m_pAirConstants;
+	for ( AirView_t &view : m_AirViews )
+	{
+		delete view.pConstants;
+		view = {};
+	}
 	for ( AirSky_t &sky : m_AirSkies )
 	{
 		delete sky.pShown;
@@ -248,7 +253,6 @@ void CVkDevice::ShutdownAir()
 		sky = {};
 	}
 	m_pAir = nullptr;
-	m_pAirConstants = nullptr;
 	m_bAir = false;
 }
 
@@ -264,7 +268,8 @@ void CVkDevice::SetAir( const GmxAir *pAir, int nQuality )
 		return;
 	*m_pAir = *pAir;
 	m_nAirQuality = nQuality;
-	m_bAirViewMade = false;
+	for ( AirView_t &view : m_AirViews )
+		view.made = false;
 }
 
 void CVkDevice::PushAir( VkPipelineBindPoint point, const VkDescriptorBufferInfo *pConstants, bool bTables, const AirImage_t *const *ppMade, const AirImage_t *pSky )
@@ -430,8 +435,8 @@ static bool SameSky( const AirConstants_t &a, const AirConstants_t &b, float sla
 // The sky around the eye, when the one there is doesn't do
 void CVkDevice::MakeAirSky( const AirConstants_t &now, int nIn, const int *pAirs, uint32_t w, uint32_t h )
 {
-	m_nAirSky = now.airs[0].up[3] < 0.0f;
-	AirSky_t &sky = m_AirSkies[m_nAirSky];
+	m_pAirView->sky = now.airs[0].up[3] < 0.0f;
+	AirSky_t &sky = m_AirSkies[m_pAirView->sky];
 	bool bSameTables = true;
 	for ( int i = 0; i < nIn; i++ )
 	{
@@ -469,16 +474,25 @@ bool CVkDevice::AirView()
 	if ( !m_bAir || !m_bDepthRow || !m_bViewRow )
 		return false;
 	AirProjection_t now = { { 1.0f / m_Projection[0], 1.0f / m_Projection[1] }, { m_Projection[2], m_Projection[3] } };
-	const bool bSameEye = m_bAirViewMade && !memcmp( m_AirViewRow, m_ViewRow, sizeof( m_ViewRow ) );
-	// the viewmodel's own field of view has a part of the view's
-	if ( bSameEye )
+	for ( AirView_t &view : m_AirViews )
 	{
+		if ( !view.made || memcmp( view.row, m_ViewRow, sizeof( m_ViewRow ) ) )
+			continue;
+		// the viewmodel's own field of view has a part of the view's
 		bool bCovers = true;
 		for ( int i = 0; i < 2; i++ )
-			bCovers = bCovers && ( 1.0f + fabsf( now.middle[i] ) ) * now.half[i] <= ( 1.0f + fabsf( m_AirProjection.middle[i] ) ) * m_AirProjection.half[i] * 1.0001f;
-		if ( bCovers && ( now.half[0] > m_AirProjection.half[0] * 0.5f || !memcmp( &now, &m_AirProjection, sizeof( now ) ) ) )
+			bCovers = bCovers && ( 1.0f + fabsf( now.middle[i] ) ) * now.half[i] <= ( 1.0f + fabsf( view.projection.middle[i] ) ) * view.projection.half[i] * 1.0001f;
+		if ( bCovers && ( now.half[0] > view.projection.half[0] * 0.5f || !memcmp( &now, &view.projection, sizeof( now ) ) ) )
+		{
+			m_pAirView = &view;
+			view.used = ++m_nAirViewsUsed;
 			return true;
+		}
 	}
+	// the one that's been left the longest
+	m_pAirView = &m_AirViews[m_AirViews[1].used < m_AirViews[0].used];
+	AirView_t &view = *m_pAirView;
+	view.used = ++m_nAirViewsUsed;
 	const GmxAir &air = *m_pAir;
 	const AirQuality_t &quality = s_AirQualities[clamp( m_nAirQuality, 1, 3 ) - 1];
 
@@ -494,7 +508,8 @@ bool CVkDevice::AirView()
 	memcpy( m_AirMadeGround, air.ground, sizeof( air.ground ) );
 	if ( m_nAirSized != m_nAirQuality )
 	{
-		for ( AirImage_t *p : { &m_AirSkies[0].images[0], &m_AirSkies[0].images[1], &m_AirSkies[1].images[0], &m_AirSkies[1].images[1], &m_AirLights, &m_AirLefts } )
+		for ( AirImage_t *p : { &m_AirSkies[0].images[0], &m_AirSkies[0].images[1], &m_AirSkies[1].images[0], &m_AirSkies[1].images[1],
+				 &m_AirViews[0].lights, &m_AirViews[0].lefts, &m_AirViews[1].lights, &m_AirViews[1].lefts } )
 			FreeAirImage( *p );
 		const uint32_t *v = quality.volume;
 		bool bMade = true;
@@ -505,9 +520,13 @@ bool CVkDevice::AirView()
 			memset( sky.pShown, 0, sizeof( *sky.pShown ) );
 			sky.slices = 0;
 		}
-		if ( !bMade ||
-			!MakeAirImage( m_AirLights, VK_IMAGE_VIEW_TYPE_3D, VK_FORMAT_R16G16B16A16_SFLOAT, v[0], v[1], v[2], 1 ) ||
-			!MakeAirImage( m_AirLefts, VK_IMAGE_VIEW_TYPE_3D, VK_FORMAT_R16G16B16A16_SFLOAT, v[0], v[1], v[2], 1 ) )
+		for ( AirView_t &each : m_AirViews )
+		{
+			bMade = bMade && MakeAirImage( each.lights, VK_IMAGE_VIEW_TYPE_3D, VK_FORMAT_R16G16B16A16_SFLOAT, v[0], v[1], v[2], 1 ) &&
+				MakeAirImage( each.lefts, VK_IMAGE_VIEW_TYPE_3D, VK_FORMAT_R16G16B16A16_SFLOAT, v[0], v[1], v[2], 1 );
+			each.made = false;
+		}
+		if ( !bMade )
 		{
 			m_bAir = false;
 			return false;
@@ -534,7 +553,7 @@ bool CVkDevice::AirView()
 			nIn += s.in;
 		}
 	}
-	AirConstants_t &c = *m_pAirConstants;
+	AirConstants_t &c = *view.pConstants;
 	memset( &c, 0, sizeof( c ) );
 	// each atmosphere's tables are in its own hundredths
 	const double flScale = nSeen ? 100.0 / air.atmospheres[seen[0].index].top : 1.0;
@@ -588,7 +607,7 @@ bool CVkDevice::AirView()
 		c.stars[i].way[3] = s.distant ? 0.0f : 1.0f;
 		c.stars[i].light[3] = s.size;
 	}
-	m_AirProjection = now;
+	view.projection = now;
 	const float ahead = m_flViewAhead;
 	for ( int k = 0; k < 3; k++ )
 	{
@@ -603,12 +622,12 @@ bool CVkDevice::AirView()
 	const double flCorner = sqrt( 1.0 + (double)now.half[0] * now.half[0] + (double)now.half[1] * now.half[1] );
 	flFirst = MIN( flFirst, flFar );
 	flLast = MIN( flLast, flFar * flCorner );
-	m_AirVolume[0] = (float)flFirst;
-	m_AirVolume[1] = (float)( 1.0 / MAX( flLast - flFirst, 1.0 ) );
-	m_AirVolume[2] = (float)( quality.volume[2] - 1 );
+	view.volume[0] = (float)flFirst;
+	view.volume[1] = (float)( 1.0 / MAX( flLast - flFirst, 1.0 ) );
+	view.volume[2] = (float)( quality.volume[2] - 1 );
 	c.volume[0] = (float)( flFirst * flScale );
 	c.volume[1] = (float)( MAX( flLast - flFirst, 1.0 ) * flScale );
-	c.volume[2] = m_AirVolume[2];
+	c.volume[2] = view.volume[2];
 	c.volume[3] = quality.steps;
 	for ( int k = 0; k < 3; k++ )
 	{
@@ -619,16 +638,16 @@ bool CVkDevice::AirView()
 		c.space[k][3] = air.space[k];
 	}
 	// a way in the view is across, up and one ahead
-	m_AirVolume[3] = nIn ? air.landFade : 0.0f;
-	for ( int i = 0; i < 2 && m_AirVolume[3] > 0.0f; i++ )
+	view.volume[3] = nIn ? air.landFade : 0.0f;
+	for ( int i = 0; i < 2 && view.volume[3] > 0.0f; i++ )
 	{
 		const double half = MAX( ( air.landMax[i] - air.landMin[i] ) * 0.5, 1.0 ), middle = ( air.landMax[i] + air.landMin[i] ) * 0.5;
 		for ( int k = 0; k < 3; k++ )
-			m_AirLand[i][k] = (float)( c.view[k][i] / half );
-		m_AirLand[i][3] = (float)( ( eye[i] - middle ) / half );
+			view.land[i][k] = (float)( c.view[k][i] / half );
+		view.land[i][3] = (float)( ( eye[i] - middle ) / half );
 	}
-	m_AirSkyAxes[0][3] = 0.0f;
-	m_AirWorldAxes[0][3] = nIn ? 1.0f : 0.0f;
+	view.skyAxes[0][3] = 0.0f;
+	view.worldAxes[0][3] = nIn ? 1.0f : 0.0f;
 	if ( nIn )
 	{
 		// air_march.glsl's SkyAcross and HorizonDip
@@ -650,13 +669,13 @@ bool CVkDevice::AirView()
 		const float *axes[3] = { x, y, a.up };
 		for ( int i = 0; i < 3; i++ )
 		{
-			memcpy( m_AirWorldAxes[i], axes[i], sizeof( float ) * 3 );
+			memcpy( view.worldAxes[i], axes[i], sizeof( float ) * 3 );
 			for ( int k = 0; k < 3; k++ )
-				m_AirSkyAxes[i][k] = axes[i][0] * c.view[k][0] + axes[i][1] * c.view[k][1] + axes[i][2] * c.view[k][2];
+				view.skyAxes[i][k] = axes[i][0] * c.view[k][0] + axes[i][1] * c.view[k][1] + axes[i][2] * c.view[k][2];
 		}
 		// a small map ends before its view does
-		m_AirSkyAxes[0][3] = flFar > 1e6 ? (float)( 1.0 / flFar ) : 0.0f;
-		m_AirSkyAxes[1][3] = atan2f( sqrtf( MAX( a.up[3] * ( a.up[3] + 2.0f * a.size[0] ), 0.0f ) ), a.size[0] );
+		view.skyAxes[0][3] = flFar > 1e6 ? (float)( 1.0 / flFar ) : 0.0f;
+		view.skyAxes[1][3] = atan2f( sqrtf( MAX( a.up[3] * ( a.up[3] + 2.0f * a.size[0] ), 0.0f ) ), a.size[0] );
 	}
 	// where gas scatters more blue than green, and haze is grey
 	float flEarthly = 1.0f;
@@ -666,14 +685,14 @@ bool CVkDevice::AirView()
 		flEarthly = MIN( flEarthly, clamp( ( h.gas[2] - h.gas[1] ) / MAX( h.gas[2] * 0.4f, 1e-20f ), 0.0f, 1.0f ) );
 		flEarthly = MIN( flEarthly, clamp( 11.0f - 10.0f * h.haze[1] / MAX( MAX( h.haze[0], h.haze[2] ), 1e-20f ), 0.0f, 1.0f ) );
 	}
-	c.target[3] = m_AirSkyAxes[2][3] = flEarthly;
+	c.target[3] = view.skyAxes[2][3] = flEarthly;
 	c.night[3] = air.starlight;
 	c.count[0] = nSeen;
 	c.count[1] = nIn;
 	c.count[2] = air.starCount;
-	memcpy( m_AirViewRow, m_ViewRow, sizeof( m_ViewRow ) );
-	m_bAirViewMade = true;
-	m_nAirSeen = nSeen;
+	memcpy( view.row, m_ViewRow, sizeof( m_ViewRow ) );
+	view.made = true;
+	view.seen = nSeen;
 	if ( nSeen )
 	{
 		UploadSlice_t slice = Upload( sizeof( c ), MAX( (VkDeviceSize)16, m_Props.limits.minUniformBufferOffsetAlignment ) );
@@ -688,7 +707,7 @@ bool CVkDevice::AirView()
 				airs[i] = seen[i].index;
 			MakeAirSky( c, nIn, airs, quality.sky[0], quality.sky[1] );
 		}
-		const AirImage_t *made[4] = { nullptr, nullptr, &m_AirLights, &m_AirLefts };
+		const AirImage_t *made[4] = { nullptr, nullptr, &view.lights, &view.lefts };
 		vkCmdBindPipeline( cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_AirPipelines[AIR_VOLUME] );
 		PushAir( VK_PIPELINE_BIND_POINT_COMPUTE, &constants, true, made, nullptr );
 		vkCmdDispatch( cmd, ( quality.volume[0] + 7 ) / 8, ( quality.volume[1] + 7 ) / 8, 1 );
@@ -702,7 +721,7 @@ bool CVkDevice::AirView()
 bool CVkDevice::AirForDraw( DxsoState_t &state )
 {
 	if ( !m_bAir || !m_pPixelShader || !m_pRenderTargets[0] || m_pPixelShader->OwnAir() == 1 || m_pVertexShader->OwnAir() || IsGmxCascadeTarget() ||
-		!m_Viewport.Width || !m_Viewport.Height || m_pRenderTargets[0]->Texture()->Format() == VKFMT_NULL || !AirView() || !m_nAirSeen )
+		!m_Viewport.Width || !m_Viewport.Height || m_pRenderTargets[0]->Texture()->Format() == VKFMT_NULL || !AirView() || !m_pAirView->seen )
 		return false;
 	const DWORD *rs = m_RenderStates;
 	int mode = GMX_AIR_WHOLE;
@@ -727,7 +746,7 @@ bool CVkDevice::AirForDraw( DxsoState_t &state )
 	state.air[2] = bLinear ? 1.0f : 0.0f;
 	state.air[3] = format == D3DFMT_A16B16G16R16F || mode != GMX_AIR_WHOLE ? 0.0f : 1.0f / 255.0f;
 	// from a pixel to where it is in the volume's picture
-	const AirProjection_t &v = m_AirProjection;
+	const AirProjection_t &v = m_pAirView->projection;
 	const float half[2] = { 1.0f / m_Projection[0], 1.0f / m_Projection[1] }, view[2] = { (float)m_Viewport.Width, (float)m_Viewport.Height },
 		corner[2] = { (float)m_Viewport.X, (float)m_Viewport.Y };
 	for ( int i = 0; i < 2; i++ )
@@ -740,10 +759,10 @@ bool CVkDevice::AirForDraw( DxsoState_t &state )
 		state.airRay[i] = 0.5f * flip / v.half[i];
 		state.airRay[2 + i] = 0.5f - 0.5f * flip * v.middle[i];
 	}
-	memcpy( state.airVolume, m_AirVolume, sizeof( m_AirVolume ) );
-	memcpy( state.airLand, m_AirLand, sizeof( m_AirLand ) );
-	memcpy( state.airSky, m_AirSkyAxes, sizeof( m_AirSkyAxes ) );
-	memcpy( state.airWorld, m_AirWorldAxes, sizeof( m_AirWorldAxes ) );
+	memcpy( state.airVolume, m_pAirView->volume, sizeof( m_pAirView->volume ) );
+	memcpy( state.airLand, m_pAirView->land, sizeof( m_pAirView->land ) );
+	memcpy( state.airSky, m_pAirView->skyAxes, sizeof( m_pAirView->skyAxes ) );
+	memcpy( state.airWorld, m_pAirView->worldAxes, sizeof( m_pAirView->worldAxes ) );
 	state.airWorld[2][3] = m_pAir->waterFar;
 	// on something facing up
 	state.airWorld[1][3] = 1.0f;
@@ -849,7 +868,7 @@ void CVkDevice::DrawAirSky( const float *pView, const float *pProjection, float 
 	if ( pipeline )
 	{
 		// its own projection, the volume can be a wider one's
-		AirConstants_t c = *m_pAirConstants;
+		AirConstants_t c = *m_pAirView->pConstants;
 		c.view[0][3] = 1.0f / m_Projection[0];
 		c.view[1][3] = 1.0f / m_Projection[1];
 		c.middle[0] = m_Projection[2];

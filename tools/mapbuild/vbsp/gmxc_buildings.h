@@ -46,5 +46,8 @@ struct GmxcBuildingStyle
 /// A mesh's faces, each in the sweep cell its middle's in. style: the style of a name
 void GmxcAddBuildings( const hammermesh::Mesh &mesh, const std::function<const GmxcBuildingStyle *( const std::string &name )> &style );
 
+/// Their floors to where curves moved the ground, their walls down to it. Between GmxcShapeHeightmaps and GmxcCompileHeightmaps
+void GmxcGroundBuildings();
+
 /// The recipe with what was added, and its squares for far off. sweeps: whose cells they're in
 void GmxcWriteBuildings( gmxrecipes::Writer &writer, const gmxsweep::Data &sweeps );

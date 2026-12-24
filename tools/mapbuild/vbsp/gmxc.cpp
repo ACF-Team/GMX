@@ -2671,6 +2671,7 @@ namespace
 		for ( const hammermesh::MeshFoliage &plants : foliage )
 			AddFoliage( plants );
 		std::vector<hammermesh::MeshFoliage>().swap( foliage );
+		GmxcGroundBuildings();
 		GmxcSweepHooks hooks;
 		// lit live, a curve takes no light from the ground under it
 		hooks.onGround = g_Builder->lighting == gmxmap::Realtime ? []( const DVector & ) { return true; } : GmxcOnGround;

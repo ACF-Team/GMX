@@ -44,6 +44,8 @@ bool GmxcOnGround( const class DVector &point );
 
 /// How far up the curves moved the ground a point stood on, 0 for one that stood on none. Between the same two
 double GmxcGroundMoved( const class DVector &point );
+/// How high the ground is at x and y once curves have moved it. False without any
+bool GmxcGroundAt( double x, double y, double &height );
 
 /// The heightmaps compiled. materialIndex gives MATERIALS' index of a name
 void GmxcCompileHeightmaps( const char *pszSource, double tileSize, const std::function<std::uint32_t( const std::string & )> &materialIndex,

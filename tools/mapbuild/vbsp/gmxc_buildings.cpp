@@ -1,10 +1,12 @@
 #include "vbsp.h"
 #include "gmxc_buildings.h"
+#include "gmxc_heightmaps.h"
 #include "gmxc_sweeps.h"
 #include "hammer/curvegeometry.h"
 #include "recipe/builtin.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <map>
 #include <string>
@@ -17,6 +19,8 @@ namespace
 	struct Point
 	{
 		float x, y;
+		/// The ground it was put on, in the world's
+		float z = 0.0f;
 	};
 
 	/// Heights in the world's, its outline from its cell's corner, anticlockwise from above
@@ -30,12 +34,17 @@ namespace
 		std::uint32_t seed;
 	};
 
+	/// How far under the lowest ground walls end
+	constexpr double Sunk = 16.0;
+
 	struct State
 	{
 		std::vector<const GmxcBuildingStyle *> styles;
 		/// By y, then x
 		std::map<std::pair<int, int>, std::vector<Building>> cells;
 		std::size_t count = 0;
+		/// How many had their walls taken further down
+		std::size_t lowered = 0;
 	};
 
 	State &Added()
@@ -69,7 +78,7 @@ namespace
 			best = wide * deep;
 			const float s = ( low[0] + high[0] ) * 0.5f, t = ( low[1] + high[1] ) * 0.5f;
 			middle = { s * dx - t * dy, s * dy + t * dx };
-			along = wide >= deep ? Point{ dx, dy } : Point{ -dy, dx };
+			along = wide >= deep ? Point{ dx, dy, 0 } : Point{ -dy, dx, 0 };
 			halfLong = std::max( wide, deep ) * 0.5f;
 			halfShort = std::min( wide, deep ) * 0.5f;
 		}
@@ -106,7 +115,7 @@ namespace
 
 	Far FarOf( const Building &building, const GmxcBuildingStyle &style, const std::pair<int, int> &cell )
 	{
-		Point middle{}, along{ 1, 0 };
+		Point middle{}, along{ 1, 0, 0 };
 		Far far{};
 		Rectangle( building.outline, middle, along, far.halfLong, far.halfShort );
 		// as much ground as the outline covers
@@ -242,7 +251,7 @@ void GmxcAddBuildings( const hammermesh::Mesh &mesh, const std::function<const G
 		if ( known == state.styles.end() )
 			known = state.styles.insert( known, &has );
 		Building building{};
-		building.ground = (float)( low[2] - 16.0 );
+		building.ground = (float)( low[2] - Sunk );
 		building.floor = (float)high[2];
 		building.eave = (float)( high[2] + std::max( face.height, 16.0f ) );
 		building.style = (std::uint32_t)( known - state.styles.begin() );
@@ -251,12 +260,12 @@ void GmxcAddBuildings( const hammermesh::Mesh &mesh, const std::function<const G
 		for ( std::uint32_t c = 0; c < count; c++ )
 		{
 			const hammermesh::Double3 p = at( area > 0.0 ? c : count - 1 - c );
-			building.outline.push_back( { (float)llround( p.x - x0 ), (float)llround( p.y - y0 ) } );
+			building.outline.push_back( { (float)llround( p.x - x0 ), (float)llround( p.y - y0 ), (float)p.z } );
 		}
 		if ( building.roof != GmxcRoofFlat )
 		{
 			// the walls end where the roof starts, but not lower than half the building
-			Point middle{}, along{ 1, 0 };
+			Point middle{}, along{ 1, 0, 0 };
 			float halfLong = 0.0f, halfShort = 0.0f;
 			Rectangle( building.outline, middle, along, halfLong, halfShort );
 			const float rise = std::min( halfShort * has.pitch, has.roofRise );
@@ -268,6 +277,62 @@ void GmxcAddBuildings( const hammermesh::Mesh &mesh, const std::function<const G
 		state.cells[key].push_back( std::move( building ) );
 		state.count++;
 	}
+}
+
+void GmxcGroundBuildings()
+{
+	State &state = Added();
+	std::vector<std::pair<const std::pair<int, int>, std::vector<Building>> *> list;
+	for ( auto &entry : state.cells )
+		list.push_back( &entry );
+	std::atomic<std::size_t> lowered{ 0 };
+	curvegeometry::detail::ForEach( list.size(), 1, [&]( std::size_t cell ) {
+		const double x0 = list[cell]->first.second * gmxmap::SweepCellSize, y0 = list[cell]->first.first * gmxmap::SweepCellSize;
+		for ( Building &building : list[cell]->second )
+		{
+			// its floor goes with the ground it stood on, its walls down to the lowest there is
+			const double low = building.ground + Sunk;
+			double floor_ = -1e300, lowest = low;
+			bool grounded = false;
+			const std::size_t count = building.outline.size();
+			for ( std::size_t c = 0; c < count; c++ )
+			{
+				const Point &p = building.outline[c], &q = building.outline[( c + 1 ) % count];
+				floor_ = std::max( floor_, p.z + GmxcGroundMoved( DVector( x0 + p.x, y0 + p.y, p.z ) ) );
+				const double x = q.x - p.x, y = q.y - p.y, length = sqrt( x * x + y * y );
+				const int n = std::clamp( (int)ceil( length / 128.0 ), 1, 64 );
+				for ( int k = 0; k < n; k++ )
+				{
+					// a bit outside too, the ground's triangles reach under the wall from there
+					for ( const double outside : { 0.0, 48.0 } )
+					{
+						const double away = length > 0.0 ? outside / length : 0.0;
+						double height;
+						if ( !GmxcGroundAt( x0 + p.x + x * k / n + y * away, y0 + p.y + y * k / n - x * away, height ) || fabs( height - low ) > 4096.0 )
+							continue;
+						lowest = std::min( lowest, height );
+						grounded = true;
+					}
+				}
+			}
+			if ( !grounded )
+				continue;
+			if ( lowest < low - Sunk )
+				lowered++;
+			const float by = (float)( floor_ - building.floor );
+			building.floor += by;
+			building.eave += by;
+			building.ground = (float)( std::min( lowest, (double)building.floor ) - Sunk );
+		}
+	} );
+	for ( const auto *entry : list )
+	{
+		const double x0 = entry->first.second * gmxmap::SweepCellSize, y0 = entry->first.first * gmxmap::SweepCellSize;
+		for ( const Building &building : entry->second )
+			GmxcReachSweepCell( entry->first.second, entry->first.first, DVector( x0 + building.outline[0].x, y0 + building.outline[0].y, building.ground - 64.0 ),
+				DVector( x0 + building.outline[0].x, y0 + building.outline[0].y, building.eave + state.styles[building.style]->roofRise + 64.0 ) );
+	}
+	state.lowered = lowered;
 }
 
 void GmxcWriteBuildings( gmxrecipes::Writer &writer, const gmxsweep::Data &sweeps )
@@ -317,6 +382,6 @@ void GmxcWriteBuildings( gmxrecipes::Writer &writer, const gmxsweep::Data &sweep
 		std::vector<Far>().swap( made[n] );
 	}
 	const std::size_t boxes = WriteFar( writer, number, recipe, all );
-	Msg( "gmxbsp: %zu buildings in %zu styles, %zu boxes for far off\n", state.count, state.styles.size(), boxes );
+	Msg( "gmxbsp: %zu buildings in %zu styles, %zu boxes for far off. %zu have ground that's lower than they were put on\n", state.count, state.styles.size(), boxes, state.lowered );
 	state = State();
 }

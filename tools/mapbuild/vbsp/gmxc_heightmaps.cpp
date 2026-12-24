@@ -977,6 +977,20 @@ double GmxcGroundMoved( const DVector &point )
 	return 0.0;
 }
 
+bool GmxcGroundAt( double x, double y, double &height )
+{
+	const auto &fields = Fields();
+	for ( auto f = fields.rbegin(); f != fields.rend(); ++f )
+	{
+		const V3 l = f->WorldToLocal( { x, y, f->center.z } );
+		if ( f->axes[2].z < 0.999 || !f->GroundAt( l.x, l.y, height ) )
+			continue;
+		height += f->center.z;
+		return true;
+	}
+	return false;
+}
+
 bool GmxcOnGround( const DVector &point )
 {
 	const V3 up{ 0.0, 0.0, 1.0 };

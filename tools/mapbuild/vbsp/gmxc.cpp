@@ -2735,8 +2735,8 @@ void GmxcCollect()
 {
 	char mapName[MAX_PATH];
 	V_FileBase( g_szInput, mapName, sizeof( mapName ) );
-	// the map's own materials and models go with it
-	for ( const char *folder : { "materials/", "models/" } )
+	// the map's own materials and models go with it, the models' textures too
+	for ( const char *folder : { "materials/", "materials/models/", "models/" } )
 	{
 		int packed = 0;
 		PackFolder( folder + std::string( mapName ), packed );

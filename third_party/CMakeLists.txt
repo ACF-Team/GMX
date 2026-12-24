@@ -139,6 +139,22 @@ file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/miniz_export/miniz_export.h "#pragma once
 target_include_directories(miniz PUBLIC ${miniz_SOURCE_DIR} ${CMAKE_CURRENT_BINARY_DIR}/miniz_export)
 target_compile_definitions(miniz PUBLIC MINIZ_NO_ZLIB_COMPATIBLE_NAMES)
 
+# Ogg Vorbis sounds for the editor. Public domain or MIT, as it says at its end
+FetchContent_Declare(stb_vorbis
+	URL https://raw.githubusercontent.com/nothings/stb/21866938dc8288aec83f31bb02e655a0d3847cd7/stb_vorbis.c
+	URL_HASH SHA256=97a8febc738e6a29fafc8d8bc557c7f17ad3db7ba6544485f59395cc6008b764
+	DOWNLOAD_NO_EXTRACT ON
+)
+FetchContent_MakeAvailable(stb_vorbis)
+add_library(stb_vorbis STATIC ${stb_vorbis_SOURCE_DIR}/stb_vorbis.c)
+target_include_directories(stb_vorbis PUBLIC ${stb_vorbis_SOURCE_DIR})
+target_compile_definitions(stb_vorbis PUBLIC STB_VORBIS_NO_STDIO STB_VORBIS_NO_PUSHDATA_API)
+if(MSVC)
+	target_compile_options(stb_vorbis PRIVATE /w)
+else()
+	target_compile_options(stb_vorbis PRIVATE -w)
+endif()
+
 # The updater's window. Its sources are built here with the backend this platform has: GDI on Windows, X11 on Linux,
 # loaded at runtime so the updater still runs where there's no X
 FetchContent_Declare(

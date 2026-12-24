@@ -32,8 +32,8 @@ namespace gmx::editor
 
 	/// The material of the face under the mouse becomes the browser's. False when there's none
 	bool PickMaterial(Editor& editor, const Pointer& at);
-	/// Something from the browser let go of over a view: a material on the face there, or with Shift the whole mesh, and an
-	/// entity on the surface
+	/// Something from the browser let go of over a view: a material on the face there, or with Shift the whole mesh, and a
+	/// model's prop or an entity on the surface
 	void Drop(Editor& editor, std::size_t library, const std::string& item, const Pointer& at);
 	/// On the selected faces of the mesh in Edit Mode
 	void AssignMaterial(Editor& editor);

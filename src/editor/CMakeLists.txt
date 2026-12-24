@@ -9,7 +9,13 @@ add_library(gmx_editor STATIC
 	edit_mesh.cpp
 	face_cuts.cpp
 	face_tools.cpp
+	fgd.cpp
 	files.cpp
+	game_files.cpp
+	game_materials.cpp
+	game_models.cpp
+	game_places.cpp
+	game_sounds.cpp
 	height_picture.cpp
 	heights.cpp
 	id.cpp
@@ -29,6 +35,7 @@ add_library(gmx_editor STATIC
 	mesh_tree.cpp
 	object.cpp
 	object_text.cpp
+	ogg.cpp
 	parallel.cpp
 	pick.cpp
 	region.cpp
@@ -42,9 +49,12 @@ add_library(gmx_editor STATIC
 	terrain_brush.cpp
 	text.cpp
 	unwrap.cpp
+	../gmx/world/keyvalue_text.cpp
+	../gmx/world/vmt.cpp
+	../gmx/world/vtf.cpp
 )
 target_include_directories(gmx_editor PUBLIC ${PROJECT_SOURCE_DIR}/src)
 target_include_directories(gmx_editor SYSTEM PUBLIC ${PROJECT_SOURCE_DIR}/third_party/hammer-retooled/public ${GMX_ZSTD_DIR})
 # zstd is in it
-target_link_libraries(gmx_editor PUBLIC gmx_bsp PRIVATE miniz)
+target_link_libraries(gmx_editor PUBLIC gmx_bsp PRIVATE miniz stb_vorbis)
 gmx_configure_target(gmx_editor)

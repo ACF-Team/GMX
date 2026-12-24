@@ -1,6 +1,8 @@
 #include "editor_qt/logic/make_entity.h"
 
 #include "editor/bounds.h"
+#include "editor/game_models.h"
+#include "editor_qt/logic/browse.h"
 #include "editor_qt/logic/make_meshes.h"
 #include "editor_qt/logic/numbers.h"
 #include "gmx/math/transform.h"
@@ -13,6 +15,13 @@ namespace gmx::editor
 {
 	using math::Vector3d;
 
+	void PlaceEntityOperation::Give(std::string key, std::string value, const Box& size)
+	{
+		given_.emplace_back(std::move(key), std::move(value));
+		if (size.Finite())
+			size_ = size;
+	}
+
 	void PlaceEntityOperation::Do(Stage& stage, bool)
 	{
 		if (!placed_)
@@ -20,6 +29,19 @@ namespace gmx::editor
 		Object object;
 		object.id = id_;
 		object.entity = NewEntity(stage.editor, class_);
+		if (!given_.empty())
+		{
+			auto entity = *object.entity;
+			for (const auto& [key, value] : given_)
+			{
+				const auto has = std::ranges::find(entity.settings, key, &editor::Settings::value_type::first);
+				if (has != entity.settings.end())
+					has->second = value;
+				else
+					entity.settings.emplace_back(key, value);
+			}
+			object.entity = std::make_shared<const Entity>(std::move(entity));
+		}
 		if (const auto& active = stage.draft.Find(stage.before.Active()); active && IsFolder(*active))
 			object.folder = active->id;
 		const auto& normal = spot_.normal;
@@ -30,7 +52,7 @@ namespace gmx::editor
 		object.placement.origin = spot_.point;
 		if (stands_)
 		{
-			const auto size = SizeFor(object, stage.editor.Places().Sizes());
+			const auto size = size_ ? *size_ : SizeFor(object, stage.editor.Places().Sizes());
 			if (normal.z >= steep)
 				object.placement.origin.z -= size.low.z;
 			else if (normal.z <= -steep)
@@ -78,16 +100,8 @@ namespace gmx::editor
 
 	std::vector<PropertyRow> PlaceEntityOperation::Settings(const Editor& editor, Changed changed)
 	{
-		std::vector<Choice> classes;
-		for (const auto& [name, info] : editor.entities.All())
-		{
-			if (!IsSolidClass(name))
-				classes.push_back({name, name});
-		}
-		if (std::ranges::find(classes, class_, &Choice::value) == classes.end())
-			classes.insert(classes.begin(), {class_, class_});
 		std::vector<PropertyRow> rows;
-		rows.push_back(SettingRow("Class", ChoiceSetting(std::move(classes), class_, [this, changed](const std::string& to) {
+		rows.push_back(SettingRow("Class", ClassSetting(editor.entities.Classes(false, class_), class_, [this, changed](const std::string& to) {
 			class_ = to;
 			changed(false);
 		})));
@@ -108,9 +122,17 @@ namespace gmx::editor
 		return editor.picked[2].empty() ? "info_player_start" : editor.picked[2];
 	}
 
+	std::unique_ptr<PlaceEntityOperation> PropWith(const Editor& editor, const std::string& model, const Spot& spot, bool stands)
+	{
+		const auto info = editor.window.modelInfo ? editor.window.modelInfo(model) : std::nullopt;
+		auto place = std::make_unique<PlaceEntityOperation>(info ? PropClassOf(*info) : "prop_static", spot, stands);
+		place->Give("model", KeyValueOf(1, FgdType::Studio, model), info ? info->size : Box());
+		return place;
+	}
+
 	OperationPtr AddEntityAt(const Editor& editor)
 	{
-		if (!editor.view || IsSolidClass(EntityClass(editor)))
+		if (!editor.view || editor.entities.IsSolid(EntityClass(editor)))
 			return nullptr;
 		return std::make_unique<PlaceEntityOperation>(EntityClass(editor), SpotToAdd(editor), !SideAxesOf(editor.view->camera));
 	}
@@ -132,7 +154,7 @@ namespace gmx::editor
 
 	OperationPtr EntityTool::Drag(const Pointer& at)
 	{
-		if (IsSolidClass(EntityClass(editor_)))
+		if (editor_.entities.IsSolid(EntityClass(editor_)))
 			return nullptr;
 		if (!SideAxesOf(at.view->camera))
 			return std::make_unique<PlaceEntityOperation>(EntityClass(editor_));
@@ -142,7 +164,7 @@ namespace gmx::editor
 
 	bool EntityTool::Click(const Pointer& at)
 	{
-		if (IsSolidClass(EntityClass(editor_)))
+		if (editor_.entities.IsSolid(EntityClass(editor_)))
 			return true;
 		if (SideAxesOf(at.view->camera))
 		{

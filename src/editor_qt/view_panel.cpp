@@ -1565,7 +1565,7 @@ namespace gmx::editor
 
 	void ViewPanel::Tell(Editor::What what)
 	{
-		if (what == Editor::What::Rows)
+		if (what == Editor::What::Rows || what == Editor::What::Pictures)
 			return;
 		if (what == Editor::What::Map)
 			state.camera = StartOf(app.editor, state.camera);

@@ -1,6 +1,7 @@
 #include "editor_qt/logic/pages.h"
 
 #include "editor/bounds.h"
+#include "editor_qt/logic/browse.h"
 #include "editor_qt/logic/mapping_page.h"
 #include "editor_qt/logic/numbers.h"
 #include "editor_qt/logic/transform.h"
@@ -204,9 +205,17 @@ namespace gmx::editor
 				property.kind = key.kind;
 				property.value = value;
 				property.icon = key.icon;
+				property.library = LibraryOf(key.type);
+				if (property.library)
+				{
+					property.item = LibraryName(*property.library, value);
+					property.valueOf = [library = *property.library, type = key.type](const std::string& item) { return KeyValueOf(library, type, item); };
+				}
 				property.choices = key.choices;
+				property.typed = key.kind == Property::Kind::Choice;
 				if (key.kind == Property::Kind::Number)
 				{
+					property.wholeSteps = key.type == FgdType::Integer;
 					const auto number = ParseNumber(value);
 					// text in a number's place is kept as it is
 					if (number || value.empty())
@@ -214,16 +223,22 @@ namespace gmx::editor
 					else
 						property.kind = Property::Kind::Text;
 				}
-				property.set = [&editor, id = object.id, name = key.name](const Value& to, bool again) {
-					const auto* text = std::get_if<std::string>(&to);
-					SetKey(editor, id, name, text ? *text : NumberText(std::get<double>(to)), again);
-				};
+				if (!key.readOnly)
+				{
+					property.set = [&editor, id = object.id, name = key.name](const Value& to, bool again) {
+						const auto* text = std::get_if<std::string>(&to);
+						SetKey(editor, id, name, text ? *text : NumberText(std::get<double>(to)), again);
+					};
+				}
 				panel.rows.push_back(Row(key.text, {std::move(property)}));
 			};
 			if (info)
 			{
 				for (const auto& key : info->keys)
 				{
+					// the object's own place has them
+					if (key.name == "origin" || key.name == "angles")
+						continue;
 					const auto* value = KeyOf(entity, key.name);
 					add(key, value ? value->Str() : key.fallback);
 				}
@@ -233,7 +248,7 @@ namespace gmx::editor
 				if (name == "spawnflags" && info && !info->flags.empty())
 					continue;
 				if (!info || std::ranges::none_of(info->keys, [&](const EntityInfo::Key& key) { return key.name == name; }))
-					add({name.Str(), name.Str(), Property::Kind::Text, {}, {}, {}}, value);
+					add({name.Str(), name.Str()}, value);
 			}
 			return panel;
 		}
@@ -261,7 +276,7 @@ namespace gmx::editor
 		PropertyPanel OutputsPanel(Editor& editor, const Object& object, const EntityInfo* info)
 		{
 			PropertyPanel panel{"Outputs", {}, true, nullptr, nullptr};
-			panel.add = [&editor, id = object.id, name = info && !info->outputs.empty() ? info->outputs.front() : std::string()] {
+			panel.add = [&editor, id = object.id, name = info && !info->outputs.empty() ? info->outputs.front().name : std::string()] {
 				const auto count = editor.Map().Objects().Find(id)->entity->outputs.size();
 				editor.pickedOutput = static_cast<int>(count);
 				ChangeEntity(editor, "Outputs", false, id, [&](Entity& entity) { entity.outputs.push_back({name, {}, {}, {}, 0.0, -1}); });
@@ -338,8 +353,9 @@ namespace gmx::editor
 			Property property;
 			property.kind = Property::Kind::Choice;
 			property.value = object.entity->classname.Str();
-			for (const auto& [name, info] : editor.entities.All())
-				property.choices.push_back({name, name});
+			// a mesh stays one
+			property.choices = editor.entities.Classes(object.shape.index() > 0, object.entity->classname.Str());
+			property.typed = true;
 			property.set = [&editor, id = object.id](const Value& to, bool) {
 				ChangeEntity(editor, "Class", false, id, [&](Entity& entity) { entity.classname = std::get<std::string>(to); });
 			};

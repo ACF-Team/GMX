@@ -60,10 +60,10 @@ namespace gmx::editor
 
 	Editor::Editor()
 	{
-		libraries[0] = {"Materials", "material", {}};
-		libraries[1] = {"Models", "box", {}};
-		libraries[2] = {"Entities", "entity", {}};
-		libraries[3] = {"Sounds", "sound", {}};
+		libraries[0] = {"Materials", "material"};
+		libraries[1] = {"Models", "box"};
+		libraries[2] = {"Entities", "entity"};
+		libraries[3] = {"Sounds", "sound"};
 		Open(LoadedMap::New());
 		AddCommands();
 		AddViewCommands();

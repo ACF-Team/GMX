@@ -55,6 +55,23 @@ namespace gmx::editor
 		return false;
 	}
 
+	SearchWords::SearchWords(std::string_view typed)
+	{
+		const auto lowered = Lowered(typed);
+		for (std::size_t at = 0; at < lowered.size();)
+		{
+			const auto end = std::min(lowered.find(' ', at), lowered.size());
+			if (end > at)
+				words_.push_back(lowered.substr(at, end - at));
+			at = end + 1;
+		}
+	}
+
+	bool SearchWords::In(std::string_view text) const
+	{
+		return std::ranges::all_of(words_, [&](const std::string& word) { return HasText(text, word); });
+	}
+
 	PropertyPanels Search(PropertyPanels panels, std::string_view text)
 	{
 		if (text.empty())

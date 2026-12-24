@@ -137,10 +137,14 @@ namespace gmx::editor
 		const auto was = std::exchange(editor.pointer, at);
 		if (library == 0)
 			editor.Start(std::make_unique<PaintOperation>(item, at.shift));
-		else if (library == 2 && editor.mode == Mode::Object && !IsSolidClass(item))
+		else if (editor.mode == Mode::Object && (library == 1 || (library == 2 && !editor.entities.IsSolid(item))))
 		{
 			const bool side = SideAxesOf(at.view->camera).has_value();
-			editor.Start(std::make_unique<PlaceEntityOperation>(item, SpotAt(editor, at, at.view->camera.target), !side));
+			const auto spot = SpotAt(editor, at, at.view->camera.target);
+			if (library == 1)
+				editor.Start(PropWith(editor, item, spot, !side));
+			else
+				editor.Start(std::make_unique<PlaceEntityOperation>(item, spot, !side));
 		}
 		editor.pointer = was;
 	}

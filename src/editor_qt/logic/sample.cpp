@@ -166,40 +166,47 @@ namespace gmx::editor
 
 		EntityInfo::Key Setting(const char* name, const char* text, Kind kind = Kind::Text, const char* fallback = "", const char* icon = "")
 		{
-			return {name, text, kind, fallback, {}, icon};
+			return {name, text, kind, fallback, {}, icon, *icon ? FgdType::Sound : FgdType::String};
+		}
+
+		/// Something to browse
+		void MakeUpContent(Editor& editor)
+		{
+			const auto name = Setting("targetname", "Name");
+			editor.entities.Add({"func_door",
+				{name, Setting("speed", "Speed", Kind::Number, "100"), Setting("movedir", "Move Direction", Kind::Text, "0 0 0"), Setting("lip", "Lip", Kind::Number, "0"),
+					Setting("wait", "Delay Before Reset", Kind::Number, "4"), Setting("noise1", "Start Sound", Kind::Text, "", "sound"), Setting("rendercolor", "Render Color", Kind::Color, "255 255 255")},
+				{{1, "Starts Open", false}, {1024, "Touch Opens", false}, {32, "Toggle", false}}, {"Open", "Close", "Toggle", "Lock", "Unlock"},
+				{"OnOpen", "OnClose", "OnFullyOpen", "OnFullyClosed"}, EntityInfo::Kind::Solid});
+			editor.entities.Add({"trigger_multiple", {name, Setting("wait", "Delay Before Reset", Kind::Number, "1")}, {{1, "Clients", true}, {2, "NPCs", false}, {8, "Physics Objects", false}},
+				{"Enable", "Disable"}, {"OnTrigger", "OnStartTouch", "OnEndTouch"}, EntityInfo::Kind::Solid});
+			editor.entities.Add({"light", {name, Setting("_light", "Brightness", Kind::Text, "255 255 255 200"), Setting("style", "Appearance", Kind::Number, "0")}, {{1, "Initially dark", false}},
+				{"TurnOn", "TurnOff", "Toggle"}, {}});
+			editor.entities.Add({"light_environment", {Setting("pitch", "Pitch", Kind::Number, "0"), Setting("_light", "Brightness", Kind::Text, "255 255 255 200")}, {}, {}, {}});
+			editor.entities.Add({"logic_relay", {name}, {{1, "Only trigger once", false}, {2, "Allow fast retrigger", false}}, {"Trigger", "Enable", "Disable"}, {"OnTrigger", "OnSpawn"}});
+			editor.entities.Add({"ambient_generic", {name, Setting("message", "Sound Name", Kind::Text, "", "sound"), Setting("health", "Volume", Kind::Number, "10")}, {{1, "Play everywhere", false}},
+				{"PlaySound", "StopSound"}, {}});
+			editor.entities.Add({"info_player_start", {}, {}, {}, {}});
+
+			editor.libraries[0].Set({"metal/metaldoor061a", "brick/brickwall017a", "brick/brickwall003a", "brick/brickwall031a", "concrete/concretefloor023a", "concrete/concretewall004a",
+				"plaster/plasterwall034a", "metal/metalroof005a", "wood/woodwall030a", "brick/brickwall045i", "nature/grassfloor002a", "concrete/concretefloor001a", "tools/toolstrigger", "tools/toolsnodraw",
+				"dev/dev_measuregeneric01", "concrete/concretefloor019a", "stone/stonewall025a", "wood/woodfloor006a", "metal/metaldoor028a", "concrete/concretewall071a", "plaster/plasterwall003a",
+				"metal/metaldoor013a", "building_template/building_template002a", "tools/toolsclip", "tools/toolsskybox", "glass/glasswindow007a", "tile/tilefloor001a"});
+			editor.libraries[1].Set({"props_c17/oildrum001.mdl", "props_junk/wood_crate001a.mdl", "props_junk/wood_crate002a.mdl", "props_wasteland/barricade001a.mdl"});
+			std::vector<std::string> classes;
+			for (const auto& [classname, info] : editor.entities.All())
+				classes.push_back(classname);
+			editor.libraries[2].Set(std::move(classes));
+			editor.libraries[3].Set({"doors/door_metal_large_open1.wav", "ambient/atmosphere/city_beacon_loop1.wav"});
+
+			editor.fgds = {{"garrysmod.fgd", "Garry's Mod", true}, {"gmx.fgd", "GMX", true}, {"my_addon.fgd", "my_addon", true}};
 		}
 	}
 
 	void OpenSample(Editor& editor, std::size_t crates)
 	{
-		const auto name = Setting("targetname", "Name");
-		editor.entities.Add({"func_door",
-			{name, Setting("speed", "Speed", Kind::Number, "100"), Setting("movedir", "Move Direction", Kind::Text, "0 0 0"), Setting("lip", "Lip", Kind::Number, "0"),
-				Setting("wait", "Delay Before Reset", Kind::Number, "4"), Setting("noise1", "Start Sound", Kind::Text, "", "sound"), Setting("rendercolor", "Render Color", Kind::Color, "255 255 255")},
-			{{1, "Starts Open", false}, {1024, "Touch Opens", false}, {32, "Toggle", false}}, {"Open", "Close", "Toggle", "Lock", "Unlock"},
-			{"OnOpen", "OnClose", "OnFullyOpen", "OnFullyClosed"}});
-		editor.entities.Add({"trigger_multiple", {name, Setting("wait", "Delay Before Reset", Kind::Number, "1")}, {{1, "Clients", true}, {2, "NPCs", false}, {8, "Physics Objects", false}},
-			{"Enable", "Disable"}, {"OnTrigger", "OnStartTouch", "OnEndTouch"}});
-		editor.entities.Add({"light", {name, Setting("_light", "Brightness", Kind::Text, "255 255 255 200"), Setting("style", "Appearance", Kind::Number, "0")}, {{1, "Initially dark", false}},
-			{"TurnOn", "TurnOff", "Toggle"}, {}});
-		editor.entities.Add({"light_environment", {Setting("pitch", "Pitch", Kind::Number, "0"), Setting("_light", "Brightness", Kind::Text, "255 255 255 200")}, {}, {}, {}});
-		editor.entities.Add({"logic_relay", {name}, {{1, "Only trigger once", false}, {2, "Allow fast retrigger", false}}, {"Trigger", "Enable", "Disable"}, {"OnTrigger", "OnSpawn"}});
-		editor.entities.Add({"ambient_generic", {name, Setting("message", "Sound Name", Kind::Text, "", "sound"), Setting("health", "Volume", Kind::Number, "10")}, {{1, "Play everywhere", false}},
-			{"PlaySound", "StopSound"}, {}});
-		editor.entities.Add({"info_player_start", {}, {}, {}, {}});
-
-		editor.libraries[0].items = {"metal/metaldoor061a", "brick/brickwall017a", "brick/brickwall003a", "brick/brickwall031a", "concrete/concretefloor023a", "concrete/concretewall004a",
-			"plaster/plasterwall034a", "metal/metalroof005a", "wood/woodwall030a", "brick/brickwall045i", "nature/grassfloor002a", "concrete/concretefloor001a", "tools/toolstrigger", "tools/toolsnodraw",
-			"dev/dev_measuregeneric01", "concrete/concretefloor019a", "stone/stonewall025a", "wood/woodfloor006a", "metal/metaldoor028a", "concrete/concretewall071a", "plaster/plasterwall003a",
-			"metal/metaldoor013a", "building_template/building_template002a", "tools/toolsclip", "tools/toolsskybox", "glass/glasswindow007a", "tile/tilefloor001a"};
-		editor.libraries[1].items = {"props_c17/oildrum001.mdl", "props_junk/wood_crate001a.mdl", "props_junk/wood_crate002a.mdl", "props_wasteland/barricade001a.mdl"};
-		editor.libraries[2].items.clear();
-		for (const auto& [classname, info] : editor.entities.All())
-			editor.libraries[2].items.push_back(classname);
-		editor.libraries[3].items = {"doors/door_metal_large_open1.wav", "ambient/atmosphere/city_beacon_loop1.wav"};
-
-		editor.fgds = {{"garrysmod.fgd", "Garry's Mod", true}, {"gmx.fgd", "GMX", true}, {"my_addon.fgd", "my_addon", true}};
-
+		if (editor.entities.All().empty())
+			MakeUpContent(editor);
 		auto map = SampleMap(crates);
 		Id door, warehouse;
 		map->Objects().ForEach([&](const ObjectPtr& object) {

@@ -1,16 +1,22 @@
 #include "editor_qt/application.h"
 
 #include "editor/files.h"
+#include "editor/game_models.h"
 #include "editor_qt/area_host.h"
+#include "editor_qt/browser.h"
 #include "editor_qt/drag.h"
 #include "editor_qt/game_views.h"
 #include "editor_qt/level_maker.h"
+#include "editor_qt/logic/content.h"
 #include "editor_qt/logic/live_meshes.h"
+#include "editor_qt/logic/pictures.h"
 #include "editor_qt/logic/settings.h"
 #include "editor_qt/logic/view_picture.h"
 #include "editor_qt/look.h"
 #include "editor_qt/object_panel.h"
 #include "editor_qt/preferences.h"
+#include "editor_qt/sound_player.h"
+#include "editor_qt/swatch.h"
 #include "editor_qt/view_panel.h"
 #include "editor_qt/widgets.h"
 #include "editor_qt/windows.h"
@@ -131,6 +137,9 @@ namespace gmx::editor
 	{
 		qApp->removeEventFilter(this);
 		afterSave_ = nullptr;
+		pictureOf = nullptr;
+		pictures_.reset();
+		content_.reset();
 		threads_.clear();
 		delete preferences_;
 		// windows of pulled out panels go with their hosts
@@ -139,9 +148,80 @@ namespace gmx::editor
 		main_.reset();
 	}
 
+	QString Application::GameFolder() const
+	{
+		return Q(store.Get("game", GameViews::FindGame().toStdString()));
+	}
+
+	void Application::FindContent()
+	{
+		const auto game = GameFolder();
+		if (game.isEmpty())
+			return;
+		QFile fgd(":/editor/gmx.fgd");
+		(void)fgd.open(QIODevice::ReadOnly);
+		const auto kept = folder_.isEmpty() ? std::filesystem::path() : PathOf(folder_ + "/content");
+		content_ = std::make_unique<Content>(Content::Places{PathOf(game), fgd.readAll().toStdString(), kept}, [this] { Later([this] { TakeContent(); }); });
+		content_->Find();
+		const int size = Look::Get().Scale() > 1.25 ? 256 : 128;
+		pictures_ = std::make_unique<MaterialPictures>(kept.empty() ? kept : kept / ("pictures" + std::to_string(size)), size, [this] {
+			Later([this] {
+				pictures_->TakeArrived();
+				editor.Tell(Editor::What::Pictures);
+			});
+		});
+		pictureOf = [this](const std::string& material) { return pictures_->Of(material); };
+		editor.window.textureSize = [this](const std::string& material) { return content_->SizeOf(material); };
+		editor.window.modelInfo = [this](const std::string& model) { return content_->Files() ? ReadModelInfo(*content_->Files(), model) : std::nullopt; };
+	}
+
+	void Application::TakeContent()
+	{
+		const auto before = content_->Files();
+		content_->Take(editor, store);
+		if (content_->Files() != before)
+			pictures_->Use(content_->Files());
+	}
+
+	void Application::PlaySound(const std::string& sound)
+	{
+		const bool again = player_ && player_->IsPlaying() && playing_ == sound;
+		if (player_)
+			player_->Stop();
+		// no sounds out of nowhere
+		if (again || background || !content_ || !content_->Files())
+			return;
+		if (!player_)
+			player_ = std::make_unique<SoundPlayer>(folder_.isEmpty() ? QDir::tempPath() + "/gmx_editor" : folder_ + "/content");
+		playing_ = sound;
+		// reading a long one takes a while
+		content_->ReadSound(sound, [this, sound](const std::shared_ptr<const Content::Sound>& read) {
+			Later([this, sound, read] {
+				if (playing_ == sound && player_)
+					player_->Play(read->bytes, Q(read->type));
+			});
+		});
+	}
+
+	void Application::TurnFgd(std::size_t which, bool on)
+	{
+		SetFgd(editor, store, which, on);
+		SavePreferences();
+		if (content_)
+			content_->ReadFgds(editor.fgds);
+	}
+
+	void Application::AddFgd(const std::string& file)
+	{
+		editor::AddFgd(editor, store, file);
+		SavePreferences();
+		if (content_)
+			content_->ReadFgds(editor.fgds);
+	}
+
 	void Application::UseGame()
 	{
-		const auto game = Q(store.Get("game", GameViews::FindGame().toStdString()));
+		const auto game = GameFolder();
 		if (game.isEmpty() || folder_.isEmpty())
 			return;
 		QDir().mkpath(folder_);
@@ -150,7 +230,8 @@ namespace gmx::editor
 		if (!game_)
 			return ShowMessage(error);
 		makePicture = [this] { return game_->Make(); };
-		editor.window.textureSize = [this](const std::string& material) { return game_->MaterialSize(material); };
+		if (!content_)
+			editor.window.textureSize = [this](const std::string& material) { return game_->MaterialSize(material); };
 		meshes_ = std::make_unique<LiveMeshes>(editor, game_->Meshes());
 		levels_ = LevelMaker::Make(editor, game);
 		if (levels_)
@@ -192,13 +273,18 @@ namespace gmx::editor
 			return;
 		if (levels_ && levels_->Want())
 			return game_->SetLevel({});
-		// a big one compiled before, beside it
+		// a big one compiled before
+		levelObjects_ = editor.Map().Objects();
+		game_->SetLevel(CompiledMap());
+	}
+
+	std::filesystem::path Application::CompiledMap() const
+	{
 		auto file = editor.File() ? editor.File()->Path() : std::filesystem::path();
 		std::error_code error;
 		if (!file.empty() && !std::filesystem::exists(file.replace_extension(".bsp"), error))
 			file.clear();
-		levelObjects_ = editor.Map().Objects();
-		game_->SetLevel(file);
+		return file;
 	}
 
 	void Application::Hook()
@@ -380,7 +466,7 @@ namespace gmx::editor
 	{
 		flush_->stop();
 		const auto told = std::exchange(told_, 0);
-		for (unsigned i = 0; i < 6; ++i)
+		for (unsigned i = 0; i < 8; ++i)
 		{
 			if (!(told & (1u << i)))
 				continue;
@@ -389,14 +475,18 @@ namespace gmx::editor
 			{
 				ShowLevel();
 				main_->ForgetCameras();
-				TakeFgds(editor, store);
+				if (content_)
+					content_->UseMap(CompiledMap());
+				else
+					TakeFgds(editor, store);
 			}
 			if (what == Editor::What::Objects && levels_ && editor.TakeCompiledChanged())
 				levels_->Want();
 			for (auto* host : std::vector(hosts_))
 				host->Tell(what);
+			TellBrowsing(what);
 		}
-		if (told & ~(1u << static_cast<unsigned>(Editor::What::View)))
+		if (told & ~(1u << static_cast<unsigned>(Editor::What::View) | 1u << static_cast<unsigned>(Editor::What::Pictures)))
 			main_->Tell(Editor::What::Tools);
 		if (told & (1u << static_cast<unsigned>(Editor::What::View)) && !cameras_->isActive())
 			cameras_->start(5000);

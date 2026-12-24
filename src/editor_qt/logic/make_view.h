@@ -120,5 +120,7 @@ namespace gmx::editor
 	/// Three numbers under each other
 	PropertyRow VectorSetting(std::string label, const math::Vector3d& value, double step, bool wholeSteps, double low, std::function<void(const math::Vector3d&, bool)> set);
 	Property ChoiceSetting(std::vector<Choice> choices, std::string value, std::function<void(const std::string&)> set);
+	/// One whose class can be typed in as well
+	Property ClassSetting(std::vector<Choice> choices, std::string value, std::function<void(const std::string&)> set);
 	PropertyRow SettingRow(std::string label, Property property);
 }

@@ -204,7 +204,12 @@ namespace gmx::editor
 
 	void PropertiesPanel::Tell(Editor::What what)
 	{
-		if (what != Editor::What::View && what != Editor::What::Rows)
+		if (what == Editor::What::Pictures)
+		{
+			for (auto* each : findChildren<QWidget*>())
+				each->update();
+		}
+		else if (what != Editor::What::View && what != Editor::What::Rows)
 			Fill();
 	}
 }

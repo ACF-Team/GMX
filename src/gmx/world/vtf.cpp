@@ -78,7 +78,14 @@ namespace gmx::world
 		return static_cast<std::size_t>(std::max(1, width)) * static_cast<std::size_t>(std::max(1, height)) * 4;
 	}
 
-	std::expected<Texture, std::string> ParseVtf(std::span<const std::uint8_t> vtf)
+	std::array<int, 2> VtfSize(std::span<const std::uint8_t> vtf)
+	{
+		if (vtf.size() < 64 || std::memcmp(vtf.data(), "VTF", 4) != 0)
+			return {};
+		return {At<std::uint16_t>(vtf, Width), At<std::uint16_t>(vtf, Height)};
+	}
+
+	std::expected<Texture, std::string> ParseVtf(std::span<const std::uint8_t> vtf, int most)
 	{
 		if (vtf.size() < 64 || std::memcmp(vtf.data(), "VTF", 4) != 0)
 			return std::unexpected("not a VTF");
@@ -101,7 +108,9 @@ namespace gmx::world
 		std::size_t texelBytes = 0;
 		switch (format)
 		{
-		case 13: out.format = TexelFormat::Dxt1; break;
+		case 13:
+		case 20: // with a bit of alpha, as all are read
+			out.format = TexelFormat::Dxt1; break;
 		case 14: out.format = TexelFormat::Dxt3; break;
 		case 15: out.format = TexelFormat::Dxt5; break;
 		default:
@@ -162,23 +171,27 @@ namespace gmx::world
 			// past the end, the next mip fails
 			auto copies = static_cast<std::size_t>(frames) * static_cast<std::size_t>(faces) * static_cast<std::size_t>(depth);
 			at = size && copies > (vtf.size() - at) / size ? vtf.size() + 1 : at + size * copies;
+			if (most > 0 && std::max(out.width >> level, out.height >> level) >= most)
+			{
+				out.width = std::max(1, out.width >> level);
+				out.height = std::max(1, out.height >> level);
+				break;
+			}
 		}
 		for (auto it = smallestFirst.rbegin(); it != smallestFirst.rend(); ++it)
 			out.mips.push_back(std::move(*it));
 		return out;
 	}
 
-	std::array<float, 4> MeanColour(const Texture& texture, float u0, float v0, float u1, float v1)
+	namespace
 	{
-		std::array<float, 4> out{};
-		if (texture.mips.empty() || texture.width < 4 || texture.height < 4)
-			return out;
-		const auto& bytes = texture.mips[0];
-		const bool plain = texture.format == TexelFormat::Bgra8;
-		const auto blockBytes = texture.format == TexelFormat::Dxt1 ? 8u : 16u;
-		const auto across = static_cast<std::size_t>((texture.width + 3) / 4);
-		auto texel = [&](int x, int y) -> std::array<int, 4> {
-			if (plain)
+		/// Red, green, blue and alpha in the first mip
+		std::array<int, 4> TexelAt(const Texture& texture, int x, int y)
+		{
+			const auto& bytes = texture.mips[0];
+			const auto blockBytes = texture.format == TexelFormat::Dxt1 ? 8u : 16u;
+			const auto across = static_cast<std::size_t>((texture.width + 3) / 4);
+			if (texture.format == TexelFormat::Bgra8)
 			{
 				const auto* at = bytes.data() + (static_cast<std::size_t>(y) * static_cast<std::size_t>(texture.width) + static_cast<std::size_t>(x)) * 4;
 				return {at[2], at[1], at[0], at[3]};
@@ -215,7 +228,32 @@ namespace gmx::world
 					colour[3] = 0;
 			}
 			return colour;
-		};
+		}
+	}
+
+	std::vector<std::uint8_t> Decoded(const Texture& texture)
+	{
+		if (texture.mips.empty() || texture.format == TexelFormat::Bgra8)
+			return texture.mips.empty() ? std::vector<std::uint8_t>() : texture.mips[0];
+		std::vector<std::uint8_t> out(MipBytes(TexelFormat::Bgra8, texture.width, texture.height));
+		auto* to = out.data();
+		for (int y = 0; y < texture.height; ++y)
+		{
+			for (int x = 0; x < texture.width; ++x, to += 4)
+			{
+				const auto texel = TexelAt(texture, x, y);
+				for (std::size_t k = 0; k < 4; ++k)
+					to[k] = static_cast<std::uint8_t>(texel[k < 3 ? 2 - k : 3]);
+			}
+		}
+		return out;
+	}
+
+	std::array<float, 4> MeanColour(const Texture& texture, float u0, float v0, float u1, float v1)
+	{
+		std::array<float, 4> out{};
+		if (texture.mips.empty() || texture.width < 4 || texture.height < 4)
+			return out;
 		const int x0 = std::clamp(static_cast<int>(u0 * static_cast<float>(texture.width)), 0, texture.width - 1);
 		const int x1 = std::clamp(static_cast<int>(u1 * static_cast<float>(texture.width)), x0 + 1, texture.width);
 		const int y0 = std::clamp(static_cast<int>(v0 * static_cast<float>(texture.height)), 0, texture.height - 1);
@@ -226,7 +264,7 @@ namespace gmx::world
 		{
 			for (int x = x0; x < x1; ++x)
 			{
-				auto colour = texel(x, y);
+				auto colour = TexelAt(texture, x, y);
 				if (colour[3] < 128)
 					continue;
 				opaque += 1.0;

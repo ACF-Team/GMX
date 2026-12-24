@@ -25,8 +25,6 @@ namespace gmx::editor
 	/// Those with a mesh of what's selected and isn't locked, in order of their ids
 	std::vector<ObjectPtr> SelectedMeshes(const Editor& editor);
 
-	/// Whether a class needs a mesh, by its name
-	bool IsSolidClass(std::string_view name);
 	/// With what its FGD says a new one has
 	std::shared_ptr<const Entity> NewEntity(const Editor& editor, std::string_view classname);
 

@@ -95,7 +95,7 @@ namespace gmx::editor
 			auto id = "add." + Lowered(NameOf(kind));
 			commands.Add({std::move(id), NameOf(kind), view_, {}, IconOf(kind), [this, kind] { Start(AddShapeAt(*this, kind)); }, seen});
 		}
-		commands.Add({"add.entity", "Entity", objects, {}, "entity", [this] { Start(AddEntityAt(*this)); }, [this] { return view && mode == Mode::Object && !IsSolidClass(EntityClass(*this)); }});
+		commands.Add({"add.entity", "Entity", objects, {}, "entity", [this] { Start(AddEntityAt(*this)); }, [this] { return view && mode == Mode::Object && !entities.IsSolid(EntityClass(*this)); }});
 		add("add.menu", "Add", view_, "Shift A", [this] { window.popup(AddMenu(mode)); }, [this, seen] { return seen() && window.popup; });
 
 		auto meshes = [this](std::size_t least, auto&& which) {

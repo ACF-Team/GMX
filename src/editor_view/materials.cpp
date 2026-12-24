@@ -68,79 +68,6 @@ namespace gmx::editor_view
 			return create != nullptr;
 		}
 
-		bool IsThere(const std::string& path)
-		{
-			return GetFileAttributesA(path.c_str()) != INVALID_FILE_ATTRIBUTES;
-		}
-
-		void AddFolder(const std::string& folder)
-		{
-			WIN32_FIND_DATAA found;
-			const auto search = FindFirstFileA((folder + "/*_dir.vpk").c_str(), &found);
-			if (search != INVALID_HANDLE_VALUE)
-			{
-				do
-				{
-					// a pack is named without its _dir
-					const std::string name = found.cFileName;
-					if (name != "fallbacks_dir.vpk")
-						AddFiles(folder + "/" + name.substr(0, name.size() - 8) + ".vpk");
-				} while (FindNextFileA(search, &found));
-				FindClose(search);
-			}
-			AddFiles(folder);
-		}
-
-		/// garrysmod's own first, then addons', then the engine's and the mounted games'
-		void AddGameFiles(const std::string& game)
-		{
-			AddFolder(game + "/garrysmod");
-			WIN32_FIND_DATAA found;
-			const auto search = FindFirstFileA((game + "/garrysmod/addons/*").c_str(), &found);
-			if (search != INVALID_HANDLE_VALUE)
-			{
-				do
-				{
-					if ((found.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) && found.cFileName[0] != '.')
-						AddFiles(game + "/garrysmod/addons/" + found.cFileName);
-				} while (FindNextFileA(search, &found));
-				FindClose(search);
-			}
-			AddFolder(game + "/sourceengine");
-			AddFolder(game + "/platform");
-			auto* mounts = new KeyValues("mountcfg");
-			if (mounts->LoadFromFile(files, "cfg/mount.cfg", "GAME"))
-			{
-				for (auto* each = mounts->GetFirstValue(); each; each = each->GetNextValue())
-				{
-					if (IsThere(each->GetString()))
-						AddFolder(each->GetString());
-				}
-			}
-			mounts->deleteThis();
-			struct Depot
-			{
-				const char* name;
-				const char* folder;
-			};
-			const Depot depots[] = {{"cstrike", "Counter-Strike Source/cstrike"}, {"dod", "Day of Defeat Source/dod"}, {"ep2", "Half-Life 2/ep2"}, {"episodic", "Half-Life 2/episodic"},
-				{"hl2", "Half-Life 2/hl2"}, {"hl2mp", "Half-Life 2 Deathmatch/hl2mp"}, {"lostcoast", "Half-Life 2/lostcoast"}, {"portal", "Portal/portal"},
-				{"tf", "Team Fortress 2/tf"}};
-			auto* mounted = new KeyValues("gamedepotsystem");
-			if (mounted->LoadFromFile(files, "cfg/mountdepots.txt", "GAME"))
-			{
-				for (const auto& depot : depots)
-				{
-					const auto folder = game + "/../" + depot.folder;
-					if (mounted->GetInt(depot.name) && IsThere(folder))
-						AddFolder(folder);
-				}
-			}
-			mounted->deleteThis();
-			// stands in for what no mounted game has
-			AddFiles(game + "/garrysmod/fallbacks.vpk");
-		}
-
 		IMaterial* MakeColored(const char* name, ColorPass pass)
 		{
 			auto* values = new KeyValues("UnlitGeneric");
@@ -311,7 +238,7 @@ namespace gmx::editor_view
 		std::fflush(logFile);
 	}
 
-	std::string StartMaterials(void* window, const std::string& game, const std::string& log)
+	std::string StartMaterials(void* window, const std::vector<std::string>& places, const std::string& log)
 	{
 		logFile = std::fopen(log.c_str(), "w");
 		SpewOutputFunc(Spew);
@@ -330,8 +257,9 @@ namespace gmx::editor_view
 		files->Connect(Factory);
 		files->Init();
 		const auto started = GetTickCount64();
-		AddGameFiles(game);
-		WriteLog("files of " + game + " in " + std::to_string(GetTickCount64() - started) + " ms");
+		for (const auto& place : places)
+			AddFiles(place);
+		WriteLog(std::to_string(places.size()) + " places with files in " + std::to_string(GetTickCount64() - started) + " ms");
 		materials->SetShaderAPI("gmx_shaderapi.dll");
 		materials->SetAdapter(0, 0);
 		if (!materials->Connect(Factory) || materials->Init() != INIT_OK)

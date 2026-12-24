@@ -87,6 +87,17 @@ namespace gmx::editor
 		return {text.begin(), text.end()};
 	}
 
+	std::string SlashedOf(const std::filesystem::path& path)
+	{
+		auto text = path.generic_u8string();
+		return {text.begin(), text.end()};
+	}
+
+	std::filesystem::path PathOf(std::string_view text)
+	{
+		return std::u8string(text.begin(), text.end());
+	}
+
 	std::string ReadFile(const std::filesystem::path& path)
 	{
 		std::unique_ptr<std::FILE, decltype([](std::FILE* file) { std::fclose(file); })> file(Open(path, "rb"));

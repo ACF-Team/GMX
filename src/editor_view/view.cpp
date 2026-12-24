@@ -1,6 +1,8 @@
 #include "editor_view/materials.h"
 #include "editor_view/view_api.h"
 
+#include "editor/files.h"
+#include "editor/game_places.h"
 #include "gmx/client/air.h"
 #include "gmx/client/level_renderer.h"
 #include "gmx/client/level_view.h"
@@ -290,7 +292,17 @@ namespace gmx::editor_view
 		public:
 			bool Start(void* window, const char* game, const char* log) override
 			{
-				error_ = StartMaterials(window, game, log);
+				std::vector<std::string> places;
+				for (const auto& place : editor::PlacesOf(editor::PathOf(game)))
+				{
+					// a pack is named without its _dir
+					auto path = place.path.string();
+					if (place.kind == editor::GamePlace::Kind::Vpk)
+						path.erase(path.size() - std::string_view("_dir.vpk").size(), std::string_view("_dir").size());
+					if (place.kind != editor::GamePlace::Kind::Gma)
+						places.push_back(std::move(path));
+				}
+				error_ = StartMaterials(window, places, log);
 				if (!error_.empty())
 					return false;
 				Log::AddSink(std::make_unique<Sink>());

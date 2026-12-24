@@ -111,7 +111,7 @@ add_executable(gmx_editor_tests
 	${PROJECT_SOURCE_DIR}/src/gmx/math/transform.cpp
 	${PROJECT_SOURCE_DIR}/src/gmx/world/atmosphere.cpp
 	${PROJECT_SOURCE_DIR}/src/gmx/world/heavens.cpp
-	${PROJECT_SOURCE_DIR}/src/gmx/world/keyvalue_text.cpp
+	editor/content_tests.cpp
 	editor/document_tests.cpp
 	editor/edge_operations_tests.cpp
 	editor/edge_tools_tests.cpp
@@ -144,7 +144,8 @@ add_executable(gmx_editor_tests
 	editor/transform_tests.cpp
 	editor/window_logic_tests.cpp
 )
-target_compile_definitions(gmx_editor_tests PRIVATE GMX_EDITOR_THEMES_DIR="${PROJECT_SOURCE_DIR}/src/editor_qt/themes")
+target_compile_definitions(gmx_editor_tests PRIVATE GMX_EDITOR_THEMES_DIR="${PROJECT_SOURCE_DIR}/src/editor_qt/themes"
+	GMX_EDITOR_FILES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/editor/files")
 target_link_libraries(gmx_editor_tests PRIVATE gmx_editor_logic GTest::gtest_main)
 gmx_configure_target(gmx_editor_tests)
 target_compile_options(gmx_editor_tests PRIVATE $<$<CXX_COMPILER_ID:GNU>:-Wno-dangling-else>)

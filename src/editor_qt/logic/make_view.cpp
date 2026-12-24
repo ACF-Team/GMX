@@ -370,6 +370,13 @@ namespace gmx::editor
 		return choice;
 	}
 
+	Property ClassSetting(std::vector<Choice> choices, std::string value, std::function<void(const std::string&)> set)
+	{
+		auto setting = ChoiceSetting(std::move(choices), std::move(value), std::move(set));
+		setting.typed = true;
+		return setting;
+	}
+
 	PropertyRow SettingRow(std::string label, Property property)
 	{
 		PropertyRow row;

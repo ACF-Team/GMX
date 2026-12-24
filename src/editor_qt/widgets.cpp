@@ -2,6 +2,8 @@
 
 #include "editor_qt/drag.h"
 #include "editor_qt/logic/numbers.h"
+#include "editor_qt/browser.h"
+#include "editor_qt/choice_list.h"
 #include "editor_qt/look.h"
 
 #include <QApplication>
@@ -148,7 +150,7 @@ namespace gmx::editor
 				const bool typed = line_->hasFocus() && line_->isModified();
 				property_ = property;
 				line_->setReadOnly(!property.set);
-				line_->setTextMargins(property.icon.empty() ? -2 : Look::Get().Px(20), 0, 0, 0);
+				line_->setTextMargins(-2, 0, property.icon.empty() ? 0 : Look::Get().Px(24), 0);
 				const auto text = Q(std::get<std::string>(property.value));
 				if (!typed && line_->text() != text)
 				{
@@ -169,7 +171,17 @@ namespace gmx::editor
 			bool eventFilter(QObject*, QEvent* event) override
 			{
 				const auto& look = Look::Get();
-				const QRect icon(look.Px(8), look.Px(4), look.Px(16), look.Px(16));
+				const QRect icon(line_->width() - look.Px(24), look.Px(4), look.Px(16), look.Px(16));
+				const auto overIcon = [&] { return property_.library && property_.set && static_cast<QMouseEvent*>(event)->position().x() >= icon.x() - look.Px(4); };
+				if (event->type() == QEvent::MouseMove && !(static_cast<QMouseEvent*>(event)->buttons() & Qt::LeftButton))
+					line_->setCursor(overIcon() ? Qt::ArrowCursor : Qt::IBeamCursor);
+				if ((event->type() == QEvent::MouseButtonPress || event->type() == QEvent::MouseButtonDblClick) && overIcon())
+				{
+					HideTip();
+					if (static_cast<QMouseEvent*>(event)->button() == Qt::LeftButton)
+						BrowseFrom(*this, *property_.library, property_.item, [set = property_.set, of = property_.valueOf](const std::string& item, bool again) { set(of ? of(item) : item, again); });
+					return true;
+				}
 				if (event->type() == QEvent::Enter && !line_->hasFocus() && look.TextWidth(line_->text()) > line_->width() - look.Px(property_.icon.empty() ? 18 : 39))
 					ShowTip({line_->mapToGlobal(QPoint()), line_->size()}, line_->text(), {});
 				if (event->type() == QEvent::Leave || event->type() == QEvent::MouseButtonPress)
@@ -187,8 +199,8 @@ namespace gmx::editor
 					if (!line_->hasFocus())
 					{
 						DrawBox(painter, line_->rect(), look(line_->underMouse() && property_.set ? Color::FieldHover : Color::Field), look(Color::Line));
-						const int start = property_.icon.empty() ? look.Px(9) : look.Px(30);
-						look.Text(painter, line_->rect().adjusted(start, 0, -look.Px(9), 0), line_->text(), look(property_.set ? Color::Text : Color::Dim));
+						const int end = property_.icon.empty() ? look.Px(9) : look.Px(28);
+						look.Text(painter, line_->rect().adjusted(look.Px(9), 0, -end, 0), line_->text(), look(property_.set ? Color::Text : Color::Dim));
 					}
 					if (!property_.icon.empty())
 						look.Icon(painter, Q(property_.icon), icon, look(Color::Dim));
@@ -379,7 +391,11 @@ namespace gmx::editor
 
 			void mousePressEvent(QMouseEvent* event) override
 			{
-				if (event->button() == Qt::LeftButton && property_.set)
+				if (event->button() != Qt::LeftButton || !property_.set)
+					return;
+				if (property_.typed)
+					new ChoiceList(*this, property_.choices, std::get<std::string>(property_.value), [set = property_.set](const std::string& to) { set(to, false); });
+				else
 					ChooseFrom(*this, property_.choices, std::get<std::string>(property_.value), [set = property_.set](const std::string& to) { set(to, false); });
 			}
 
@@ -475,6 +491,13 @@ namespace gmx::editor
 				return {part(0), part(1), part(2)};
 			}
 
+			/// A light's brightness is after its colour
+			QString Rest() const
+			{
+				const auto parts = Q(std::get<std::string>(property_.value)).split(' ', Qt::SkipEmptyParts);
+				return parts.size() > 3 ? " " + parts.mid(3).join(' ') : QString();
+			}
+
 			void paintEvent(QPaintEvent*) override
 			{
 				QPainter painter(this);
@@ -488,9 +511,9 @@ namespace gmx::editor
 				auto* dialog = new QColorDialog(Now(), window());
 				dialog->setAttribute(Qt::WA_DeleteOnClose);
 				auto again = std::make_shared<bool>(false);
-				QObject::connect(dialog, &QColorDialog::currentColorChanged, this, [this, again](const QColor& color) {
+				QObject::connect(dialog, &QColorDialog::currentColorChanged, this, [this, again, rest = Rest()](const QColor& color) {
 					if (property_.set)
-						property_.set(QString("%1 %2 %3").arg(color.red()).arg(color.green()).arg(color.blue()).toStdString(), std::exchange(*again, true));
+						property_.set(QString("%1 %2 %3").arg(color.red()).arg(color.green()).arg(color.blue()).append(rest).toStdString(), std::exchange(*again, true));
 				});
 				QObject::connect(dialog, &QColorDialog::rejected, this, [this, again, was = property_.value] {
 					if (*again && property_.set)

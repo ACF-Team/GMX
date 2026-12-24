@@ -167,7 +167,7 @@ namespace gmx::editor
 				if (row_.pictures)
 				{
 					const int size = look.Px(26);
-					DrawSwatch(painter, {line.x() + look.Px(4), line.y() + (line.height() - size) / 2, size, size}, texts[0]);
+					DrawMaterial(painter, {line.x() + look.Px(4), line.y() + (line.height() - size) / 2, size, size}, texts[0]);
 					look.Text(painter, line.adjusted(look.Px(36), 0, -look.Px(8), 0), Q(texts.back()), color);
 					continue;
 				}

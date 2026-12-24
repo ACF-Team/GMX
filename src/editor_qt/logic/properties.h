@@ -2,6 +2,7 @@
 
 #include <functional>
 #include <limits>
+#include <optional>
 #include <string>
 #include <variant>
 #include <vector>
@@ -50,8 +51,15 @@ namespace gmx::editor
 		int decimals = 4;
 		std::string unit;
 		std::vector<Choice> choices;
+		/// Others can be typed in
+		bool typed = false;
 		/// At its right end. A check with one is a button of it, a letter for its text
 		std::string icon;
+		/// Clicking the icon picks from one of the browser's libraries: what's marked in it and what one that's picked is
+		/// here. None for a plain icon
+		std::optional<std::size_t> library = {};
+		std::string item = {};
+		std::function<std::string(const std::string& item)> valueOf = {};
 		/// A number at the right end of its field
 		bool atRight = false;
 		/// A number's field is filled up to it from min to max, by this power of how far it's filled. 0 for no filling
@@ -118,4 +126,16 @@ namespace gmx::editor
 	/// In lower case, ASCII only
 	bool HasText(std::string_view in, std::string_view lowered);
 	std::string Lowered(std::string_view text);
+
+	/// What's typed in a search: every word of it has to be there, in any order
+	class SearchWords
+	{
+	public:
+		explicit SearchWords(std::string_view typed);
+		bool None() const { return words_.empty(); }
+		bool In(std::string_view text) const;
+
+	private:
+		std::vector<std::string> words_;
+	};
 }

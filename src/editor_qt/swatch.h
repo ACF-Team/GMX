@@ -2,10 +2,17 @@
 
 #include <QPainter>
 
-#include <string_view>
+#include <functional>
+#include <memory>
+#include <string>
 
 namespace gmx::editor
 {
-	/// Stands for a material's picture: a colour and pattern of its name's own
-	void DrawSwatch(QPainter& painter, const QRect& rect, std::string_view name);
+	struct Picture;
+
+	/// A material's picture, null while it's on its way. Null itself when there's no game to have them from
+	inline std::function<std::shared_ptr<const Picture>(const std::string& material)> pictureOf;
+
+	/// A material's picture, or a colour and pattern of its name's own without a game. Checks are behind what can be seen through
+	void DrawMaterial(QPainter& painter, const QRect& rect, const std::string& name);
 }

@@ -269,11 +269,6 @@ namespace gmx::editor
 		return objects;
 	}
 
-	bool IsSolidClass(std::string_view name)
-	{
-		return name.starts_with("func_") || name.starts_with("trigger_");
-	}
-
 	std::shared_ptr<const Entity> NewEntity(const Editor& editor, std::string_view classname)
 	{
 		Entity entity;
@@ -372,7 +367,7 @@ namespace gmx::editor
 		if (to && to->entity)
 			class_ = to->entity->classname.Str();
 		else
-			class_ = IsSolidClass(editor.picked[2]) ? editor.picked[2] : DefaultSolid;
+			class_ = editor.entities.IsSolid(editor.picked[2]) ? editor.picked[2] : DefaultSolid;
 	}
 
 	void TieOperation::Do(Stage& stage, bool)
@@ -419,19 +414,11 @@ namespace gmx::editor
 
 	std::vector<PropertyRow> TieOperation::Settings(const Editor& editor, Changed changed)
 	{
-		std::vector<Choice> classes;
-		for (const auto& [name, info] : editor.entities.All())
-		{
-			if (IsSolidClass(name) || name == class_)
-				classes.push_back({name, name});
-		}
-		for (const std::string& name : {std::string(DefaultSolid), class_})
-		{
-			if (std::ranges::find(classes, name, &Choice::value) == classes.end())
-				classes.insert(classes.begin(), {name, name});
-		}
+		auto classes = editor.entities.Classes(true, class_);
+		if (std::ranges::find(classes, DefaultSolid, &Choice::value) == classes.end())
+			classes.insert(classes.begin(), {DefaultSolid, DefaultSolid});
 		std::vector<PropertyRow> rows;
-		rows.push_back(SettingRow("Class", ChoiceSetting(std::move(classes), class_, [this, changed](const std::string& to) {
+		rows.push_back(SettingRow("Class", ClassSetting(std::move(classes), class_, [this, changed](const std::string& to) {
 			class_ = to;
 			changed(false);
 		})));

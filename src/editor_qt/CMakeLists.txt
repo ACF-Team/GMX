@@ -1,11 +1,14 @@
 # The editor's window. logic/ has no Qt in it and is always built, for the tests
 set(logicSources
 	logic/areas.cpp
+	logic/browse.cpp
 	logic/brush_fields.cpp
 	logic/camera.cpp
 	logic/commands.cpp
+	logic/content.cpp
 	logic/edge_operations.cpp
 	logic/edited_view.cpp
+	logic/entity_info.cpp
 	logic/face_operations.cpp
 	logic/keys.cpp
 	logic/fly.cpp
@@ -27,6 +30,7 @@ set(logicSources
 	logic/numbers.cpp
 	logic/object_tree.cpp
 	logic/pages.cpp
+	logic/pictures.cpp
 	logic/poly_build.cpp
 	logic/properties.cpp
 	logic/proportional.cpp
@@ -108,6 +112,7 @@ if(WIN32)
 		set_target_properties(${target}_dll PROPERTIES MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>DLL" INTERPROCEDURAL_OPTIMIZATION_RELWITHDEBINFO OFF)
 	endfunction()
 	gmx_add_runtime_dll_copy(miniz)
+	gmx_add_runtime_dll_copy(stb_vorbis)
 	gmx_add_runtime_dll_copy(gmx_bsp)
 	gmx_add_runtime_dll_copy(gmx_editor)
 	gmx_add_runtime_dll_copy(gmx_editor_logic)
@@ -125,7 +130,9 @@ gmx_configure_target(gmx_editor_math)
 add_library(gmx_editor_window STATIC
 	application.cpp
 	area_host.cpp
+	browser.cpp
 	browser_panel.cpp
+	choice_list.cpp
 	drag.cpp
 	game_views.cpp
 	level_maker.cpp
@@ -135,6 +142,7 @@ add_library(gmx_editor_window STATIC
 	preferences.cpp
 	properties_panel.cpp
 	property_view.cpp
+	sound_player.cpp
 	swatch.cpp
 	view_panel.cpp
 	widgets.cpp
@@ -150,8 +158,9 @@ set_target_properties(gmx_editor_qt PROPERTIES OUTPUT_NAME gmx_editor WIN32_EXEC
 
 set_target_properties(gmx_editor_math gmx_editor_window gmx_editor_qt PROPERTIES MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>DLL" INTERPROCEDURAL_OPTIMIZATION_RELWITHDEBINFO OFF)
 
-# Icons, themes and the font, in the library
+# Icons, themes, the font and GMX's entities, in the library
 file(GLOB icons CONFIGURE_DEPENDS RELATIVE ${CMAKE_CURRENT_SOURCE_DIR} icons/*.svg)
+qt_add_resources(gmx_editor_window editor_fgd PREFIX /editor BASE ../hammer FILES ../hammer/gmx.fgd)
 qt_add_resources(gmx_editor_window editor_looks PREFIX /editor FILES ${icons} themes/light.theme themes/dark.theme)
 set_source_files_properties(${inter_font_SOURCE_DIR}/InterVariable.ttf PROPERTIES QT_RESOURCE_ALIAS InterVariable.ttf)
 set_source_files_properties(${inter_license_SOURCE_DIR}/LICENSE.txt PROPERTIES QT_RESOURCE_ALIAS LICENSE.txt)

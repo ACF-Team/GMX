@@ -532,17 +532,15 @@ namespace gmx::editor
 			heading("FGDs", [this] {
 				const auto files = QFileDialog::getOpenFileNames(this, {}, {}, "*.fgd");
 				for (const auto& file : files)
-					AddFgd(app_.editor, app_.store, file.toStdString());
-				app_.SavePreferences();
+					app_.AddFgd(file.toStdString());
 				Fill();
 			});
 			std::vector<Rows::Row> rows;
 			for (std::size_t i = 0; i < app_.editor.fgds.size(); ++i)
 			{
 				const auto& fgd = app_.editor.fgds[i];
-				rows.push_back({Q(fgd.file), Q(fgd.from), fgd.on, false, false, [this, i](bool) {
-					SetFgd(app_.editor, app_.store, i, !app_.editor.fgds[i].on);
-					app_.SavePreferences();
+				rows.push_back({Q(fgd.file.substr(fgd.file.rfind('/') + 1)), Q(fgd.from), fgd.on, false, false, [this, i](bool) {
+					app_.TurnFgd(i, !app_.editor.fgds[i].on);
 					Fill();
 				}, nullptr, {}, nullptr});
 			}

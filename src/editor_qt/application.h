@@ -31,12 +31,15 @@ namespace gmx::editor
 	std::optional<Key> KeyOf(const QKeyEvent& event);
 
 	class AreaHost;
+	class Content;
 	class GameViews;
 	class LevelMaker;
 	class LiveMeshes;
 	class MainWindow;
 	class ObjectPanel;
 	class Panel;
+	class MaterialPictures;
+	class SoundPlayer;
 	class ViewPicture;
 
 	/// The program: the open map, its windows and what's kept between runs
@@ -56,6 +59,14 @@ namespace gmx::editor
 		const LiveMeshes* Meshes(bool wires, const ViewState* view = nullptr, const Camera* camera = nullptr);
 		/// Draws the views with Garry's Mod's renderer, if it's there
 		void UseGame();
+		/// Lists what Garry's Mod and its addons have, if it's there
+		void FindContent();
+		/// One of the browser's. The same one again stops it
+		void PlaySound(const std::string& sound);
+		/// From then on
+		void TurnFgd(std::size_t which, bool on);
+		/// One picked by hand
+		void AddFgd(const std::string& file);
 		/// Windows open behind others and never take the keyboard
 		bool background = false;
 
@@ -146,9 +157,14 @@ namespace gmx::editor
 		/// The object list the mouse is over, or any. Null for none
 		ObjectPanel* Objects() const;
 		QString DefaultFolder() const;
+		/// Empty for nowhere
+		QString GameFolder() const;
 		std::filesystem::path UnsavedFolder() const;
 
 		void ShowLevel();
+		/// Beside the open one, empty for none
+		std::filesystem::path CompiledMap() const;
+		void TakeContent();
 		/// Again, what they show changed on its own
 		void ShowViews();
 		/// Beside the map, for when it's opened again
@@ -157,6 +173,10 @@ namespace gmx::editor
 		QString folder_;
 		std::unique_ptr<GameViews> game_;
 		std::unique_ptr<LevelMaker> levels_;
+		std::unique_ptr<Content> content_;
+		std::unique_ptr<MaterialPictures> pictures_;
+		std::unique_ptr<SoundPlayer> player_;
+		std::string playing_;
 		std::unique_ptr<LiveMeshes> meshes_;
 		/// The compiled map the views have, and what the last one was made from
 		int level_ = 0;

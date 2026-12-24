@@ -1,5 +1,6 @@
 #pragma once
 
+#include "editor/game_models.h"
 #include "editor/session.h"
 #include "editor/spatial_index.h"
 #include "editor_qt/logic/camera.h"
@@ -74,8 +75,10 @@ namespace gmx::editor
 	{
 		std::string name;
 		std::string icon;
-		/// Paths, a folder each up to the first slash
-		std::vector<std::string> items;
+		/// Paths in order, any thread can have them
+		std::shared_ptr<const std::vector<std::string>> items = std::make_shared<const std::vector<std::string>>();
+
+		void Set(std::vector<std::string> list) { items = std::make_shared<const std::vector<std::string>>(std::move(list)); }
 	};
 
 	/// A map with what's made from it for the window. Any thread can make one and let go of one
@@ -135,6 +138,10 @@ namespace gmx::editor
 			Tools,
 			/// The current view's camera and settings, or what an operation shows
 			View,
+			/// What the browser lists and the entities' descriptions
+			Content,
+			/// Only materials' pictures that were on their way
+			Pictures,
 		};
 		/// What only the window can do. Null ones can't be run
 		struct Window
@@ -171,6 +178,8 @@ namespace gmx::editor
 			std::function<void(const std::string& text)> say;
 			/// How many texels a material's texture has across and down, 0 0 when it isn't there
 			std::function<std::pair<int, int>(const std::string& material)> textureSize;
+			/// Of one of the browser's models. None when it can't be read
+			std::function<std::optional<ModelInfo>(const std::string& model)> modelInfo;
 		};
 
 		Editor();
@@ -292,10 +301,13 @@ namespace gmx::editor
 		const std::string& Material() const;
 		struct Fgd
 		{
+			/// Its name, or where it is for one picked by hand
 			std::string file;
 			/// The addon it's from
 			std::string from;
 			bool on = true;
+			/// Empty for the editor's own
+			std::filesystem::path path = {};
 		};
 		std::vector<Fgd> fgds;
 		/// Maps opened and saved, the last one first

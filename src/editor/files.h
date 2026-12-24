@@ -79,6 +79,9 @@ namespace gmx::editor
 	bool SamePath(const std::filesystem::path& a, const std::filesystem::path& b);
 	/// For messages
 	std::string TextOf(const std::filesystem::path& path);
+	/// UTF-8 with forward slashes, and back
+	std::string SlashedOf(const std::filesystem::path& path);
+	std::filesystem::path PathOf(std::string_view text);
 
 	/// Called with each file about to be made, changed, moved over or removed. For tests: what it throws happens to the file
 	inline std::function<void(const std::filesystem::path&)> beforeFileChange;

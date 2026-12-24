@@ -16,6 +16,9 @@ namespace gmx::editor
 		/// Right there, or standing on the surface there
 		PlaceEntityOperation(std::string classname, const Spot& spot, bool stands) : class_(std::move(classname)), id_(Id::New()), spot_(spot), stands_(stands), placed_(true) {}
 
+		/// With a key of its own, and as big as that around its origin
+		void Give(std::string key, std::string value, const Box& size);
+
 		std::string Name() const override { return "Add Entity"; }
 		void Do(Stage& stage, bool last) override;
 		bool Begin(const Editor& editor, const Pointer& at, bool drag) override;
@@ -34,10 +37,14 @@ namespace gmx::editor
 		/// Set by hand after
 		std::optional<math::Vector3d> origin_;
 		math::Vector3d shown_;
+		editor::Settings given_;
+		std::optional<Box> size_;
 	};
 
 	/// The class new entities get
 	std::string EntityClass(const Editor& editor);
+	/// A prop with one of the browser's models, of the class the game takes it as
+	std::unique_ptr<PlaceEntityOperation> PropWith(const Editor& editor, const std::string& model, const Spot& spot, bool stands);
 	/// In the middle of the current view
 	OperationPtr AddEntityAt(const Editor& editor);
 

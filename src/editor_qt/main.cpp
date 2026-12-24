@@ -23,8 +23,12 @@ int main(int argc, char** argv)
 		gmx::editor::LeaveMouse();
 	if (const auto sample = arguments.indexOf("-sample"); sample >= 0)
 		gmx::editor::OpenSample(app.editor, arguments.value(sample + 1).toULongLong());
-	else if (arguments.size() > 1 && !arguments[1].startsWith('-'))
-		app.OpenMap(arguments[1].toStdU16String());
+	else
+	{
+		app.FindContent();
+		if (arguments.size() > 1 && !arguments[1].startsWith('-'))
+			app.OpenMap(arguments[1].toStdU16String());
+	}
 	// -lines draws the views without the game
 	if (!arguments.contains("-lines"))
 		app.UseGame();

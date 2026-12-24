@@ -276,9 +276,13 @@ namespace gmx::updater
 		};
 	}
 
+	bool LoadWindow()
+	{
+		return MwLibraryInit() == 0;
+	}
+
 	bool RunWindow(std::optional<Job> job, bool closeWhenDone, std::optional<std::filesystem::path> zip)
 	{
-		MwLibraryInit();
 		Ui ui;
 		ui.autoClose = closeWhenDone;
 		ui.zip = zip;

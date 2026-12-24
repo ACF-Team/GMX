@@ -93,7 +93,7 @@ int Main(int argc, char** argv)
 {
 	Initialize(argc, argv);
 	auto options = Parse(Arguments());
-	bool window = !options.console && !options.help && !options.error && CanShowWindow();
+	bool window = !options.console && !options.help && !options.error && CanShowWindow() && LoadWindow();
 	if (!window)
 		UseConsole();
 	if (options.help || options.error)

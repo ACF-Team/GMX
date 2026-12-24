@@ -9,6 +9,8 @@
 
 namespace gmx::updater
 {
+	/// Loads what the window needs, before RunWindow. False when it can't be shown
+	bool LoadWindow();
 	/// Whether the job ran and succeeded. closeWhenDone: the window goes by itself once the job succeeded. zip: what the
 	/// installer puts in, instead of the latest release
 	bool RunWindow(std::optional<Job> job, bool closeWhenDone, std::optional<std::filesystem::path> zip);

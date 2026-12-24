@@ -11,6 +11,7 @@
 #include "clouds_keep_comp.h"
 #include "clouds_keep_samples_comp.h"
 #include "clouds_shadow_comp.h"
+#include "clouds_around_comp.h"
 
 #include "tier0/dbg.h"
 
@@ -21,7 +22,7 @@ struct CloudConstants_t
 {
 	struct
 	{
-		float shell[4], look[4], color[4], rows[3][4], places[4][4];
+		float shell[4], look[4], color[4], rows[3][4], places[5][4];
 	} clouds[GMX_CLOUDS];
 	float past[3][4];
 	float pastView[4];
@@ -31,6 +32,7 @@ struct CloudConstants_t
 	int count[4];
 	float quality[4];
 	float shadowAcross[4], shadowUp[4], shadowMiddle[3][4], shadowWide[4];
+	int slice[4];
 };
 
 struct CloudQuality_t
@@ -38,14 +40,18 @@ struct CloudQuality_t
 	float steps, growth, lightSteps;
 };
 
-static const CloudQuality_t s_CloudQualities[] = { { 64.0f, 0.012f, 3.0f }, { 96.0f, 0.008f, 4.0f }, { 160.0f, 0.005f, 5.0f } };
+static const CloudQuality_t s_CloudQualities[] = { { 96.0f, 0.02f, 3.0f }, { 192.0f, 0.012f, 4.0f }, { 320.0f, 0.008f, 5.0f } };
 
+// The sky around, for the sea
+static const uint32_t AROUND_SIZE[2] = { 256, 128 };
 static const uint32_t NOISE_SIZE = 128, SHADOW_SIZE = 256, SHADOWS = 3;
 // How many clouds wide half of each is
 static const double s_ShadowWidths[SHADOWS] = { 3.5, 16.0, 90.0 };
 
-// How many clouds wide the noises are: where there are any, twice, a cloud's shape and its edges
-static const double s_Repeats[4] = { 17.0, 71.0, 2.9, 0.62 };
+// How many clouds wide the noises are: where there are any, twice, a cloud's shape, its edges and systems of them
+static const double s_Repeats[5] = { 17.0, 59.0, 2.9, 0.62, 640.0 };
+// clouds.glsl's Askew and AskewMore
+static const double s_Turns[5][2] = { { 1.0, 0.0 }, { 0.8, 0.6 }, { 1.0, 0.0 }, { 1.0, 0.0 }, { 0.28, -0.96 } };
 
 bool CVkDevice::MakeCloudNoise( AirImage_t &image, uint32_t nSize, CloudPass_t pass )
 {
@@ -143,13 +149,16 @@ bool CVkDevice::InitClouds()
 	const struct { const uint32_t *code; size_t size; } passes[CLOUD_PASSES] = {
 		{ g_CloudShapesCS, sizeof( g_CloudShapesCS ) }, { g_CloudEdgesCS, sizeof( g_CloudEdgesCS ) }, { g_CloudsCS, sizeof( g_CloudsCS ) },
 		{ g_CloudsSamplesCS, sizeof( g_CloudsSamplesCS ) }, { g_CloudsKeepCS, sizeof( g_CloudsKeepCS ) }, { g_CloudsKeepSamplesCS, sizeof( g_CloudsKeepSamplesCS ) },
-		{ g_CloudsShadowCS, sizeof( g_CloudsShadowCS ) } };
+		{ g_CloudsShadowCS, sizeof( g_CloudsShadowCS ) },
+		{ g_CloudsAroundCS, sizeof( g_CloudsAroundCS ) } };
 	for ( int i = 0; i < CLOUD_PASSES && bMade; i++ )
 	{
 		m_CloudPipelines[i] = ComputePipeline( passes[i].code, passes[i].size, m_CloudLayout );
 		bMade = m_CloudPipelines[i] != VK_NULL_HANDLE;
 	}
 	bMade = bMade && MakeAirImage( m_CloudShadow, VK_IMAGE_VIEW_TYPE_2D, VK_FORMAT_R16_SFLOAT, SHADOW_SIZE, SHADOW_SIZE * SHADOWS, 1, 1 );
+	for ( AirImage_t &around : m_CloudAround )
+		bMade = bMade && MakeAirImage( around, VK_IMAGE_VIEW_TYPE_2D, VK_FORMAT_R16G16B16A16_SFLOAT, AROUND_SIZE[0], AROUND_SIZE[1], 1, 1 );
 	bMade = bMade && MakeCloudNoise( m_CloudShapes, NOISE_SIZE, CLOUD_SHAPES ) && MakeCloudNoise( m_CloudEdges, NOISE_SIZE, CLOUD_EDGES );
 	if ( !bMade )
 	{
@@ -161,7 +170,7 @@ bool CVkDevice::InitClouds()
 
 void CVkDevice::ShutdownClouds()
 {
-	for ( AirImage_t *p : { &m_CloudShapes, &m_CloudEdges, &m_CloudShadow, &m_CloudTraced[0], &m_CloudTraced[1], &m_CloudKept[0][0], &m_CloudKept[0][1], &m_CloudKept[1][0], &m_CloudKept[1][1] } )
+	for ( AirImage_t *p : { &m_CloudShapes, &m_CloudEdges, &m_CloudShadow, &m_CloudAround[0], &m_CloudAround[1], &m_CloudTraced[0], &m_CloudTraced[1], &m_CloudKept[0][0], &m_CloudKept[0][1], &m_CloudKept[1][0], &m_CloudKept[1][1] } )
 		FreeAirImage( *p );
 	for ( VkPipeline &p : m_CloudPipelines )
 	{
@@ -176,6 +185,8 @@ void CVkDevice::ShutdownClouds()
 	m_CloudSetLayout = VK_NULL_HANDLE;
 	m_CloudSize = {};
 	m_CloudPast.there = false;
+	m_nCloudAroundSeen = 0;
+	m_nCloudSlices = 0;
 }
 
 void CVkDevice::PushClouds( VkPipelineBindPoint point, const VkDescriptorBufferInfo *pAir, const VkDescriptorBufferInfo *pClouds, const AirImage_t *const *ppMade, const AirImage_t *pRead )
@@ -303,13 +314,14 @@ void CVkDevice::DrawClouds( const GmxClouds &clouds, const float *pView, const f
 				for ( int j = 0; j < 3; j++ )
 					to.rows[r][j] = (float)rows[r][j];
 			}
-			for ( int n = 0; n < 4; n++ )
+			for ( int n = 0; n < 5; n++ )
 			{
-				const double wide = from.size * s_Repeats[n];
+				const double wide = from.size * s_Repeats[n], *turn = s_Turns[n];
+				const double turned[3] = { turn[0] * local[0] - turn[1] * local[1], turn[1] * local[0] + turn[0] * local[1], local[2] };
 				for ( int r = 0; r < 3; r++ )
 				{
 					// on flat land where there are any doesn't go by how high the eye is
-					const double at = r == 2 && n < 2 && !bPlanet ? 0.0 : local[r] / wide;
+					const double at = r == 2 && ( n < 2 || n == 4 ) && !bPlanet ? 0.0 : turned[r] / wide;
 					to.places[n][r] = (float)Fraction( at + from.seed * ( 0.3819 + 0.2361 * r ) + 0.17 * n );
 				}
 				to.places[n][3] = (float)( 1.0 / ( wide * flUnits ) );
@@ -317,7 +329,10 @@ void CVkDevice::DrawClouds( const GmxClouds &clouds, const float *pView, const f
 		}
 	}
 	if ( !c.count[0] )
+	{
+		m_nCloudAroundSeen = 0;
 		return;
+	}
 
 	EndRendering();
 	GpuStamp( GMX_GPU_CLOUDS, false );
@@ -341,6 +356,7 @@ void CVkDevice::DrawClouds( const GmxClouds &clouds, const float *pView, const f
 		if ( !bMade )
 			return;
 	}
+	c.slice[0] = m_nCloudSlices;
 	const CloudQuality_t &quality = s_CloudQualities[clamp( m_nAirQuality, 1, 3 ) - 1];
 	const uint32_t nPicture = m_CloudPast.picture + 1;
 	static const int order[4] = { 0, 3, 1, 2 };
@@ -360,7 +376,8 @@ void CVkDevice::DrawClouds( const GmxClouds &clouds, const float *pView, const f
 	c.depths[2] = (float)flUnits;
 	c.depths[3] = m_DepthRow[2] != 0.0f ? (float)( fabs( (double)m_DepthRow[1] / m_DepthRow[2] ) * flUnits * 0.98 ) : 1e30f;
 	c.quality[0] = quality.steps;
-	c.quality[1] = quality.growth;
+	// steps go by what's seen: shorter through a sight
+	c.quality[1] = quality.growth * MIN( 1.0f / m_Projection[1], 1.0f );
 	c.quality[2] = quality.lightSteps;
 	c.quality[3] = (float)Fraction( nPicture * 0.61803399 );
 
@@ -475,6 +492,24 @@ void CVkDevice::DrawClouds( const GmxClouds &clouds, const float *pView, const f
 	PushClouds( VK_PIPELINE_BIND_POINT_COMPUTE, &constants[0], &constants[1], made, nullptr );
 	vkCmdDispatch( cmd, SHADOW_SIZE / 8, SHADOW_SIZE * SHADOWS / 8, 1 );
 	FullBarrier();
+	timed( "clouds around" );
+	// while something mirrors it
+	if ( air.count[1] && m_nMirrored && m_nAirViewsUsed - m_nMirrored < 600 )
+	{
+		const AirImage_t around = AirSky();
+		made[0] = &m_CloudAround[!m_nCloudAround];
+		vkCmdBindPipeline( cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_CloudPipelines[CLOUD_AROUND] );
+		PushClouds( VK_PIPELINE_BIND_POINT_COMPUTE, &constants[0], &constants[1], made, &around );
+		vkCmdDispatch( cmd, AROUND_SIZE[0] / 128, AROUND_SIZE[1] / 8, 1 );
+		if ( ++m_nCloudSlices == 16 )
+		{
+			m_nCloudSlices = 0;
+			m_nCloudAround = !m_nCloudAround;
+			m_nCloudAroundSeen = 1;
+		}
+		if ( m_nCloudAroundSeen )
+			m_nCloudAroundSeen = MAX( m_nAirViewsUsed, 1u );
+	}
 	timed( "clouds gone through" );
 	made[0] = &m_CloudTraced[0];
 	made[1] = &m_CloudTraced[1];

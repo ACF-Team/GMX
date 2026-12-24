@@ -30,7 +30,8 @@ void main()
 		return;
 	const float ahead = SceneAhead( ( at * port.zw + port.zw / 2 ) / sizes.zw );
 	const ivec2 its = min( at / 2, sizes.xy - 1 ), offset = ivec2( cloudCount.y & 1, ( cloudCount.y >> 1 ) & 1 );
-	const bool now = ( at & 1 ) == offset && texelFetch( traced, its, 0 ).a >= 0.0;
+	// one that waits for its turn stays as it was
+	const bool waits = texelFetch( traced, its, 0 ).a < 0.0, now = ( at & 1 ) == offset && !waits;
 	// what's around it
 	const vec2 from = ( vec2( at ) - vec2( offset ) ) * 0.5;
 	vec4 sum = vec4( 0.0 ), least = vec4( 1e30 ), most = vec4( -1e30 );
@@ -57,7 +58,7 @@ void main()
 	{
 		if ( !now )
 			color = sum / weight;
-		away = near;
+		away = waits && cloudCount.w != 0 ? texelFetch( keptAway, at, 0 ).x : near;
 	}
 	else
 	{
@@ -79,8 +80,8 @@ void main()
 				if ( Alike( wasAway.y, ahead, min( away, 1e29 ) ) )
 				{
 					const vec4 more = ( most - least ) * 0.25 + 0.01;
-					const vec4 held = weight > 0.0 ? clamp( was, least - more, most + more ) : was;
-					color = mix( held, color, now ? 0.18 : weight > 0.0 ? 0.01 : 0.0 );
+					const vec4 held = weight > 0.0 && !waits ? clamp( was, least - more, most + more ) : was;
+					color = mix( held, color, now ? 0.12 : weight > 0.0 && !waits ? 0.01 : 0.0 );
 				}
 			}
 		}

@@ -19,20 +19,21 @@ void main()
 	float deep = 0.0;
 	for ( int i = 0; i < cloudCount.x; i++ )
 	{
-		const Cloud c = clouds[i];
+		Cloud c = clouds[i];
 		const Atmosphere a = airs[int( c.shell.z )];
 		if ( int( c.shell.z ) != 0 )
 			continue;
 		const vec2 at = flat_ * shadowWide[level] + shadowMiddle[level].xy;
 		const float r = a.size.x + a.up.w;
 		const vec3 p = shadowAcross.xyz * at.x + shadowUp.xyz * at.y + a.up.xyz * ( c.shell.x - a.up.w - 0.5 * dot( at, at ) / max( r, 1.0 ) );
+		c.look.x = CoverNear( c, a, p );
 		const vec3 star = StarWay( 0, p );
 		const float mu = max( dot( PlaceIn( a, p ).up, star ), 0.1 );
-		const float n = 8.0, dt = c.shell.y / mu / n, lod = max( log2( shadowWide[level] * 2.0 / float( SHADOW_SIZE ) * c.places[2].w * 128.0 ), 0.0 );
+		const float n = 8.0, dt = c.shell.y / mu / n, apart = shadowWide[level] * 2.0 / float( SHADOW_SIZE );
 		for ( float k = 0.5; k < n; k++ )
 		{
 			float high;
-			deep += max( ShapeAt( c, a, p + star * ( k * dt ), lod, high ), 0.0 ) * dt * c.shell.w * 0.5;
+			deep += max( ShapeAt( c, a, p + star * ( k * dt ), apart, high ), 0.0 ) * dt * c.shell.w * 0.5;
 		}
 	}
 	imageStore( made, call, vec4( deep ) );

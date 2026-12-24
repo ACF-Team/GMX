@@ -916,7 +916,7 @@ void CVkDevice::DrawAirSky( const float *pView, const float *pProjection, float 
 		memcpy( slice.ptr, &c, sizeof( c ) );
 		const VkDescriptorBufferInfo constants = { slice.buffer, slice.offset, sizeof( c ) };
 		vkCmdBindPipeline( cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline );
-		PushAir( VK_PIPELINE_BIND_POINT_GRAPHICS, &constants, true, nullptr, &AirSky() );
+		PushAir( VK_PIPELINE_BIND_POINT_GRAPHICS, &constants, true, nullptr, m_pAirView->sky ? &MirroredSky() : &AirSky() );
 		const float w = (float)MAX( 1u, m_Viewport.Width ), h = (float)MAX( 1u, m_Viewport.Height );
 		const VkViewport viewport = { (float)m_Viewport.X, (float)m_Viewport.Y + h, w, -h, 0.0f, 1.0f };
 		vkCmdSetViewport( cmd, 0, 1, &viewport );

@@ -1,6 +1,8 @@
 // What's shared by the passes that draw clouds (vkclouds.cpp). After air.glsl and air_march.glsl, and in their lengths
 // After A. Schneider, Nubis, 2017 to 2023, and S. Hillaire, Physically Based Sky, Atmosphere and Cloud Rendering in Frostbite, 2016
 
+// how many clouds wide the shapes are
+const float SHAPE_WIDE = 2.9;
 const int CLOUDS = 4, SHADOW_SIZE = 256, SHADOWS = 3;
 
 struct Cloud
@@ -9,7 +11,7 @@ struct Cloud
 	vec4 look;			// how much of the sky it covers, flat to heaped, how much light it swallows, how torn it is
 	vec4 color;
 	vec4 rows[3];		// to its own space, turned by its wind on a planet
-	vec4 places[4];		// where the eye is in the noises for where it is, twice, its shape and its edges, w how many go in a length
+	vec4 places[5];		// where the eye is in the noises for where it is, twice, its shape, its edges and its systems, w how many go in a length
 };
 
 layout( std140, set = 0, binding = 6 ) uniform Clouds
@@ -26,6 +28,7 @@ layout( std140, set = 0, binding = 6 ) uniform Clouds
 	vec4 shadowUp;
 	vec4 shadowMiddle[SHADOWS];
 	vec4 shadowWide;	// half of each
+	ivec4 cloudSlice;	// which of sixteen parts of the sky around is made
 };
 
 layout( set = 0, binding = 7 ) uniform sampler3D shapes;
@@ -53,6 +56,17 @@ float SceneAhead( ivec2 pixel )
 	return ahead > 0.0 && ahead * depths.z < depths.w ? ahead * depths.z : 1e30;
 }
 #endif
+
+// The noises for where clouds are don't lie the same way, or their repeating would show
+vec3 Askew( vec3 p )
+{
+	return vec3( 0.8 * p.x - 0.6 * p.y, 0.6 * p.x + 0.8 * p.y, p.z );
+}
+
+vec3 AskewMore( vec3 p )
+{
+	return vec3( 0.28 * p.x + 0.96 * p.y, -0.96 * p.x + 0.28 * p.y, p.z );
+}
 
 float Remap( float x, float from, float to )
 {
@@ -89,8 +103,32 @@ vec3 Turned( Cloud c, vec3 p )
 	return vec3( dot( c.rows[0].xyz, p ), dot( c.rows[1].xyz, p ), dot( c.rows[2].xyz, p ) );
 }
 
+// Where on the ground a place is over, in the clouds' own space
+vec3 LowIn( Cloud c, Atmosphere a, vec3 p, Place at )
+{
+	const vec3 its = Turned( c, p );
+	return int( a.size.z ) == PLANET ? its - Turned( c, at.up ) * ( at.h - c.shell.x ) : vec3( its.xy, 0.0 );
+}
+
+// Clouds come in systems far wider than they are, with clearer sky in between: how much of the sky they cover there
+float CoverNear( Cloud c, Atmosphere a, vec3 p )
+{
+	const float vary = 1.0 - abs( 2.0 * c.look.x - 1.0 );
+	const vec3 low = AskewMore( LowIn( c, a, p, PlaceIn( a, p ) ) ) * c.places[4].w;
+	// drawn out and bent by a slower one
+	const float bend = textureLod( shapes, c.places[4].xyz * 0.37 + low * 0.37, 0.0 ).b - 0.5;
+	const vec4 noise = textureLod( shapes, c.places[4].xyz + low + vec3( bend, -bend, bend ) * 0.35, 0.0 );
+	return clamp( c.look.x + ( ( noise.a - 0.5 ) * 2.6 + ( noise.b - 0.5 ) * 0.9 ) * vary, 0.0, 1.0 );
+}
+
+// How blurred a noise is to be read a length apart
+float Blur( float apart, float often )
+{
+	return log2( max( apart * often * 128.0, 1.0 ) );
+}
+
 // How thick it is there without its lumps and torn edges, 0 to 1, or under 0 for how far it is from any cloud. high is 0 at its underside, 1 at its top
-float ShapeAt( Cloud c, Atmosphere a, vec3 p, float lod, out float high )
+float ShapeAt( Cloud c, Atmosphere a, vec3 p, float apart, out float high )
 {
 	const Place at = PlaceIn( a, p );
 	high = ( at.h - c.shell.x ) / c.shell.y;
@@ -98,16 +136,17 @@ float ShapeAt( Cloud c, Atmosphere a, vec3 p, float lod, out float high )
 		return 0.0;
 	const vec3 its = Turned( c, p );
 	// where there are any goes by the ground under it
-	const vec3 low = int( a.size.z ) == PLANET ? its - Turned( c, at.up ) * ( at.h - c.shell.x ) : vec3( its.xy, 0.0 );
-	const float where_ = textureLod( shapes, c.places[0].xyz + low * c.places[0].w, 0.0 ).b * 0.65 + textureLod( shapes, c.places[1].xyz + low * c.places[1].w, 0.0 ).a * 0.35;
+	const vec3 low = LowIn( c, a, p, at );
+	const vec2 near_ = textureLod( shapes, c.places[0].xyz + low * c.places[0].w, Blur( apart, c.places[0].w ) ).ba, wide = textureLod( shapes, c.places[1].xyz + Askew( low ) * c.places[1].w, Blur( apart, c.places[1].w ) ).ba;
+	const float where_ = near_.x * 0.55 + wide.x * 0.45;
 	const float vary = 1.0 - abs( 2.0 * c.look.x - 1.0 );
 	const float many = c.look.x + ( ( where_ - 0.5 ) * 3.4 - 0.3 ) * vary;
 	if ( many <= -0.3 * vary )
 		return many + 0.3 * vary;
-	const vec4 noise = textureLod( shapes, c.places[2].xyz + its * c.places[2].w, lod );
+	const vec4 noise = textureLod( shapes, c.places[2].xyz + its * c.places[2].w, Blur( apart, c.places[2].w ) );
 	// small ones among the large
 	const float cover = clamp( many + ( noise.b - 0.5 ) * 1.3 * vary, 0.0, 1.0 ) * at.part;
-	const float top = mix( 0.3, 1.0, c.look.y ) * mix( 0.12, 1.0, cover * cover );
+	const float top = mix( 0.3, 1.0, c.look.y ) * mix( 0.12, 1.0, cover * cover ) * clamp( 0.85 + ( near_.y + wide.y - 1.0 ) * 1.6, 0.35, 1.0 );
 	if ( cover <= 0.01 || high >= top )
 		return 0.0;
 	// level under it, and narrower going up

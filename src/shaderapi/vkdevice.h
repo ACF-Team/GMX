@@ -880,6 +880,7 @@ private:
 		CLOUD_KEEP,
 		CLOUD_KEEP_SAMPLES,
 		CLOUD_SHADOW,
+		CLOUD_AROUND,
 		CLOUD_PASSES
 	};
 	bool InitClouds();
@@ -893,7 +894,12 @@ private:
 	VkPipeline m_CloudPipelines[CLOUD_PASSES] = {};
 	AirImage_t m_CloudShapes = {}, m_CloudEdges = {};
 	// The colour, then how far off the clouds and what's behind them are
-	AirImage_t m_CloudTraced[2] = {}, m_CloudKept[2][2] = {}, m_CloudShadow = {};
+	AirImage_t m_CloudTraced[2] = {}, m_CloudKept[2][2] = {}, m_CloudShadow = {}, m_CloudAround[2] = {};
+	int m_nCloudAround = 0, m_nCloudSlices = 0;	// the one that's whole, and how much of the other there is
+	uint32_t m_nCloudAroundSeen = 0;			// the view it was last made in, by m_nAirViewsUsed
+	// The sky for what mirrors it, with clouds when there are any
+	uint32_t m_nMirrored = 0;					// the last view that mirrored it
+	const AirImage_t &MirroredSky() { m_nMirrored = m_nAirViewsUsed; return m_nCloudAroundSeen && m_nAirViewsUsed - m_nCloudAroundSeen < 4096 ? m_CloudAround[m_nCloudAround] : AirSky(); }
 	VkExtent2D m_CloudSize = {};			// of what's kept
 	int m_nCloudShown = 0;
 	struct

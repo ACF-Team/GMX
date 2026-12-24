@@ -74,7 +74,7 @@ void Disc( int s, vec3 way, inout vec3 sky_ )
 	const float glares = max( glare.r, max( glare.g, glare.b ) ), near = max( off - size, 0.0 ) / max( stars[s].light.w, 0.00465 );
 	if ( glares > 0.0 )
 	{
-		const float close = ( 0.6 * exp( -near / 2.2 ) + 0.3 * exp( -near / 8.0 ) ) * mix( 0.6, 1.0, smoothstep( 0.02, 0.6, glares ) );
+		const float close = ( 0.6 * exp( -near / 2.2 ) + 0.3 * exp( -near / 8.0 ) ) * mix( 0.9, 1.0, smoothstep( 0.02, 0.6, glares ) );
 		const float ends = max( 1.0 - off * 2.0, 0.0 ), wide = 0.12 / ( 1.0 + near * near / 256.0 ) * ends * ends * ends;
 		const vec3 glow = pow( glare / glares, vec3( 0.45 ) ) * ( ( close + wide ) * smoothstep( 0.0, 0.01, glares ) );
 		sky_ += glow * max( 1.0 - sky_, vec3( 0.0 ) );
@@ -84,8 +84,9 @@ void Disc( int s, vec3 way, inout vec3 sky_ )
 	if ( most > 1e-7 && part > 0.0 )
 	{
 		const float high = smoothstep( 0.1, 1.0, most ), in_ = sqrt( max( 1.0 - away * away, 0.0 ) );
-		const vec3 shown = mix( pow( light / most, vec3( 0.18 ) ), vec3( 1.0 ), high ) * ( 1.0 - ( 1.0 - in_ ) * ( 1.0 - high ) * vec3( 0.0, 0.12, 0.3 ) );
-		sky_ = mix( sky_, max( shown, sky_ ), part );
+		// low down it's gold, then orange, then red, and dims as the last of it goes
+		const vec3 shown = mix( pow( light / most, mix( vec3( 0.55 ), vec3( 0.18 ), smoothstep( 0.0, 0.25, most ) ) ), vec3( 1.0 ), high ) * ( 1.0 - ( 1.0 - in_ ) * ( 1.0 - high ) * vec3( 0.0, 0.12, 0.3 ) );
+		sky_ = mix( sky_, mix( shown, max( shown, sky_ ), smoothstep( 0.01, 0.08, most ) ), part );
 	}
 }
 

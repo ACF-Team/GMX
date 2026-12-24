@@ -203,6 +203,7 @@ if(WIN32)
 		gmx/engine/client_view_patch.cpp
 		gmx/client/sea_water.cpp
 		gmx/client/sun_shadows_patch.cpp
+		gmx/engine/steam_packets_patch.cpp
 	)
 	target_sources(gmx PRIVATE
 		gmx/platform/windows/module_watcher.cpp

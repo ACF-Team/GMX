@@ -47,13 +47,18 @@ namespace gmx::engine::handshake
 #pragma pack(pop)
 	static_assert(sizeof(Tag) == 17);
 
-	inline bool IsConnectionless(const char* buffer, int length, char type)
+	inline bool IsConnectionless(const char* buffer, int length)
 	{
 		if (!buffer || length < 5)
 			return false;
 		std::int32_t header;
 		std::memcpy(&header, buffer, sizeof(header));
-		return header == Connectionless && buffer[4] == type;
+		return header == Connectionless;
+	}
+
+	inline bool IsConnectionless(const char* buffer, int length, char type)
+	{
+		return IsConnectionless(buffer, length) && buffer[4] == type;
 	}
 
 	inline Tag MakeTag(std::uint32_t network, Reason reason = Reason::None, std::uint32_t capabilities = 0)

@@ -74,6 +74,8 @@ namespace gmx::engine
 			int clientChallengeOffset = 0;
 
 			std::atomic<ServerKind> kind = ServerKind::Local;
+			/// The server was asked over Steam
+			std::atomic<bool> steam = false;
 			std::atomic<std::uint32_t> network = 0;
 			std::atomic<std::uint32_t> newerServerNetwork = 0;
 			std::atomic<Rejection> rejection = Rejection::None;
@@ -117,7 +119,7 @@ namespace gmx::engine
 #endif
 		}
 
-		void SendProbe(Socket socket, const sockaddr* to, AddressLength toLength)
+		void SendProbe(const Peer& to)
 		{
 			if (Current().probesToLose > 0)
 			{
@@ -129,7 +131,7 @@ namespace gmx::engine
 			packet[4] = Probe;
 			auto tag = MakeTag(NetworkVersion, Reason::None, ClientCapabilities());
 			std::memcpy(packet + 5, &tag, sizeof(tag));
-			Current().sendTo(socket, packet, sizeof(packet), 0, to, toLength);
+			to.send(packet, sizeof(packet));
 		}
 
 		/// Logged once a second at most, with how many more there were: a flood doesn't fill the log
@@ -162,11 +164,11 @@ namespace gmx::engine
 		}
 
 		/// What a client probed with lately
-		std::optional<ProbeRecord> Probed(const sockaddr* from)
+		std::optional<ProbeRecord> Probed(const Peer& from)
 		{
 			auto& state = Current();
 			std::scoped_lock lock(state.mutex);
-			auto found = state.probed.find(AddressKey(from));
+			auto found = state.probed.find(from.key);
 			if (found == state.probed.end() || Clock::now() - found->second.when >= ProbeLifetime)
 				return std::nullopt;
 			return found->second;
@@ -185,8 +187,7 @@ namespace gmx::engine
 				NetworkVersion, client);
 		}
 
-		void SendReject(Socket socket, const char* connect, int length, const sockaddr* to, AddressLength toLength,
-			std::string_view message, Reason reason)
+		void SendReject(const char* connect, int length, const Peer& to, std::string_view message, Reason reason)
 		{
 			auto& state = Current();
 			{
@@ -194,13 +195,12 @@ namespace gmx::engine
 				std::scoped_lock lock(state.mutex);
 				auto now = Clock::now();
 				Prune(state, now);
-				auto key = AddressKey(to);
-				auto found = state.rejected.find(key);
+				auto found = state.rejected.find(to.key);
 				if (found != state.rejected.end() && now - found->second < RejectInterval)
 					return;
 				if (found == state.rejected.end() && state.rejected.size() >= MaxTracked)
 					return;
-				state.rejected[key] = now;
+				state.rejected[to.key] = now;
 			}
 			auto challenge = ChallengeIn(connect, length, state.clientChallengeOffset);
 			// tagged after the message's end, which a stock client never reads, so a GMX client knows it's GMX's
@@ -212,7 +212,14 @@ namespace gmx::engine
 			packet[9 + message.size()] = '\0';
 			auto tag = OurTag(reason);
 			std::memcpy(packet.data() + 10 + message.size(), &tag, sizeof(tag));
-			state.sendTo(socket, packet.data(), static_cast<BufferLength>(packet.size()), 0, to, toLength);
+			to.send(packet.data(), static_cast<int>(packet.size()));
+		}
+
+		Peer PeerAt(Socket socket, const sockaddr* address, AddressLength addressLength)
+		{
+			return {.key = AddressKey(address), .send = [=](const char* packet, int size) {
+				Current().sendTo(socket, packet, static_cast<BufferLength>(size), 0, address, addressLength);
+			}};
 		}
 
 		SocketResult GMX_SOCKET_API SendToHook(Socket socket, const char* buffer, BufferLength size, int flags, const sockaddr* to,
@@ -220,128 +227,148 @@ namespace gmx::engine
 		{
 			auto& state = Current();
 			int length = static_cast<int>(size);
-			bool challenge = IsConnectionless(buffer, length, ChallengeRequest);
-			if (challenge || IsConnectionless(buffer, length, Connect))
-				SendProbe(socket, to, toLength);
-			if (challenge)
-			{
-				// off to a remote server: the game's own one has shut down
-				if (!platform::IsDedicatedServer() && GmxActive())
-					SetGmxActive(false);
-				state.rejectRetries = 0;
-				state.kind = ServerKind::Checking;
-				state.network = 0;
-				state.rejection = Rejection::None;
-				SetWideOrigins(false);
-			}
-
-			// the server's yes, tagged for a client that probed
-			char tagged[2048];
-			if (!GmxActive() || !IsConnectionless(buffer, length, Connection) || !Probed(to) || length + static_cast<int>(sizeof(Tag)) > static_cast<int>(sizeof(tagged)))
+			if (!IsConnectionless(buffer, length))
 				return state.sendTo(socket, buffer, size, flags, to, toLength);
-			std::memcpy(tagged, buffer, length);
-			auto tag = OurTag();
-			std::memcpy(tagged + length, &tag, sizeof(tag));
-			auto sent = state.sendTo(socket, tagged, size + sizeof(tag), flags, to, toLength);
-			return sent == static_cast<SocketResult>(size + sizeof(tag)) ? static_cast<SocketResult>(size) : sent;
-		}
-
-		/// Not for the engine: as if nothing had come in
-		SocketResult Swallow()
-		{
-			return platform::NothingReceived();
+			std::vector<char> tagged;
+			if (!Sending(PeerAt(socket, to, toLength), buffer, length, tagged))
+				return state.sendTo(socket, buffer, size, flags, to, toLength);
+			auto all = static_cast<BufferLength>(tagged.size());
+			auto sent = state.sendTo(socket, tagged.data(), all, flags, to, toLength);
+			return sent == static_cast<SocketResult>(all) ? static_cast<SocketResult>(size) : sent;
 		}
 
 		SocketResult GMX_SOCKET_API RecvFromHook(Socket socket, char* buffer, BufferLength length, int flags, sockaddr* from,
 			AddressLength* fromLength)
 		{
-			auto& state = Current();
-			auto received = state.recvFrom(socket, buffer, length, flags, from, fromLength);
-			if (received <= 0)
+			auto received = Current().recvFrom(socket, buffer, length, flags, from, fromLength);
+			if (received <= 0 || !IsConnectionless(buffer, static_cast<int>(received)))
 				return received;
-			int got = static_cast<int>(received);
+			int left = Received(PeerAt(socket, from, fromLength ? *fromLength : 0), buffer, static_cast<int>(received));
+			// not for the engine: as if nothing had come in
+			return left ? static_cast<SocketResult>(left) : platform::NothingReceived();
+		}
+	}
 
-			Tag tag;
-			if (IsConnectionless(buffer, got, Probe))
+	bool Sending(const Peer& to, const char* buffer, int length, std::vector<char>& tagged)
+	{
+		auto& state = Current();
+		bool challenge = IsConnectionless(buffer, length, ChallengeRequest);
+		if (challenge || IsConnectionless(buffer, length, Connect))
+			SendProbe(to);
+		if (challenge)
+		{
+			// off to a remote server: the game's own one has shut down
+			if (!platform::IsDedicatedServer() && GmxActive())
+				SetGmxActive(false);
+			state.rejectRetries = 0;
+			state.kind = ServerKind::Checking;
+			state.steam = to.steam;
+			state.network = 0;
+			state.rejection = Rejection::None;
+			SetWideOrigins(false);
+		}
+
+		// the server's yes, tagged for a client that probed
+		if (!GmxActive() || !IsConnectionless(buffer, length, Connection) || !Probed(to))
+			return false;
+		auto tag = OurTag();
+		tagged.assign(buffer, buffer + length);
+		tagged.insert(tagged.end(), reinterpret_cast<const char*>(&tag), reinterpret_cast<const char*>(&tag + 1));
+		return true;
+	}
+
+	int Received(const Peer& from, char* buffer, int got)
+	{
+		auto& state = Current();
+		Tag tag;
+		if (IsConnectionless(buffer, got, Probe))
+		{
+			if (WithoutTag(buffer, got, tag) == 5)
 			{
-				if (WithoutTag(buffer, got, tag) == 5)
-				{
-					std::scoped_lock lock(state.mutex);
-					auto now = Clock::now();
-					Prune(state, now);
-					auto key = AddressKey(from);
-					if (state.probed.size() < MaxTracked || state.probed.contains(key))
-						state.probed[key] = {now, tag.network, tag.capabilities};
-				}
-				return Swallow();
+				std::scoped_lock lock(state.mutex);
+				auto now = Clock::now();
+				Prune(state, now);
+				if (state.probed.size() < MaxTracked || state.probed.contains(from.key))
+					state.probed[from.key] = {now, tag.network, tag.capabilities};
 			}
+			return 0;
+		}
 
-			if (IsConnectionless(buffer, got, Connect) && GmxActive())
+		if (IsConnectionless(buffer, got, Connect) && GmxActive())
+		{
+			auto probe = Probed(from);
+			if (probe && probe->network != NetworkVersion)
 			{
-				auto probe = Probed(from);
-				if (probe && probe->network != NetworkVersion)
-				{
-					NoteTurnedAway(std::format("a GMX client of network {}", probe->network));
-					SendReject(socket, buffer, got, from, fromLength ? *fromLength : 0, MismatchMessage(probe->network), Reason::Mismatch);
-					return Swallow();
-				}
-				if (probe && !(probe->capabilities & DrawsGmxMaps))
-				{
-					NoteTurnedAway("a GMX client that doesn't draw on Vulkan");
-					SendReject(socket, buffer, got, from, fromLength ? *fromLength : 0, NoVulkanMessage, Reason::NoVulkan);
-					return Swallow();
-				}
-				if (!probe && !state.allowStock)
-				{
-					NoteTurnedAway("a client without GMX");
-					SendReject(socket, buffer, got, from, fromLength ? *fromLength : 0, StockMessage, Reason::NotProbed);
-					return Swallow();
-				}
+				NoteTurnedAway(std::format("a GMX client of network {}", probe->network));
+				SendReject(buffer, got, from, MismatchMessage(probe->network), Reason::Mismatch);
+				return 0;
 			}
-
-			// a GMX server that didn't see this client's probes: the engine sends its connect again, with a probe
-			if (IsConnectionless(buffer, got, Reject))
+			if (probe && !(probe->capabilities & DrawsGmxMaps))
 			{
-				auto stripped = WithoutTag(buffer, got, tag);
-				if (!stripped)
-					return got;
-				if (tag.reason == Reason::Mismatch)
-				{
-					Log::Info("handshake: the server's network is {}, ours {}", tag.network, NetworkVersion);
-					if (tag.network > NetworkVersion)
-						state.newerServerNetwork = tag.network;
-					state.network = tag.network;
-					state.rejection = tag.network > NetworkVersion ? Rejection::ServerNewer : Rejection::ServerOlder;
-					// turned away for good: back to the menu
-					state.kind = ServerKind::Local;
-					return *stripped;
-				}
-				if (tag.reason == Reason::NoVulkan)
-				{
-					Log::Info("handshake: the server runs GMX, and the game doesn't draw on Vulkan");
-					state.rejection = Rejection::NoVulkan;
-					state.kind = ServerKind::Local;
-					return *stripped;
-				}
-				if (state.rejectRetries++ < RejectRetries)
-				{
-					Log::Info("handshake: a GMX server didn't see our probe, connecting again");
-					return Swallow();
-				}
+				NoteTurnedAway("a GMX client that doesn't draw on Vulkan");
+				SendReject(buffer, got, from, NoVulkanMessage, Reason::NoVulkan);
+				return 0;
+			}
+			if (!probe && !state.allowStock)
+			{
+				NoteTurnedAway("a client without GMX");
+				SendReject(buffer, got, from, StockMessage, Reason::NotProbed);
+				return 0;
+			}
+		}
+
+		// a GMX server that didn't see this client's probes: the engine sends its connect again, with a probe
+		if (IsConnectionless(buffer, got, Reject))
+		{
+			auto stripped = WithoutTag(buffer, got, tag);
+			if (!stripped)
+				return got;
+			if (tag.reason == Reason::Mismatch)
+			{
+				Log::Info("handshake: the server's network is {}, ours {}", tag.network, NetworkVersion);
+				if (tag.network > NetworkVersion)
+					state.newerServerNetwork = tag.network;
+				state.network = tag.network;
+				state.rejection = tag.network > NetworkVersion ? Rejection::ServerNewer : Rejection::ServerOlder;
+				// turned away for good: back to the menu
+				state.kind = ServerKind::Local;
 				return *stripped;
 			}
-
-			if (IsConnectionless(buffer, got, Connection))
+			if (tag.reason == Reason::NoVulkan)
 			{
-				auto stripped = WithoutTag(buffer, got, tag);
-				state.network = stripped ? tag.network : 0;
-				state.kind = stripped ? ServerKind::Gmx : ServerKind::Stock;
-				SetWideOrigins(stripped.has_value());
-				Log::Info("handshake: the server is {}", stripped ? std::format("GMX (network {})", tag.network) : "stock");
-				return stripped ? *stripped : got;
+				Log::Info("handshake: the server runs GMX, and the game doesn't draw on Vulkan");
+				state.rejection = Rejection::NoVulkan;
+				state.kind = ServerKind::Local;
+				return *stripped;
 			}
-			return got;
+			if (state.rejectRetries++ < RejectRetries)
+			{
+				Log::Info("handshake: a GMX server didn't see our probe, connecting again");
+				return 0;
+			}
+			return *stripped;
 		}
+
+		if (IsConnectionless(buffer, got, Connection))
+		{
+			auto stripped = WithoutTag(buffer, got, tag);
+			state.network = stripped ? tag.network : 0;
+			state.kind = stripped ? ServerKind::Gmx : ServerKind::Stock;
+			SetWideOrigins(stripped.has_value());
+			Log::Info("handshake: the server is {}", stripped ? std::format("GMX (network {})", tag.network) : "stock");
+			return stripped ? *stripped : got;
+		}
+		return got;
+	}
+
+	void GmxLevelLoaded()
+	{
+		auto& state = Current();
+		if (!state.steam || state.kind == ServerKind::Local || state.kind == ServerKind::Gmx)
+			return;
+		state.kind = ServerKind::Gmx;
+		SetWideOrigins(true);
+		Log::Info("handshake: the server didn't say so over Steam, but its map is GMX's");
 	}
 
 	ServerConnection CurrentServer()
@@ -366,6 +393,7 @@ namespace gmx::engine
 	{
 		auto& state = Current();
 		state.kind = ServerKind::Local;
+		state.steam = false;
 		state.network = gmx ? NetworkVersion : 0;
 		state.rejection = Rejection::None;
 		SetWideOrigins(gmx && !state.allowStock);

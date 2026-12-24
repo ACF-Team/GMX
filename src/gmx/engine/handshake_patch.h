@@ -4,7 +4,9 @@
 #include "gmx/patching/patch.h"
 
 #include <cstdint>
+#include <functional>
 #include <string_view>
+#include <vector>
 
 // How a GMX client and a GMX server find each other, on top of the engine's own connect.
 // - A GMX client sends a probe (a connectionless '~' packet with GMX's tag) along with its challenge request and its
@@ -16,6 +18,8 @@
 // version isn't its own, always, saying which side is older. It turns clients that didn't probe away too, unless started
 // with -gmx_allow_stock. The rejection carries GMX's tag: a GMX client whose probes were lost on the way lets the engine
 // connect again (with a probe) instead of showing it.
+// It's the same over Steam (connect p2p:<steamid>, steam_packets_patch.h), with Steam IDs for addresses. A server that
+// hosts over Steam without saying it's GMX is still known by its map.
 // GMod drops a C2S_CONNECT with anything after its Steam ticket, so the connect itself is left as it is.
 // The game hosting a level (singleplayer, listen) is its own server: its client is on loopback, which skips all this,
 // and remote players joining it go through the server side while the level is GMX
@@ -65,6 +69,24 @@ namespace gmx::engine
 
 	/// The game starts a level of its own, GMX or not: it's the server its client is on
 	void HostLevel(bool gmx);
+
+	/// Client side: the level that's loading has a GMX map
+	void GmxLevelLoaded();
+
+	/// Who a packet goes to or comes from
+	struct Peer
+	{
+		/// Of its socket address, or its Steam ID
+		std::uint64_t key = 0;
+		bool steam = false;
+		/// For packets of our own
+		std::function<void(const char* packet, int size)> send;
+	};
+
+	/// Before the engine's own packet goes out. True when tagged is to go out in its place
+	bool Sending(const Peer& to, const char* packet, int size, std::vector<char>& tagged);
+	/// How much of a packet that came in is the engine's, 0 for none of it
+	int Received(const Peer& from, char* packet, int size);
 
 	class HandshakePatch final : public Patch
 	{

@@ -21,6 +21,9 @@
 #include "gmx/engine/origin_encoding_patch.h"
 #include "gmx/engine/partition_patch.h"
 #include "gmx/engine/pvs_patch.h"
+#if defined(_WIN32)
+#include "gmx/engine/steam_packets_patch.h"
+#endif
 #include "gmx/engine/trace_patch.h"
 #include "gmx/lua/addon_fixes.h"
 #include "gmx/lua/chunk_loader.h"
@@ -84,6 +87,7 @@ namespace gmx
 		both(std::make_unique<lua::LuaCallsPatch>());
 
 #if defined(_WIN32)
+		both(std::make_unique<engine::SteamPacketsPatch>());
 		auto client = [&](std::unique_ptr<Patch> patch) { add(std::move(patch), false); };
 		if (game)
 		{

@@ -1,5 +1,6 @@
 #include "gmx/engine/map_bounds.h"
 
+#include "gmx/engine/handshake_patch.h"
 #include "gmx/engine/map_files_patch.h"
 #include "gmx/level/level.h"
 #include "gmx/log.h"
@@ -43,7 +44,10 @@ namespace gmx::engine
 		auto level = LastOpenedLevel();
 		level::SetCurrentLevel(level);
 		if (level)
+		{
 			Log::Info("map {}: GMX map on", level->name);
+			GmxLevelLoaded();
+		}
 	}
 
 	void ForgetMapBounds()

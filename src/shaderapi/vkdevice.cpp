@@ -51,6 +51,7 @@ CVkDevice::CVkDevice()
 	m_pDepthStencil = nullptr;
 	m_bRendering = false;
 	m_bRenderingSRGB = false;
+	m_bRenderingDepth = false;
 	memset( &m_Viewport, 0, sizeof( m_Viewport ) );
 	memset( &m_Scissor, 0, sizeof( m_Scissor ) );
 	memset( m_RenderStates, 0, sizeof( m_RenderStates ) );
@@ -310,6 +311,7 @@ bool CVkDevice::CreateBackBuffer( D3DPRESENT_PARAMETERS *pParams )
 	VK_LOCK();
 	SafeAssign( m_pRenderTargets[0], (CVkSurface *)nullptr );
 	SafeAssign( m_pDepthStencil, (CVkSurface *)nullptr );
+	TargetsChanged();
 	if ( m_pBackBuffer )
 	{
 		m_pBackBuffer->Release();
@@ -388,6 +390,7 @@ ULONG CVkDevice::Release()
 	for ( CVkSurface *&p : m_pRenderTargets )
 		SafeAssign( p, (CVkSurface *)nullptr );
 	SafeAssign( m_pDepthStencil, (CVkSurface *)nullptr );
+	TargetsChanged();
 	for ( CVkTexture *&p : m_pTextures )
 		SafeAssign( p, (CVkTexture *)nullptr );
 	SafeAssign( m_pVertexShader, (CVkShader *)nullptr );
@@ -1380,6 +1383,7 @@ HRESULT CVkDevice::SetRenderTarget( DWORD index, CVkSurface *pSurface )
 	{
 		EndRendering();
 		SafeAssign( m_pRenderTargets[index], pSurface );
+		TargetsChanged();
 	}
 
 	// d3d9 resets the viewport and scissor to the new target
@@ -1415,6 +1419,7 @@ HRESULT CVkDevice::SetDepthStencilSurface( CVkSurface *pSurface )
 	{
 		EndRendering();
 		SafeAssign( m_pDepthStencil, pSurface );
+		TargetsChanged();
 	}
 	return D3D_OK;
 }
@@ -1427,6 +1432,20 @@ HRESULT CVkDevice::GetDepthStencilSurface( CVkSurface **ppSurface )
 		return D3DERR_NOTFOUND;
 	m_pDepthStencil->AddRef();
 	return D3D_OK;
+}
+
+// d3d9 leaves out a depth surface that's smaller than what's drawn to
+void CVkDevice::TargetsChanged()
+{
+	UINT w = UINT_MAX, h = UINT_MAX;
+	for ( CVkSurface *p : m_pRenderTargets )
+	{
+		if ( !p )
+			continue;
+		w = MIN( w, p->Width() );
+		h = MIN( h, p->Height() );
+	}
+	m_bRenderingDepth = m_pDepthStencil && m_pDepthStencil->Width() >= w && m_pDepthStencil->Height() >= h;
 }
 
 void CVkDevice::BeginRendering()
@@ -1459,7 +1478,7 @@ void CVkDevice::BeginRendering()
 	ri.pColorAttachments = color;
 
 	CVkSurface *pDS = m_pDepthStencil;
-	if ( pDS && pDS->Width() >= w && pDS->Height() >= h )
+	if ( m_bRenderingDepth )
 	{
 		Transition( pDS->Texture(), VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL );
 		depth.imageView = pDS->Texture()->AttachmentView( pDS->Layer(), pDS->Level(), false );
@@ -1469,11 +1488,6 @@ void CVkDevice::BeginRendering()
 		ri.pDepthAttachment = &depth;
 		if ( pDS->Texture()->Info()->stencil )
 			ri.pStencilAttachment = &depth;
-		m_bRenderingDepth = true;
-	}
-	else
-	{
-		m_bRenderingDepth = false;
 	}
 
 	ri.renderArea.extent = { w, h };

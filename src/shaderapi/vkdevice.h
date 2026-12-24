@@ -953,7 +953,9 @@ private:
 	// targets and the open rendering scope
 	CVkSurface *m_pRenderTargets[4];
 	CVkSurface *m_pDepthStencil;
-	bool m_bRendering, m_bRenderingSRGB, m_bRenderingDepth;
+	bool m_bRendering, m_bRenderingSRGB;
+	bool m_bRenderingDepth;			// with the targets as they're set, there's a depth surface then
+	void TargetsChanged();
 	VkExtent2D m_RenderSize;
 	D3DVIEWPORT9 m_Viewport;
 	RECT m_Scissor;

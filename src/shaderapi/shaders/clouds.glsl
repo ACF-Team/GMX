@@ -52,8 +52,8 @@ layout( set = 0, binding = 9 ) uniform sampler2D depth;
 float SceneAhead( ivec2 pixel )
 {
 	const float d = texelFetch( depth, port.xy + clamp( pixel, ivec2( 0 ), port.zw - 1 ), 0 ).x - depths.y;
-	const float ahead = abs( d ) > 1e-12 ? depths.x / d : 1e30;
-	return ahead > 0.0 && ahead * depths.z < depths.w ? ahead * depths.z : 1e30;
+	const float ahead = abs( d ) > 1e-12 ? depths.x / d * depths.z : 1e30;
+	return ahead > 0.0 && ahead < min( depths.w, 1e29 ) ? ahead : 1e30;
 }
 
 // Whether what's behind two places is as far, for both to have the same clouds in front

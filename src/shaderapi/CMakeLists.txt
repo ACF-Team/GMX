@@ -118,6 +118,7 @@ add_library(gmx_shaderapi SHARED
 	vkadapters.cpp
 	vkdraw.cpp
 	vkpresent.cpp
+	vkstretch.cpp
 	vkquery.cpp
 	vkmarks.cpp
 	vkworld.cpp
@@ -186,6 +187,7 @@ shaderapi_compute(plants_comp plants.comp g_PlantsCS)
 shaderapi_compute(pyramid_comp pyramid.comp g_PyramidCS)
 shaderapi_compute(pyramid_samples_comp pyramid.comp g_PyramidSamplesCS -DFROM_SAMPLES)
 shaderapi_compute(plain_frag plain.frag g_PlainPS)
+shaderapi_compute(copy_frag copy.frag g_CopyPS)
 set(AIR_PARTS ${CMAKE_CURRENT_SOURCE_DIR}/shaders/air.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/air_march.glsl
 	${CMAKE_CURRENT_SOURCE_DIR}/shaders/random.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/clouds.glsl)
 shaderapi_compute(air_through_comp air_tables.comp g_AirThroughCS -DTHROUGH)

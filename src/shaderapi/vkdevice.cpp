@@ -983,6 +983,26 @@ HRESULT CVkDevice::StretchRect( CVkSurface *pSrc, const RECT *pSrcRect, CVkSurfa
 		pSrc = Resolved( pSrc );
 		pS = pSrc->Texture();
 	}
+	else if ( pD->m_MultiSample >= D3DMULTISAMPLE_2_SAMPLES )
+	{
+		bool bSameSize = sr.right - sr.left == dr.right - dr.left && sr.bottom - sr.top == dr.bottom - dr.top;
+		if ( pS != pD && bSameSize && pS->m_MultiSample == pD->m_MultiSample && pS->Format() == pD->Format() )
+		{
+			Transition( pS, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL );
+			Transition( pD, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL );
+			VkImageCopy c = {};
+			c.srcSubresource = Subresource( pSrc );
+			c.dstSubresource = Subresource( pDst );
+			c.srcOffset = { sr.left, sr.top, 0 };
+			c.dstOffset = { dr.left, dr.top, 0 };
+			c.extent = { (uint32_t)( sr.right - sr.left ), (uint32_t)( sr.bottom - sr.top ), 1 };
+			vkCmdCopyImage( cmd, pS->Image(), pS->m_Layout, pD->Image(), pD->m_Layout, 1, &c );
+			return D3D_OK;
+		}
+		if ( pS->m_MultiSample >= D3DMULTISAMPLE_2_SAMPLES )
+			pSrc = Resolved( pSrc );
+		return DrawCopy( pSrc, sr, pDst, dr, filter == D3DTEXF_LINEAR ) ? D3D_OK : D3DERR_INVALIDCALL;
+	}
 
 	if ( pS == pD )
 	{
@@ -1126,6 +1146,17 @@ void CVkDevice::UploadToTexture( CVkTexture *pTex, UINT layer, UINT level, const
 	vmaFlushAllocation( m_Allocator, alloc, 0, VK_WHOLE_SIZE );
 
 	EndRendering();
+	if ( pTex->m_Layout == VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL )
+	{
+		// after what was copied into it before
+		VkMemoryBarrier2 b = { VK_STRUCTURE_TYPE_MEMORY_BARRIER_2 };
+		b.srcStageMask = b.dstStageMask = VK_PIPELINE_STAGE_2_COPY_BIT;
+		b.srcAccessMask = b.dstAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+		VkDependencyInfo dep = { VK_STRUCTURE_TYPE_DEPENDENCY_INFO };
+		dep.memoryBarrierCount = 1;
+		dep.pMemoryBarriers = &b;
+		vkCmdPipelineBarrier2( Cmd(), &dep );
+	}
 	Transition( pTex, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL );
 	VkBufferImageCopy c = {};
 	c.imageSubresource.aspectMask = pTex->Info()->depth ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT;

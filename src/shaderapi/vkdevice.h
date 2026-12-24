@@ -1122,6 +1122,7 @@ private:
 
 	// d3d9's gamma ramp, only shown in fullscreen like d3d9
 	bool PresentGamma( VkCommandBuffer cmd, CVkTexture *pBB, Swapchain_t &chain, uint32_t index, const RECT &src, const RECT &dst );
+	bool InitGamma();
 	void DestroyGamma();
 	float m_GammaRamp[256][4];
 	bool m_bGammaIdentity;
@@ -1130,6 +1131,16 @@ private:
 	VkPipeline m_GammaPipeline;
 	VkFormat m_GammaFormat;
 	VkSampler m_GammaSamplers[2];				// point, linear
+
+	// blits can't write into multisampled surfaces
+	bool DrawCopy( CVkSurface *pSrc, const RECT &src, CVkSurface *pDst, const RECT &dst, bool bLinear );
+	struct CopyPipeline_t
+	{
+		VkFormat format;
+		uint32_t samples;
+		VkPipeline pipeline;
+	};
+	CUtlVector<CopyPipeline_t> m_CopyPipelines;
 
 	bool m_bBresenhamLines;
 	bool m_bNonSeamlessCube;

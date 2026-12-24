@@ -184,6 +184,7 @@ bool CVkDevice::InitDraw()
 			D3DBOX box = { 0, 0, 1, 1, 0, 1 };
 			UploadToTexture( pTex, layer, 0, box );
 		}
+		Transition( pTex, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL );
 		m_pDummyTextures[t] = pTex;
 	}
 

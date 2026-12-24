@@ -494,44 +494,52 @@ HRESULT CVkDevice::Present( const RECT *pSourceRect, const RECT *pDestRect, HWND
 #include "gamma_vert.h"
 #include "gamma_frag.h"
 
+// What draws one picture on another
+bool CVkDevice::InitGamma()
+{
+	VK_LOCK();
+	if ( m_GammaLayout )
+		return true;
+	VkDescriptorSetLayoutBinding b[2] = {};
+	b[0].binding = 0;
+	b[0].descriptorCount = 1;
+	b[0].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+	b[0].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+	b[1] = b[0];
+	b[1].binding = 1;
+	b[1].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+	VkDescriptorSetLayoutCreateInfo lci = { VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO };
+	lci.flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR;
+	lci.bindingCount = 2;
+	lci.pBindings = b;
+	if ( vkCreateDescriptorSetLayout( m_Device, &lci, nullptr, &m_GammaSetLayout ) != VK_SUCCESS )
+		return false;
+
+	VkPushConstantRange range = { VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof( float ) * 4 };
+	VkPipelineLayoutCreateInfo pci = { VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO };
+	pci.setLayoutCount = 1;
+	pci.pSetLayouts = &m_GammaSetLayout;
+	pci.pushConstantRangeCount = 1;
+	pci.pPushConstantRanges = &range;
+	if ( vkCreatePipelineLayout( m_Device, &pci, nullptr, &m_GammaLayout ) != VK_SUCCESS )
+		return false;
+
+	for ( int i = 0; i < 2; i++ )
+	{
+		VkSamplerCreateInfo sci = { VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO };
+		sci.magFilter = sci.minFilter = i ? VK_FILTER_LINEAR : VK_FILTER_NEAREST;
+		sci.addressModeU = sci.addressModeV = sci.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+		if ( vkCreateSampler( m_Device, &sci, nullptr, &m_GammaSamplers[i] ) != VK_SUCCESS )
+			return false;
+	}
+	return true;
+}
+
 bool CVkDevice::PresentGamma( VkCommandBuffer cmd, CVkTexture *pBB, Swapchain_t &chain, uint32_t index, const RECT &src, const RECT &dst )
 {
 	VK_LOCK();
-	if ( !m_GammaLayout )
-	{
-		VkDescriptorSetLayoutBinding b[2] = {};
-		b[0].binding = 0;
-		b[0].descriptorCount = 1;
-		b[0].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-		b[0].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
-		b[1] = b[0];
-		b[1].binding = 1;
-		b[1].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
-		VkDescriptorSetLayoutCreateInfo lci = { VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO };
-		lci.flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR;
-		lci.bindingCount = 2;
-		lci.pBindings = b;
-		if ( vkCreateDescriptorSetLayout( m_Device, &lci, nullptr, &m_GammaSetLayout ) != VK_SUCCESS )
-			return false;
-
-		VkPushConstantRange range = { VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof( float ) * 4 };
-		VkPipelineLayoutCreateInfo pci = { VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO };
-		pci.setLayoutCount = 1;
-		pci.pSetLayouts = &m_GammaSetLayout;
-		pci.pushConstantRangeCount = 1;
-		pci.pPushConstantRanges = &range;
-		if ( vkCreatePipelineLayout( m_Device, &pci, nullptr, &m_GammaLayout ) != VK_SUCCESS )
-			return false;
-
-		for ( int i = 0; i < 2; i++ )
-		{
-			VkSamplerCreateInfo sci = { VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO };
-			sci.magFilter = sci.minFilter = i ? VK_FILTER_LINEAR : VK_FILTER_NEAREST;
-			sci.addressModeU = sci.addressModeV = sci.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
-			if ( vkCreateSampler( m_Device, &sci, nullptr, &m_GammaSamplers[i] ) != VK_SUCCESS )
-				return false;
-		}
-	}
+	if ( !InitGamma() )
+		return false;
 
 	// the pipeline is made for the swapchain's format
 	if ( m_GammaFormat != chain.format )
@@ -691,6 +699,9 @@ bool CVkDevice::PresentGamma( VkCommandBuffer cmd, CVkTexture *pBB, Swapchain_t 
 void CVkDevice::DestroyGamma()
 {
 	VK_LOCK();
+	for ( const CopyPipeline_t &p : m_CopyPipelines )
+		vkDestroyPipeline( m_Device, p.pipeline, nullptr );
+	m_CopyPipelines.RemoveAll();
 	if ( m_GammaPipeline )
 		vkDestroyPipeline( m_Device, m_GammaPipeline, nullptr );
 	if ( m_GammaLayout )

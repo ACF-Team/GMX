@@ -876,14 +876,28 @@ namespace gmx::level
 
 	void Level::IndexChunks()
 	{
+		// a chunk in 16 cells or so at most
+		const double most = std::max(static_cast<double>(chunks.size()) * 16.0, 1048576.0);
+		for (;; chunkGrid_ *= 2.0)
+		{
+			double cells = 0.0;
+			for (const auto& chunk : chunks)
+			{
+				if (!(chunk.record.flags & gmxmap::ChunkEmpty))
+					cells += (std::floor(chunk.bounds.max.x / chunkGrid_) - std::floor(chunk.bounds.min.x / chunkGrid_) + 1.0) *
+						(std::floor(chunk.bounds.max.y / chunkGrid_) - std::floor(chunk.bounds.min.y / chunkGrid_) + 1.0);
+			}
+			if (!(cells > most))
+				break;
+		}
 		std::vector<std::pair<Key, std::uint32_t>> keyed;
 		for (std::uint32_t c = 0; c < chunks.size(); ++c)
 		{
 			const auto& chunk = chunks[c];
 			if (chunk.record.flags & gmxmap::ChunkEmpty)
 				continue;
-			auto x0 = static_cast<std::int32_t>(std::floor(chunk.bounds.min.x / ChunkGrid)), x1 = static_cast<std::int32_t>(std::floor(chunk.bounds.max.x / ChunkGrid));
-			auto y0 = static_cast<std::int32_t>(std::floor(chunk.bounds.min.y / ChunkGrid)), y1 = static_cast<std::int32_t>(std::floor(chunk.bounds.max.y / ChunkGrid));
+			auto x0 = static_cast<std::int32_t>(std::floor(chunk.bounds.min.x / chunkGrid_)), x1 = static_cast<std::int32_t>(std::floor(chunk.bounds.max.x / chunkGrid_));
+			auto y0 = static_cast<std::int32_t>(std::floor(chunk.bounds.min.y / chunkGrid_)), y1 = static_cast<std::int32_t>(std::floor(chunk.bounds.max.y / chunkGrid_));
 			for (auto y = y0; y <= y1; ++y)
 				for (auto x = x0; x <= x1; ++x)
 					keyed.emplace_back(Key{x, y, 0}, c);
@@ -903,7 +917,7 @@ namespace gmx::level
 
 	std::span<const Chunk* const> Level::ChunksAt(double x, double y) const
 	{
-		auto found = chunkIndex_.find(Key{static_cast<std::int32_t>(std::floor(x / ChunkGrid)), static_cast<std::int32_t>(std::floor(y / ChunkGrid)), 0});
+		auto found = chunkIndex_.find(Key{static_cast<std::int32_t>(std::floor(x / chunkGrid_)), static_cast<std::int32_t>(std::floor(y / chunkGrid_)), 0});
 		if (found == chunkIndex_.end())
 			return {};
 		return std::span<const Chunk* const>(chunksAt_).subspan(found->second.first, found->second.second);

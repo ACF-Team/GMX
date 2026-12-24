@@ -270,16 +270,14 @@ namespace gmx::level
 
 		std::int32_t TileIndexOf(double coordinate) const;
 
-		/// World units a cell of the chunk lookup is across
-		static constexpr double ChunkGrid = 65536.0;
 		/// The chunks whose bounds reach into the lookup cell over x and y, in HEIGHTMAP_CHUNKS' order
 		std::span<const Chunk* const> ChunksAt(double x, double y) const;
 		/// The chunks whose bounds reach into the box, each once
 		template <class Fn>
 		void ForEachChunkTouching(const partition::Bounds& box, Fn&& fn) const
 		{
-			auto x0 = static_cast<std::int64_t>(std::floor(box.min.x / ChunkGrid)), x1 = static_cast<std::int64_t>(std::floor(box.max.x / ChunkGrid));
-			auto y0 = static_cast<std::int64_t>(std::floor(box.min.y / ChunkGrid)), y1 = static_cast<std::int64_t>(std::floor(box.max.y / ChunkGrid));
+			auto x0 = static_cast<std::int64_t>(std::floor(box.min.x / chunkGrid_)), x1 = static_cast<std::int64_t>(std::floor(box.max.x / chunkGrid_));
+			auto y0 = static_cast<std::int64_t>(std::floor(box.min.y / chunkGrid_)), y1 = static_cast<std::int64_t>(std::floor(box.max.y / chunkGrid_));
 			if (static_cast<double>(x1 - x0 + 1) * static_cast<double>(y1 - y0 + 1) > static_cast<double>(chunkIndex_.size()))
 			{
 				for (const auto& chunk : chunks)
@@ -301,8 +299,8 @@ namespace gmx::level
 						if (!partition::Overlaps(chunk.bounds, box))
 							continue;
 						// a chunk in several cells comes from the cell where its overlap with box starts
-						if (std::floor(std::max(chunk.bounds.min.x, box.min.x) / ChunkGrid) != static_cast<double>(x) ||
-							std::floor(std::max(chunk.bounds.min.y, box.min.y) / ChunkGrid) != static_cast<double>(y))
+						if (std::floor(std::max(chunk.bounds.min.x, box.min.x) / chunkGrid_) != static_cast<double>(x) ||
+							std::floor(std::max(chunk.bounds.min.y, box.min.y) / chunkGrid_) != static_cast<double>(y))
 							continue;
 						fn(chunk);
 					}
@@ -397,9 +395,11 @@ namespace gmx::level
 		};
 
 		std::unordered_map<Key, std::uint32_t, KeyHash> tileIndex_;
-		/// Where each ChunkGrid cell's chunks are in chunksAt_, and how many
+		/// Where each lookup cell's chunks are in chunksAt_, and how many
 		std::unordered_map<Key, std::pair<std::uint32_t, std::uint32_t>, KeyHash> chunkIndex_;
 		std::vector<const Chunk*> chunksAt_;
+		/// World units a cell of that lookup is across: 65536, or wider for wide chunks
+		double chunkGrid_ = 65536.0;
 		void IndexChunks();
 		/// World units an ambient lookup's grid cells are across: a lookup sees the samples in the 27 around its point
 		static constexpr double AmbientGrid = 512.0;

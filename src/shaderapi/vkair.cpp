@@ -582,7 +582,8 @@ bool CVkDevice::AirView()
 	memset( &c, 0, sizeof( c ) );
 	// each atmosphere's tables are in its own hundredths
 	const double flScale = nSeen ? 100.0 / air.atmospheres[seen[0].index].top : 1.0;
-	const double flFar = m_DepthRow[2] != 0.0f ? fabs( (double)m_DepthRow[1] / m_DepthRow[2] ) : 1e7;
+	// where there's nothing more to see, or the far plane: past the horizon
+	double flFar = 8388608.0;
 	double flFirst = 1e30, flLast = 0.0;
 	for ( int i = 0; i < nSeen; i++ )
 	{
@@ -615,6 +616,8 @@ bool CVkDevice::AirView()
 			}
 			near_ = MAX( away, 0.0 );
 		}
+		const bool bWide = a.shape == GMX_AIR_FLAT || a.shape == GMX_AIR_PLANET;
+		flFar = MAX( flFar, bWide ? 1.2 * sqrt( MAX( s.height, 0.0 ) * ( MAX( s.height, 0.0 ) + 2.0 * a.radius ) ) : near_ + far_ );
 		flFirst = MIN( flFirst, near_ );
 		flLast = MAX( flLast, near_ + far_ );
 	}
@@ -645,6 +648,8 @@ bool CVkDevice::AirView()
 	c.middle[0] = now.middle[0];
 	c.middle[1] = now.middle[1];
 	const double flCorner = sqrt( 1.0 + (double)now.half[0] * now.half[0] + (double)now.half[1] * now.half[1] );
+	if ( m_DepthRow[2] != 0.0f )
+		flFar = MIN( flFar, fabs( (double)m_DepthRow[1] / m_DepthRow[2] ) );
 	flFirst = MIN( flFirst, flFar );
 	flLast = MIN( flLast, flFar * flCorner );
 	view.volume[0] = (float)flFirst;

@@ -4010,10 +4010,11 @@ namespace gmx::client
 			Virtual<void (*)(void*, int, ViewMatrix*)>(c, layout.getMatrixSlot)(c, MaterialProjection, &split.projection);
 			const auto& p = split.projection.m;
 			// m[2][2] = far / (near - far), m[2][3] = near * far / (near - far), m[3][2] = -1
-			if (p[3][2] != -1.0f || p[2][2] == 0.0f || p[2][2] == -1.0f)
+			if (p[3][2] != -1.0f || p[2][2] == 0.0f)
 				return std::nullopt;
 			double nearZ = static_cast<double>(p[2][3]) / p[2][2];
-			double farZ = static_cast<double>(p[2][3]) / (p[2][2] + 1.0);
+			// m[2][2] is -1 for one too far to tell
+			double farZ = p[2][2] == -1.0f ? 1e30 : static_cast<double>(p[2][3]) / (p[2][2] + 1.0);
 			if (!(nearZ > 0.0) || !(farZ > DepthSplit * 2.0) || nearZ >= DepthSplit)
 				return std::nullopt;
 			auto viewProjection = CurrentViewProjection();

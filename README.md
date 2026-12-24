@@ -27,7 +27,7 @@ I don't feel like handling Markdown right now so here's a rough outline:
 | :---                | :---:                             | ---:                                                  |
 | GMX client          | Stock server                      | GMX unloads patches and connects                      |
 | Stock client        | GMX server                        | GMX rejects client and refers them to the GitHub repo |
-| GMX client          | GMX server                        | GMX laods patches and connects |
+| GMX client          | GMX server                        | GMX loads patches and connects |
 
 Note that a GMX server will also not load into GMX mode unless the map is a GMX map OR if the server runs with the -gmx command-line parameter.
 

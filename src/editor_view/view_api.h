@@ -133,7 +133,7 @@ namespace gmx::editor_view
 		virtual bool HasLevel() = 0;
 		/// Different once another one's there
 		virtual int LevelNumber() = 0;
-		/// Whether LoadLevel is still at it
+		/// Whether LoadLevel is still at it, or more of the level is coming in: the next picture has more of it
 		virtual bool Loading() = 0;
 
 		// Meshes and marks drawn with the level, from their place's space to the world by rows of 3 by 4. Ids are from 1,

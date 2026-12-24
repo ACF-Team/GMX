@@ -4994,6 +4994,12 @@ namespace gmx::client
 		return {};
 	}
 
+	bool LevelStillComing()
+	{
+		const auto& graphics = Current().graphics;
+		return graphics && (!graphics->ground.requests.empty() || !graphics->drawnRequests.empty() || !graphics->sweepRequests.empty());
+	}
+
 	void UpdateLevelRenderer()
 	{
 		ProfileFrame();

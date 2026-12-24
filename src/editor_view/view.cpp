@@ -15,6 +15,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstring>
 #include <filesystem>
@@ -339,7 +340,12 @@ namespace gmx::editor_view
 				}).detach();
 			}
 
-			bool Loading() override { return loading_; }
+			bool Loading() override
+			{
+				// its ground, light and shadows come in over some pictures
+				constexpr auto Settles = std::chrono::seconds(4);
+				return loading_ || std::chrono::steady_clock::now() - arrived_ < Settles || client::LevelStillComing();
+			}
 			bool HasLevel() override { return hasLevel_; }
 			int LevelNumber() override { return number_; }
 
@@ -367,7 +373,10 @@ namespace gmx::editor_view
 
 			int GroundChunks(const double (&start)[3], int pointsX, int pointsY, unsigned char* chunks, int most) override
 			{
-				const auto has = client::LevelGroundChunks({{start[0], start[1], start[2]}, pointsX, pointsY});
+				auto has = client::LevelGroundChunks({{start[0], start[1], start[2]}, pointsX, pointsY});
+				// ours leave out what's drawn here instead. A whole map has none only where there's another over it
+				if (!shown_.ours)
+					std::ranges::fill(has, std::uint8_t{1});
 				if (has.size() > static_cast<std::size_t>(most))
 					return 0;
 				std::ranges::copy(has, chunks);
@@ -539,6 +548,7 @@ namespace gmx::editor_view
 			void Take(Loaded next)
 			{
 				loading_ = false;
+				arrived_ = std::chrono::steady_clock::now();
 				if (!shown_.file.empty())
 					RemoveFiles(shown_.file.string());
 				// what's packed in the map
@@ -578,6 +588,7 @@ namespace gmx::editor_view
 			int taken_ = 0;
 			std::atomic<int> load_ = 0;
 			std::atomic<bool> loading_ = false;
+			std::chrono::steady_clock::time_point arrived_;
 			std::mutex mutex_;
 			std::optional<Loaded> loaded_;
 			Loaded shown_;

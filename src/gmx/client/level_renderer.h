@@ -39,6 +39,8 @@ namespace gmx::client
 
 	/// Main thread, once a frame: makes the host's level's graphics when it changes
 	void UpdateLevelRenderer();
+	/// Whether the last views had to do without some of the level that's still being made. Main thread
+	bool LevelStillComing();
 
 	/// Of the engine's DrawWorldLists flags, DRAWWORLDLISTS_DRAW_WATERSURFACE and DRAWWORLDLISTS_DRAW_SHADOWDEPTH
 	inline constexpr unsigned long WaterSurfacePass = 0x8;

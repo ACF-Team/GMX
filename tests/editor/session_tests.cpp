@@ -264,7 +264,9 @@ TEST_F(EditorSession, AFailedSaveAsStaysWhereItWas)
 		session.Save(path, nullptr);
 		Add(session, "b");
 		std::string error;
-		session.Save(folder / "nowhere?" / "city.gmxmap", [&](const auto& saved) { error = saved ? "" : saved.error(); });
+		// a file where the folder would be
+		std::ofstream(folder / "nowhere") << "taken";
+		session.Save(folder / "nowhere" / "city.gmxmap", [&](const auto& saved) { error = saved ? "" : saved.error(); });
 		session.Wait();
 		EXPECT_FALSE(error.empty());
 		EXPECT_EQ(session.Path(), path);

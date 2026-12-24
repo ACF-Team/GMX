@@ -93,7 +93,7 @@ void CVkDevice::CullPlants( const GmxPlantCell *pCells, int nCells, const GmxPla
 		modelsAt = chunksAt + aligned( nChunks * sizeof( PlantChunk_t ) ), partsAt = modelsAt + aligned( m_PlantModels.Count() * sizeof( PlantModel_t ) ),
 		inputSize = partsAt + aligned( nParts * sizeof( PlantPart_t ) );
 	const VkDeviceSize commandsAt = aligned( nRuns * 2 * sizeof( uint32_t ) ), picksAt = commandsAt + aligned( nParts * sizeof( VkDrawIndexedIndirectCommand ) ),
-		instancesAt = picksAt + aligned( nPlants * sizeof( uint32_t ) ), outputSize = instancesAt + nPlants * sizeof( float ) * 4;
+		instancesAt = picksAt + aligned( nPlants * sizeof( uint32_t ) ), outputSize = instancesAt + nPlants * 2 * sizeof( float ) * 4;	// some are in two
 	if ( !GrowCullBuffer( m_PlantInput, inputSize ) || !GrowCullBuffer( m_PlantOutput, outputSize ) )
 		return;
 
@@ -184,7 +184,7 @@ void CVkDevice::DrawPlants()
 	if ( bFirst )
 	{
 		rs[D3DRS_COLORWRITEENABLE] = 0;
-		m_pPixelShader = alphaTest ? m_pPlantAlphaShader : nullptr;
+		m_pPixelShader = m_pPlantAlphaShader;
 		DrawPlantBatch();
 		rs[D3DRS_COLORWRITEENABLE] = colour;
 		m_pPixelShader = pLit;

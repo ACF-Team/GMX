@@ -658,7 +658,8 @@ private:
 	CVkSurface *Resolved( CVkSurface *pSrc );
 	CVkTexture *m_pResolveTemp;
 	void BeginRendering();
-	void Retire();
+	void Retire( bool bNow = true );
+	double m_flRetired = 0.0;
 
 	struct Submission_t
 	{

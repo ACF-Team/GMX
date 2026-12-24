@@ -1100,7 +1100,20 @@ bool CDxsoTranslator::Run( std::string &glsl, DxsoShaderInfo_t &info, std::strin
 					"layout(set = 0, binding = %d) uniform sampler2D airAround;\n", DXSO_BINDING_GMX_AIR, DXSO_BINDING_GMX_AIR + 1, DXSO_BINDING_GMX_SKY );
 				air = "\toC0.rgb = gmx_air(oC0);\n";
 			}
-			epilog = at + fog + air + epilog;
+			std::string blend;
+			if ( m_Variant.plants && m_Info.major < 3 )
+			{
+				// the two share a plant's pixels between them
+				blend = Fmt( "\tfloat share = vFog.y >= 15.5 ? vFog.y - 16.0 : vFog.y, dots = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));\n"
+					"\tif (share > 0.5) {\n"
+					"\t\tint its = (1 << int(share / 16.0 * %d.0 + dots)) - 1;\n"
+					"\t\tif (vFog.y < 15.5) its = ~its;\n"
+					"\t\tif ((its & %d) == 0) discard;\n"
+					"\t\tgl_SampleMask[0] = its;\n"
+					"\t} else\n"
+					"\t\tgl_SampleMask[0] = -1;\n", m_Variant.plants, ( 1 << m_Variant.plants ) - 1 );
+			}
+			epilog = blend + at + fog + air + epilog;
 		}
 	}
 

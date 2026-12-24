@@ -180,6 +180,7 @@ VS_OUTPUT main( const VS_INPUT v )
 
 	o.vertexBlendX_fogFactorW = CalcFog( worldPos, vProjPos.xyz, g_FogType );
 	o.fog = o.vertexBlendX_fogFactorW.x;
+	o.fog.y = GmxPlantBlend( v.vWorldOffset.w );
 
 	if (!g_bVertexColor)
 	{
@@ -216,7 +217,7 @@ VS_OUTPUT main( const VS_INPUT v )
 
 	// no two plants quite the same green
 	if ( v.vWorldOffset.w > 1.5 )
-		o.vertexColor.rgb *= 0.82 + 0.30 * frac( v.vWorldOffset.w * 0.61803 );
+		o.vertexColor.rgb *= 0.82 + 0.30 * frac( ( fmod( v.vWorldOffset.w - 2.0, 16384.0 ) + 2.0 ) * 0.61803 );
 
 	o.vertexColor = dx9_color( o.vertexColor );
 	o.vertexBlendX_fogFactorW = dx9_color( o.vertexBlendX_fogFactorW );

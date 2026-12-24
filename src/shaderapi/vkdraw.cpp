@@ -570,6 +570,11 @@ bool CVkDevice::PrepareDraw( D3DPRIMITIVETYPE type )
 
 	DxsoVariant_t vsVar, psVar;
 	psVar.vsOutputs = vsInfo.vsOutputs;
+	if ( m_nPlantBatch >= 0 && !bDepthOnly && !m_pPixelShader->IsNative() )
+	{
+		CVkSurface *pInto = m_pDepthStencil ? m_pDepthStencil : m_pRenderTargets[0];
+		psVar.plants = pInto ? MAX( (int)pInto->Texture()->m_MultiSample, 1 ) : 1;
+	}
 	// a translated vs feeding a native ps writes zeros where d3d9 would have left the varying unset
 	if ( !m_pVertexShader->IsNative() )
 		vsVar.psReads = psReads & ~vsInfo.vsOutputs;

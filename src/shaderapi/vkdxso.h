@@ -41,6 +41,7 @@ struct DxsoVariant_t
 	uint32_t vsOutputs = 0;				// ps: what the vertex shader writes, the rest reads as zero
 	uint32_t psReads = 0;				// vs: what a native ps reads that the vs doesn't write, written as zero
 	uint32_t air = 0;					// ps: 1 with an atmosphere's haze
+	uint32_t plants = 0;				// ps: the target's samples for plants, which blend from one level of detail into the next
 };
 
 // Bindings and locations the translator and the pipeline code agree on

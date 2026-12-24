@@ -591,9 +591,14 @@ void CVkDevice::DrawRecorded()
 		Submit();
 }
 
-void CVkDevice::Retire()
+void CVkDevice::Retire( bool bNow )
 {
 	VK_LOCK();
+	// the driver takes its time over a fence, and there's no hurry
+	const double flNow = Plat_FloatTime();
+	if ( !bNow && flNow - m_flRetired < 0.00015 )
+		return;
+	m_flRetired = flNow;
 	while ( m_InFlight.Count() )
 	{
 		Submission_t &s = m_InFlight[0];
@@ -662,7 +667,7 @@ bool CVkDevice::IsSubmissionDone( uint64_t n )
 	VK_LOCK();
 	if ( n <= m_nCompleted )
 		return true;
-	Retire();
+	Retire( false );
 	return n <= m_nCompleted;
 }
 

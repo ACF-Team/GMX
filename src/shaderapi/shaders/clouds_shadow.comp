@@ -1,0 +1,39 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+
+// How much cloud is in the first star's way, around the eye: three maps under each other, each wider
+
+#include "air.glsl"
+#include "air_march.glsl"
+#include "clouds.glsl"
+
+layout( local_size_x = 8, local_size_y = 8 ) in;
+
+layout( set = 0, binding = 10, r16f ) uniform writeonly image2D made;
+
+void main()
+{
+	const ivec2 call = ivec2( gl_GlobalInvocationID.xy );
+	const int level = call.y / SHADOW_SIZE;
+	const vec2 flat_ = ( vec2( call.x, call.y % SHADOW_SIZE ) + 0.5 ) / float( SHADOW_SIZE ) * 2.0 - 1.0;
+	float deep = 0.0;
+	for ( int i = 0; i < cloudCount.x; i++ )
+	{
+		const Cloud c = clouds[i];
+		const Atmosphere a = airs[int( c.shell.z )];
+		if ( int( c.shell.z ) != 0 )
+			continue;
+		const vec2 at = flat_ * shadowWide[level] + shadowMiddle[level].xy;
+		const float r = a.size.x + a.up.w;
+		const vec3 p = shadowAcross.xyz * at.x + shadowUp.xyz * at.y + a.up.xyz * ( c.shell.x - a.up.w - 0.5 * dot( at, at ) / max( r, 1.0 ) );
+		const vec3 star = StarWay( 0, p );
+		const float mu = max( dot( PlaceIn( a, p ).up, star ), 0.1 );
+		const float n = 8.0, dt = c.shell.y / mu / n, lod = max( log2( shadowWide[level] * 2.0 / float( SHADOW_SIZE ) * c.places[2].w * 128.0 ), 0.0 );
+		for ( float k = 0.5; k < n; k++ )
+		{
+			float high;
+			deep += max( ShapeAt( c, a, p + star * ( k * dt ), lod, high ), 0.0 ) * dt * c.shell.w * 0.5;
+		}
+	}
+	imageStore( made, call, vec4( deep ) );
+}

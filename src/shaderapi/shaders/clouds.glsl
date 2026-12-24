@@ -1,7 +1,7 @@
 // What's shared by the passes that draw clouds (vkclouds.cpp). After air.glsl and air_march.glsl, and in their lengths
 // After A. Schneider, Nubis, 2017 to 2023, and S. Hillaire, Physically Based Sky, Atmosphere and Cloud Rendering in Frostbite, 2016
 
-const int CLOUDS = 4;
+const int CLOUDS = 4, SHADOW_SIZE = 256, SHADOWS = 3;
 
 struct Cloud
 {
@@ -16,12 +16,16 @@ layout( std140, set = 0, binding = 6 ) uniform Clouds
 {
 	Cloud clouds[CLOUDS];
 	vec4 past[3];		// from a place around the eye to the last picture's right, up and ahead, w how far the eye moved
-	vec4 pastView;		// 1 over its half size one unit ahead, and its middle
+	vec4 pastView;		// 1 over its half size one unit ahead, where its middle is across, and from where on clouds are far
 	vec4 depths;		// from depth to how far ahead: a / ( depth - b ), then units to lengths, what counts as endlessly far
 	ivec4 port;			// the view's corner and size in the depth buffer
 	ivec4 sizes;		// what's traced, and what's kept
-	ivec4 cloudCount;	// layers, which pixel of four, the depth buffer's samples, 1 when there's a last picture
+	ivec4 cloudCount;	// layers, which pixel of four and which half of the far ones, the depth buffer's samples, 1 when there's a last picture
 	vec4 quality;		// most steps, how much steps grow by, light steps, how far the picture's own noise goes on
+	vec4 shadowAcross;	// the shadows' maps lie flat under the eye, along these two
+	vec4 shadowUp;
+	vec4 shadowMiddle[SHADOWS];
+	vec4 shadowWide;	// half of each
 };
 
 layout( set = 0, binding = 7 ) uniform sampler3D shapes;
@@ -85,7 +89,7 @@ vec3 Turned( Cloud c, vec3 p )
 	return vec3( dot( c.rows[0].xyz, p ), dot( c.rows[1].xyz, p ), dot( c.rows[2].xyz, p ) );
 }
 
-// How thick it is there without its lumps and torn edges, 0 to 1. high is 0 at its underside, 1 at its top
+// How thick it is there without its lumps and torn edges, 0 to 1, or under 0 for how far it is from any cloud. high is 0 at its underside, 1 at its top
 float ShapeAt( Cloud c, Atmosphere a, vec3 p, float lod, out float high )
 {
 	const Place at = PlaceIn( a, p );
@@ -99,7 +103,7 @@ float ShapeAt( Cloud c, Atmosphere a, vec3 p, float lod, out float high )
 	const float vary = 1.0 - abs( 2.0 * c.look.x - 1.0 );
 	const float many = c.look.x + ( ( where_ - 0.5 ) * 3.4 - 0.3 ) * vary;
 	if ( many <= -0.3 * vary )
-		return 0.0;
+		return many + 0.3 * vary;
 	const vec4 noise = textureLod( shapes, c.places[2].xyz + its * c.places[2].w, lod );
 	// small ones among the large
 	const float cover = clamp( many + ( noise.b - 0.5 ) * 1.3 * vary, 0.0, 1.0 ) * at.part;
@@ -134,3 +138,26 @@ float DensityAt( Cloud c, Atmosphere a, vec3 p, float shape, float high, float n
 	const float solid = shape - cut * c.look.w * mix( 1.7, 1.1, shape );
 	return smoothstep( 0.0, mix( 0.55, 0.16, heaped * shape ), solid ) * mix( 0.25, 1.0, shape );
 }
+
+#ifdef SHADOWED
+layout( set = 0, binding = 12 ) uniform sampler2D shadows;
+
+// How much cloud is in the first star's way to a place at their underside's height
+float ShadowAt( vec3 q )
+{
+	const vec2 flat_ = vec2( dot( shadowAcross.xyz, q ), dot( shadowUp.xyz, q ) );
+	float deep = 0.0;
+	for ( int i = 0; i < SHADOWS; i++ )
+	{
+		const vec2 there = ( flat_ - shadowMiddle[i].xy ) / shadowWide[i];
+		const float off = max( abs( there.x ), abs( there.y ) );
+		if ( off >= 0.97 )
+			continue;
+		const vec2 uv = there * 0.5 + 0.5;
+		deep = textureLod( shadows, vec2( uv.x, ( uv.y + float( i ) ) / float( SHADOWS ) ), 0.0 ).r;
+		// the widest fades out
+		return i == SHADOWS - 1 ? deep * ( 1.0 - smoothstep( 0.8, 0.97, off ) ) : deep;
+	}
+	return deep;
+}
+#endif

@@ -879,12 +879,13 @@ private:
 		CLOUD_TRACE_SAMPLES,
 		CLOUD_KEEP,
 		CLOUD_KEEP_SAMPLES,
+		CLOUD_SHADOW,
 		CLOUD_PASSES
 	};
 	bool InitClouds();
 	void ShutdownClouds();
 	bool MakeCloudNoise( AirImage_t &image, uint32_t size, CloudPass_t pass );
-	void PushClouds( VkPipelineBindPoint point, const VkDescriptorBufferInfo *pAir, const VkDescriptorBufferInfo *pClouds, const AirImage_t *const *ppMade );
+	void PushClouds( VkPipelineBindPoint point, const VkDescriptorBufferInfo *pAir, const VkDescriptorBufferInfo *pClouds, const AirImage_t *const *ppMade, const AirImage_t *pRead );
 	bool m_bCloudsTried = false;
 	VkDescriptorSetLayout m_CloudSetLayout = VK_NULL_HANDLE;
 	VkPipelineLayout m_CloudLayout = VK_NULL_HANDLE;
@@ -892,7 +893,7 @@ private:
 	VkPipeline m_CloudPipelines[CLOUD_PASSES] = {};
 	AirImage_t m_CloudShapes = {}, m_CloudEdges = {};
 	// The colour, then how far off the clouds and what's behind them are
-	AirImage_t m_CloudTraced[2] = {}, m_CloudKept[2][2] = {};
+	AirImage_t m_CloudTraced[2] = {}, m_CloudKept[2][2] = {}, m_CloudShadow = {};
 	VkExtent2D m_CloudSize = {};			// of what's kept
 	int m_nCloudShown = 0;
 	struct

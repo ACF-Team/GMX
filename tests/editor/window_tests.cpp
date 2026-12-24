@@ -456,7 +456,7 @@ namespace
 		Click(*numbers()[0], {50, 12});
 		type("1e30");
 		Press(*QApplication::focusWidget(), Qt::Key_Return);
-		CHECK(editor.Active()->placement.origin.x == 16777216.0);
+		CHECK(editor.Active()->placement.origin.x == FarthestPlace);
 		editor.commands.Run("edit.undo");
 		editor.commands.Run("edit.undo");
 		Settle(app);

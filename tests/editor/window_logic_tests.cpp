@@ -1,3 +1,4 @@
+#include "editor/terrain.h"
 #include "editor_qt/logic/areas.h"
 #include "editor_qt/logic/fly.h"
 #include "editor_qt/logic/menus.h"
@@ -466,6 +467,87 @@ TEST(EditorNavigation, TurnsAroundWhatsInTheMiddle)
 	view.camera = {{0, 0, -836}, 1.0, 0.1, 0.0, false, 50.0, {}};
 	ReachMiddle(boxes.editor, view);
 	EXPECT_LT(view.camera.distance, 1100.0);
+}
+
+TEST(EditorNavigation, HugeGroundIsNoDeadEnd)
+{
+	// flat, a planet wide
+	Boxes boxes;
+	auto ground = MakeGround(1.0e9, 5.0e8, 1.0e6, std::vector<std::string>{"a"});
+	boxes.editor.Map().Do("Add", [&](Document::Draft& draft) { draft.Put(ground); });
+	auto& view = boxes.view;
+	auto& camera = view.camera;
+	const auto look = [&](const Vector3d& eye, double pitch, double distance) {
+		camera = {eye, distance, pitch, 30.0, false, 50.0, {}};
+		camera.target += camera.Forward() * distance;
+	};
+	auto gone = [&](auto&& move) {
+		const auto was = camera.Position();
+		move();
+		return Length(camera.Position() - was);
+	};
+	for (const Vector3d place : {Vector3d{0, 0, 0}, Vector3d{4.0e8, -2.0e8, 0}})
+	{
+		// over it and under it, by the sky and by nothing, with the target right in front or far off
+		for (double high : {100.0, 10000.0, 1.0e6, -10000.0})
+		{
+			for (double distance : {4.0, 1.0e8})
+			{
+				look(place + Vector3d{0, 0, high}, high > 0.0 ? -20.0 : 20.0, distance);
+				EXPECT_GT(gone([&] { ReachAt(boxes.editor, view, 0.0, 0.0); camera.Pan(300.0, 0.0, 600); }), std::abs(high)) << high;
+				look(place + Vector3d{0, 0, high}, high > 0.0 ? -20.0 : 20.0, distance);
+				EXPECT_GT(gone([&] { ZoomAt(boxes.editor, view, 1.2, 0.0, 0.0); }), std::abs(high) * 0.25);
+				look(place + Vector3d{0, 0, high}, high > 0.0 ? -20.0 : 20.0, distance);
+				ReachMiddle(boxes.editor, view);
+				const double around = gone([&] { camera.Turn(100.0, 0.0); });
+				EXPECT_GT(around, 32.0);
+				EXPECT_LT(around, std::abs(high) * 16.0);
+			}
+		}
+		// just under the horizon it isn't thrown
+		look(place + Vector3d{0, 0, 100}, 0.001, 100.0);
+		EXPECT_LT(gone([&] { ReachAt(boxes.editor, view, 0.0, 0.0); camera.Pan(300.0, 0.0, 600); }), 2000.0);
+	}
+	camera.Frame(boxes.editor.Places().Bounds(), 1000, 600);
+	EXPECT_GT(camera.distance, 5.0e8);
+}
+
+TEST(EditorNavigation, StaysOutOfTheGround)
+{
+	Boxes boxes;
+	auto ground = MakeGround(65536.0, 65536.0, 256.0, std::vector<std::string>{"a"});
+	boxes.editor.Map().Do("Add", [&](Document::Draft& draft) { draft.Put(ground); });
+	Camera from{{0, 0, 0}, 1000.0, 20.0, 0.0, false, 50.0, {}};
+	auto to = from;
+	EXPECT_EQ(LiftOut(boxes.editor, from, to), 0.0);
+	// turned up to the sky
+	to.pitch = -40.0;
+	ASSERT_LT(to.Position().z, -500.0);
+	to.target.z += LiftOut(boxes.editor, from, to);
+	EXPECT_NEAR(to.Position().z, Camera::Nearest, 1e-6);
+	// from under it, it goes where it likes
+	auto under = from;
+	under.target.z = -5000.0;
+	to = under;
+	to.pitch = -40.0;
+	EXPECT_EQ(LiftOut(boxes.editor, under, to), 0.0);
+	// past its edge too
+	to = from;
+	to.target = {90000, 0, -4000};
+	EXPECT_EQ(LiftOut(boxes.editor, from, to), 0.0);
+}
+
+TEST(EditorNavigation, CentersWhatsUnderTheMouse)
+{
+	Boxes boxes;
+	boxes.Add("Road", {-40000, -40000, -8}, {40000, 40000, 0});
+	auto& camera = boxes.view.camera;
+	camera = {{0, 0, 200}, 1000.0, 30.0, 0.0, false, 50.0, {}};
+	const auto ray = camera.RayAt(150.0, 80.0, 600);
+	const auto under = ray.At(ray.from.z / -ray.along.z);
+	CenterAt(boxes.editor, boxes.view, 150.0, 80.0);
+	Near(camera.target, under, 1e-6);
+	EXPECT_EQ(camera.distance, 1000.0);
 }
 
 TEST(EditorNavigation, CutsWhatsInTheView)
@@ -1230,8 +1312,8 @@ TEST(EditorState, ADragPutBackIsNoUndo)
 	OpenSample(editor);
 	ViewState view;
 	const auto origin = SidebarPanels(editor, view, 0)[0].rows[0].fields[0];
-	EXPECT_EQ(origin.max, 16777216.0);
-	EXPECT_EQ(origin.min, -16777216.0);
+	EXPECT_EQ(origin.max, FarthestPlace);
+	EXPECT_EQ(origin.min, -FarthestPlace);
 	origin.set(origin.Number() + 8.0, false);
 	origin.set(origin.Number(), true);
 	EXPECT_FALSE(editor.commands.CanRun("edit.undo"));

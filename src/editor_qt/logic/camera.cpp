@@ -16,7 +16,7 @@ namespace gmx::editor
 	{
 		constexpr double ToRadians = std::numbers::pi / 180.0;
 		constexpr double MinDistance = 1.0;
-		constexpr double MaxDistance = 1.0e8;
+		constexpr double MaxDistance = 4.0e9;
 
 		struct SideAngles
 		{
@@ -111,9 +111,8 @@ namespace gmx::editor
 		/// Not past where a map can go
 		Vector3d Inside(Vector3d at)
 		{
-			constexpr double farthest = 16777216.0;
 			for (std::size_t axis = 0; axis < 3; ++axis)
-				at[axis] = std::clamp(at[axis], -farthest, farthest);
+				at[axis] = std::clamp(at[axis], -FarthestPlace, FarthestPlace);
 			return at;
 		}
 	}

@@ -9,6 +9,9 @@
 
 namespace gmx::editor
 {
+	/// From the map's middle, along each axis
+	inline constexpr double FarthestPlace = 1073741824.0;
+
 	enum class Viewpoint
 	{
 		Front,

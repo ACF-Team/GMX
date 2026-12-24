@@ -18,7 +18,7 @@ namespace gmx::editor
 	{
 		constexpr const char* Axes[] = {"X", "Y", "Z"};
 		/// How far from the middle a map goes
-		constexpr double Farthest = 16777216.0;
+		constexpr double Farthest = FarthestPlace;
 
 		Property Number(std::string name, double value, double step, std::function<void(double, bool)> set)
 		{

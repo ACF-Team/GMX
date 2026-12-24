@@ -118,7 +118,10 @@ namespace gmx::editor
 		bool short_ = false;
 		Drag drag_ = Drag::None;
 		/// The camera a long zoom goes from, and how far the mouse has gone since
-		Camera zoomFrom_;
+		Camera dragFrom_;
+		/// As the mouse moved it, through the ground too
+		Camera dragged_;
+		bool center_ = false;
 		double zoomed_ = 0.0;
 		bool menu_ = false;
 		/// Too far for a click since the button went down

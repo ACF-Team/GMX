@@ -80,7 +80,7 @@ namespace gmx::editor
 						 Run("object.group"), Run("object.ungroup"), Line, Run("edit.preferences")}),
 			Sub("Map", {Run("snap.toggle"), Run("grid.smaller"), Run("grid.bigger"), Run("texture.lock"), Line, Run("map.entity_report"), Run("map.check"), Run("map.information"),
 						Run("map.go_to"), Line, Run("map.properties"), Line, Run("map.play")}),
-			Sub("View", {Run("view.toolbar"), Run("view.sidebar"), Line, Run("view.frame_selected"), Run("view.frame_all"), Line, Run("view.quad")}),
+			Sub("View", {Run("view.toolbar"), Run("view.sidebar"), Line, Run("view.frame_selected"), Run("view.frame_all"), Run("view.center_cursor"), Line, Run("view.quad")}),
 			Sub("Window", {Run("window.new"), Run("window.fullscreen"), Line, Run("window.next_layout"), Run("window.previous_layout"), Run("window.reset_layout")}),
 			Sub("Help", {Run("help.about_qt")}),
 		};
@@ -88,7 +88,7 @@ namespace gmx::editor
 
 	Menu ViewMenus(Mode mode, bool terrain)
 	{
-		const auto view = Sub("View", {Run("view.toolbar"), Run("view.sidebar"), Line, Run("view.frame_selected"), Run("view.frame_all"), Run("view.perspective"), Line,
+		const auto view = Sub("View", {Run("view.toolbar"), Run("view.sidebar"), Line, Run("view.frame_selected"), Run("view.frame_all"), Run("view.center_cursor"), Run("view.perspective"), Line,
 			Sub("Viewpoint", Viewpoints()), Sub("Navigation", Navigation()), Line, Run("view.quad"), Sub("Area", AreaMenu())});
 		if (mode == Mode::Object)
 		{

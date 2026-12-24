@@ -1,6 +1,8 @@
 #include "editor_qt/logic/navigate.h"
 
 #include "editor/pick.h"
+#include "editor/terrain.h"
+#include "editor_qt/logic/numbers.h"
 
 #include <algorithm>
 #include <cmath>
@@ -13,7 +15,11 @@ namespace gmx::editor
 	namespace
 	{
 		/// Where nothing is, or something's right in front, moving goes by at least this far
-		constexpr double Least = 32.0;
+		constexpr double Least = 64.0;
+		/// Times how high up a view is, what moving over the sky goes by
+		constexpr double SkyTimes = 6.0;
+		/// and what turning and panning go by at the most
+		constexpr double HorizonTimes = 16.0;
 
 		// a few pixels, for what's thinner than it's easy to hit
 		PickChoice ChoiceFor(const Camera& camera, int height)
@@ -58,13 +64,58 @@ namespace gmx::editor
 			return HitOf(editor, view.camera, view.camera.RayAt(x, y, view.height), view.height, past);
 		}
 
-		/// For a place with nothing at it: the grid, but no farther than the nearest thing in the map. leaving is for going
+		struct Ground
+		{
+			ObjectPtr object;
+			double height = 0.0;
+		};
+
+		/// The ground over or under a place. Where several are, the one that's drawn
+		std::optional<Ground> GroundOver(const Editor& editor, const Vector3d& at)
+		{
+			PickChoice choice;
+			choice.locked = true;
+			choice.slope = 0.0;
+			choice.skip = [](const Object& object) { return !std::holds_alternative<HeightmapPtr>(object.shape); };
+			std::optional<Ground> top;
+			double order = 0.0;
+			for (auto& hit : PickAll(editor.Map(), editor.Places(), {{at.x, at.y, FarthestPlace}, {0.0, 0.0, -1.0}}, choice))
+			{
+				const auto* text = hit.object->settings ? FindSetting(*hit.object->settings, "order") : nullptr;
+				const double its = text ? ParseNumber(*text).value_or(0.0) : 0.0;
+				if (top && its <= order)
+					continue;
+				order = its;
+				top = Ground{std::move(hit.object), hit.point.z};
+			}
+			return top;
+		}
+
+		/// How far it's down to something, or up to the ground from under it
+		std::optional<double> HighUp(const Editor& editor, const ViewState& view)
+		{
+			const auto eye = view.camera.Position();
+			auto down = view.camera;
+			down.pitch = 90.0;
+			down.distance = 1.0;
+			down.target = eye - Vector3d{0.0, 0.0, 1.0};
+			std::optional<double> high;
+			if (const auto under = HitOf(editor, down, {eye, {0.0, 0.0, -1.0}}, view.height))
+				high = under->depth;
+			if (const auto ground = GroundOver(editor, eye))
+				high = std::min(high.value_or(FarthestPlace), std::abs(eye.z - ground->height));
+			return high;
+		}
+
+		/// For a place with nothing at it: by how high up it is over the ground. Without one, the grid, but no farther than the nearest thing in the map. leaving is for going
 		/// there, which gets no faster the farther it is from everything
 		double EmptyDepth(const Editor& editor, const ViewState& view, double x, double y, bool leaving = false)
 		{
 			const auto& camera = view.camera;
 			if (camera.orthographic)
 				return camera.distance;
+			if (const auto ground = GroundOver(editor, camera.Position()))
+				return std::max(std::abs(camera.Position().z - ground->height) * SkyTimes, Least * 2.0);
 			double depth = camera.distance;
 			const auto ray = camera.RayAt(x, y, view.height);
 			if (const auto near = editor.Places().NearestTo(ray.from); !near.empty())
@@ -121,12 +172,15 @@ namespace gmx::editor
 		camera.Zoom(factor, x, y, view.height);
 	}
 
-	void ReachAt(const Editor& editor, ViewState& view, double x, double y)
+	void ReachAt(const Editor& editor, ViewState& view, double x, double y, Reaching reaching)
 	{
 		if (view.camera.orthographic)
 			return;
 		const auto hit = HitAt(editor, view, x, y);
-		view.camera.Reach(std::max(hit ? hit->depth : EmptyDepth(editor, view, x, y), Least));
+		double depth = hit ? hit->depth : EmptyDepth(editor, view, x, y);
+		if (const auto high = reaching == Reaching::Pan && hit ? HighUp(editor, view) : std::nullopt)
+			depth = std::min(depth, std::max(*high, Least) * HorizonTimes);
+		view.camera.Reach(std::max(depth, Least));
 	}
 
 	void ReachMiddle(const Editor& editor, ViewState& view)
@@ -134,21 +188,56 @@ namespace gmx::editor
 		auto& camera = view.camera;
 		const auto hit = HitAt(editor, view, 0.0, 0.0);
 		if (!hit)
+		{
+			if (camera.orthographic)
+				return;
+			// the sky
+			if (const auto high = HighUp(editor, view))
+				camera.Reach(std::clamp(camera.distance, Least, std::max(*high, Least) * HorizonTimes));
 			return;
-		if (editor.Places().BoundsOf(hit->object->id).Contains(camera.target) && (camera.orthographic || camera.distance < hit->depth * 2.0))
+		}
+		// the ground's box has everything in it
+		if (!std::holds_alternative<HeightmapPtr>(hit->object->shape) && editor.Places().BoundsOf(hit->object->id).Contains(camera.target) && (camera.orthographic || camera.distance < hit->depth * 2.0))
 			return;
 		double depth = hit->depth;
 		// near the ground, turning around something at the horizon would throw it far off
 		if (!camera.orthographic)
 		{
-			auto down = camera;
-			down.pitch = 90.0;
-			down.distance = 1.0;
-			down.target = camera.Position() - Vector3d{0.0, 0.0, 1.0};
-			if (const auto ground = HitOf(editor, down, {camera.Position(), {0.0, 0.0, -1.0}}, view.height))
-				depth = std::min(depth, std::max(ground->depth, Least * 2.0) * 16.0);
+			if (const auto high = HighUp(editor, view))
+				depth = std::min(depth, std::max(*high, Least) * HorizonTimes);
 		}
 		camera.Reach(depth);
+	}
+
+	double LiftOut(const Editor& editor, const Camera& from, const Camera& to)
+	{
+		if (from.orthographic || to.orthographic)
+			return 0.0;
+		const auto start = from.Position(), end = to.Position();
+		const auto under = GroundOver(editor, end);
+		if (!under || end.z >= under->height + Camera::Nearest)
+			return 0.0;
+		if (const auto was = GroundOver(editor, start); was && start.z < was->height)
+			return 0.0;
+		// a tunnel's way in is a hole in the ground
+		if (end.z < under->height)
+		{
+			const auto crossed = PickOn(under->object, {start, end - start});
+			if (!crossed || crossed->along > 1.0)
+				return 0.0;
+		}
+		return under->height + Camera::Nearest - end.z;
+	}
+
+	void CenterAt(const Editor& editor, ViewState& view, double x, double y)
+	{
+		auto& camera = view.camera;
+		const auto ray = camera.RayAt(x, y, view.height);
+		const auto hit = HitAt(editor, view, x, y);
+		const double depth = hit ? hit->depth : EmptyDepth(editor, view, x, y);
+		const auto was = camera;
+		camera.target = ray.At((depth + Dot(camera.Position() - ray.from, camera.Forward())) / Dot(ray.along, camera.Forward()));
+		camera.target.z += LiftOut(editor, was, camera);
 	}
 
 	void CutThrough(const Editor& editor, ViewState& view, int steps)

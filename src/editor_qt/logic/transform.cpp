@@ -22,7 +22,7 @@ namespace gmx::editor
 	namespace
 	{
 		constexpr const char* AxisNames[] = {"X", "Y", "Z"};
-		constexpr double Farthest = 16777216.0;
+		constexpr double Farthest = FarthestPlace;
 		/// How many objects are changed one by one while it's only shown
 		constexpr std::size_t Few = 1024;
 		/// A whole mesh with more is only carried

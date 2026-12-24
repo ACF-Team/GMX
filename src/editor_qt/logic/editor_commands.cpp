@@ -161,6 +161,7 @@ namespace gmx::editor
 		commands.Add({"view.frame_selected", "Frame Selected", place, ParseKeys("Numpad ."), {}, camera([frame, selected](Camera& at) {
 			frame(at, selected());
 		}), [this] { return view && !selection.Empty(); }});
+		add("view.center_cursor", "Center View to Cursor", "Alt Home", "", camera([this](Camera& at) { at.target = cursor; }));
 		struct SideKey
 		{
 			const char* id;
@@ -180,7 +181,9 @@ namespace gmx::editor
 			return camera([=, this](Camera& at) {
 				constexpr double turn = 15.0 / 0.4;
 				ReachMiddle(*this, *view);
+				const auto was = at;
 				at.Turn(x * turn, y * turn);
+				at.target.z += LiftOut(*this, was, at);
 			});
 		};
 		add("view.orbit_left", "Orbit Left", "Numpad 4", "", turned(1.0, 0.0), nullptr, true);
@@ -192,7 +195,9 @@ namespace gmx::editor
 			return camera([=, this](Camera& at) {
 				constexpr double pan = 32.0;
 				ReachAt(*this, *view, 0.0, 0.0);
+				const auto was = at;
 				at.Pan(x * pan, y * pan, view->height);
+				at.target.z += LiftOut(*this, was, at);
 			}, false);
 		};
 		add("view.pan_left", "Pan Left", "Ctrl Numpad 4", "", panned(1.0, 0.0), nullptr, true);

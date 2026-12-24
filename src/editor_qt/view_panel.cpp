@@ -573,8 +573,8 @@ namespace gmx::editor
 		if (drag == Drag::Turn || drag == Drag::Axes)
 			ReachMiddle(editor, panel_.state);
 		else if (drag == Drag::Pan || drag == Drag::Zoom)
-			ReachAt(editor, panel_.state, at.x(), at.y());
-		zoomFrom_ = panel_.state.camera;
+			ReachAt(editor, panel_.state, at.x(), at.y(), drag == Drag::Pan ? Reaching::Pan : Reaching::Zoom);
+		dragFrom_ = dragged_ = panel_.state.camera;
 	}
 
 	void ViewCanvas::StartFlying()
@@ -635,7 +635,9 @@ namespace gmx::editor
 			return;
 		const double seconds = static_cast<double>(flown_.nsecsElapsed()) / 1.0e9;
 		flown_.restart();
+		const auto from = fly_->Now();
 		fly_->Move(seconds, panel_.app.editor.speed, QGuiApplication::keyboardModifiers() & Qt::ShiftModifier);
+		fly_->Lift(LiftOut(panel_.app.editor, from, fly_->Now()));
 		panel_.state.camera = fly_->Now();
 		Changed();
 	}
@@ -693,6 +695,7 @@ namespace gmx::editor
 		twice_ = false;
 		moved_ = false;
 		menu_ = event->button() == Qt::RightButton;
+		center_ = event->button() == Qt::MiddleButton && event->modifiers() & Qt::AltModifier;
 		if (event->button() == Qt::MiddleButton)
 			Start(event->modifiers() & Qt::ShiftModifier ? Drag::Pan : event->modifiers() & Qt::ControlModifier ? Drag::Zoom : Drag::Turn, event->button());
 		else if (event->button() == Qt::LeftButton)
@@ -843,14 +846,14 @@ namespace gmx::editor
 		if (drag_ == Drag::Axes && QLineF(at, pressed_).length() < 4.0 && by.manhattanLength() < 4.0)
 			return;
 		last_ = global;
-		auto& camera = panel_.state.camera;
+		auto& camera = dragged_;
 		if (drag_ == Drag::Pan)
 			camera.Pan(by.x(), by.y(), height());
 		else if (drag_ == Drag::Zoom)
 		{
 			zoomed_ += by.y();
 			const auto from = FromMiddle(pressed_);
-			camera = zoomFrom_;
+			camera = dragFrom_;
 			camera.Zoom(std::pow(1.01, zoomed_), from.x(), from.y(), height());
 		}
 		else
@@ -858,6 +861,8 @@ namespace gmx::editor
 			drag_ = Drag::Turn;
 			camera.Turn(by.x(), by.y());
 		}
+		panel_.state.camera = camera;
+		panel_.state.camera.target.z += LiftOut(editor, dragFrom_, camera);
 		Changed();
 		// a real mouse comes back in at the other side
 		if (!rect().contains(at.toPoint()))
@@ -891,6 +896,12 @@ namespace gmx::editor
 			return;
 		}
 		const auto drag = std::exchange(drag_, Drag::None);
+		if (event->button() == Qt::MiddleButton && std::exchange(center_, false) && !moved_)
+		{
+			CenterAt(editor, panel_.state, from.x(), from.y());
+			panel_.state.smooth = true;
+			return editor.Tell(Editor::What::View);
+		}
 		if (event->button() != Qt::LeftButton)
 			return;
 		const auto clicked = editor.toolClicks.find(editor.tool);
@@ -943,16 +954,20 @@ namespace gmx::editor
 		else if (event->modifiers() & (Qt::ControlModifier | Qt::ShiftModifier))
 		{
 			ReachAt(editor, view, at.x(), at.y());
+			const auto was = view.camera;
 			// up goes right or up
 			const bool sideways = event->modifiers() & Qt::ControlModifier;
 			view.camera.Pan(sideways ? -notches * 40.0 : 0.0, sideways ? 0.0 : notches * 40.0, height());
+			view.camera.target.z += LiftOut(editor, was, view.camera);
 		}
 		else
 		{
 			if (panel_.app.store.Is("invert_zoom", false))
 				notches = -notches;
 			const bool toMouse = panel_.app.store.Is("zoom_to_mouse", true);
+			const auto was = view.camera;
 			ZoomAt(editor, view, std::pow(1.2, -notches), toMouse ? at.x() : 0.0, toMouse ? at.y() : 0.0);
+			view.camera.target.z += LiftOut(editor, was, view.camera);
 		}
 		Changed();
 	}

@@ -723,12 +723,12 @@ namespace gmx::editor
 
 	TEST(EditorTransform, StaysInsideTheMap)
 	{
-		constexpr double farthest = 16777216.0;
+		constexpr double farthest = FarthestPlace;
 		Bench bench;
 		auto& editor = bench.editor;
 		editor.Select(bench.b, true);
 		// both stop where the first one ends, as far apart as before
-		editor.MoveSelected({3.0e7, 0, 0}, false);
+		editor.MoveSelected({3.0e9, 0, 0}, false);
 		EXPECT_NEAR(bench.At(bench.b).x, farthest, 1.0e-3);
 		EXPECT_NEAR(bench.At(bench.b).x - bench.At(bench.a).x, 4096.0, 1.0e-6);
 		editor.commands.Run("edit.undo");
@@ -743,7 +743,7 @@ namespace gmx::editor
 		editor.Select(bench.a, false);
 		editor.SetMode(Mode::Edit);
 		editor.commands.Run("mesh.select_all");
-		editor.MoveSelected({0, -1.0e9, 0}, false);
+		editor.MoveSelected({0, -3.0e9, 0}, false);
 		EXPECT_GE(BoundsOf(bench.Get(bench.a)).low.y, -farthest - 1.0e-3);
 		EXPECT_NEAR(BoundsOf(bench.Get(bench.a)).Size().y, 64.0, 1.0e-3);
 	}

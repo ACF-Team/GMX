@@ -35,6 +35,8 @@ namespace gmx::editor
 		/// speed is in units a second
 		void Move(double seconds, double speed, bool fast);
 
+		void Lift(double by) { camera_.target.z += by; }
+
 		const Camera& Now() const { return camera_; }
 		/// Where it started
 		const Camera& Before() const { return before_; }

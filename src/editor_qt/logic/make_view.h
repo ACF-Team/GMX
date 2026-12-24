@@ -12,7 +12,6 @@
 /// What the tools that make things share: where the mouse is in the map, and drawing over a view
 namespace gmx::editor
 {
-	inline constexpr double FarthestPlace = 16777216.0;
 
 	/// Whether places go onto the grid. Ctrl turns it round
 	bool Snaps(const Editor& editor, const Pointer& at);

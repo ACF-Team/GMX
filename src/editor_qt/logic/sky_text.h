@@ -4,6 +4,7 @@
 
 #include <optional>
 #include <string>
+#include <vector>
 
 namespace gmx::editor
 {
@@ -16,6 +17,8 @@ namespace gmx::editor
 
 	private:
 		Table seen_;
+		/// Those entities in each of its buckets
+		std::vector<Table::Bucket> found_;
 		std::optional<std::string> text_;
 	};
 }

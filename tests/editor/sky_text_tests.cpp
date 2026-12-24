@@ -22,14 +22,16 @@ namespace
 TEST(SkyText, HasWhatTheSkyComesFrom)
 {
 	Table objects;
-	const auto sun = Id::New(), air = Id::New(), prop = Id::New();
+	const auto sun = Id::New(), air = Id::New(), prop = Id::New(), sign = Id::New();
 	objects.Put(Point(sun, "light_environment", {}, {{"_light", "255 255 255 255"}, {"pitch", "-30"}}));
 	objects.Put(Point(air, "gmx_atmosphere", {0.0, 0.0, 64.0}, {{"karmanline", "5000"}}));
 	objects.Put(Point(prop, "prop_physics", {}));
+	objects.Put(Point(sign, "gmx_sign", {}, {{"text", "54th Street"}}));
 	SkyText sky;
 	const auto text = sky.Update(objects);
 	ASSERT_TRUE(text);
 	EXPECT_EQ(text->find("prop_physics"), text->npos);
+	EXPECT_EQ(text->find("gmx_sign"), text->npos);
 	const auto heavens = world::MapHeavens(world::ParseKeyValueBlocks(*text), 0.0);
 	ASSERT_EQ(heavens.atmospheres.size(), 1u);
 	EXPECT_EQ(heavens.atmospheres[0].top, 5000.0);

@@ -1,8 +1,13 @@
 #include "editor_qt/logic/sky_text.h"
 
+#include "editor/runs.h"
+#include "gmx/world/heavens.h"
+
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <format>
+#include <iterator>
 #include <string_view>
 
 namespace gmx::editor
@@ -15,7 +20,7 @@ namespace gmx::editor
 			if (!object || !object->entity)
 				return false;
 			const std::string& name = object->entity->classname;
-			return name.starts_with("gmx_") || std::ranges::contains(Others, name);
+			return std::ranges::contains(world::HeavenKinds, name, world::ClassOf) || std::ranges::contains(Others, name);
 		}
 
 		void Write(std::string& out, std::string_view key, std::string_view value)
@@ -28,25 +33,27 @@ namespace gmx::editor
 
 	std::optional<std::string> SkyText::Update(const Table& objects)
 	{
-		bool changed = !text_;
-		for (std::size_t b = 0; b < Table::BucketCount && !changed; ++b)
+		found_.resize(Table::BucketCount);
+		std::vector<std::size_t> others;
+		for (std::size_t b = 0; b < Table::BucketCount; ++b)
 		{
-			if (seen_.Shares(objects, b))
-				continue;
-			const auto &was = seen_.At(b), &is = objects.At(b);
-			// only those that aren't in both
-			auto other = [](const Table::Bucket& in, const Table& than) {
-				return std::ranges::any_of(in, [&](const ObjectPtr& object) { return IsOfSky(object) && than.Find(object->id) != object; });
-			};
-			changed = other(was, objects) || other(is, seen_);
+			if (!seen_.Shares(objects, b))
+				others.push_back(b);
 		}
+		std::atomic<bool> changed = !text_;
+		ForEach(others.size(), 16, others.size() > 64 ? Threads::All : Threads::One, [&](std::size_t i) {
+			Table::Bucket now;
+			std::ranges::copy_if(objects.At(others[i]), std::back_inserter(now), IsOfSky);
+			if (now == found_[others[i]])
+				return;
+			found_[others[i]] = std::move(now);
+			changed = true;
+		});
 		seen_ = objects;
 		if (!changed)
 			return std::nullopt;
 		std::string text;
-		objects.ForEach([&](const ObjectPtr& object) {
-			if (!IsOfSky(object))
-				return;
+		auto add = [&](const ObjectPtr& object) {
 			text += "{\n";
 			Write(text, "classname", object->entity->classname.Str());
 			const auto &origin = object->placement.origin, &angles = object->placement.angles;
@@ -63,7 +70,9 @@ namespace gmx::editor
 			if (!named && !object->name.empty())
 				Write(text, "targetname", object->name.Str());
 			text += "}\n";
-		});
+		};
+		for (const auto& bucket : found_)
+			std::ranges::for_each(bucket, add);
 		if (text_ == text)
 			return std::nullopt;
 		text_ = text;

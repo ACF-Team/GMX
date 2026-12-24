@@ -52,7 +52,26 @@ namespace gmx::world
 		math::Vector3d usual;
 	};
 
-	std::string_view ClassOf(HeavenKind kind);
+	constexpr std::string_view ClassOf(HeavenKind kind)
+	{
+		switch (kind)
+		{
+		case HeavenKind::Atmosphere:
+			return "gmx_atmosphere";
+		case HeavenKind::Layer:
+			return "gmx_atmosphere_layer";
+		case HeavenKind::Star:
+			return "gmx_star";
+		case HeavenKind::DayCycle:
+			return "gmx_day_cycle";
+		case HeavenKind::Space:
+			return "gmx_space";
+		case HeavenKind::Clouds:
+			return "gmx_clouds";
+		}
+		return {};
+	}
+
 	std::span<const HeavenKey> KeysOf(HeavenKind kind);
 
 	/// Where a kind's keys are in KeysOf and in HeavenPart::values

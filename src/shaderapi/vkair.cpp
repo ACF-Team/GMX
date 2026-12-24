@@ -202,22 +202,65 @@ bool CVkDevice::InitAir()
 	bMade = bMade && MakeAirImage( m_AirHeights, VK_IMAGE_VIEW_TYPE_2D_ARRAY, VK_FORMAT_R32G32B32A32_SFLOAT, GMX_AIR_HEIGHTS, 1, 1, GMX_AIRS * 3 ) &&
 		MakeAirImage( m_AirThroughs, VK_IMAGE_VIEW_TYPE_2D_ARRAY, VK_FORMAT_R32G32B32A32_SFLOAT, THROUGH_SIZE[0], THROUGH_SIZE[1], 1, GMX_AIRS ) &&
 		MakeAirImage( m_AirAgains, VK_IMAGE_VIEW_TYPE_2D_ARRAY, VK_FORMAT_R32G32B32A32_SFLOAT, AGAIN_SIZE[0], AGAIN_SIZE[1], 1, GMX_AIRS * 2 ) &&
-		MakeAirImage( m_AirSpace, VK_IMAGE_VIEW_TYPE_2D_ARRAY, VK_FORMAT_R16G16B16A16_SFLOAT, SPACE_SIZE, SPACE_SIZE, 1, 6 );
-	if ( bMade )
-	{
-		const AirImage_t *made[4] = { &m_AirSpace };
-		VkCommandBuffer cmd = Cmd();
-		vkCmdBindPipeline( cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_AirPipelines[AIR_SPACE] );
-		PushAir( VK_PIPELINE_BIND_POINT_COMPUTE, nullptr, false, made, nullptr );
-		vkCmdDispatch( cmd, SPACE_SIZE / 8, SPACE_SIZE / 8, 6 );
-		FullBarrier();
-	}
+		MakeUsualSpace();
 	if ( !bMade )
 	{
 		Warning( "vk13: no atmospheres, their passes couldn't be made\n" );
 		ShutdownAir();
 	}
 	return bMade;
+}
+
+bool CVkDevice::MakeUsualSpace()
+{
+	FreeAirImage( m_AirSpace );
+	if ( !MakeAirImage( m_AirSpace, VK_IMAGE_VIEW_TYPE_2D_ARRAY, VK_FORMAT_R16G16B16A16_SFLOAT, SPACE_SIZE, SPACE_SIZE, 1, 6 ) )
+		return false;
+	const AirImage_t *made[4] = { &m_AirSpace };
+	VkCommandBuffer cmd = Cmd();
+	vkCmdBindPipeline( cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_AirPipelines[AIR_SPACE] );
+	PushAir( VK_PIPELINE_BIND_POINT_COMPUTE, nullptr, false, made, nullptr );
+	vkCmdDispatch( cmd, SPACE_SIZE / 8, SPACE_SIZE / 8, 6 );
+	FullBarrier();
+	return true;
+}
+
+void CVkDevice::SetSpace( const unsigned short *pSides, int nSize )
+{
+	VK_LOCK();
+	if ( !InitAir() )
+		return;
+	EndRendering();
+	if ( !pSides )
+	{
+		MakeUsualSpace();
+		return;
+	}
+	VkBufferCreateInfo bi = { VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO };
+	bi.size = (VkDeviceSize)nSize * nSize * 6 * 8;
+	bi.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
+	VmaAllocationCreateInfo ai = {};
+	ai.usage = VMA_MEMORY_USAGE_AUTO_PREFER_HOST;
+	ai.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT;
+	VkBuffer buffer;
+	VmaAllocation alloc;
+	VmaAllocationInfo info;
+	AirImage_t made = {};
+	if ( vmaCreateBuffer( m_Allocator, &bi, &ai, &buffer, &alloc, &info ) != VK_SUCCESS )
+		return;
+	if ( MakeAirImage( made, VK_IMAGE_VIEW_TYPE_2D_ARRAY, VK_FORMAT_R16G16B16A16_SFLOAT, nSize, nSize, 1, 6 ) )
+	{
+		memcpy( info.pMappedData, pSides, bi.size );
+		vmaFlushAllocation( m_Allocator, alloc, 0, VK_WHOLE_SIZE );
+		VkBufferImageCopy copy = {};
+		copy.imageSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 6 };
+		copy.imageExtent = { (uint32_t)nSize, (uint32_t)nSize, 1 };
+		vkCmdCopyBufferToImage( Cmd(), buffer, made.image, VK_IMAGE_LAYOUT_GENERAL, 1, &copy );
+		FullBarrier();
+		FreeAirImage( m_AirSpace );
+		m_AirSpace = made;
+	}
+	DestroyLater( buffer, alloc );
 }
 
 void CVkDevice::ShutdownAir()

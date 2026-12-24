@@ -639,6 +639,8 @@ public:
 	void DrawPlants();
 	// atmospheres (vkair.cpp)
 	void SetAir( const GmxAir *pAir, int nQuality );
+	void SetSpace( const unsigned short *pSides, int nSize );
+	bool MakeUsualSpace();
 	void DrawAirSky( const float *pView, const float *pProjection, float flScale );
 	void GenerateMips( CVkTexture *pTex );
 	void DestroyLater( VkImage image, VmaAllocation alloc );

@@ -153,7 +153,7 @@ TEST(Heavens, ReadsAMap)
 { "classname" "gmx_atmosphere_layer" "parentname" "air" "low" "100" "share" "0.5" }
 { "classname" "gmx_atmosphere" "targetname" "other" }
 { "classname" "gmx_atmosphere" "targetname" "air" "origin" "10 20 30" "angles" "0 90 0" "physical" "1" "gascolor" "255 0 0" "shape" "1" "size" "200 400 600" }
-{ "classname" "gmx_space" "stars" "2.5" }
+{ "classname" "gmx_space" "stars" "2.5" "skytexture" "sky_day01_01" }
 )");
 	auto heavens = world::MapHeavens(entities, 0.0);
 	EXPECT_EQ(heavens.outside, 0.0);
@@ -166,6 +166,7 @@ TEST(Heavens, ReadsAMap)
 	EXPECT_EQ(air.makeup.gas.y, 0.0);
 	EXPECT_EQ(air.layers.size(), 2u);
 	EXPECT_EQ(heavens.space->stars, 2.5);
+	EXPECT_EQ(heavens.space->texture, "sky_day01_01");
 	ASSERT_EQ(heavens.stars.size(), 1u);
 	ExpectSame(heavens.stars[0].light, {1.0, 1.0, 1.0});
 	// it shines north, so it's in the south. At 6 it's in the east
@@ -212,6 +213,11 @@ TEST(Heavens, HammerHasTheSameKeys)
 		for (const auto& key : world::KeysOf(kind))
 		{
 			std::smatch match;
+			if (key.type == world::HeavenKeyType::Text)
+			{
+				EXPECT_NE(text.find("\t" + std::string(key.name) + "(string) : \""), std::string::npos) << name << " " << key.name;
+				continue;
+			}
 			std::regex line("\t" + std::string(key.name) + "\\((\\w+)\\) : \"[^\"]+\" : \"?([^\"\\s=][^\"=\r\n]*)\"?");
 			ASSERT_TRUE(std::regex_search(text, match, line)) << name << " " << key.name;
 			auto numbers = world::NumbersIn(match[2].str());

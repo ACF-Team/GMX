@@ -79,6 +79,7 @@ namespace gmx::world
 		constexpr std::array<HeavenKey, space_key::Count> SpaceKeys{{
 			{"stars", "Stars", Number, One(1.0)},
 			{"spacecolor", "SpaceColor", Color, {}},
+			{"skytexture", "SkyTexture", HeavenKeyType::Text, {}},
 		}};
 
 		/// Earth's top and radius in metres. What isn't set goes by the top as Earth's does
@@ -233,6 +234,7 @@ namespace gmx::world
 			space.stars = keys.Amount(space_key::Stars);
 			space.place = part.place;
 			space.color = keys.Three(space_key::Color) / 255.0;
+			space.texture = part.text;
 			return space;
 		}
 
@@ -376,7 +378,9 @@ namespace gmx::world
 			auto keys = KeysOf(*kind);
 			for (std::size_t k = 0; k < keys.size(); ++k)
 			{
-				if (entity.Number(keys[k].name))
+				if (keys[k].type == HeavenKeyType::Text)
+					part.text = std::string(entity.Get(keys[k].name).value_or(""));
+				else if (entity.Number(keys[k].name))
 					part.values[k] = ThreeOf(entity, keys[k].name);
 			}
 			parts.push_back(part);

@@ -9,6 +9,7 @@
 #include <cstddef>
 #include <optional>
 #include <span>
+#include <string>
 #include <string_view>
 #include <vector>
 
@@ -35,6 +36,8 @@ namespace gmx::world
 		/// 0 to 255 in a map
 		Color,
 		Vector,
+		/// In HeavenPart::text
+		Text,
 	};
 
 	struct HeavenKey
@@ -127,6 +130,7 @@ namespace gmx::world
 		{
 			Stars,
 			Color,
+			Texture,
 			Count,
 		};
 	}
@@ -142,6 +146,7 @@ namespace gmx::world
 		math::Vector3d velocity;
 		math::Vector3d spin;
 		std::array<math::Vector3d, atmosphere_key::Count> values{};
+		std::string text;
 		/// A day cycle: the star it moves, 0 for the first, and when its time of day was what the key says
 		int star = 0;
 		double since = 0.0;

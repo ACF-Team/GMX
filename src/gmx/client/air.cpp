@@ -5,6 +5,7 @@
 #include "gmx/client/level_renderer.h"
 #include "gmx/client/render_space.h"
 #include "gmx/client/render_thread.h"
+#include "gmx/client/sky_texture.h"
 #include "gmx/world/air_light.h"
 #include "gmx/world/atmosphere.h"
 #include "shaderapi/gmx_shaderapi.h"
@@ -334,6 +335,7 @@ namespace gmx::client
 			for (int j = 0; j < 3; ++j)
 				out->spaceTurn[k][j] = static_cast<float>(axis[static_cast<std::size_t>(j)]);
 		}
+		UseSkyTexture(heavens.space ? heavens.space->texture : std::string());
 		out->starlight = heavens.space ? static_cast<float>(heavens.space->stars) : 0.0f;
 		std::erase_if(state.kept, [](const Kept& kept) { return !kept.used && !kept.making.valid(); });
 		Send(out);

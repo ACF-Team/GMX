@@ -12,10 +12,11 @@ local native = ...
 local SERVER, CLIENT = SERVER, CLIENT
 local IsValid, CurTime, unpack = IsValid, CurTime, unpack
 
-local varTypes = { Number = "Float", Whole = "Int", Flag = "Bool", Color = "Vector", Vector = "Vector" }
+local varTypes = { Number = "Float", Whole = "Int", Flag = "Bool", Color = "Vector", Vector = "Vector", Text = "String" }
 
 -- a map's text, or anything Lua sets
 local function read( kind, value )
+	if ( kind == "Text" ) then return isstring( value ) && value || nil end
 	if ( kind == "Flag" ) then return tobool( value ) end
 	if ( kind == "Number" || kind == "Whole" ) then return tonumber( value ) end
 	if ( isvector( value ) ) then return value end
@@ -27,7 +28,7 @@ local function read( kind, value )
 	return Vector( x, y, z ) / ( kind == "Color" && 255 || 1 )
 end
 
-local expected = { Number = "number", Whole = "number", Flag = "boolean", Color = "Color or Vector", Vector = "Vector" }
+local expected = { Number = "number", Whole = "number", Flag = "boolean", Color = "Color or Vector", Vector = "Vector", Text = "string" }
 local function check( kind, value, name )
 	if ( kind == "Flag" && !isbool( value ) ) then value = nil end
 	if ( ( kind == "Number" || kind == "Whole" ) && !isnumber( value ) ) then value = nil end
@@ -35,6 +36,24 @@ local function check( kind, value, name )
 	if ( value != nil ) then value = read( kind, value ) end
 	if ( value == nil ) then error( "bad argument #1 to '" .. name .. "' (" .. expected[ kind ] .. " expected)", 3 ) end
 	return value
+end
+
+-- env_sun's sprite is a second sun where the sky has stars of its own
+local spritesOff, looking = {}, false
+local function lookAtSprites()
+	if ( looking ) then return end
+	looking = true
+	timer.Simple( 0, function()
+		looking = false
+		local sky = #ents.FindByClass( "gmx_space" ) > 0
+		for _, air in ipairs( ents.FindByClass( "gmx_atmosphere" ) ) do sky = sky || air:GetVisual() end
+		for _, sun in ipairs( ents.FindByClass( "env_sun" ) ) do
+			if ( sky != ( spritesOff[ sun ] || false ) ) then
+				spritesOff[ sun ] = sky || nil
+				sun:Fire( sky && "TurnOff" || "TurnOn" )
+			end
+		end
+	end )
 end
 
 local function makeClass( class )
@@ -52,7 +71,7 @@ local function makeClass( class )
 		key.usualValue = key.kind == "Flag" && key.usual.x != 0
 			|| ( key.kind == "Number" || key.kind == "Whole" ) && key.usual.x
 			|| key.kind == "Color" && key.usual / 255
-			|| key.kind == "Vector" && key.usual || false
+			|| key.kind == "Vector" && key.usual || key.kind == "Text" && "" || false
 	end
 	local count = #class.keys
 
@@ -81,7 +100,10 @@ local function makeClass( class )
 
 	-- what it is now, for drag, the gmx table and the renderer
 	function ENT:Describe()
-		if ( SERVER && !self.Described ) then return end
+		if ( SERVER ) then
+			if ( !self.Described ) then return end
+			lookAtSprites()
+		end
 		for i = 1, count do values[ i ] = self[ getters[ i ] ]( self ) end
 		local star, since = NULL, 0
 		if ( self.GetCycle ) then star, since = self:GetCycle() end
@@ -89,7 +111,10 @@ local function makeClass( class )
 	end
 
 	function ENT:UpdateTransmitState() return TRANSMIT_ALWAYS end
-	function ENT:OnRemove() native.Forget( self ) end
+	function ENT:OnRemove()
+		native.Forget( self )
+		if ( SERVER ) then lookAtSprites() end
+	end
 
 	if ( SERVER ) then
 		function ENT:Initialize()
@@ -283,6 +308,7 @@ if ( SERVER ) then
 	end
 	hook.Add( "InitPostEntity", "gmx.daycycle", mapCycle )
 	hook.Add( "PostCleanupMap", "gmx.daycycle", mapCycle )
+	hook.Add( "PostCleanupMap", "gmx.sprites", lookAtSprites )
 else
 	hook.Add( "Think", "gmx.air", function()
 		native.Time( CurTime() )

@@ -26,6 +26,8 @@ vec3 Stars( vec3 way, float pixel )
 	const vec4 behind = textureLod( far, vec3( even, float( side ) ), 0.0 );
 	const float galaxy = behind.a;
 	vec3 sum = behind.rgb;
+	if ( galaxy < 0.0 )
+		return sum;
 	const float cells[3] = float[]( 22.0, 58.0, 150.0 ), chance[3] = float[]( 0.05, 0.12, 0.2 ), brightest[3] = float[]( -0.5, 3.0, 4.8 ), dimmest[3] = float[]( 3.5, 5.0, 6.8 );
 	for ( int i = 0; i < 3; i++ )
 	{

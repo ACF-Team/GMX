@@ -971,6 +971,12 @@ public:
 		return s_pDevice && s_pDevice->GpuFrameDone( frame );
 	}
 
+	void SetSpace( const unsigned short *sides, int size ) override
+	{
+		if ( s_pDevice )
+			s_pDevice->SetSpace( sides, size );
+	}
+
 	void CountSeen( bool end ) override
 	{
 		if ( s_pDevice )

@@ -67,6 +67,7 @@ endif()
 if(WIN32)
 	add_library(gmx_draw STATIC
 		gmx/client/air.cpp
+		gmx/client/sky_texture.cpp
 		gmx/client/detail_objects.cpp
 		gmx/client/draw_host.cpp
 		gmx/client/frame_profile.cpp

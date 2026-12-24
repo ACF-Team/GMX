@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <cmath>
 #include <optional>
+#include <string>
 
 namespace gmx::air
 {
@@ -95,6 +96,13 @@ namespace gmx::air
 			return handle && *handle != 0xFFFFFFFF ? static_cast<int>(*handle) : 0;
 		}
 
+		std::string TextAt(const lua::Api& api, lua_State* L, int index)
+		{
+			std::size_t length = 0;
+			const char* text = api.tolstring(L, index, &length);
+			return text ? std::string(text, length) : std::string();
+		}
+
 		/// Describe( entity, kind, now, parent, star, since, position, angles, a value for each key )
 		int Describe(lua_State* L)
 		{
@@ -119,6 +127,8 @@ namespace gmx::air
 					part.values[i] = {api.toboolean(L, at) ? 1.0 : 0.0, 0.0, 0.0};
 				else if (api.type(L, at) == lua::Number)
 					part.values[i] = {api.tonumber(L, at), 0.0, 0.0};
+				else if (api.type(L, at) == lua::String)
+					part.text = TextAt(api, L, at);
 			}
 			SetPart(RealmAt(L, RealmValue), part, api.tonumber(L, 3));
 			return 0;
@@ -212,6 +222,8 @@ namespace gmx::air
 				return "Color";
 			case world::HeavenKeyType::Vector:
 				return "Vector";
+			case world::HeavenKeyType::Text:
+				return "Text";
 			}
 			return "";
 		}

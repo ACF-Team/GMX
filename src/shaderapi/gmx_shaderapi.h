@@ -338,6 +338,10 @@ public:
 	// Until it's called with -1, a mesh drawn is a batch's plants instead, as with SetWorldDraws
 	virtual void SetPlantDraws( int batch ) = 0;
 
+	// Render thread: what's behind the stars, half floats with four to a texel, six sides of a cube as sky.frag's Stars goes
+	// over them. Alpha is how many more stars there are, under 0 for none. Null for the usual
+	virtual void SetSpace( const unsigned short *sides, int size ) = 0;
+
 	// Render thread, in order with the drawing: what's drawn between the two is counted
 	virtual void CountSeen( bool end ) = 0;
 	// Any thread: how many samples of that were seen some frames ago, -1 while nobody knows

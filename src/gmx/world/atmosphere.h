@@ -4,6 +4,7 @@
 #include "gmx/math/vector.h"
 
 #include <optional>
+#include <string>
 #include <vector>
 
 // Atmospheres as the gmx_atmosphere entities and those that go with them describe them. What draws them, what slows
@@ -113,6 +114,8 @@ namespace gmx::world
 		/// Turns the stars
 		math::Matrix3x4d place = math::Matrix3x4d::Identity();
 		math::Vector3d color;
+		/// A skybox's name in place of the usual stars, or nothing
+		std::string texture;
 	};
 
 	/// All there is at one moment

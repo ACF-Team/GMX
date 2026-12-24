@@ -205,4 +205,5 @@
 [
 	stars(float) : "Stars" : "1" : "Brightness"
 	spacecolor(color255) : "Color" : "0 0 0"
+	skytexture(string) : "Sky Texture" : "" : "A skybox's name"
 ]

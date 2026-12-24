@@ -19,6 +19,7 @@ add_library(gmx_level STATIC
 	gmx/math/transform.cpp
 	gmx/memory/signature.cpp
 	gmx/partition/spatial_grid.cpp
+	gmx/patching/near_miss.cpp
 	gmx/patching/site.cpp
 	gmx/patching/target.cpp
 	gmx/world/air_light.cpp
@@ -129,6 +130,7 @@ add_library(gmx STATIC
 	gmx/mirror/shadow_table.cpp
 	gmx/patches.cpp
 	gmx/update/self_update.cpp
+	gmx/patching/failure_report.cpp
 	gmx/patching/patch_registry.cpp
 	gmx/server/constraint_sources_patch.cpp
 	gmx/server/coord_limit_patch.cpp

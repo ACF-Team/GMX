@@ -32,6 +32,15 @@ namespace gmx::platform
 		return symbol;
 	}
 
+	bool IsSystemModule(const ModuleImage& image)
+	{
+		Dl_info info{};
+		if (!dladdr(image.image.data(), &info) || !info.dli_fname)
+			return false;
+		const std::string_view path = info.dli_fname;
+		return path.starts_with("/lib") || path.starts_with("/usr/lib");
+	}
+
 	void ForEachLoadedModule(const std::function<void(const ModuleImage&)>& visit)
 	{
 		linux_elf::ForEach(visit);

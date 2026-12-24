@@ -4,6 +4,7 @@
 #include "gmx/client/vgui_status.h"
 #include "gmx/log.h"
 #include "gmx/lua/chunk_loader.h"
+#include "gmx/patching/failure_report.h"
 #include "gmx/version.h"
 
 #include <format>
@@ -26,7 +27,7 @@ timer.Create( "gmx.status", 2, 0, function()
 		var version = document.getElementById( 'version' );
 		if ( !version ) return;
 		var line = document.getElementById( 'gmx-status' );
-		if ( !line ) {{ line = document.createElement( 'div' ); line.id = 'gmx-status'; version.appendChild( line ); }}
+		if ( !line ) {{ line = document.createElement( 'div' ); line.id = 'gmx-status'; line.style.whiteSpace = 'pre-line'; version.appendChild( line ); }}
 		line.textContent = ']] .. gmxStatus .. [[';
 	}})()]] )
 end )
@@ -36,8 +37,11 @@ end )
 		{
 			if (!chunk.ends_with(MainMenuChunk))
 				return std::nullopt;
-			auto status = MenuStatusText(CurrentBootStatus().failed);
+			auto status = MenuStatusText(CurrentBootStatus());
 			Log::Info("main menu: {}", status);
+			// a JavaScript string in a Lua one
+			for (std::size_t at = 0; (at = status.find('\n', at)) != std::string::npos; at += 3)
+				status.replace(at, 1, "\\\\n");
 #if defined(_WIN32)
 			// GameUI is up by now
 			client::InstallVguiStatus();
@@ -46,11 +50,12 @@ end )
 		}
 	}
 
-	std::string MenuStatusText(int failed)
+	std::string MenuStatusText(const BootStatus& status)
 	{
-		if (failed == 0)
+		if (status.failed == 0)
 			return std::format("GMX: installed ({})", Version);
-		return std::format("GMX: partly loaded, {} patch{} failed ({})", failed, failed == 1 ? "" : "es", Version);
+		return std::format("GMX: partly loaded, {} patch{} failed ({})\n{}{}\nSee {}", status.failed, status.failed == 1 ? "" : "es", Version, status.where,
+			status.gameNewer ? ". The game is newer than GMX" : "", FailureReportName);
 	}
 
 	std::expected<void, std::string> MenuStatusPatch::Apply(const ModuleImage&)

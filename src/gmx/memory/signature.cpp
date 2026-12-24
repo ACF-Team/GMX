@@ -141,6 +141,37 @@ namespace gmx
 		}
 	}
 
+	std::optional<Signature::Nearest> Signature::FindNearest(std::span<const std::byte> haystack) const
+	{
+		std::vector<std::size_t> fixed;
+		for (std::size_t i = 0; i < bytes_.size(); ++i)
+		{
+			if (bytes_[i])
+				fixed.push_back(i);
+		}
+		std::size_t best = fixed.size() / 3 + 1;
+		std::optional<std::size_t> place;
+		for (std::size_t at = 0; at + bytes_.size() <= haystack.size() && best > 0; ++at)
+		{
+			std::size_t differ = 0;
+			for (std::size_t i = 0; i < fixed.size() && differ < best; ++i)
+				differ += haystack[at + fixed[i]] != *bytes_[fixed[i]];
+			if (differ >= best)
+				continue;
+			best = differ;
+			place = at;
+		}
+		if (!place)
+			return std::nullopt;
+		Nearest nearest{.offset = *place};
+		for (auto i : fixed)
+		{
+			if (haystack[*place + i] != *bytes_[i])
+				nearest.differences.push_back({i, *bytes_[i]});
+		}
+		return nearest;
+	}
+
 	std::expected<std::size_t, std::string> Signature::FindUnique(std::span<const std::byte> haystack) const
 	{
 		auto offsets = FindAll(haystack);

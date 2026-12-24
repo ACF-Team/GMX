@@ -41,6 +41,21 @@ namespace gmx
 		/// Fails on zero matches and on more than one
 		std::expected<std::size_t, std::string> FindUnique(std::span<const std::byte> haystack) const;
 
+		struct Nearest
+		{
+			struct Difference
+			{
+				std::size_t at = 0;
+				std::byte expected{};
+			};
+
+			std::size_t offset = 0;
+			std::vector<Difference> differences;
+		};
+
+		/// The place that differs from the pattern in the fewest bytes, none where that's over a third of them
+		std::optional<Nearest> FindNearest(std::span<const std::byte> haystack) const;
+
 		/// Whether bytes starts with this pattern
 		bool MatchesStartOf(std::span<const std::byte> bytes) const;
 

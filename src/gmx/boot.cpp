@@ -5,6 +5,7 @@
 #include "gmx/log.h"
 #include "gmx/network_version.h"
 #include "gmx/patches.h"
+#include "gmx/patching/failure_report.h"
 #include "gmx/patching/patch_registry.h"
 #include "gmx/platform/background_window.h"
 #include "gmx/platform/module_watcher.h"
@@ -12,10 +13,14 @@
 #include "gmx/update/self_update.h"
 #include "gmx/version.h"
 
+#include <algorithm>
 #include <atomic>
 #include <exception>
 #include <format>
+#include <filesystem>
+#include <fstream>
 #include <mutex>
+#include <vector>
 
 namespace gmx
 {
@@ -24,6 +29,8 @@ namespace gmx
 		std::mutex patchMutex;
 		std::atomic<int> applied = 0;
 		std::atomic<int> failed = 0;
+		/// Those with a patch that failed. Under patchMutex
+		std::vector<FailedModule> broken;
 
 		Host ThisHost()
 		{
@@ -57,6 +64,10 @@ namespace gmx
 			for (const auto& failure : report.failures)
 				Log::Error("patch {} failed on {}: {}", failure.patch, image.name, failure.reason);
 			failed += static_cast<int>(report.failures.size());
+			broken.push_back({image.name, report.applied.size(), report.failures, LinkTimeOf(image)});
+			auto reportPath = platform::ThisModulePath().replace_filename(FailureReportName);
+			std::ofstream(reportPath, std::ios::binary | std::ios::trunc) << MakeFailureReport(broken);
+			Log::Error("{}: {} patches failed, {} has more", image.name, report.failures.size(), FailureReportName);
 
 			if (ThisHost() == Host::Dedicated)
 				Fatal(std::format("{} patch(es) failed on {}", report.failures.size(), image.name));
@@ -72,7 +83,8 @@ namespace gmx
 
 	BootStatus CurrentBootStatus()
 	{
-		return {.applied = applied.load(), .failed = failed.load()};
+		std::scoped_lock lock(patchMutex);
+		return {.applied = applied.load(), .failed = failed.load(), .where = FailuresByModule(broken), .gameNewer = std::ranges::any_of(broken, NewerThanGmx)};
 	}
 
 	void Boot()
@@ -103,6 +115,9 @@ namespace gmx
 			Log::Info("GMX is off until a level starts ({}: every level will be GMX)", GmxOption);
 		else
 			Log::Info("GMX is off until a GMX map loads");
+
+		std::error_code error;
+		std::filesystem::remove(platform::ThisModulePath().replace_filename(FailureReportName), error);
 
 		try
 		{

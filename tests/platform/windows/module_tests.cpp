@@ -31,6 +31,12 @@ TEST(Module, EnumeratesLoadedModules)
 	EXPECT_NE(std::ranges::find(names, "gmx_tests.exe"), names.end());
 }
 
+TEST(Module, KnowsTheSystemsOwn)
+{
+	EXPECT_TRUE(gmx::platform::IsSystemModule(*gmx::platform::FindLoadedModule("ntdll.dll")));
+	EXPECT_FALSE(gmx::platform::IsSystemModule(*gmx::platform::FindLoadedModule("gmx_tests.exe")));
+}
+
 TEST(Module, ThisModuleIsTheTestExe)
 {
 	EXPECT_EQ(gmx::platform::ThisModulePath().filename(), "gmx_tests.exe");

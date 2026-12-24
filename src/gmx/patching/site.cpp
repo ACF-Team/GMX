@@ -1,6 +1,7 @@
 #include "gmx/patching/site.h"
 
 #include "gmx/log.h"
+#include "gmx/patching/near_miss.h"
 #include "gmx/platform/rtti.h"
 
 #include <map>
@@ -64,7 +65,9 @@ namespace gmx
 			auto found = signature->FindUnique(range);
 			if (!found)
 			{
-				errors += std::format("{}{} ({})", errors.empty() ? "" : "; ", found.error(), Describe(pick.targets[i]));
+				errors += std::format("{}{} for {}", errors.empty() ? "" : "; ", found.error(), Describe(pick.targets[i]));
+				if (signature->FindAll(range).empty())
+					errors += ", " + DescribeNearest(*signature, range);
 				continue;
 			}
 			if (pick.borrowed)
@@ -103,7 +106,8 @@ namespace gmx
 				detail::NoteBorrowed(name_, pick.targets[i], build);
 			return Found(name_, address, match, std::move(*signature));
 		}
-		return std::unexpected(std::format("{} doesn't look as expected", name_));
+		constexpr std::size_t Shown = 16;
+		return std::unexpected(std::format("{} doesn't look as expected: {}", name_, DescribeBytes(address, Shown)));
 	}
 
 	std::expected<Found, std::string> Site::Resolve(const ModuleImage& image, const Target& build) const

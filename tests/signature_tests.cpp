@@ -109,3 +109,16 @@ TEST(Signature, RejectsBadCaptures)
 	EXPECT_FALSE(gmx::Signature::Parse("48 {x:i32 C3"));
 	EXPECT_FALSE(gmx::Signature::Parse("48 {x:u8} {x:u8}"));
 }
+
+TEST(Signature, NearestIsTheFewestBytesOff)
+{
+	const auto haystack = Bytes({0x90, 0x48, 0x89, 0x5C, 0x24, 0x08, 0x57, 0x90, 0x48, 0x8B, 0x5C, 0x24, 0x10, 0x57});
+	auto signature = gmx::Signature::Parse("48 89 5C 24 ?? 55").value();
+	auto nearest = signature.FindNearest(haystack);
+	ASSERT_TRUE(nearest);
+	EXPECT_EQ(nearest->offset, 1u);
+	ASSERT_EQ(nearest->differences.size(), 1u);
+	EXPECT_EQ(nearest->differences[0].at, 5u);
+	EXPECT_EQ(nearest->differences[0].expected, std::byte{0x55});
+	EXPECT_FALSE(gmx::Signature::Parse("11 22 33 44 55 66").value().FindNearest(haystack));
+}

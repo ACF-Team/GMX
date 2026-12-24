@@ -39,5 +39,8 @@ namespace gmx::platform
 	/// An exported function or variable, null if there's none by that name
 	void* FindExport(const ModuleImage& image, std::string_view name);
 
+	/// One of the operating system's own
+	bool IsSystemModule(const ModuleImage& image);
+
 	void ForEachLoadedModule(const std::function<void(const ModuleImage&)>& visit);
 }

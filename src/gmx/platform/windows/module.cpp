@@ -46,6 +46,14 @@ namespace gmx::platform
 		return reinterpret_cast<void*>(GetProcAddress(module, std::string(name).c_str()));
 	}
 
+	bool IsSystemModule(const ModuleImage& image)
+	{
+		std::array<wchar_t, MAX_PATH> path{}, windows{};
+		auto length = GetModuleFileNameW(reinterpret_cast<HMODULE>(image.base), path.data(), static_cast<DWORD>(path.size()));
+		auto start = GetWindowsDirectoryW(windows.data(), static_cast<UINT>(windows.size()));
+		return start && start < length && _wcsnicmp(path.data(), windows.data(), start) == 0;
+	}
+
 	void ForEachLoadedModule(const std::function<void(const ModuleImage&)>& visit)
 	{
 		auto process = GetCurrentProcess();

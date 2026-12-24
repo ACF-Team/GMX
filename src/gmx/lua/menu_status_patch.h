@@ -1,5 +1,6 @@
 #pragma once
 
+#include "gmx/boot.h"
 #include "gmx/patching/patch.h"
 
 #include <string>
@@ -11,8 +12,8 @@
 
 namespace gmx::lua
 {
-	/// "GMX: installed (2026121101)", or how many patches failed
-	std::string MenuStatusText(int failed);
+	/// "GMX: installed (2026121101)", or how many patches failed, in which files, and where to read more, a line each
+	std::string MenuStatusText(const BootStatus& status);
 
 	class MenuStatusPatch final : public Patch
 	{

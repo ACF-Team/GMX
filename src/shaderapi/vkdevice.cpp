@@ -585,10 +585,15 @@ uint64_t CVkDevice::Submit( VkSemaphore wait, VkSemaphore signal )
 	return n;
 }
 
+// Every submission costs the card a wait, a quarter of a millisecond in 4x MSAA. The engine waits for the last frame's first
+// one before it starts another frame, so that's a small one and the rest is nearly all in the next
 void CVkDevice::DrawRecorded()
 {
-	if ( ++m_nDrawsRecorded >= 256 && !m_pActiveOcclusion )
-		Submit();
+	const int nMost = m_bFrameStarted ? 2048 : 150;
+	if ( ++m_nDrawsRecorded < nMost || m_pActiveOcclusion )
+		return;
+	Submit();
+	m_bFrameStarted = true;
 }
 
 void CVkDevice::Retire( bool bNow )

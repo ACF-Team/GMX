@@ -1171,6 +1171,7 @@ private:
 	int m_nUploadChunk;
 	// draws recorded since the last submission
 	int m_nDrawsRecorded = 0;
+	bool m_bFrameStarted = false;	// some of the frame is submitted
 	CVkTexture *m_pDummyTextures[4];
 	CVkBuffer *m_pDummyVertices;
 	bool m_bUPActive;

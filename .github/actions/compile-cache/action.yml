@@ -1,0 +1,55 @@
+name: Keep compiled files between runs
+description: Has CMake compile through sccache, with the files the last run kept. keep, at the end of the job, keeps this one's
+
+inputs:
+  name:
+    description: Runs with the same one share compiled files
+    required: true
+  version:
+    description: sccache's version
+    default: 0.23.0
+  # from the .sha256 files beside each release's archives
+  windows-sha256:
+    description: The SHA-256 of that version's x86_64-pc-windows-msvc.zip
+    default: 7c206a459043cedd80071427ab405001db4dc839fef9eb39989f24246d3d201e
+  linux-sha256:
+    description: The SHA-256 of that version's x86_64-unknown-linux-musl.tar.gz
+    default: 14a7dbbc66390341a5107c442d01e2c79b384d9730eaa5e480c7fbb75133fecb
+
+runs:
+  using: composite
+  steps:
+    # A branch reads master's files and its own, master only its own
+    - uses: actions/cache/restore@v5
+      with:
+        path: ${{ runner.temp }}/compiled
+        key: compiled-${{ inputs.name }}-${{ github.run_id }}-${{ github.run_attempt }}
+        restore-keys: compiled-${{ inputs.name }}-
+
+    - name: Install sccache
+      shell: pwsh
+      env:
+        VERSION: ${{ inputs.version }}
+        WINDOWS_SHA256: ${{ inputs.windows-sha256 }}
+        LINUX_SHA256: ${{ inputs.linux-sha256 }}
+      run: |
+        $ErrorActionPreference = 'Stop'
+        $name, $end, $expected = if ($IsWindows) { "sccache-v$env:VERSION-x86_64-pc-windows-msvc", 'zip', $env:WINDOWS_SHA256 } else { "sccache-v$env:VERSION-x86_64-unknown-linux-musl", 'tar.gz', $env:LINUX_SHA256 }
+        $folder = "$env:RUNNER_TEMP/sccache"
+        New-Item -ItemType Directory -Force $folder | Out-Null
+        $archive = "$folder/$name.$end"
+        Invoke-WebRequest "https://github.com/mozilla/sccache/releases/download/v$env:VERSION/$name.$end" -OutFile $archive -MaximumRetryCount 3 -RetryIntervalSec 5
+        $hash = (Get-FileHash $archive -Algorithm SHA256).Hash
+        if ($hash -ne $expected) { throw "sccache $env:VERSION has the SHA-256 $hash, not $expected" }
+        tar -xf $archive -C $folder
+        if ($LASTEXITCODE -ne 0) { throw "Couldn't unpack $archive" }
+        "$folder/$name" >> $env:GITHUB_PATH
+        # Without direct mode every file is preprocessed, and one that's kept is only used for the very same code
+        @"
+        SCCACHE_DIR=$env:RUNNER_TEMP/compiled
+        SCCACHE_CACHE_SIZE=2G
+        SCCACHE_DIRECT=false
+        SCCACHE_IDLE_TIMEOUT=0
+        CMAKE_C_COMPILER_LAUNCHER=sccache
+        CMAKE_CXX_COMPILER_LAUNCHER=sccache
+        "@.Split("`n").Trim() >> $env:GITHUB_ENV

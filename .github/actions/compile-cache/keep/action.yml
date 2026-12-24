@@ -1,0 +1,20 @@
+name: Keep this run's compiled files
+description: The end of compile-cache. Shows how many were reused
+
+inputs:
+  name:
+    description: As given to compile-cache
+    required: true
+
+runs:
+  using: composite
+  steps:
+    # it's done writing once it's stopped
+    - name: Compiled files reused
+      shell: pwsh
+      run: sccache --stop-server
+
+    - uses: actions/cache/save@v5
+      with:
+        path: ${{ runner.temp }}/compiled
+        key: compiled-${{ inputs.name }}-${{ github.run_id }}-${{ github.run_attempt }}

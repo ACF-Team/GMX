@@ -159,11 +159,14 @@ namespace gmx::client
 			{
 				state.sunlight = air->starlight;
 				if (level.light.live)
+				{
 					state.sky = air->sky;
+					state.skyHere = air->skyHere;
+				}
 				return;
 			}
 			if (level.light.live)
-				state.sky = world::SkyLightOf(ambient, -*mapSun, -*state.sun, state.sunlight);
+				state.sky = state.skyHere = world::SkyLightOf(ambient, -*mapSun, -*state.sun, state.sunlight);
 		}
 
 		std::optional<math::Vector3d> Sun(const SunShadows& state)
@@ -497,14 +500,14 @@ namespace gmx::client
 
 	std::optional<world::SkyLight> CurrentSkyLight()
 	{
-		return last ? last->sky : std::nullopt;
+		return last && last->sky ? std::optional(last->skyHere) : std::nullopt;
 	}
 
 	math::Vector3f LiveGroundLight()
 	{
 		if (!last || !last->sky || !last->sun)
 			return {};
-		return (last->sky->sky + last->sunlight * std::max(-last->sun->z, 0.0)).ToFloat();
+		return (last->skyHere.sky + last->sunlight * std::max(-last->sun->z, 0.0)).ToFloat();
 	}
 
 	std::optional<std::array<SunCascade, SunCascades>> CurrentSunCascades()

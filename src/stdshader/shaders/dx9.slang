@@ -89,7 +89,7 @@ float4 tex2D( Sampler2DShadow s, float2 t ) { return s.SampleCmp( t, 0 ).xxxx; }
 	float4 dx9_airWorld[3];		// the same from a way in the world, w 1 for an eye that's in the air, how bright the day is,
 								// how much of what water mirrors is only the sky
 	float4 dx9_bend[5];			// up, east and north in the view, w how far flat land is bent, the planet's radius and how high the eye is. The sine and
-								// cosine of how far north it is. The projection's scale and middle
+								// cosine of how far north it is, and what share of the sun's and the sky's light is a planet's by day. The projection's scale and middle
 };
 
 // HLSL matrices are column major, each register is a column

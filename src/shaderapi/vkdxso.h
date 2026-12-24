@@ -128,5 +128,5 @@ struct DxsoState_t
 	float airWorld[3][4];	// the same from a way in the world, w 1 for an eye that's in the air, how bright the day is, how much of what
 							// water mirrors is only the sky
 	float bend[5][4];		// up, east and north in the view, w how far flat land is bent, the planet's radius and how high the eye is. The sine and
-							// cosine of how far north it is. The projection's scale and middle
+							// cosine of how far north it is, and what share of the sun's and the sky's light is a planet's by day. The projection's scale and middle
 };

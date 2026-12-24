@@ -122,6 +122,8 @@ namespace gmx::client
 		/// The sun's light now, and the sky's on a map that's lit live
 		math::Vector3d sunlight;
 		std::optional<world::SkyLight> sky;
+		/// The sky's where the view is, a planet's night taken off
+		world::SkyLight skyHere;
 		/// The day cycle's hour, while there's one
 		std::optional<double> sunHour;
 		/// The cascades as last drawn, which the textures hold

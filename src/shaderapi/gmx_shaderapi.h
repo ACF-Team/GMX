@@ -273,6 +273,7 @@ struct GmxAir
 	float ground[3];			// what share of light the ground gives back where nothing's drawn
 	double landMin[2], landMax[2];	// the map's land in the frame. What's drawn there fades into what's past its edges
 	bool landBends;				// it's a planet's, seen as one from high up: GmxLandBend. The first atmosphere's
+	float planetSun, planetSky;	// what share of the sun's and the sky's light is a planet's in the day, which its night is taken off
 	float landFade;				// how far from them, as a share of half its size. 0 for not at all
 	float waterFar;				// 1 when nobody draws what water mirrors, and it's to be the sky, down to 0
 };

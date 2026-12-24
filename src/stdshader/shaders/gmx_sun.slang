@@ -52,6 +52,13 @@ float3 GmxFaceNormal( float3 position, float3 eye )
 	return dot( n, eye - position ) < 0.0 ? -n : n;
 }
 
+// How much of the light there's where the sun is that high, x the sun's and y the sky's. A planet's own by day is what's taken off at
+// night: the rest is worked out for the hour already
+float2 GmxDay( float rise )
+{
+	return lerp( float2( 1.0, 1.0 ), float2( smoothstep( -0.02, 0.25, rise ), smoothstep( -0.15, 0.4, rise ) ), dx9_bend[3].zw );
+}
+
 // The sun as a place on land that's bent to a planet has it, by its own up, east and north. x how much of the sun's light gets there, y of
 // the sky's. For land that isn't bent it's the same everywhere
 float3 GmxSunAt( float3 position, float3 eye, out float2 day )
@@ -66,7 +73,7 @@ float3 GmxSunAt( float3 position, float3 eye, out float2 day )
 	float3 up = float3( cosN * sinE, sinN * cos0 - cosN * sin0 * cosE, sinN * sin0 + cosN * cos0 * cosE );
 	float3 east = float3( cosE, sin0 * sinE, -cos0 * sinE ), north = cross( up, east );
 	float rise = dot( sun, up );
-	day = lerp( day, float2( smoothstep( -0.02, 0.25, rise ), smoothstep( -0.15, 0.4, rise ) ), dx9_bend[0].w );
+	day = GmxDay( rise );
 	return normalize( lerp( sun, float3( dot( sun, east ), dot( sun, north ), rise ), dx9_bend[0].w ) );
 }
 
@@ -158,7 +165,7 @@ float3 GmxSunModelLight( float3 position, float3 eye, float NdotL )
 		return float3( 0, 0, 0 );
 	int cascade;
 	float visibility = GmxSunVisibility( position, GmxFaceNormal( position, eye ), cascade );
-	return gmx_sunColour.rgb * GmxSunModelVisibility( visibility, NdotL );
+	return gmx_sunColour.rgb * ( GmxSunModelVisibility( visibility, NdotL ) * GmxDay( gmx_sunDirection.z ).x );
 }
 
 // The sun on a model's vertex with that normal, as CosineTermInternal, for the shaders that light models per vertex
@@ -175,14 +182,14 @@ float3 GmxSunVertexLight( float3 position, float3 normal, bool halfLambert )
 	}
 	int cascade;
 	float visibility = GmxSunVisibility( position, normal, cascade );
-	return gmx_sunColour.rgb * ( max( 0.0, term ) * GmxSunModelVisibility( visibility, NdotL ) );
+	return gmx_sunColour.rgb * ( max( 0.0, term ) * GmxSunModelVisibility( visibility, NdotL ) * GmxDay( gmx_sunDirection.z ).x );
 }
 
 #ifndef DX9_VERTEX_SHADER
 // What a water material's own colour is lit by, which is as bright at any hour without an atmosphere
 float3 GmxWaterLight()
 {
-	return gmx_sky.w == 0.0 ? float3( 1.0, 1.0, 1.0 ) : saturate( gmx_sky.rgb + gmx_sunColour.rgb * saturate( gmx_sunDirection.z ) );
+	return gmx_sky.w == 0.0 ? float3( 1.0, 1.0, 1.0 ) : saturate( gmx_sky.rgb * GmxDay( gmx_sunDirection.z ).y + gmx_sunColour.rgb * ( saturate( gmx_sunDirection.z ) * GmxDay( gmx_sunDirection.z ).x ) );
 }
 
 // The sun on waves that are too small to see. eye is the way to the eye
@@ -194,7 +201,7 @@ float3 GmxSunOnWater( float3 eye, float3 normal )
 	const float steep = 0.02;
 	float up = max( dot( normalize( eye + gmx_sunDirection.xyz ), normalize( normal ) ), 0.05 );
 	float share = exp( ( 1.0 - 1.0 / ( up * up ) ) / steep ) / ( 4.0 * 3.14159265 * steep * max( eye.z, 0.12 ) );
-	float3 light = 0.6 * gmx_sunColour.rgb * share;
+	float3 light = 0.6 * gmx_sunColour.rgb * ( share * GmxDay( gmx_sunDirection.z ).x );
 	return light / ( 1.0 + light );
 }
 #endif

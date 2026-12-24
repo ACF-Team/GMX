@@ -19,6 +19,11 @@ namespace gmx::client
 		/// Its light where the ground is, as it gets through the air. 0 when it's set
 		math::Vector3d starlight;
 		world::SkyLight sky;
+		/// What share of the sun's and the sky's light is what a planet seen from high up has by day. The shaders take the night
+		/// off it place by place
+		double planetSun = 0.0, planetSky = 0.0;
+		/// The sky's with the night at the eye taken off
+		world::SkyLight skyHere;
 	};
 
 	/// Whether the host has any air or space to draw. Main thread

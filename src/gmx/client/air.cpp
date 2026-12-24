@@ -229,6 +229,7 @@ namespace gmx::client
 		{
 			AirLit lit;
 			adapted = 1.0;
+			Vector3d planetSky;
 			double brightest = 0.0, there = 0.0, most = -1.0;
 			const double height = seen.air ? std::max(world::HeightIn(*seen.air, eye), 0.0) : 0.0;
 			const double low = seen.air ? std::min(height, seen.air->top * GroundReach) : 0.0;
@@ -237,7 +238,7 @@ namespace gmx::client
 			{
 				const auto way = math::Normalized(star.position ? *star.position - eye : star.direction);
 				const double rise = math::Dot(up, way);
-				Vector3d through{1.0, 1.0, 1.0}, near = through, sky, nearSky;
+				Vector3d through{1.0, 1.0, 1.0}, near = through, sky, nearSky, planet;
 				if (seen.light)
 				{
 					// the eye doesn't blink when the last of the sun goes
@@ -247,8 +248,11 @@ namespace gmx::client
 					nearSky = SkyOn(seen.light, seen.air->top, low, rise);
 					if (bent > 0.0)
 					{
-						near = math::Lerp(near, seen.light->Through(low, PlanetSun, star.size), bent);
-						nearSky = math::Lerp(nearSky, SkyOn(seen.light, seen.air->top, low, PlanetSun), bent);
+						planet = seen.light->Through(low, PlanetSun, star.size) * bent;
+						const auto daySky = SkyOn(seen.light, seen.air->top, low, PlanetSun) * bent;
+						near = near * (1.0 - bent) + planet;
+						nearSky = nearSky * (1.0 - bent) + daySky;
+						planetSky += Times(star.light, daySky);
 					}
 				}
 				brightest = std::max(brightest, Brightness(star.light));
@@ -260,6 +264,7 @@ namespace gmx::client
 					most = Brightness(direct);
 					lit.toStar = way;
 					lit.starlight = direct;
+					lit.planetSun = most > 0.0 ? Brightness(Times(star.light, planet)) / most : 0.0;
 				}
 			}
 			if (brightest > 0.0 && seen.air)
@@ -271,6 +276,11 @@ namespace gmx::client
 			lit.starlight *= adapted;
 			lit.sky.sky = lit.sky.sky * adapted + NightLight;
 			lit.sky.ground = (lit.sky.sky + lit.starlight * std::lerp(std::max(lit.toStar.z, 0.0), PlanetSun, bent)) * world::GroundReflectivity;
+			if (const double all = Brightness(lit.sky.sky); bent > 0.0 && all > 0.0)
+				lit.planetSky = Brightness(planetSky * adapted) / all;
+			const double t = std::clamp((lit.toStar.z + 0.15) / 0.55, 0.0, 1.0), day = std::lerp(1.0, t * t * (3.0 - 2.0 * t), lit.planetSky);
+			lit.skyHere.sky = lit.sky.sky * day;
+			lit.skyHere.ground = lit.sky.ground * day;
 			return lit;
 		}
 
@@ -344,6 +354,8 @@ namespace gmx::client
 		}
 		double adapted = 1.0;
 		state.lit = LightIn(heavens, seen.empty() || (seen.front().cover <= 0.0 && !bend) ? Seen{} : seen.front(), at, bend ? bend->share : 0.0, adapted);
+		out->planetSun = static_cast<float>(state.lit->planetSun);
+		out->planetSky = static_cast<float>(state.lit->planetSky);
 		for (const auto& star : heavens.stars)
 		{
 			if (out->starCount >= GMX_AIR_STARS)

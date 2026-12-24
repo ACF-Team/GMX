@@ -799,6 +799,8 @@ void CVkDevice::BendForDraw( DxsoState_t &state )
 	state.bend[2][3] = (float)height;
 	state.bend[3][0] = (float)sin( north );
 	state.bend[3][1] = (float)cos( north );
+	state.bend[3][2] = m_pAir->planetSun;
+	state.bend[3][3] = m_pAir->planetSky;
 	state.bend[4][0] = m_Projection[0];
 	state.bend[4][1] = m_Projection[1];
 	state.bend[4][2] = m_Projection[2];

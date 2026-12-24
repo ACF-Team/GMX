@@ -136,9 +136,17 @@ namespace gmx::editor
 	bool GameFiles::OpenFolder(Pack& pack, const std::stop_token& stop)
 	{
 		const auto root = SlashedOf(pack.place.path / "").size();
-		for (const auto listed : Listed)
+		// "Materials" too, where that's another folder
+		std::vector<fs::path> folders;
+		std::error_code none;
+		for (fs::directory_iterator at(pack.place.path, none), end; !none && at != end; at.increment(none))
 		{
-			const auto from = pack.place.path / listed.substr(0, listed.size() - 1);
+			if (std::ranges::contains(Listed, world::Normalized(SlashedOf(at->path().filename())) + "/"))
+				folders.push_back(at->path());
+		}
+		std::ranges::sort(folders);
+		for (const auto& from : folders)
+		{
 			std::error_code error;
 			for (fs::recursive_directory_iterator at(from, fs::directory_options::skip_permission_denied, error), end; !error && at != end; at.increment(error))
 			{

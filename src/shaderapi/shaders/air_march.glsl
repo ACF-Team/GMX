@@ -223,16 +223,21 @@ float HorizonDip( Atmosphere a )
 	return atan( sqrt( max( a.up.w * ( a.up.w + 2.0 * a.size.x ), 0.0 ) ), a.size.x );
 }
 
-// The light as a photograph has it: more contrast, bright colours go over into white, and no green between a sunset's
-// orange and the blue over it. GmxAirFilm in dx9.slang does the same
-vec3 Film( vec3 light )
+// The light as a photograph has it: more contrast, bright colours go over into white
+vec3 FilmPlain( vec3 light )
 {
-	const float earthly = target.w;
 	light = max( light, vec3( 0.0 ) );
 	light = 0.33 * pow( mix( light, vec3( dot( light, vec3( 1.0 / 3.0 ) ) ), 0.1 ) / 0.27, vec3( 1.45 ) );
 	light = 0.78 * ( 1.0 - exp( -light / 0.78 ) );
 	light = ( light - 0.08 * dot( light, vec3( 1.0 / 3.0 ) ) ) / 0.92;
-	light = max( mix( vec3( dot( light, vec3( 0.2126, 0.7152, 0.0722 ) ) ), light, 1.22 ), vec3( 0.0 ) );
+	return max( mix( vec3( dot( light, vec3( 0.2126, 0.7152, 0.0722 ) ) ), light, 1.22 ), vec3( 0.0 ) );
+}
+
+// And no green between a sunset's orange and the blue over it. GmxAirFilm in dx9.slang does the same
+vec3 Film( vec3 light )
+{
+	const float earthly = target.w;
+	light = FilmPlain( light );
 	const float over = light.g - 0.46 * light.r - 0.54 * light.b, wide = 0.08 * max( light.r, max( light.g, light.b ) );
 	light.g = max( light.g - earthly * 0.5 * ( over + sqrt( over * over + wide * wide ) ), 0.0 );
 	return light;

@@ -124,6 +124,7 @@ add_library(gmx_shaderapi SHARED
 	vkcull.cpp
 	vkplants.cpp
 	vkair.cpp
+	vkclouds.cpp
 	vkcache.cpp
 	vknative.cpp
 	vkdxso.cpp
@@ -186,7 +187,7 @@ shaderapi_compute(pyramid_comp pyramid.comp g_PyramidCS)
 shaderapi_compute(pyramid_samples_comp pyramid.comp g_PyramidSamplesCS -DFROM_SAMPLES)
 shaderapi_compute(plain_frag plain.frag g_PlainPS)
 set(AIR_PARTS ${CMAKE_CURRENT_SOURCE_DIR}/shaders/air.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/air_march.glsl
-	${CMAKE_CURRENT_SOURCE_DIR}/shaders/random.glsl)
+	${CMAKE_CURRENT_SOURCE_DIR}/shaders/random.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/clouds.glsl)
 shaderapi_compute(air_through_comp air_tables.comp g_AirThroughCS -DTHROUGH)
 shaderapi_compute(air_again_comp air_tables.comp g_AirAgainCS -DAGAIN)
 shaderapi_compute(air_skylight_comp air_tables.comp g_AirSkylightCS -DSKYLIGHT)
@@ -195,6 +196,14 @@ shaderapi_compute(air_volume_comp air_view.comp g_AirVolumeCS -DVOLUME)
 shaderapi_compute(space_comp space.comp g_SpaceCS)
 shaderapi_compute(sky_vert sky.vert g_SkyVS)
 shaderapi_compute(sky_frag sky.frag g_SkyPS)
+shaderapi_compute(cloud_shapes_comp cloud_noise.comp g_CloudShapesCS -DSHAPES)
+shaderapi_compute(cloud_edges_comp cloud_noise.comp g_CloudEdgesCS)
+shaderapi_compute(clouds_comp clouds.comp g_CloudsCS)
+shaderapi_compute(clouds_samples_comp clouds.comp g_CloudsSamplesCS -DSAMPLES)
+shaderapi_compute(clouds_keep_comp clouds_keep.comp g_CloudsKeepCS)
+shaderapi_compute(clouds_keep_samples_comp clouds_keep.comp g_CloudsKeepSamplesCS -DSAMPLES)
+shaderapi_compute(clouds_frag clouds.frag g_CloudsPS)
+shaderapi_compute(clouds_samples_frag clouds.frag g_CloudsSamplesPS -DSAMPLES)
 foreach(kind FACES LINES DOTS)
 	shaderapi_compute(marks_${kind}_vert marks.vert g_Marks${kind}VS -D${kind})
 	shaderapi_compute(marks_${kind}_frag marks.frag g_Marks${kind}PS -D${kind})

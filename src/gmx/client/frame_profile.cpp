@@ -24,12 +24,12 @@ namespace gmx::client
 		constexpr auto Parts = static_cast<std::size_t>(ProfilePart::Count);
 		constexpr std::array<const char*, Parts> Names = {"ground meshes made", "world meshes made", "sweep meshes made", "meshes", "ground", "props", "prop quadtree", "props chosen",
 			"prop models", "impostors", "impostors made", "decals and shadows", "lights", "detail sprites", "sun cascades", "LOD node triangles", "tile triangles", "sweep triangles",
-			"ground nodes", "ground triangles", "GPU frame", "GPU ground", "GPU meshes", "GPU props", "GPU sun cascades", "GPU culling", "GPU seen", "GPU newly seen", "GPU plants", "GPU atmospheres", "draws", "rendering scopes",
+			"ground nodes", "ground triangles", "GPU frame", "GPU ground", "GPU meshes", "GPU props", "GPU sun cascades", "GPU culling", "GPU seen", "GPU newly seen", "GPU plants", "GPU atmospheres", "GPU clouds", "draws", "rendering scopes",
 			"layout changes", "submits"};
 		/// The GPU parts, in GmxGpuFrame::parts' order
 		constexpr ProfilePart FirstGpuPart = ProfilePart::GpuGround;
-		constexpr int GpuParts = static_cast<int>(ProfilePart::GpuAir) - static_cast<int>(FirstGpuPart) + 1;
-		static_assert(GpuParts == GMX_GPU_PARTS && GpuParts == GMX_GPU_AIR + 1);
+		constexpr int GpuParts = static_cast<int>(ProfilePart::GpuClouds) - static_cast<int>(FirstGpuPart) + 1;
+		static_assert(GpuParts == GMX_GPU_PARTS && GpuParts == GMX_GPU_CLOUDS + 1);
 
 		struct Totals
 		{

@@ -76,6 +76,20 @@ namespace gmx::world
 			{"running", "Running", Flag, One(1.0)},
 		}};
 
+		constexpr std::array<HeavenKey, clouds_key::Count> CloudsKeys{{
+			{"cover", "Cover", Number, One(0.5)},
+			{"kind", "Kind", Number, One(1.0)},
+			{"base", "Base", Number, One(0.0)},
+			{"thickness", "Thickness", Number, One(0.0)},
+			{"size", "Size", Number, One(0.0)},
+			{"density", "Density", Number, One(1.0)},
+			{"darkness", "Darkness", Number, One(0.0)},
+			{"edges", "Edges", Number, One(0.5)},
+			{"cloudcolor", "CloudColor", Color, White},
+			{"wind", "Wind", Vector, {}},
+			{"seed", "Seed", Whole, One(0.0)},
+		}};
+
 		constexpr std::array<HeavenKey, space_key::Count> SpaceKeys{{
 			{"stars", "Stars", Number, One(1.0)},
 			{"spacecolor", "SpaceColor", Color, {}},
@@ -86,6 +100,8 @@ namespace gmx::world
 		constexpr double EarthTop = 100000.0, EarthRadius = 6360000.0;
 		/// Of the top
 		constexpr double OzoneLow = 0.12, OzoneHigh = 0.5, OzoneBlend = 0.2;
+		/// Clouds that go by the top, and how much light they take from their underside to their top
+		constexpr double CloudBase = 0.012, CloudThickness = 0.022, CloudWidth = 0.02, CloudTakes = 55.0;
 		/// How much of a box or an island its sides fade over, and of a layer its edges
 		constexpr double UsualSideFade = 0.25, UsualBlend = 0.25;
 
@@ -204,6 +220,26 @@ namespace gmx::world
 			return layer;
 		}
 
+		CloudLayer CloudsOf(const HeavenPart& part, const Atmosphere& air, double now)
+		{
+			using namespace clouds_key;
+			Keys keys{part};
+			CloudLayer clouds;
+			clouds.id = part.id;
+			clouds.base = keys.Or(Base, air.top * CloudBase);
+			clouds.thickness = keys.Or(Thickness, air.top * CloudThickness);
+			clouds.size = keys.Or(Size, air.top * CloudWidth);
+			clouds.cover = std::clamp(keys.One(Cover), 0.0, 1.0);
+			clouds.kind = std::clamp(keys.One(Kind), 0.0, 1.0);
+			clouds.taken = clouds.thickness > 0.0 ? keys.Amount(Density) * CloudTakes / clouds.thickness : 0.0;
+			clouds.dark = std::clamp(keys.One(Darkness), 0.0, 1.0);
+			clouds.torn = std::clamp(keys.One(Edges), 0.0, 1.0);
+			clouds.color = keys.Three(clouds_key::Color) / 255.0;
+			clouds.drift = keys.Three(Wind) * now;
+			clouds.seed = static_cast<int>(std::clamp(keys.One(Seed), 0.0, 1e6));
+			return clouds;
+		}
+
 		/// As vrad makes light of _light, over 255
 		math::Vector3d LightOf(const math::Vector3d& color, double brightness)
 		{
@@ -261,6 +297,8 @@ namespace gmx::world
 			return "gmx_day_cycle";
 		case HeavenKind::Space:
 			return "gmx_space";
+		case HeavenKind::Clouds:
+			return "gmx_clouds";
 		}
 		return {};
 	}
@@ -279,6 +317,8 @@ namespace gmx::world
 			return CycleKeys;
 		case HeavenKind::Space:
 			return SpaceKeys;
+		case HeavenKind::Clouds:
+			return CloudsKeys;
 		}
 		return {};
 	}
@@ -325,11 +365,14 @@ namespace gmx::world
 			heavens.stars.push_back(*sun);
 		for (const auto& part : parts)
 		{
-			if (part.kind == HeavenKind::Layer && !heavens.atmospheres.empty())
+			if ((part.kind == HeavenKind::Layer || part.kind == HeavenKind::Clouds) && !heavens.atmospheres.empty())
 			{
 				auto air = std::ranges::find(heavens.atmospheres, part.parent, &Atmosphere::id);
 				auto& its = air != heavens.atmospheres.end() ? *air : heavens.atmospheres.front();
-				its.layers.push_back(LayerOf(part, its));
+				if (part.kind == HeavenKind::Layer)
+					its.layers.push_back(LayerOf(part, its));
+				else
+					its.clouds.push_back(CloudsOf(part, its, now));
 			}
 			else if (part.kind == HeavenKind::DayCycle && !heavens.stars.empty())
 			{

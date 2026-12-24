@@ -1,0 +1,136 @@
+// What's shared by the passes that draw clouds (vkclouds.cpp). After air.glsl and air_march.glsl, and in their lengths
+// After A. Schneider, Nubis, 2017 to 2023, and S. Hillaire, Physically Based Sky, Atmosphere and Cloud Rendering in Frostbite, 2016
+
+const int CLOUDS = 4;
+
+struct Cloud
+{
+	vec4 shell;			// its underside's height, how thick it is, its atmosphere, how much light a length of it takes
+	vec4 look;			// how much of the sky it covers, flat to heaped, how much light it swallows, how torn it is
+	vec4 color;
+	vec4 rows[3];		// to its own space, turned by its wind on a planet
+	vec4 places[4];		// where the eye is in the noises for where it is, twice, its shape and its edges, w how many go in a length
+};
+
+layout( std140, set = 0, binding = 6 ) uniform Clouds
+{
+	Cloud clouds[CLOUDS];
+	vec4 past[3];		// from a place around the eye to the last picture's right, up and ahead, w how far the eye moved
+	vec4 pastView;		// 1 over its half size one unit ahead, and its middle
+	vec4 depths;		// from depth to how far ahead: a / ( depth - b ), then units to lengths, what counts as endlessly far
+	ivec4 port;			// the view's corner and size in the depth buffer
+	ivec4 sizes;		// what's traced, and what's kept
+	ivec4 cloudCount;	// layers, which pixel of four, the depth buffer's samples, 1 when there's a last picture
+	vec4 quality;		// most steps, how much steps grow by, light steps, how far the picture's own noise goes on
+};
+
+layout( set = 0, binding = 7 ) uniform sampler3D shapes;
+layout( set = 0, binding = 8 ) uniform sampler3D edges;
+
+// The way through a pixel of the kept picture
+vec3 PixelWay( vec2 at )
+{
+	const vec2 flat_ = ( at / vec2( sizes.zw ) * vec2( 2.0, -2.0 ) + vec2( -1.0, 1.0 ) + middle.xy ) * vec2( view[0].w, view[1].w );
+	return view[0].xyz * flat_.x + view[1].xyz * flat_.y + view[2].xyz;
+}
+
+#ifdef DEPTH
+#ifdef SAMPLES
+layout( set = 0, binding = 9 ) uniform sampler2DMS depth;
+#else
+layout( set = 0, binding = 9 ) uniform sampler2D depth;
+#endif
+
+// How far ahead there's something, in lengths
+float SceneAhead( ivec2 pixel )
+{
+	const float d = texelFetch( depth, port.xy + clamp( pixel, ivec2( 0 ), port.zw - 1 ), 0 ).x - depths.y;
+	const float ahead = abs( d ) > 1e-12 ? depths.x / d : 1e30;
+	return ahead > 0.0 && ahead * depths.z < depths.w ? ahead * depths.z : 1e30;
+}
+#endif
+
+float Remap( float x, float from, float to )
+{
+	return clamp( ( x - from ) / max( to - from, 1e-4 ), 0.0, 1.0 );
+}
+
+// A place around the eye
+struct Place
+{
+	float h;
+	vec3 up;
+	float part;
+};
+
+Place PlaceIn( Atmosphere a, vec3 p )
+{
+	Place at;
+	const float r = a.size.x + a.up.w, more = 2.0 * r * dot( a.up.xyz, p ) + dot( p, p );
+	at.h = a.up.w + more / ( r + sqrt( max( r * r + more, 0.0 ) ) );
+	at.up = ( a.up.xyz * r + p ) / max( a.size.x + at.h, 1e-6 );
+	at.part = 1.0;
+	const int shape = int( a.size.z );
+	if ( shape == BOX || shape == ISLAND )
+	{
+		const vec3 its = vec3( dot( a.rows[0].xyz, p ) + a.rows[0].w, dot( a.rows[1].xyz, p ) + a.rows[1].w, dot( a.rows[2].xyz, p ) + a.rows[2].w );
+		at.part = shape == ISLAND ? SidePart( length( its.xy ), a.extents.x, min( a.extents.w, a.extents.x ) ) :
+			SidePart( abs( its.x ), a.extents.x, min( a.extents.w, a.extents.x ) ) * SidePart( abs( its.y ), a.extents.y, min( a.extents.w, a.extents.y ) );
+	}
+	return at;
+}
+
+vec3 Turned( Cloud c, vec3 p )
+{
+	return vec3( dot( c.rows[0].xyz, p ), dot( c.rows[1].xyz, p ), dot( c.rows[2].xyz, p ) );
+}
+
+// How thick it is there without its lumps and torn edges, 0 to 1. high is 0 at its underside, 1 at its top
+float ShapeAt( Cloud c, Atmosphere a, vec3 p, float lod, out float high )
+{
+	const Place at = PlaceIn( a, p );
+	high = ( at.h - c.shell.x ) / c.shell.y;
+	if ( high <= 0.0 || high >= 1.0 || at.part <= 0.0 )
+		return 0.0;
+	const vec3 its = Turned( c, p );
+	// where there are any goes by the ground under it
+	const vec3 low = int( a.size.z ) == PLANET ? its - Turned( c, at.up ) * ( at.h - c.shell.x ) : vec3( its.xy, 0.0 );
+	const float where_ = textureLod( shapes, c.places[0].xyz + low * c.places[0].w, 0.0 ).b * 0.65 + textureLod( shapes, c.places[1].xyz + low * c.places[1].w, 0.0 ).a * 0.35;
+	const float vary = 1.0 - abs( 2.0 * c.look.x - 1.0 );
+	const float many = c.look.x + ( ( where_ - 0.5 ) * 3.4 - 0.3 ) * vary;
+	if ( many <= -0.3 * vary )
+		return 0.0;
+	const vec4 noise = textureLod( shapes, c.places[2].xyz + its * c.places[2].w, lod );
+	// small ones among the large
+	const float cover = clamp( many + ( noise.b - 0.5 ) * 1.3 * vary, 0.0, 1.0 ) * at.part;
+	const float top = mix( 0.3, 1.0, c.look.y ) * mix( 0.12, 1.0, cover * cover );
+	if ( cover <= 0.01 || high >= top )
+		return 0.0;
+	// level under it, and narrower going up
+	const float up = high / top;
+	const float profile = smoothstep( 0.0, 0.035, high ) * ( 1.0 - mix( smoothstep( 0.6, 1.0, up ), up * up * ( 1.3 - 0.3 * up ), c.look.y ) );
+	const float lumps = mix( noise.x, noise.y, 0.4 );
+	return clamp( ( cover * 1.15 + ( lumps - 0.62 ) * 0.9 - ( 1.0 - profile ) ) / 0.6, 0.0, 1.0 );
+}
+
+// The same with its lumps, small ones on large ones, and torn low down and where there's little
+float DensityAt( Cloud c, Atmosphere a, vec3 p, float shape, float high, float near, float lod )
+{
+	const vec3 at = c.places[3].xyz + Turned( c, p ) * c.places[3].w;
+	const vec4 noise = textureLod( edges, at, lod );
+	const float heaped = clamp( high * 9.0, 0.25, 1.0 ) * clamp( c.look.y * 2.0, 0.0, 1.0 );
+	float cut = mix( 1.0 - noise.r * 0.65 - noise.g * 0.35, noise.b * 0.62 + noise.a * 0.38, heaped );
+	if ( near > 0.0 )
+	{
+		// smaller ones from the same
+		const vec4 fine = textureLod( edges, at.zxy * 3.7, max( lod + 1.9, 0.0 ) );
+		cut += mix( 0.5 - fine.g, fine.b * 0.6 + fine.a * 0.4 - 0.5, heaped ) * 0.75 * min( near, 1.0 );
+		if ( near > 1.2 )
+		{
+			const vec4 finest = textureLod( edges, at.yzx * 14.3, max( lod + 3.8, 0.0 ) );
+			cut += mix( 0.5 - finest.g, finest.b * 0.6 + finest.a * 0.4 - 0.5, heaped ) * 0.4 * min( ( near - 1.2 ) * 5.0, 1.0 );
+		}
+	}
+	const float solid = shape - cut * c.look.w * mix( 1.7, 1.1, shape );
+	return smoothstep( 0.0, mix( 0.55, 0.16, heaped * shape ), solid ) * mix( 0.25, 1.0, shape );
+}

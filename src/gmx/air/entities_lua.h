@@ -315,6 +315,12 @@ else
 		local scale = GetGlobal2Float( "gmx_airdensity", -1 )
 		if ( scale >= 0 ) then native.SetOutside( scale ) end
 	end )
+
+	-- over all that isn't see-through, in the player's own view
+	hook.Add( "PostDrawOpaqueRenderables", "gmx.clouds", function( depth, _, sky )
+		if ( depth || sky || render.GetRenderTarget() ) then return end
+		native.DrawClouds()
+	end )
 end
 )lua";
 }

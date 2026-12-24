@@ -35,9 +35,10 @@ struct GmxGroundConstants
 };
 
 // Stretches of a frame gmx.dll times on the GPU, its own numbering
-#define GMX_GPU_PARTS 9
+#define GMX_GPU_PARTS 10
 // The atmospheres', which the shader API times itself
 #define GMX_GPU_AIR 8
+#define GMX_GPU_CLOUDS 9
 
 // A frame the GPU finished, from timestamps
 struct GmxGpuFrame
@@ -267,6 +268,31 @@ struct GmxAir
 	float waterFar;				// 1 when nobody draws what water mirrors, and it's to be the sky, down to 0
 };
 
+#define GMX_CLOUDS 4
+
+// A layer of clouds around an atmosphere's ground
+struct GmxCloud
+{
+	int atmosphere;				// in GmxAir::atmospheres
+	double base;				// its underside, over the sea
+	double thickness;
+	double size;				// how wide a cloud is
+	double drift[3];			// how far the wind has taken them, in the atmosphere's own space
+	float cover;				// how much of the sky has them, 0 to 1
+	float kind;					// from flat to heaped, 0 to 1
+	float taken;				// how much light a unit of it takes, where it's thickest
+	float dark;					// what share of that it swallows
+	float torn;					// how torn their edges are
+	float color[3];
+	int seed;
+};
+
+struct GmxClouds
+{
+	int count;
+	GmxCloud clouds[GMX_CLOUDS];
+};
+
 class IGmxShaderApi
 {
 public:
@@ -371,6 +397,9 @@ public:
 	// Render thread, in order with the drawing: the sky of the last SetAir behind all that's in the view. The view's
 	// matrices are rows for column vectors, scale is what its colours are multiplied by
 	virtual void DrawAirSky( const float *view, const float *projection, float scale ) = 0;
+	// Render thread, in order with the drawing, once all that isn't see-through is drawn: clouds in the last SetAir's
+	// atmospheres. The rest as for DrawAirSky
+	virtual void DrawClouds( const GmxClouds &clouds, const float *view, const float *projection, float scale ) = 0;
 	// Render thread, in order with the drawing: the draws after it have their haze looked up at their corners, for what's
 	// small and there's much of
 	virtual void SetHazeByVertex( bool byVertex ) = 0;

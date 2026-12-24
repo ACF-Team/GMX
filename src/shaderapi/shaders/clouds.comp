@@ -1,0 +1,244 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+
+// Goes through the clouds, for one pixel of four in each picture
+
+#include "air.glsl"
+#include "air_march.glsl"
+#include "random.glsl"
+#define DEPTH
+#include "clouds.glsl"
+
+layout( local_size_x = 8, local_size_y = 8 ) in;
+
+layout( set = 0, binding = 4 ) uniform sampler3D lights;
+layout( set = 0, binding = 5 ) uniform sampler3D lefts;
+layout( set = 0, binding = 10, rgba16f ) uniform writeonly image2D made;
+layout( set = 0, binding = 11, rg32f ) uniform writeonly image2D madeAway;
+
+float Lobe( float c, float g )
+{
+	const float d = max( 1.0 + g * g - 2.0 * g * c, 1e-4 );
+	return ( 1.0 - g * g ) / ( 4.0 * PI * d * sqrt( d ) );
+}
+
+// How much cloud there is on the way to a star
+float ToStarThrough( Cloud c, Atmosphere a, vec3 p, vec3 star, float jitter, float near, float lod )
+{
+	const int n = int( quality.z );
+	const float reach = c.shell.y * 0.55;
+	float sum = 0.0, from = 0.0;
+	for ( int i = 0; i < n; i++ )
+	{
+		const float s = ( float( i ) + 1.0 ) / float( n ), to = reach * s * s * s;
+		float high;
+		const vec3 at = p + star * mix( from, to, jitter );
+		float shape = ShapeAt( c, a, at, 1.0, high );
+		// the lumps next to it have their own shadows
+		if ( i < 2 && shape > 0.0 )
+			shape = DensityAt( c, a, at, shape, high, 0.0, lod );
+		sum += shape * ( to - from );
+		from = to;
+	}
+	return sum * c.shell.w;
+}
+
+// What falls on a place in a cloud, worked out now and then
+struct Light
+{
+	vec3 star[STARS];
+	vec3 way[STARS];
+	vec3 sky, below;
+	float next;
+};
+
+void LightAt( inout Light l, Cloud c, Atmosphere a, vec3 way, float t, float dt )
+{
+	const Spot spot = SpotIn( a, way, t );
+	l.sky = l.below = vec3( 0.0 );
+	for ( int s = 0; s < count.z; s++ )
+	{
+		l.way[s] = StarWay( s, way * t );
+		const float mu = dot( spot.up, l.way[s] );
+		vec3 through = vec3( 1.0 );
+		for ( int i = 0; i < count.x; i++ )
+			through *= ToStar( airs[i], SpotIn( airs[i], way, t ), way * t, way, l.way[s], dt, max( stars[s].light.w, SETTING ) );
+		l.star[s] = stars[s].light.rgb * through;
+		l.sky += stars[s].light.rgb * SkylightAt( spot.h, mu, a.size.y, a.size.w );
+		l.below += stars[s].light.rgb * ( ThroughAt( 0.0, mu, a.size.x, a.size.y, a.size.w ) * max( mu, 0.0 ) + SkylightAt( 0.0, mu, a.size.y, a.size.w ) );
+	}
+	l.sky += night.rgb;
+	l.below = l.below * ground.rgb * ( 1.0 - 0.75 * c.look.x );
+	l.next = t * 1.15 + c.shell.y * 0.5;
+}
+
+struct Part
+{
+	float from, to;
+	int cloud;
+};
+
+// Where a ray is between two heights: once, or twice for one that dips under them and comes out again
+void Parts( int i, vec3 way, float far, inout Part parts[CLOUDS * 2], inout int n )
+{
+	const Cloud c = clouds[i];
+	const Atmosphere a = airs[int( c.shell.z )];
+	const float r = a.size.x + a.up.w, mu = dot( a.up.xyz, way ), low = c.shell.x, high = c.shell.x + c.shell.y;
+	float from, to, in_ = 0.0, out_ = 0.0;
+	if ( !Sphere( r, mu, a.size.x, a.up.w, high, from, to ) || to <= 0.0 )
+		return;
+	const bool dips = Sphere( r, mu, a.size.x, a.up.w, low, in_, out_ ) && out_ > 0.0;
+	from = max( from, 0.0 );
+	float ground_, unused;
+	if ( mu < 0.0 && Sphere( r, mu, a.size.x, a.up.w, 0.0, ground_, unused ) && ground_ > 0.0 )
+		far = min( far, ground_ );
+	const float first = min( dips ? max( in_, 0.0 ) : to, far );
+	if ( first > from )
+		parts[n++] = Part( from, first, i );
+	if ( dips && min( to, far ) > out_ )
+		parts[n++] = Part( out_, min( to, far ), i );
+}
+
+// What the air in front of a place does to it, as every pixel shader has it
+void AirBefore( vec2 at, float t, out vec3 light, out vec3 left )
+{
+	const vec3 size = vec3( textureSize( lights, 0 ) );
+	const float x = sqrt( clamp( ( t - volume.x ) / volume.y, 0.0, 1.0 ) ) * ( size.z - 1.0 );
+	const vec3 p = ( vec3( clamp( at, 0.0, 1.0 ) * ( size.xy - 1.0 ), x ) + 0.5 ) / size;
+	light = textureLod( lights, p, 0.0 ).rgb;
+	left = textureLod( lefts, p, 0.0 ).rgb;
+}
+
+// White stays white, and a low sun's yellow is gold on them
+vec3 CloudFilm( vec3 light )
+{
+	light = FilmPlain( light );
+	const float most = max( light.r, max( light.g, light.b ) ), over = light.g - 0.46 * light.r - 0.54 * light.b;
+	light = mix( vec3( dot( light, vec3( 0.2126, 0.7152, 0.0722 ) ) ), light, 0.68 );
+	light.g -= target.w * 0.75 * max( over - 0.03 * most, 0.0 );
+	return light;
+}
+
+void main()
+{
+	const ivec2 at = ivec2( gl_GlobalInvocationID.xy );
+	if ( any( greaterThanEqual( at, sizes.xy ) ) )
+		return;
+	const ivec2 pixel = min( at * 2 + ivec2( cloudCount.y & 1, cloudCount.y >> 1 ), sizes.zw - 1 );
+	const vec3 along = PixelWay( vec2( pixel ) + 0.5 );
+	const float slant = length( along );
+	const vec3 way = along / slant;
+	const float ahead = SceneAhead( ( pixel * port.zw + port.zw / 2 ) / sizes.zw ), far = ahead * slant;
+
+	Part parts[CLOUDS * 2];
+	int n = 0;
+	for ( int i = 0; i < cloudCount.x; i++ )
+		Parts( i, way, far, parts, n );
+	for ( int i = 1; i < n; i++ )
+	{
+		for ( int k = i; k > 0 && parts[k].from < parts[k - 1].from; k-- )
+		{
+			const Part other = parts[k];
+			parts[k] = parts[k - 1];
+			parts[k - 1] = other;
+		}
+	}
+	const float jitter = fract( 52.9829189 * fract( dot( vec2( at ), vec2( 0.06711056, 0.00583715 ) ) ) + quality.w );
+	vec3 light = vec3( 0.0 );
+	float through = 1.0, away = 0.0, weight = 0.0;
+	int steps = int( quality.x );
+	for ( int k = 0; k < n && through > 0.01 && steps > 0; k++ )
+	{
+		const Cloud c = clouds[parts[k].cloud];
+		const Atmosphere a = airs[int( c.shell.z )];
+		const float whole = parts[k].to - parts[k].from, least = c.shell.y * 0.012, most = max( whole / 24.0, least );
+		Light lit;
+		lit.next = -1.0;
+		bool in_ = false;
+		int none = 0;
+		float t = parts[k].from + jitter * min( clamp( parts[k].from * quality.y, least, most ) * 3.0, most );
+		while ( t < parts[k].to && through > 0.01 && steps-- > 0 )
+		{
+			const float fine = clamp( t * quality.y, least, most ), coarse = max( min( fine * 4.0, whole / 12.0 ), fine ), blur = max( fine * 0.3, t * middle.z );
+			const vec3 p = way * t;
+			const float lod = log2( max( blur * c.places[2].w * 128.0, 1.0 ) );
+			const float small = max( log2( max( blur * c.places[3].w * 128.0, 1.0 ) ) - 0.5, 0.0 );
+			float high;
+			const float shape = ShapeAt( c, a, p, lod, high );
+			if ( !in_ )
+			{
+				if ( shape > 0.0 )
+				{
+					// back to where the last one was, and slowly from there
+					in_ = true;
+					none = 0;
+					float out_ = max( t - coarse, parts[k].from );
+					for ( int i = 0; i < 3 && t - out_ > fine; i++ )
+					{
+						const float half_ = 0.5 * ( t + out_ );
+						if ( ShapeAt( c, a, way * half_, lod, high ) > 0.0 )
+							t = half_;
+						else
+							out_ = half_;
+					}
+					t = out_ + fine * jitter;
+				}
+				else
+					t += coarse;
+				continue;
+			}
+			float density = 0.0;
+			if ( shape > 0.0 )
+				density = DensityAt( c, a, p, shape, high, 1.5 - t * c.places[3].w * 0.08, small );
+			if ( density <= 0.003 )
+			{
+				none = shape > 0.0 ? 0 : none + 1;
+				in_ = none < 6;
+				t += fine;
+				continue;
+			}
+			none = 0;
+			if ( t > lit.next )
+				LightAt( lit, c, a, way, t, fine );
+			const float taken = density * c.shell.w;
+			vec3 give = vec3( 0.0 );
+			for ( int s = 0; s < count.z; s++ )
+			{
+				if ( max( lit.star[s].r, max( lit.star[s].g, lit.star[s].b ) ) < 1e-5 )
+					continue;
+				const float deep = ToStarThrough( c, a, p, lit.way[s], 0.3 + 0.4 * jitter, 0.0, small ) + taken * fine * 0.5, turn = dot( way, lit.way[s] );
+				// light that's scattered again and again goes further in, and every way
+				float sum = 0.0, part = 1.0, bend = 1.0, thin = 1.0;
+				for ( int o = 0; o < 3; o++ )
+				{
+					sum += part * mix( Lobe( turn, 0.82 * bend ), Lobe( turn, -0.2 * bend ), 0.35 ) * exp( -deep * thin );
+					part *= 0.5 * ( 1.0 - c.look.z );
+					bend *= 0.45;
+					thin *= 0.35;
+				}
+				give += lit.star[s] * ( PI * 3.4 * sum );
+			}
+			give += lit.sky * ( 0.7 * exp( -2.5 * ( 1.0 - high ) * mix( c.look.x, 1.0, shape ) ) * ( 1.0 - 0.7 * density * shape ) ) + lit.below * ( 0.5 * ( 1.0 - high ) * ( 1.0 - 0.7 * density * shape ) );
+			const float left = exp( -taken * fine );
+			light += c.color.rgb * give * ( through * ( 1.0 - left ) * ( 1.0 - c.look.z ) );
+			away += t * through * ( 1.0 - left );
+			weight += through * ( 1.0 - left );
+			through *= left;
+			t += fine;
+		}
+	}
+	if ( weight <= 0.001 )
+	{
+		imageStore( made, at, vec4( 0.0, 0.0, 0.0, 1.0 ) );
+		imageStore( madeAway, at, vec4( 1e30, ahead, 0.0, 0.0 ) );
+		return;
+	}
+	// the last hundredth is as good as nothing
+	through = clamp( ( through - 0.01 ) / 0.99, 0.0, 1.0 );
+	away /= weight;
+	vec3 before, left;
+	AirBefore( ( vec2( pixel ) + 0.5 ) / vec2( sizes.zw ), away, before, left );
+	const float share = 1.0 - through;
+	imageStore( made, at, vec4( ( CloudFilm( light / weight ) * left + before ) * share, through ) );
+	imageStore( madeAway, at, vec4( away / slant, ahead, 0.0, 0.0 ) );
+}

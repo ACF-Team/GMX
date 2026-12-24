@@ -300,6 +300,8 @@ namespace gmx::client
 			if (!orthographic)
 				DrawAirSky();
 			DrawLevel(WaterSurfacePass, space.eye, space.frame, space.frustum, orthographic);
+			if (!orthographic)
+				DrawClouds();
 			EndAir();
 			if (over)
 				over(space);

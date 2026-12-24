@@ -176,6 +176,29 @@ TEST(Heavens, ReadsAMap)
 	EXPECT_TRUE(world::MapHeavens({}, 0.0).stars.empty());
 }
 
+TEST(Heavens, CloudsGoByTheirAir)
+{
+	auto high = Part(HeavenKind::Atmosphere, 1), low = Part(HeavenKind::Atmosphere, 2), clouds = Part(HeavenKind::Clouds, 3), set = Part(HeavenKind::Clouds, 4);
+	high.values[world::atmosphere_key::KarmanLine].x = 1000.0;
+	low.values[world::atmosphere_key::KarmanLine].x = 10.0;
+	clouds.parent = 2;
+	clouds.values[world::clouds_key::Wind] = {3.0, 0.0, 0.0};
+	set.values[world::clouds_key::Base].x = 5.0;
+	set.values[world::clouds_key::Cover].x = 7.0;
+	auto heavens = Made({high, low, clouds, set}, 2.0);
+	ASSERT_EQ(heavens.atmospheres[0].clouds.size(), 1u);
+	ASSERT_EQ(heavens.atmospheres[1].clouds.size(), 1u);
+	const auto& mine = heavens.atmospheres[0].clouds[0];
+	const auto& its = heavens.atmospheres[1].clouds[0];
+	EXPECT_EQ(mine.base, 5.0);
+	EXPECT_EQ(mine.cover, 1.0);
+	EXPECT_NEAR(its.thickness * 100.0, mine.thickness, 1e-9);
+	EXPECT_NEAR(its.size * 100.0, mine.size, 1e-9);
+	// as thick to look through at any size
+	EXPECT_NEAR(its.taken * its.thickness, mine.taken * mine.thickness, 1e-9);
+	EXPECT_EQ(its.drift, (Vector3d{6.0, 0.0, 0.0}));
+}
+
 TEST(Heavens, SillyKeysStayNumbers)
 {
 	for (double silly : {std::numeric_limits<double>::quiet_NaN(), std::numeric_limits<double>::infinity(), -1e30, 0.0, 1e30})

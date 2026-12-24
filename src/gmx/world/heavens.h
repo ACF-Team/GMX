@@ -25,8 +25,10 @@ namespace gmx::world
 		Star,
 		DayCycle,
 		Space,
+		Clouds,
 	};
-	inline constexpr std::array HeavenKinds{HeavenKind::Atmosphere, HeavenKind::Layer, HeavenKind::Star, HeavenKind::DayCycle, HeavenKind::Space};
+	inline constexpr std::array HeavenKinds{HeavenKind::Atmosphere, HeavenKind::Layer, HeavenKind::Star, HeavenKind::DayCycle, HeavenKind::Space,
+		HeavenKind::Clouds};
 
 	enum class HeavenKeyType
 	{
@@ -121,6 +123,24 @@ namespace gmx::world
 			TimeOfDay,
 			DayLength,
 			Running,
+			Count,
+		};
+	}
+	namespace clouds_key
+	{
+		enum : std::size_t
+		{
+			Cover,
+			Kind,
+			Base,
+			Thickness,
+			Size,
+			Density,
+			Darkness,
+			Edges,
+			Color,
+			Wind,
+			Seed,
 			Count,
 		};
 	}

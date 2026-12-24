@@ -27,6 +27,8 @@ namespace gmx::client
 	void EndAir();
 	/// The sky in the render context's view, behind everything and in place of any other. False when there's none to draw
 	bool DrawAirSky();
+	/// The clouds in that view, over all that's drawn already. Before what's see-through. False without any
+	bool DrawClouds();
 
 	/// The light in the last view that had any air. Nullopt without air
 	std::optional<AirLit> CurrentAirLight();

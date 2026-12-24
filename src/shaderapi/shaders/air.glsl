@@ -51,7 +51,7 @@ layout( std140, set = 0, binding = 0 ) uniform Air
 	Atmosphere airs[AIRS];
 	Star stars[STARS];
 	vec4 view[3];		// right, up and ahead, w the picture's half size one unit ahead
-	vec4 middle;		// xy where ahead is in the picture
+	vec4 middle;		// xy where ahead is in the picture, z how wide a pixel of the clouds' is one unit ahead
 	vec4 volume;		// where it starts, how far it goes, its steps, the sky's steps
 	vec4 night;			// the light there's always, w how bright the stars are
 	vec4 space[3];		// turns the stars, w what's behind them

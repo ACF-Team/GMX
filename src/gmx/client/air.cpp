@@ -68,6 +68,8 @@ namespace gmx::client
 			std::vector<Kept> kept;
 			/// Views being drawn now, one can have others in it
 			std::vector<std::shared_ptr<const GmxAir>> views;
+			/// Theirs
+			std::vector<GmxClouds> clouds;
 			std::optional<AirLit> lit;
 		};
 
@@ -184,6 +186,31 @@ namespace gmx::client
 			}
 		}
 
+		void PutClouds(GmxClouds& out, const world::Atmosphere& air, int atmosphere)
+		{
+			for (const auto& from : air.clouds)
+			{
+				if (out.count >= GMX_CLOUDS)
+					return;
+				auto& to = out.clouds[out.count++];
+				to.atmosphere = atmosphere;
+				to.base = from.base;
+				to.thickness = from.thickness;
+				to.size = from.size;
+				to.cover = static_cast<float>(from.cover);
+				to.kind = static_cast<float>(from.kind);
+				to.taken = static_cast<float>(from.taken);
+				to.dark = static_cast<float>(from.dark);
+				to.torn = static_cast<float>(from.torn);
+				to.seed = from.seed;
+				for (std::size_t k = 0; k < 3; ++k)
+				{
+					to.drift[k] = from.drift[k];
+					to.color[k] = static_cast<float>(from.color[k]);
+				}
+			}
+		}
+
 		bool IsDrawn(const world::Atmosphere& air) { return air.visual && std::isfinite(air.top) && air.top > 0.0; }
 
 		struct Seen
@@ -268,6 +295,7 @@ namespace gmx::client
 			if (!state.views.empty() && state.views.back())
 				Send(nullptr);
 			state.views.push_back(nullptr);
+			state.clouds.push_back({});
 			return;
 		}
 		for (const auto& air : heavens.atmospheres)
@@ -286,11 +314,13 @@ namespace gmx::client
 		auto out = std::make_shared<GmxAir>();
 		// what's between its fields is compared too
 		std::memset(static_cast<void*>(out.get()), 0, sizeof(GmxAir));
+		GmxClouds clouds{};
 		state.kept.reserve(state.kept.size() + seen.size());
 		for (auto& each : seen)
 		{
 			const auto& kept = Keep(state, *each.air);
 			each.light = kept.light;
+			PutClouds(clouds, *each.air, out->atmosphereCount);
 			Put(out->atmospheres[out->atmosphereCount++], *each.air, kept, frame);
 		}
 		double adapted = 1.0;
@@ -340,6 +370,7 @@ namespace gmx::client
 		std::erase_if(state.kept, [](const Kept& kept) { return !kept.used && !kept.making.valid(); });
 		Send(out);
 		state.views.push_back(std::move(out));
+		state.clouds.push_back(clouds);
 	}
 
 	void EndAir()
@@ -349,6 +380,7 @@ namespace gmx::client
 			return;
 		const bool had = views.back() != nullptr;
 		views.pop_back();
+		Current().clouds.pop_back();
 		const auto outer = views.empty() ? nullptr : views.back();
 		if (had || outer)
 			Send(outer);
@@ -364,6 +396,20 @@ namespace gmx::client
 		if (!api || !view || !projection)
 			return false;
 		return QueueOnRenderThread([api, view = *view, projection = *projection, scale = ToneMappingScale()] { api->DrawAirSky(view.data(), projection.data(), scale); });
+	}
+
+	bool DrawClouds()
+	{
+		const auto& all = Current().clouds;
+		if (all.empty() || all.back().count == 0)
+			return false;
+		auto* api = HostNow().ShaderApi();
+		const auto view = CurrentView(), projection = CurrentProjection();
+		if (!api || !view || !projection)
+			return false;
+		return QueueOnRenderThread([api, clouds = all.back(), view = *view, projection = *projection, scale = ToneMappingScale()] {
+			api->DrawClouds(clouds, view.data(), projection.data(), scale);
+		});
 	}
 
 	std::optional<AirLit> CurrentAirLight()

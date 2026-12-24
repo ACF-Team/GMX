@@ -884,6 +884,14 @@ public:
 		s_pDevice->DrawAirSky( view, projection, scale );
 	}
 
+	void DrawClouds( const GmxClouds &clouds, const float *view, const float *projection, float scale ) override
+	{
+		if ( !s_pDevice )
+			return;
+		GmxCommitViewport();
+		s_pDevice->DrawClouds( clouds, view, projection, scale );
+	}
+
 	void SetPlainLook( const GmxPlainLook *look ) override
 	{
 		if ( s_pDevice )

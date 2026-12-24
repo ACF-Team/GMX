@@ -1,7 +1,7 @@
 // Atmospheres: their tables, what the air does in each view, and the sky. A view's haze is a volume in front of the eye
 // that every pixel shader looks itself up in at its end (dx9.slang's GmxAir, and vkdxso.cpp's for translated ones)
 
-#include "vkdevice.h"
+#include "vkair.h"
 #include "inativeshaders.h"
 #include <vk_mem_alloc.h>
 
@@ -13,32 +13,13 @@
 #include "space_comp.h"
 #include "sky_vert.h"
 #include "sky_frag.h"
+#include "clouds_frag.h"
+#include "clouds_samples_frag.h"
 
 #include "tier0/dbg.h"
 #include "tier1/strtools.h"
 
 #include "tier0/memdbgon.h"
-
-// air.glsl's Air
-struct AirConstants_t
-{
-	struct
-	{
-		float up[4], size[4], rows[3][4], extents[4];
-	} airs[GMX_AIRS];
-	struct
-	{
-		float way[4], light[4];
-	} stars[GMX_AIR_STARS];
-	float view[3][4];
-	float middle[4];
-	float volume[4];
-	float night[4];
-	float space[3][4];
-	float ground[4];
-	float target[4];
-	int count[4];
-};
 
 // air_tables.comp's
 struct AirTableConstants_t
@@ -265,6 +246,7 @@ void CVkDevice::SetSpace( const unsigned short *pSides, int nSize )
 
 void CVkDevice::ShutdownAir()
 {
+	ShutdownClouds();
 	for ( AirImage_t *p : { &m_AirHeights, &m_AirThroughs, &m_AirAgains, &m_AirSpace, &m_AirSkies[0].images[0], &m_AirSkies[0].images[1], &m_AirSkies[1].images[0],
 			 &m_AirSkies[1].images[1], &m_AirViews[0].lights, &m_AirViews[0].lefts, &m_AirViews[1].lights, &m_AirViews[1].lefts } )
 		FreeAirImage( *p );
@@ -820,20 +802,22 @@ bool CVkDevice::AirForDraw( DxsoState_t &state )
 	return true;
 }
 
-VkPipeline CVkDevice::SkyPipeline( VkFormat color, VkFormat depth, bool bStencil, uint32_t nSamples )
+VkPipeline CVkDevice::SkyPipeline( VkFormat color, VkFormat depth, bool bStencil, uint32_t nSamples, bool bClouds )
 {
 	for ( const SkyPipeline_t &p : m_SkyPipelines )
 	{
-		if ( p.color == color && p.depth == depth && p.samples == nSamples )
+		if ( p.color == color && p.depth == depth && p.samples == nSamples && p.clouds == bClouds )
 			return p.pipeline;
 	}
 	VkPipelineShaderStageCreateInfo stages[2] = {};
-	const struct { const uint32_t *code; size_t size; } shaders[2] = { { g_SkyVS, sizeof( g_SkyVS ) }, { g_SkyPS, sizeof( g_SkyPS ) } };
+	const struct { const uint32_t *code; size_t size; } shaders[4] = { { g_SkyVS, sizeof( g_SkyVS ) }, { g_SkyPS, sizeof( g_SkyPS ) },
+		{ g_CloudsPS, sizeof( g_CloudsPS ) }, { g_CloudsSamplesPS, sizeof( g_CloudsSamplesPS ) } };
 	for ( int i = 0; i < 2; i++ )
 	{
 		VkShaderModuleCreateInfo ci = { VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO };
-		ci.codeSize = shaders[i].size;
-		ci.pCode = shaders[i].code;
+		const auto &shader = shaders[i && bClouds ? nSamples > 1 ? 3 : 2 : i];
+		ci.codeSize = shader.size;
+		ci.pCode = shader.code;
 		stages[i].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
 		stages[i].stage = i ? VK_SHADER_STAGE_FRAGMENT_BIT : VK_SHADER_STAGE_VERTEX_BIT;
 		stages[i].pName = "main";
@@ -854,6 +838,14 @@ VkPipeline CVkDevice::SkyPipeline( VkFormat color, VkFormat depth, bool bStencil
 	VkPipelineDepthStencilStateCreateInfo ds = { VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO };
 	VkPipelineColorBlendAttachmentState att = {};
 	att.colorWriteMask = 0xF;
+	if ( bClouds )
+	{
+		// alpha is what they leave of what's behind them
+		att.colorWriteMask = 0x7;
+		att.blendEnable = VK_TRUE;
+		att.srcColorBlendFactor = att.srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
+		att.dstColorBlendFactor = att.dstAlphaBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA;
+	}
 	VkPipelineColorBlendStateCreateInfo cb = { VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO };
 	cb.attachmentCount = 1;
 	cb.pAttachments = &att;
@@ -879,13 +871,13 @@ VkPipeline CVkDevice::SkyPipeline( VkFormat color, VkFormat depth, bool bStencil
 	gci.pDepthStencilState = &ds;
 	gci.pColorBlendState = &cb;
 	gci.pDynamicState = &dy;
-	gci.layout = m_AirLayout;
+	gci.layout = bClouds ? m_CloudLayout : m_AirLayout;
 	VkPipeline pipeline = VK_NULL_HANDLE;
 	if ( !stages[0].module || !stages[1].module || vkCreateGraphicsPipelines( m_Device, m_PipelineCache, 1, &gci, nullptr, &pipeline ) != VK_SUCCESS )
 		Warning( "vk13: couldn't make the sky's pipeline\n" );
 	for ( const auto &stage : stages )
 		vkDestroyShaderModule( m_Device, stage.module, nullptr );
-	m_SkyPipelines.AddToTail( { color, depth, nSamples, pipeline } );
+	m_SkyPipelines.AddToTail( { color, depth, nSamples, bClouds, pipeline } );
 	return pipeline;
 }
 
@@ -907,7 +899,7 @@ void CVkDevice::DrawAirSky( const float *pView, const float *pProjection, float 
 	const VkFormatInfo_t *pDepth = m_bRenderingDepth ? m_pDepthStencil->Texture()->Info() : nullptr;
 	const int nTargetSamples = m_pRenderTargets[0]->Texture()->m_MultiSample;
 	VkPipeline pipeline = SkyPipeline( pInfo->srgb ? pInfo->srgb : pInfo->format, pDepth ? pDepth->format : VK_FORMAT_UNDEFINED, pDepth && pDepth->stencil,
-		nTargetSamples >= D3DMULTISAMPLE_2_SAMPLES ? nTargetSamples : 1 );
+		nTargetSamples >= D3DMULTISAMPLE_2_SAMPLES ? nTargetSamples : 1, false );
 	if ( pipeline )
 	{
 		// its own projection, the volume can be a wider one's

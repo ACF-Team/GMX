@@ -643,6 +643,7 @@ public:
 	void SetSpace( const unsigned short *pSides, int nSize );
 	bool MakeUsualSpace();
 	void DrawAirSky( const float *pView, const float *pProjection, float flScale );
+	void DrawClouds( const GmxClouds &clouds, const float *pView, const float *pProjection, float flScale );
 	void GenerateMips( CVkTexture *pTex );
 	void DestroyLater( VkImage image, VmaAllocation alloc );
 	void DestroyLater( VkBuffer buffer, VmaAllocation alloc );
@@ -822,7 +823,7 @@ private:
 	void MakeAirTables( int nLayer );
 	bool AirView();
 	bool AirForDraw( DxsoState_t &state );
-	VkPipeline SkyPipeline( VkFormat color, VkFormat depth, bool bStencil, uint32_t nSamples );
+	VkPipeline SkyPipeline( VkFormat color, VkFormat depth, bool bStencil, uint32_t nSamples, bool bClouds );
 	bool m_bAir = false, m_bAirTried = false;
 	GmxAir *m_pAir = nullptr;
 	int m_nAirQuality = 0, m_nAirSized = 0;			// what the view's images are made for
@@ -837,6 +838,7 @@ private:
 	{
 		VkFormat color, depth;
 		uint32_t samples;
+		bool clouds;
 		VkPipeline pipeline;
 	};
 	CUtlVector<SkyPipeline_t> m_SkyPipelines;
@@ -869,6 +871,38 @@ private:
 	AirView_t m_AirViews[2] = {};
 	AirView_t *m_pAirView = &m_AirViews[0];		// the last one drawn into
 	uint32_t m_nAirViewsUsed = 0;
+	enum CloudPass_t
+	{
+		CLOUD_SHAPES,
+		CLOUD_EDGES,
+		CLOUD_TRACE,
+		CLOUD_TRACE_SAMPLES,
+		CLOUD_KEEP,
+		CLOUD_KEEP_SAMPLES,
+		CLOUD_PASSES
+	};
+	bool InitClouds();
+	void ShutdownClouds();
+	bool MakeCloudNoise( AirImage_t &image, uint32_t size, CloudPass_t pass );
+	void PushClouds( VkPipelineBindPoint point, const VkDescriptorBufferInfo *pAir, const VkDescriptorBufferInfo *pClouds, const AirImage_t *const *ppMade );
+	bool m_bCloudsTried = false;
+	VkDescriptorSetLayout m_CloudSetLayout = VK_NULL_HANDLE;
+	VkPipelineLayout m_CloudLayout = VK_NULL_HANDLE;
+	VkSampler m_CloudSampler = VK_NULL_HANDLE;
+	VkPipeline m_CloudPipelines[CLOUD_PASSES] = {};
+	AirImage_t m_CloudShapes = {}, m_CloudEdges = {};
+	// The colour, then how far off the clouds and what's behind them are
+	AirImage_t m_CloudTraced[2] = {}, m_CloudKept[2][2] = {};
+	VkExtent2D m_CloudSize = {};			// of what's kept
+	int m_nCloudShown = 0;
+	struct
+	{
+		bool there;
+		uint32_t picture;
+		double eye[3], rows[3][3];			// in the first atmosphere
+		float view[3][3];
+		AirProjection_t projection;
+	} m_CloudPast = {};
 	bool m_bViewRow = false;
 	float m_ViewRow[12] = {};		// the view matrix, its rows
 	float m_Projection[4] = {};		// across, up, and where ahead is

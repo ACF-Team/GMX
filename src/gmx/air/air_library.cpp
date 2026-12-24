@@ -7,6 +7,10 @@
 #include "gmx/lua/userdata.h"
 #include "gmx/math/transform.h"
 
+#if defined(_WIN32)
+#include "gmx/client/air.h"
+#endif
+
 #include <algorithm>
 #include <cmath>
 #include <optional>
@@ -143,6 +147,14 @@ namespace gmx::air
 		int Time(lua_State* L)
 		{
 			SetTime(RealmAt(L, RealmValue), Lua().tonumber(L, 1));
+			return 0;
+		}
+
+		int DrawClouds(lua_State*)
+		{
+#if defined(_WIN32)
+			client::DrawClouds();
+#endif
 			return 0;
 		}
 
@@ -311,11 +323,11 @@ namespace gmx::air
 		};
 		if (api.loadbuffer(L, EntitiesLua.data(), EntitiesLua.size(), "gmx/entities.lua", nullptr) != 0)
 			return failed();
-		api.createtable(L, 0, 10);
+		api.createtable(L, 0, 11);
 		int natives = api.gettop(L);
 		for (auto [name, function] : {std::pair{"Describe", &Describe}, std::pair{"Forget", &Forget}, std::pair{"Time", &Time},
 				 std::pair{"TickInterval", &TickInterval}, std::pair{"Outside", &Outside}, std::pair{"SetOutside", &SetOutside},
-				 std::pair{"MapCycle", &MapCycle}, std::pair{"Install", &Install}})
+				 std::pair{"MapCycle", &MapCycle}, std::pair{"Install", &Install}, std::pair{"DrawClouds", &DrawClouds}})
 		{
 			api.getfield(L, lua::RegistryIndex, RealmField);
 			api.pushcclosure(L, function, 1);

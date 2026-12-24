@@ -56,6 +56,29 @@ namespace gmx::world
 		AirMakeup makeup;
 	};
 
+	/// Clouds all around, between two heights
+	struct CloudLayer
+	{
+		int id = 0;
+		double base = 0.0;
+		double thickness = 0.0;
+		/// How wide a cloud is
+		double size = 0.0;
+		/// How much of the sky has them, 0 to 1
+		double cover = 0.0;
+		/// From flat to heaped, 0 to 1
+		double kind = 0.0;
+		/// How much light a unit of it takes, where it's thickest, and what share of that it swallows
+		double taken = 0.0;
+		double dark = 0.0;
+		/// How torn their edges are, 0 to 1
+		double torn = 0.0;
+		math::Vector3d color{1.0, 1.0, 1.0};
+		/// How far the wind has taken them, in the atmosphere's own space. Around a planet by x alone
+		math::Vector3d drift;
+		int seed = 0;
+	};
+
 	struct Atmosphere
 	{
 		/// The entity's, 0 for none
@@ -84,6 +107,7 @@ namespace gmx::world
 		/// The same for haze
 		double hazeFalloff = 0.0;
 		std::vector<AirLayer> layers;
+		std::vector<CloudLayer> clouds;
 
 		bool visual = true;
 		/// Whether it slows things down

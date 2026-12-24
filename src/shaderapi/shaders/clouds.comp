@@ -1,5 +1,6 @@
 #version 460
 #extension GL_GOOGLE_include_directive : require
+#extension GL_EXT_control_flow_attributes : require
 
 // Goes through the clouds, for one pixel of four in each picture
 
@@ -35,23 +36,36 @@ float Lobe( float c, float g )
 	return ( 1.0 - g * g ) / ( 4.0 * PI * d * sqrt( d ) );
 }
 
-// How much cloud there is on the way to a star
+// How much cloud there is on the way to a star. All the noises are read before any is used: the card waits for them once
 float ToStarThrough( Cloud c, Atmosphere a, vec3 p, vec3 star, float jitter, float lod )
 {
-	const int n = int( quality.z );
 	const float reach = c.shell.y * 0.8;
-	float sum = 0.0, from = 0.0;
-	for ( int i = 0; i < n; i++ )
+	const float ends[5] = float[]( 0.0, reach * 0.02, reach * 0.12, reach * 0.42, reach );
+	Place at[4];
+	vec2 near_[4], wide[4];
+	vec3 noise[4];
+	vec4 torn[2];
+	[[unroll]] for ( int i = 0; i < 4; i++ )
 	{
-		const float s = ( float( i ) + 1.0 ) / float( n ), to = reach * s * s * s;
-		float high;
-		const vec3 at = p + star * mix( from, to, jitter );
-		float shape = ShapeAt( c, a, at, ( to - from ) * 0.5, high );
+		const float apart = ( ends[i + 1] - ends[i] ) * 0.5;
+		const vec3 q = p + star * mix( ends[i], ends[i + 1], jitter ), its = Turned( c, q );
+		at[i] = PlaceIn( a, q );
+		const vec3 low = LowIn( c, a, q, at[i] );
+		near_[i] = textureLod( shapes, c.places[0].xyz + low * c.places[0].w, Blur( apart, c.places[0].w ) ).ba;
+		wide[i] = textureLod( shapes, c.places[1].xyz + Askew( low ) * c.places[1].w, Blur( apart, c.places[1].w ) ).ba;
+		noise[i] = textureLod( shapes, c.places[2].xyz + its * c.places[2].w, Blur( apart, c.places[2].w ) ).rgb;
+		if ( i < 2 )
+			torn[i] = textureLod( edges, c.places[3].xyz + its * c.places[3].w, lod );
+	}
+	float sum = 0.0;
+	[[unroll]] for ( int i = 0; i < 4; i++ )
+	{
+		const float high = ( at[i].h - c.shell.x ) / c.shell.y;
+		float shape = Shaped( c, at[i], high, near_[i], wide[i], noise[i] );
 		// the lumps next to it have their own shadows
-		if ( i < 2 && shape > 0.0 )
-			shape = DensityAt( c, a, at, shape, high, 0.0, lod );
-		sum += max( shape, 0.0 ) * ( to - from );
-		from = to;
+		if ( i < 2 )
+			shape = shape > 0.0 ? TornBy( c, torn[i], shape, high ) : 0.0;
+		sum += shape * ( ends[i + 1] - ends[i] );
 	}
 	return sum * c.shell.w;
 }
@@ -302,8 +316,9 @@ void main()
 	if ( any( greaterThanEqual( at, sizes.xy ) ) )
 		return;
 	const ivec2 pixel = min( at * 2 + ivec2( cloudCount.y & 1, ( cloudCount.y >> 1 ) & 1 ), sizes.zw - 1 );
-	// what's far off, every other time, a block at a time
-	if ( cloudCount.w != 0 && ( ( ( at.x >> 3 ) ^ ( at.y >> 3 ) ^ ( cloudCount.y >> 2 ) ) & 1 ) != 0 && texelFetch( keptAway, pixel, 0 ).x > pastView.w )
+	// a block at a time takes its turn: every other time, and one in four for what's far off or clear
+	const int turn = ( ( at.x >> 3 ) + ( at.y >> 3 ) * 2 + ( cloudCount.y >> 2 ) ) & 3;
+	if ( cloudCount.w != 0 && ( ( turn & 1 ) != 0 || ( turn != 0 && texelFetch( keptAway, pixel, 0 ).x > pastView.w ) ) )
 	{
 		imageStore( made, at, vec4( 0.0, 0.0, 0.0, -1.0 ) );
 		imageStore( madeAway, at, vec4( 1e30, 0.0, 0.0, 0.0 ) );

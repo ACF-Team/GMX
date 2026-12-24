@@ -314,6 +314,16 @@ void CVkDevice::GpuFramesRead()
 		m_GpuDonePasses.RemoveAll();
 		for ( int i = 0; i < frame.passes; i++ )
 		{
+			// in between them it copies, or has nothing to do yet
+			const uint64_t before = i ? ticks[frame.pass[i - 1].to] : ticks[0];
+			const float idle = (float)( ( ticks[frame.pass[i].from] - before ) * msPerTick );
+			if ( idle > 0.03f )
+			{
+				GmxGpuPass &gap = m_GpuDonePasses[m_GpuDonePasses.AddToTail()];
+				V_snprintf( gap.name, sizeof( gap.name ), "nothing before %s", frame.pass[i].name );
+				gap.ms = idle;
+				gap.draws = 0;
+			}
 			GmxGpuPass &pass = m_GpuDonePasses[m_GpuDonePasses.AddToTail()];
 			memcpy( pass.name, frame.pass[i].name, sizeof( pass.name ) );
 			pass.ms = (float)( ( ticks[frame.pass[i].to] - ticks[frame.pass[i].from] ) * msPerTick );

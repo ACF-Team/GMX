@@ -360,7 +360,7 @@ void CVkDevice::DrawClouds( const GmxClouds &clouds, const float *pView, const f
 	const CloudQuality_t &quality = s_CloudQualities[clamp( m_nAirQuality, 1, 3 ) - 1];
 	const uint32_t nPicture = m_CloudPast.picture + 1;
 	static const int order[4] = { 0, 3, 1, 2 };
-	c.count[1] = order[nPicture % 4] | ( ( nPicture / 4 ) & 1 ) << 2;
+	c.count[1] = order[nPicture % 4] | ( ( nPicture / 4 ) & 3 ) << 2;
 	c.count[2] = pDepth->m_MultiSample;
 	c.port[0] = m_Viewport.X;
 	c.port[1] = m_Viewport.Y;
@@ -494,7 +494,7 @@ void CVkDevice::DrawClouds( const GmxClouds &clouds, const float *pView, const f
 	FullBarrier();
 	timed( "clouds around" );
 	// while something mirrors it
-	if ( air.count[1] && m_nMirrored && m_nAirViewsUsed - m_nMirrored < 600 )
+	if ( air.count[1] && m_nMirrored && m_nAirViewsUsed - m_nMirrored < 600 && nPicture % 4 == 0 )
 	{
 		const AirImage_t around = AirSky();
 		made[0] = &m_CloudAround[!m_nCloudAround];

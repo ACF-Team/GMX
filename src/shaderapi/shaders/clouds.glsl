@@ -22,7 +22,7 @@ layout( std140, set = 0, binding = 6 ) uniform Clouds
 	vec4 depths;		// from depth to how far ahead: a / ( depth - b ), then units to lengths, what counts as endlessly far
 	ivec4 port;			// the view's corner and size in the depth buffer
 	ivec4 sizes;		// what's traced, and what's kept
-	ivec4 cloudCount;	// layers, which pixel of four and which half of the far ones, the depth buffer's samples, 1 when there's a last picture
+	ivec4 cloudCount;	// layers, which pixel of four and whose turn it is, the depth buffer's samples, 1 when there's a last picture
 	vec4 quality;		// most steps, how much steps grow by, light steps, how far the picture's own noise goes on
 	vec4 shadowAcross;	// the shadows' maps lie flat under the eye, along these two
 	vec4 shadowUp;
@@ -127,33 +127,56 @@ float Blur( float apart, float often )
 	return log2( max( apart * often * 128.0, 1.0 ) );
 }
 
-// How thick it is there without its lumps and torn edges, 0 to 1, or under 0 for how far it is from any cloud. high is 0 at its underside, 1 at its top
+// A place's shape from the noises there
+float Shaped( Cloud c, Place at, float high, vec2 near_, vec2 wide, vec3 noise )
+{
+	const float vary = 1.0 - abs( 2.0 * c.look.x - 1.0 );
+	const float many = c.look.x + ( ( near_.x * 0.55 + wide.x * 0.45 - 0.5 ) * 3.4 - 0.3 ) * vary;
+	// small ones among the large
+	const float cover = clamp( many + ( noise.z - 0.5 ) * 1.3 * vary, 0.0, 1.0 ) * at.part;
+	const float top = mix( 0.3, 1.0, c.look.y ) * mix( 0.12, 1.0, cover * cover ) * clamp( 0.85 + ( near_.y + wide.y - 1.0 ) * 1.6, 0.35, 1.0 );
+	// level under it, and narrower going up
+	const float up = high / top;
+	const float profile = smoothstep( 0.0, 0.035, high ) * ( 1.0 - mix( smoothstep( 0.6, 1.0, up ), up * up * ( 1.3 - 0.3 * up ), c.look.y ) );
+	const float lumps = mix( noise.x, noise.y, 0.4 );
+	const float shape = clamp( ( cover * 1.15 + ( lumps - 0.62 ) * 0.9 - ( 1.0 - profile ) ) / 0.6, 0.0, 1.0 );
+	return cover > 0.01 && high > 0.0 && high < min( top, 1.0 ) ? shape : 0.0;
+}
+
+// How thick it is there without its lumps and torn edges, 0 to 1, or under 0 for how far it is from any cloud. high is 0 at
+// its underside, 1 at its top
 float ShapeAt( Cloud c, Atmosphere a, vec3 p, float apart, out float high )
 {
 	const Place at = PlaceIn( a, p );
 	high = ( at.h - c.shell.x ) / c.shell.y;
 	if ( high <= 0.0 || high >= 1.0 || at.part <= 0.0 )
 		return 0.0;
-	const vec3 its = Turned( c, p );
 	// where there are any goes by the ground under it
 	const vec3 low = LowIn( c, a, p, at );
 	const vec2 near_ = textureLod( shapes, c.places[0].xyz + low * c.places[0].w, Blur( apart, c.places[0].w ) ).ba, wide = textureLod( shapes, c.places[1].xyz + Askew( low ) * c.places[1].w, Blur( apart, c.places[1].w ) ).ba;
-	const float where_ = near_.x * 0.55 + wide.x * 0.45;
 	const float vary = 1.0 - abs( 2.0 * c.look.x - 1.0 );
-	const float many = c.look.x + ( ( where_ - 0.5 ) * 3.4 - 0.3 ) * vary;
+	const float many = c.look.x + ( ( near_.x * 0.55 + wide.x * 0.45 - 0.5 ) * 3.4 - 0.3 ) * vary;
 	if ( many <= -0.3 * vary )
 		return many + 0.3 * vary;
-	const vec4 noise = textureLod( shapes, c.places[2].xyz + its * c.places[2].w, Blur( apart, c.places[2].w ) );
-	// small ones among the large
-	const float cover = clamp( many + ( noise.b - 0.5 ) * 1.3 * vary, 0.0, 1.0 ) * at.part;
-	const float top = mix( 0.3, 1.0, c.look.y ) * mix( 0.12, 1.0, cover * cover ) * clamp( 0.85 + ( near_.y + wide.y - 1.0 ) * 1.6, 0.35, 1.0 );
-	if ( cover <= 0.01 || high >= top )
-		return 0.0;
-	// level under it, and narrower going up
-	const float up = high / top;
-	const float profile = smoothstep( 0.0, 0.035, high ) * ( 1.0 - mix( smoothstep( 0.6, 1.0, up ), up * up * ( 1.3 - 0.3 * up ), c.look.y ) );
-	const float lumps = mix( noise.x, noise.y, 0.4 );
-	return clamp( ( cover * 1.15 + ( lumps - 0.62 ) * 0.9 - ( 1.0 - profile ) ) / 0.6, 0.0, 1.0 );
+	return Shaped( c, at, high, near_, wide, textureLod( shapes, c.places[2].xyz + Turned( c, p ) * c.places[2].w, Blur( apart, c.places[2].w ) ).rgb );
+}
+
+float Heaped( Cloud c, float high )
+{
+	return clamp( high * 9.0, 0.25, 1.0 ) * clamp( c.look.y * 2.0, 0.0, 1.0 );
+}
+
+// How much is left of a shape with lumps cut into it
+float Left( Cloud c, float cut, float shape, float heaped )
+{
+	const float solid = shape - cut * c.look.w * mix( 1.7, 1.1, shape );
+	return smoothstep( 0.0, mix( 0.55, 0.16, heaped * shape ), solid ) * mix( 0.25, 1.0, shape );
+}
+
+float TornBy( Cloud c, vec4 noise, float shape, float high )
+{
+	const float heaped = Heaped( c, high );
+	return Left( c, mix( 1.0 - noise.r * 0.65 - noise.g * 0.35, noise.b * 0.62 + noise.a * 0.38, heaped ), shape, heaped );
 }
 
 // The same with its lumps, small ones on large ones, and torn low down and where there's little
@@ -161,7 +184,7 @@ float DensityAt( Cloud c, Atmosphere a, vec3 p, float shape, float high, float n
 {
 	const vec3 at = c.places[3].xyz + Turned( c, p ) * c.places[3].w;
 	const vec4 noise = textureLod( edges, at, lod );
-	const float heaped = clamp( high * 9.0, 0.25, 1.0 ) * clamp( c.look.y * 2.0, 0.0, 1.0 );
+	const float heaped = Heaped( c, high );
 	float cut = mix( 1.0 - noise.r * 0.65 - noise.g * 0.35, noise.b * 0.62 + noise.a * 0.38, heaped );
 	if ( near > 0.0 )
 	{
@@ -174,8 +197,7 @@ float DensityAt( Cloud c, Atmosphere a, vec3 p, float shape, float high, float n
 			cut += mix( 0.5 - finest.g, finest.b * 0.6 + finest.a * 0.4 - 0.5, heaped ) * 0.4 * min( ( near - 1.2 ) * 5.0, 1.0 );
 		}
 	}
-	const float solid = shape - cut * c.look.w * mix( 1.7, 1.1, shape );
-	return smoothstep( 0.0, mix( 0.55, 0.16, heaped * shape ), solid ) * mix( 0.25, 1.0, shape );
+	return Left( c, cut, shape, heaped );
 }
 
 #ifdef SHADOWED

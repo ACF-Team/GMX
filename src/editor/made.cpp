@@ -489,12 +489,11 @@ namespace gmx::editor
 			}
 			const auto* own = SettingOf(*object, OwnIdKey);
 			const auto id = own ? Id::Parse(*own) : std::nullopt;
-			if (!id)
+			// one of another map's, or gone by now, is as new
+			if (!id || !objects.Find(*id))
 				return;
 			ids.emplace(object->id, *id);
 			const auto& was = objects.Find(*id);
-			if (!was)
-				return;
 			shown.insert(*id);
 			const auto* from = std::get_if<HeightmapPtr>(&was->shape);
 			const auto* to = std::get_if<HeightmapPtr>(&object->shape);

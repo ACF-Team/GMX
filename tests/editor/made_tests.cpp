@@ -220,6 +220,25 @@ TEST_F(Making, GroundComesBackAsItself)
 	EXPECT_EQ(std::get<HeightmapPtr>(is->shape)->layers.size(), std::get<HeightmapPtr>(ground->shape)->layers.size());
 }
 
+TEST_F(Making, TakenFromOneMapAndPutInAnother)
+{
+	objects.Put(std::make_shared<Object>(MakeGround(4096.0, 4096.0, 64.0, std::vector<std::string>{"nature/dirt"})));
+	const auto vmf = folder / "work.vmf";
+	ASSERT_TRUE(WriteForPrograms(objects, settings, vmf));
+	auto import = [&] {
+		const auto meshes = ReadAll(folder / "work.meshes");
+		auto made = ImportMap(ReadAll(vmf), std::span(reinterpret_cast<const std::uint8_t*>(meshes.data()), meshes.size()));
+		EXPECT_TRUE(made) << made.error();
+		return std::move(*made);
+	};
+	const auto first = import();
+	const auto other = folder / "other.gmxmap";
+	const auto merged = MergeMade(first.objects, first.settings, MadeNow(first.objects, other, true), import(), other);
+	EXPECT_EQ(merged.objects.Size(), 1u);
+	EXPECT_EQ(merged.same, 1u);
+	EXPECT_EQ(merged.gone, 0u);
+}
+
 TEST_F(Making, WhatPeopleKeepPointsAtWhatsMade)
 {
 	Run({{10, "a"}, {20, "b"}});

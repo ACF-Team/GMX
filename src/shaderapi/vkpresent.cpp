@@ -161,6 +161,13 @@ bool CVkDevice::CreateSwapchain( Window_t &window )
 	ci.clipped = VK_TRUE;
 	ci.oldSwapchain = pOld ? pOld->swapchain : VK_NULL_HANDLE;
 
+	// a borderless window as big as the screen looks like fullscreen to a driver: it flashes when it's left then, and
+	// programs that record the screen don't see it
+	VkSurfaceFullScreenExclusiveInfoEXT screen = { VK_STRUCTURE_TYPE_SURFACE_FULL_SCREEN_EXCLUSIVE_INFO_EXT };
+	screen.fullScreenExclusive = VK_FULL_SCREEN_EXCLUSIVE_DISALLOWED_EXT;
+	if ( m_bFullScreenChoice && m_Params.Windowed )
+		ci.pNext = &screen;
+
 	VkSwapchainKHR swapchain;
 	res = vkCreateSwapchainKHR( m_Device, &ci, nullptr, &swapchain );
 	if ( res != VK_SUCCESS )

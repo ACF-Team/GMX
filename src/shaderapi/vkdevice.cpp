@@ -1,5 +1,7 @@
 #include "vkdevice.h"
 
+#include <vulkan/vulkan_win32.h>
+
 #include <string.h>
 
 #define VMA_IMPLEMENTATION
@@ -239,6 +241,7 @@ bool CVkDevice::Init( CVkAdapters *pAdapters, UINT adapter, HWND hWnd, D3DPRESEN
 	// d3d9 filters each cube face on its own
 	VkPhysicalDeviceNonSeamlessCubeMapFeaturesEXT cubeFeats = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_NON_SEAMLESS_CUBE_MAP_FEATURES_EXT };
 	m_bNonSeamlessCube = false;
+	m_bFullScreenChoice = false;
 	for ( const VkExtensionProperties &e : availExts )
 	{
 		if ( !V_strcmp( e.extensionName, VK_KHR_LINE_RASTERIZATION_EXTENSION_NAME ) )
@@ -255,6 +258,11 @@ bool CVkDevice::Init( CVkAdapters *pAdapters, UINT adapter, HWND hWnd, D3DPRESEN
 				feats.pNext = &lineFeats;
 				exts.AddToTail( VK_KHR_LINE_RASTERIZATION_EXTENSION_NAME );
 			}
+		}
+		else if ( !V_strcmp( e.extensionName, VK_EXT_FULL_SCREEN_EXCLUSIVE_EXTENSION_NAME ) && pAdapters->HasSurfaceCaps2() )
+		{
+			m_bFullScreenChoice = true;
+			exts.AddToTail( VK_EXT_FULL_SCREEN_EXCLUSIVE_EXTENSION_NAME );
 		}
 		else if ( !V_strcmp( e.extensionName, VK_EXT_NON_SEAMLESS_CUBE_MAP_EXTENSION_NAME ) )
 		{

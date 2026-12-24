@@ -398,6 +398,8 @@ public:
 	const VkPhysicalDeviceProperties &Props( UINT adapter ) const { return m_Adapters[adapter].props; }
 	VkDeviceSize DeviceLocalBytes( UINT adapter ) const;
 	bool ValidationEnabled() const { return m_bValidation; }
+	// VK_EXT_full_screen_exclusive needs it
+	bool HasSurfaceCaps2() const { return m_bSurfaceCaps2; }
 
 	UINT GetAdapterCount() const { return m_Adapters.Count(); }
 	HRESULT GetAdapterIdentifier( UINT adapter, DWORD flags, D3DADAPTER_IDENTIFIER9 *pIdent );
@@ -430,6 +432,7 @@ private:
 	VkInstance m_Instance = VK_NULL_HANDLE;
 	VkDebugUtilsMessengerEXT m_Messenger = VK_NULL_HANDLE;
 	bool m_bValidation = false;
+	bool m_bSurfaceCaps2 = false;
 	CUtlVector<Adapter_t> m_Adapters;
 };
 
@@ -1146,6 +1149,7 @@ private:
 
 	bool m_bBresenhamLines;
 	bool m_bNonSeamlessCube;
+	bool m_bFullScreenChoice;		// a swapchain can say whether the driver may take the screen for itself
 
 	// draws, in vkdraw.cpp
 public:

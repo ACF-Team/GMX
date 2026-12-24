@@ -147,6 +147,16 @@ bool CVkAdapters::Init()
 	}
 	exts.AddToTail( VK_KHR_SURFACE_EXTENSION_NAME );
 	exts.AddToTail( "VK_KHR_win32_surface" );
+	uint32_t nAvail = 0;
+	vkEnumerateInstanceExtensionProperties( nullptr, &nAvail, nullptr );
+	CUtlVector<VkExtensionProperties> avail;
+	avail.SetCount( nAvail );
+	vkEnumerateInstanceExtensionProperties( nullptr, &nAvail, avail.Base() );
+	m_bSurfaceCaps2 = false;
+	for ( const VkExtensionProperties &e : avail )
+		m_bSurfaceCaps2 = m_bSurfaceCaps2 || !V_strcmp( e.extensionName, VK_KHR_GET_SURFACE_CAPABILITIES_2_EXTENSION_NAME );
+	if ( m_bSurfaceCaps2 )
+		exts.AddToTail( VK_KHR_GET_SURFACE_CAPABILITIES_2_EXTENSION_NAME );
 
 	VkInstanceCreateInfo ci = { VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO };
 	ci.pApplicationInfo = &app;

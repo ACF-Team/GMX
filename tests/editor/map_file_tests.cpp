@@ -160,7 +160,7 @@ namespace
 			buildings.outlines.cornerEdges.clear();
 			buildings.values.styles = {"brick", "glass"};
 			for (std::uint32_t f = 0; f < buildings.outlines.FaceCount(); ++f)
-				buildings.values.faces.push_back({100.5f, static_cast<std::uint16_t>(f % 2), 1, 0, random()});
+				buildings.values.faces.push_back({100.5f, static_cast<std::uint16_t>(f % 2), 1, 0, static_cast<std::uint32_t>(random())});
 			add("block").shape = std::make_shared<const Buildings>(std::move(buildings));
 		}
 		{

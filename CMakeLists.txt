@@ -13,6 +13,11 @@ endif()
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 set(CMAKE_CXX_VISIBILITY_PRESET hidden)
 set(CMAKE_VISIBILITY_INLINES_HIDDEN ON)
+# a missing symbol fails the link, as on Windows. Without this it fails when the server loads the library
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+	string(APPEND CMAKE_SHARED_LINKER_FLAGS " -Wl,-z,defs")
+	string(APPEND CMAKE_MODULE_LINKER_FLAGS " -Wl,-z,defs")
+endif()
 
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)

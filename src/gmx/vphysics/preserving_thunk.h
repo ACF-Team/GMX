@@ -5,12 +5,14 @@
 //
 // GMX_VPHYSICS_PRESERVING_FLOAT_THUNK(thunk, hook) defines `thunk`, an x86-64 SysV function that calls `hook` with
 // its own arguments and gives back every register but the xmm0 result as it found it. Declare both extern "C";
-// `hook` should be [[gnu::used]] and hidden. Linux only
+// `hook` should be [[gnu::used]] and hidden. The thunk is global: with LTO its caller can be in another object. Linux only
 
 #if !defined(_WIN32)
 #define GMX_VPHYSICS_PRESERVING_FLOAT_THUNK(thunk, hook) \
 	asm(".text\n" \
 		".p2align 4\n" \
+		".globl " #thunk "\n" \
+		".hidden " #thunk "\n" \
 		".type " #thunk ", @function\n" \
 		#thunk ":\n" \
 		"\tpush %rax\n\tpush %rcx\n\tpush %rdx\n\tpush %rsi\n\tpush %rdi\n" \

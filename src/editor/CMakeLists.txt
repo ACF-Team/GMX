@@ -18,6 +18,7 @@ add_library(gmx_editor STATIC
 	import_shape.cpp
 	import_text.cpp
 	knife.cpp
+	made.cpp
 	map_file.cpp
 	mapping.cpp
 	mesh_bevel.cpp

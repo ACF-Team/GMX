@@ -123,6 +123,7 @@ add_executable(gmx_editor_tests
 	editor/fill_tests.cpp
 	editor/fuzz_tests.cpp
 	editor/import_tests.cpp
+	editor/made_tests.cpp
 	editor/make_tests.cpp
 	editor/map_file_tests.cpp
 	editor/mapping_tests.cpp

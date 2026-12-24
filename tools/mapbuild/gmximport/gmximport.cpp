@@ -2,14 +2,18 @@
 // profile, curves for the paint across them, gmx_sign entities, and mesh objects whose faces are buildings' outlines, in the map's region files. An import
 // replaces what the one before made.
 // The project file:
-//	"import" { "map" "x.vmf"  "roadrules" "roads.txt"  "signrules" "signs.txt"  "buildingrules" "buildings.txt"  "places" "places.txt"
+//	"import" { "map" "x.gmxmap"  "roadrules" "roads.txt"  "signrules" "signs.txt"  "buildingrules" "buildings.txt"  "places" "places.txt"
 //		"osm" { "file" "a.osm" } ...  "buildings" { "file" "b.osm" } ...
 //		"treerules" "trees.txt"  "canopy" { "file" "c.tif" } ...
 //		"lamprules" "lamps.txt"  "lamps" { "file" "d.osm" } ...  "groundrules" "ground.txt" }
 // The building rules' file has a gmx_building_style for each of its "style" chunks too, which goes into the map,
 // and the tree and lamp rules' a gmx_foliage for each of their "foliage" chunks.
+// "map" is the editor's (.gmxmap) or a .vmf. What was changed or deleted by hand in the editor's since the last import stays so.
+// gmximport -take <map.gmxmap> <x.vmf>: the map's ground and settings, for other programs that make things
+// gmximport -put <x.vmf> <map.gmxmap> [-all]: what they made, back in the map. -all: the last time made everything in it
 // A map without an atmosphere gets Earth's, stars, and no air outside of it
 
+#include "editormap.h"
 #include "rules.h"
 #include "values.h"
 
@@ -470,9 +474,16 @@ namespace
 
 int main( int argc, char **argv )
 {
+	if ( ( argc == 4 || ( argc == 5 && !strcmp( argv[4], "-all" ) ) ) && ( !strcmp( argv[1], "-take" ) || !strcmp( argv[1], "-put" ) ) )
+	{
+		const std::string error = argv[1][1] == 't' ? editormap::Take( argv[2], argv[3] ) : editormap::Put( argv[2], argv[3], argc == 5 );
+		if ( !error.empty() )
+			Fail( error );
+		return 0;
+	}
 	if ( argc != 2 )
 	{
-		printf( "usage: gmximport <project file>\n" );
+		printf( "usage: gmximport <project file>\n       gmximport -take <map.gmxmap> <x.vmf>\n       gmximport -put <x.vmf> <map.gmxmap> [-all]\n" );
 		return 1;
 	}
 	const auto start = std::chrono::steady_clock::now();
@@ -491,7 +502,23 @@ int main( int argc, char **argv )
 	if ( !pProject )
 		Fail( std::string( argv[1] ) + " has no import chunk" );
 	auto resolve = [&]( const std::string &path ) { return ( folder / path ).string(); };
-	const std::string mapPath = resolve( pProject->Value( "map" ) );
+	std::string mapPath = resolve( pProject->Value( "map" ) );
+	// the editor's own is worked on as a VMF beside it
+	std::string editorMap;
+	std::filesystem::path work;
+	if ( editormap::Is( mapPath ) )
+	{
+		editorMap = mapPath;
+		const std::filesystem::path path( editorMap );
+		work = path.parent_path() / ( path.stem().string() + "_import" );
+		mapPath = ( work / ( path.stem().string() + ".vmf" ) ).string();
+		if ( std::filesystem::exists( work ) && !std::filesystem::exists( mapPath ) )
+			Fail( work.string() + " is there already, and isn't an import's" );
+		std::filesystem::remove_all( work );
+		if ( const std::string error = editormap::Take( editorMap, mapPath ); !error.empty() )
+			Fail( error );
+		done( "taken from the map" );
+	}
 	const std::string base = ( std::filesystem::path( mapPath ).parent_path() / std::filesystem::path( mapPath ).stem() ).string();
 	const std::string mapName = pProject->Value( "materials" ).empty() ? std::filesystem::path( mapPath ).stem().string() : pProject->Value( "materials" );
 	std::vector<std::string> files, buildingFiles, canopyFiles, lampFiles;
@@ -1473,5 +1500,12 @@ int main( int argc, char **argv )
 		WriteWhole( mapPath, text.out.data(), text.out.size() );
 	}
 	done( "map written" );
+	if ( !editorMap.empty() )
+	{
+		if ( const std::string error = editormap::Put( mapPath, editorMap, false ); !error.empty() )
+			Fail( error );
+		std::filesystem::remove_all( work );
+		done( "put in the map" );
+	}
 	return 0;
 }

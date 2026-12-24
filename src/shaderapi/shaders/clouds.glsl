@@ -55,6 +55,23 @@ float SceneAhead( ivec2 pixel )
 	const float ahead = abs( d ) > 1e-12 ? depths.x / d : 1e30;
 	return ahead > 0.0 && ahead * depths.z < depths.w ? ahead * depths.z : 1e30;
 }
+
+// Whether what's behind two places is as far, for both to have the same clouds in front
+bool Alike( float a, float b, float cloud )
+{
+	return min( a, b ) > cloud * 1.02 || abs( a - b ) < 0.1 * min( a, b );
+}
+
+// Where in the last picture a place was that's away off, 0 to 1, or -1 for nowhere
+vec2 Before( vec2 at, float away )
+{
+	const vec3 p = PixelWay( at ) * min( away, 1e6 );
+	const vec3 then = vec3( dot( past[0].xyz, p ) + past[0].w, dot( past[1].xyz, p ) + past[1].w, dot( past[2].xyz, p ) + past[2].w );
+	if ( then.z <= 0.0 )
+		return vec2( -1.0 );
+	const vec2 flat_ = then.xy / then.z * pastView.xy - vec2( pastView.z, 0.0 ), uv = vec2( flat_.x, -flat_.y ) * 0.5 + 0.5;
+	return all( greaterThan( uv, vec2( 0.0 ) ) ) && all( lessThan( uv, vec2( 1.0 ) ) ) ? uv : vec2( -1.0 );
+}
 #endif
 
 // The noises for where clouds are don't lie the same way, or their repeating would show

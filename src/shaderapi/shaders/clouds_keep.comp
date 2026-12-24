@@ -17,10 +17,26 @@ layout( set = 0, binding = 13 ) uniform sampler2D tracedAway;
 layout( set = 0, binding = 14 ) uniform sampler2D kept;
 layout( set = 0, binding = 15 ) uniform sampler2D keptAway;
 
-// Whether what's behind two places is as far, for both to have the same clouds in front
-bool Alike( float a, float b, float cloud )
+// The last picture between its pixels, sharper than linear: it's moved over and over
+vec4 Kept( vec2 uv )
 {
-	return min( a, b ) > cloud * 1.02 || abs( a - b ) < 0.1 * min( a, b );
+	const vec2 size = vec2( sizes.zw ), p = uv * size, middle = floor( p - 0.5 ) + 0.5, f = p - middle;
+	const vec2 w0 = f * ( -0.5 + f * ( 1.0 - 0.5 * f ) ), w1 = 1.0 + f * f * ( -2.5 + 1.5 * f ), w2 = f * ( 0.5 + f * ( 2.0 - 1.5 * f ) ), w3 = f * f * ( -0.5 + 0.5 * f );
+	const vec2 w12 = w1 + w2, a = ( middle - 1.0 ) / size, b = ( middle + w2 / w12 ) / size, c = ( middle + 2.0 ) / size;
+	const vec4 between = textureLod( kept, b, 0.0 );
+	const vec4 sum = textureLod( kept, vec2( b.x, a.y ), 0.0 ) * w12.x * w0.y + textureLod( kept, vec2( a.x, b.y ), 0.0 ) * w0.x * w12.y + between * w12.x * w12.y +
+		textureLod( kept, vec2( c.x, b.y ), 0.0 ) * w3.x * w12.y + textureLod( kept, vec2( b.x, c.y ), 0.0 ) * w12.x * w3.y;
+	const vec4 sharp = sum / ( w12.x * w0.y + w0.x * w12.y + w12.x * w12.y + w3.x * w12.y + w12.x * w3.y );
+	// not past what's there
+	vec4 least = between, most = between;
+	const ivec2 corner = ivec2( middle );
+	for ( int i = 0; i < 4; i++ )
+	{
+		const vec4 its = texelFetch( kept, clamp( corner + ivec2( i & 1, i >> 1 ), ivec2( 0 ), sizes.zw - 1 ), 0 );
+		least = min( least, its );
+		most = max( most, its );
+	}
+	return clamp( sharp, least, most );
 }
 
 void main()
@@ -67,22 +83,38 @@ void main()
 	}
 	if ( cloudCount.w != 0 )
 	{
-		const vec3 along = PixelWay( vec2( at ) + 0.5 );
-		const vec3 p = along * min( away, 1e6 );
-		const vec3 then = vec3( dot( past[0].xyz, p ) + past[0].w, dot( past[1].xyz, p ) + past[1].w, dot( past[2].xyz, p ) + past[2].w );
-		if ( then.z > 0.0 )
+		const vec2 uv = Before( vec2( at ) + 0.5, away );
+		if ( uv.x >= 0.0 )
 		{
-			const vec2 flat_ = then.xy / then.z * pastView.xy - vec2( pastView.z, 0.0 ), uv = vec2( flat_.x, -flat_.y ) * 0.5 + 0.5;
-			if ( all( greaterThan( uv, vec2( 0.0 ) ) ) && all( lessThan( uv, vec2( 1.0 ) ) ) )
+			const vec2 wasAway = texelFetch( keptAway, ivec2( uv * vec2( sizes.zw ) ), 0 ).xy;
+			if ( Alike( wasAway.y, ahead, min( away, 1e29 ) ) )
 			{
-				const vec4 was = textureLod( kept, uv, 0.0 );
-				const vec2 wasAway = texelFetch( keptAway, ivec2( uv * vec2( sizes.zw ) ), 0 ).xy;
-				if ( Alike( wasAway.y, ahead, min( away, 1e29 ) ) )
+				const vec4 was = Kept( uv ), more = ( most - least ) * 0.25 + 0.01;
+				const vec4 held = weight > 0.0 && !waits ? clamp( was, least - more, most + more ) : was;
+				color = mix( held, color, now ? 0.12 : weight > 0.0 && !waits ? 0.01 : 0.0 );
+				if ( waits )
+					away = wasAway.x;
+			}
+			else if ( weight <= 0.0 )
+			{
+				// next to it
+				vec4 all = vec4( 0.0 );
+				float many = 0.0;
+				for ( int i = 0; i < 16; i++ )
 				{
-					const vec4 more = ( most - least ) * 0.25 + 0.01;
-					const vec4 held = weight > 0.0 && !waits ? clamp( was, least - more, most + more ) : was;
-					color = mix( held, color, now ? 0.12 : weight > 0.0 && !waits ? 0.01 : 0.0 );
+					const float turn = float( i ) * 2.4, reach = 1.5 + float( i ) * 0.7;
+					const ivec2 q = ivec2( uv * vec2( sizes.zw ) + vec2( cos( turn ), sin( turn ) ) * reach );
+					if ( any( lessThan( q, ivec2( 0 ) ) ) || any( greaterThanEqual( q, sizes.zw ) ) )
+						continue;
+					const vec2 its = texelFetch( keptAway, q, 0 ).xy;
+					if ( !Alike( its.y, ahead, min( its.x, 1e29 ) ) )
+						continue;
+					all += texelFetch( kept, q, 0 ) / reach;
+					many += 1.0 / reach;
+					away = min( away, its.x );
 				}
+				if ( many > 0.0 )
+					color = all / many;
 			}
 		}
 	}

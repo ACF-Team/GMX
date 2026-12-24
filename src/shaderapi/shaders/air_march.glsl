@@ -14,21 +14,10 @@ float SidePart( float at, float end, float fade )
 	return t * t * ( 3.0 - 2.0 * t );
 }
 
-// Over flat land seen from high up it's flat too, the land goes on past where a planet's would end
-float LandRadius( Atmosphere a )
-{
-	return int( a.size.z ) == FLAT ? a.extents.x : a.size.x;
-}
-
 Spot SpotIn( Atmosphere a, vec3 way, float t )
 {
 	Spot s;
-#ifdef OVER_LAND
-	const float r = LandRadius( a ) + a.up.w;
-#else
-	const float r = a.size.x + a.up.w;
-#endif
-	const float mu = dot( a.up.xyz, way );
+	const float r = a.size.x + a.up.w, mu = dot( a.up.xyz, way );
 	s.h = Climb( r, a.up.w, mu, t );
 	s.up = normalize( a.up.xyz * r + way * t );
 	s.mu = dot( s.up, way );
@@ -130,7 +119,7 @@ vec2 Reach( vec3 way )
 	if ( volume.y >= 0.0 )
 		return volume.xy;
 	const Atmosphere a = airs[0];
-	const float h = a.up.w, r = LandRadius( a ), b = dot( way, a.up.xyz ) * ( r + h ), down = max( -b, 0.0 );
+	const float h = a.up.w, r = a.size.x, b = dot( way, a.up.xyz ) * ( r + h ), down = max( -b, 0.0 );
 	const float outer = ( h - a.size.y ) * ( h + a.size.y + 2.0 * r ), inner = h * ( h + 2.0 * r );
 	if ( outer > 0.0 && ( b >= 0.0 || b * b <= outer ) )
 		return vec2( 0.0, -volume.y );

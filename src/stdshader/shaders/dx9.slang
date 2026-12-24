@@ -88,6 +88,8 @@ float4 tex2D( Sampler2DShadow s, float2 t ) { return s.SampleCmp( t, 0 ).xxxx; }
 	float4 dx9_airSky[3];		// from the way there to around and up in the sky, w 1 / how far ahead the view ends, the horizon's dip, 1 for air like Earth's
 	float4 dx9_airWorld[3];		// the same from a way in the world, w 1 for an eye that's in the air, how bright the day is,
 								// how much of what water mirrors is only the sky
+	float4 dx9_bend[5];			// up, east and north in the view, w how far flat land is bent, the planet's radius and how high the eye is. The sine and
+								// cosine of how far north it is. The projection's scale and middle
 };
 
 // HLSL matrices are column major, each register is a column
@@ -211,10 +213,31 @@ float dx9_reverse( float4 pos )
 	return z + z * dx9_depth.z + clamp( dx9_depth.w * pos.w, -most, most );
 }
 
+// Flat land from high up as the planet it's a map of: x goes around it and y up to its poles. What's near the eye stays as it is
+float4 dx9_bent( float4 pos )
+{
+	if ( dx9_bend[0].w <= 0.0 || dx9_depth.y == 0.0 || abs( pos.z - ( dx9_depthRow.x * pos.w + dx9_depthRow.y ) ) > 4e-6 * ( abs( pos.x ) + abs( pos.y ) + abs( pos.w ) ) + 0.02 )
+		return pos;
+	float3 v = float3( ( pos.xy + dx9_bend[4].zw * pos.w ) / dx9_bend[4].xy, pos.w );
+	float3 d = float3( dot( dx9_bend[1].xyz, v ), dot( dx9_bend[2].xyz, v ), dot( dx9_bend[0].xyz, v ) );
+	float share = dx9_bend[0].w * smoothstep( 0.1, 0.5, length( d ) / dx9_bend[2].w );
+	if ( share <= 0.0 )
+		return pos;
+	// a point of the ball from the eye, without taking its radius from one nearly as long
+	float r = dx9_bend[1].w + dx9_bend[2].w + d.z;
+	float2 around = d.xy / dx9_bend[1].w, half_ = sin( around * 0.5 );
+	half_ *= 2.0 * half_;
+	float over = dx9_bend[3].y * cos( around.y ) - dx9_bend[3].x * sin( around.y );
+	d = lerp( d, float3( r * over * sin( around.x ), r * ( sin( around.y ) + over * dx9_bend[3].x * half_.x ), d.z - r * ( half_.y + over * dx9_bend[3].y * half_.x ) ), share );
+	v = dx9_bend[1].xyz * d.x + dx9_bend[2].xyz * d.y + dx9_bend[0].xyz * d.z;
+	return float4( v.xy * dx9_bend[4].xy - dx9_bend[4].zw * v.z, dx9_depthRow.x * v.z + dx9_depthRow.y, v.z );
+}
+
 // The vs output position goes through this. d3d9 clips against the user planes in clip space,
 // and samples pixels at their corner where Vulkan uses the center.
 float4 dx9_position( float4 pos, out float clip[8] )
 {
+	pos = dx9_bent( pos );
 	for ( int k = 0; k < 8; k++ )
 		clip[k] = ( dx9_clipMask.x & ( 1 << k ) ) != 0 ? dot( pos, dx9_clipPlanes[k] ) : 1.0;
 	pos.xy += dx9_halfPixel.xy * pos.w;

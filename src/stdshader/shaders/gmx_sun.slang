@@ -52,6 +52,24 @@ float3 GmxFaceNormal( float3 position, float3 eye )
 	return dot( n, eye - position ) < 0.0 ? -n : n;
 }
 
+// The sun as a place on land that's bent to a planet has it, by its own up, east and north. x how much of the sun's light gets there, y of
+// the sky's. For land that isn't bent it's the same everywhere
+float3 GmxSunAt( float3 position, float3 eye, out float2 day )
+{
+	day = float2( 1.0, 1.0 );
+	float3 sun = gmx_sunDirection.xyz;
+	if ( dx9_bend[0].w <= 0.0 )
+		return sun;
+	float2 around = ( position.xy - eye.xy ) / dx9_bend[1].w;
+	float sinE = sin( around.x ), cosE = cos( around.x ), sin0 = dx9_bend[3].x, cos0 = dx9_bend[3].y;
+	float sinN = sin0 * cos( around.y ) + cos0 * sin( around.y ), cosN = cos0 * cos( around.y ) - sin0 * sin( around.y );
+	float3 up = float3( cosN * sinE, sinN * cos0 - cosN * sin0 * cosE, sinN * sin0 + cosN * cos0 * cosE );
+	float3 east = float3( cosE, sin0 * sinE, -cos0 * sinE ), north = cross( up, east );
+	float rise = dot( sun, up );
+	day = lerp( day, float2( smoothstep( -0.02, 0.25, rise ), smoothstep( -0.15, 0.4, rise ) ), dx9_bend[0].w );
+	return normalize( lerp( sun, float3( dot( sun, east ), dot( sun, north ), rise ), dx9_bend[0].w ) );
+}
+
 // How much of the sun reaches position, 1 lit to 0 in shadow. cascade gets the one read, -1 for none
 float GmxSunVisibility( float3 position, float3 normal, out int cascade )
 {
@@ -101,6 +119,13 @@ float3 GmxSkyLight( float3 normal )
 	return lerp( gmx_ground.rgb, gmx_sky.rgb, up * 0.5 + 0.5 );
 }
 
+float3 GmxSkyLight( float3 position, float3 normal, float3 eye )
+{
+	float2 day;
+	GmxSunAt( position, eye, day );
+	return GmxSkyLight( normal ) * day.y;
+}
+
 // The sun's direct light on a surface with that normal, in the lightmaps' units, 0 when the lightmaps have it already.
 // A normal of zero takes the face's own
 float3 GmxSunLight( float3 position, float3 normal, float3 eye )
@@ -110,7 +135,8 @@ float3 GmxSunLight( float3 position, float3 normal, float3 eye )
 	float3 face = GmxFaceNormal( position, eye );
 	float length2 = dot( normal, normal );
 	float3 n = length2 > 1e-6 ? normal * rsqrt( length2 ) : face;
-	float lambert = saturate( dot( n, gmx_sunDirection.xyz ) );
+	float2 day;
+	float lambert = saturate( dot( n, GmxSunAt( position, eye, day ) ) ) * day.x;
 	if ( lambert <= 0.0 )
 		return float3( 0, 0, 0 );
 	int cascade;

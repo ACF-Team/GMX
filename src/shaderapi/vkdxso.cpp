@@ -145,6 +145,27 @@ void air_at(vec2 pixel, float ahead, out vec3 light, out vec3 left, out float go
 }
 )";
 
+// dx9.slang's dx9_bent
+static const char *DXSO_BEND = R"(
+vec4 bent(vec4 pos)
+{
+	if (bend[0].w <= 0.0 || depth.y == 0.0 || abs(pos.z - (depthRow.x * pos.w + depthRow.y)) > 4e-6 * (abs(pos.x) + abs(pos.y) + abs(pos.w)) + 0.02)
+		return pos;
+	vec3 v = vec3((pos.xy + bend[4].zw * pos.w) / bend[4].xy, pos.w);
+	vec3 d = vec3(dot(bend[1].xyz, v), dot(bend[2].xyz, v), dot(bend[0].xyz, v));
+	float share = bend[0].w * smoothstep(0.1, 0.5, length(d) / bend[2].w);
+	if (share <= 0.0)
+		return pos;
+	float r = bend[1].w + bend[2].w + d.z;
+	vec2 around = d.xy / bend[1].w, half_ = sin(around * 0.5);
+	half_ *= 2.0 * half_;
+	float over = bend[3].y * cos(around.y) - bend[3].x * sin(around.y);
+	d = mix(d, vec3(r * over * sin(around.x), r * (sin(around.y) + over * bend[3].x * half_.x), d.z - r * (half_.y + over * bend[3].y * half_.x)), share);
+	v = bend[1].xyz * d.x + bend[2].xyz * d.y + bend[0].xyz * d.z;
+	return vec4(v.xy * bend[4].xy - bend[4].zw * v.z, depthRow.x * v.z + depthRow.y, v.z);
+}
+)";
+
 static const char *DXSO_AIR_PIXEL = R"(
 vec3 air_shown(vec3 c, float left)
 {
@@ -948,7 +969,7 @@ bool CDxsoTranslator::Run( std::string &glsl, DxsoShaderInfo_t &info, std::strin
 
 	g += Fmt( "layout(std140, set = 0, binding = %d) uniform Consts\n{\n\tvec4 c[%d];\n\tivec4 i[16];\n\tuvec4 b[4];\n};\n\n",
 		IsPixel() ? DXSO_BINDING_PS_CONSTS : DXSO_BINDING_VS_CONSTS, IsPixel() ? 224 : 256 );
-	g += Fmt( "layout(std140, set = 0, binding = %d) uniform State\n{\n\tvec4 halfPixel;\n\tvec4 fogColor;\n\tvec4 fogParams;\n\tivec4 fogMode;\n\tivec4 alphaTest;\n\tvec4 alphaRef;\n\tivec4 clipMask;\n\tvec4 clipPlanes[8];\n\tvec4 depth;\n\tvec4 depthRow;\n\tvec4 air;\n\tvec4 airPixel;\n\tvec4 airRay;\n\tvec4 airVolume;\n\tvec4 airShell[2];\n\tvec4 airLand[2];\n\tvec4 airSky[3];\n\tvec4 airWorld[3];\n};\n\n", DXSO_BINDING_STATE );
+	g += Fmt( "layout(std140, set = 0, binding = %d) uniform State\n{\n\tvec4 halfPixel;\n\tvec4 fogColor;\n\tvec4 fogParams;\n\tivec4 fogMode;\n\tivec4 alphaTest;\n\tvec4 alphaRef;\n\tivec4 clipMask;\n\tvec4 clipPlanes[8];\n\tvec4 depth;\n\tvec4 depthRow;\n\tvec4 air;\n\tvec4 airPixel;\n\tvec4 airRay;\n\tvec4 airVolume;\n\tvec4 airShell[2];\n\tvec4 airLand[2];\n\tvec4 airSky[3];\n\tvec4 airWorld[3];\n\tvec4 bend[5];\n};\n\n", DXSO_BINDING_STATE );
 
 	for ( int i = 0; i < 16; i++ )
 	{
@@ -1037,6 +1058,7 @@ bool CDxsoTranslator::Run( std::string &glsl, DxsoShaderInfo_t &info, std::strin
 			}
 		}
 
+		epilog += "\tpos = bent(pos);\n";
 		if ( m_Variant.air == GMX_AIR_BY_VERTEX )
 		{
 			g += Fmt( "layout(location = %d) out vec3 airLight;\nlayout(location = %d) out vec3 airLeft;\n", AIR_LIGHT_LOCATION, AIR_LIGHT_LOCATION + 1 );
@@ -1046,6 +1068,7 @@ bool CDxsoTranslator::Run( std::string &glsl, DxsoShaderInfo_t &info, std::strin
 				"\t\tairLight = mix(light, behind, gone);\n\t\tairLeft = left * (1.0 - gone);\n\t}\n";
 		}
 
+		g += DXSO_BEND;
 		// d3d9 clips against user planes in clip space
 		// spelled out so there's no cull distance taking a slot
 		g += "out gl_PerVertex\n{\n\tvec4 gl_Position;\n\tfloat gl_PointSize;\n\tfloat gl_ClipDistance[8];\n};\n";

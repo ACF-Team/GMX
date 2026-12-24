@@ -149,7 +149,7 @@ TEST(Heavens, ReadsAMap)
 {
 	auto entities = world::ParseKeyValueBlocks(R"(
 { "classname" "worldspawn" "airdensity" "0" }
-{ "classname" "light_environment" "origin" "0 0 100" "angles" "0 90 0" "pitch" "-45" "_light" "255 255 255 255" "daycycle" "24" "timeofday" "6" }
+{ "classname" "light_environment" "origin" "0 0 100" "angles" "0 90 0" "pitch" "-45" "_light" "255 255 255 255" "SunSpreadAngle" "2" "daycycle" "24" "timeofday" "6" }
 { "classname" "gmx_atmosphere_layer" "parentname" "air" "low" "100" "share" "0.5" }
 { "classname" "gmx_atmosphere" "targetname" "other" }
 { "classname" "gmx_atmosphere" "targetname" "air" "origin" "10 20 30" "angles" "0 90 0" "physical" "1" "gascolor" "255 0 0" "shape" "1" "size" "200 400 600" }
@@ -169,6 +169,7 @@ TEST(Heavens, ReadsAMap)
 	EXPECT_EQ(heavens.space->texture, "sky_day01_01");
 	ASSERT_EQ(heavens.stars.size(), 1u);
 	ExpectSame(heavens.stars[0].light, {1.0, 1.0, 1.0});
+	EXPECT_NEAR(heavens.stars[0].size, math::DegToRad(1.0), 1e-12);
 	// it shines north, so it's in the south. At 6 it's in the east
 	ExpectSame(heavens.stars[0].direction, {1.0, 0.0, 0.0});
 	ExpectSame(world::MapHeavens(entities, 0.0, 12.0).stars[0].direction, math::Normalized(Vector3d{0.0, -1.0, 1.0}));

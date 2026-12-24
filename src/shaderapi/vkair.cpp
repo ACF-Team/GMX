@@ -77,15 +77,6 @@ int CVkShader::OwnAir() const
 	return m_nOwnAir;
 }
 
-// What the haze over land curves by. Flat land goes on past where a planet's would end, so from high up it's as good as flat
-static double LandRadius( const GmxAtmosphere &air, double flHeight )
-{
-	if ( air.shape != GMX_AIR_FLAT )
-		return air.radius;
-	const double t = clamp( ( flHeight / air.top - 0.3 ) / 0.7, 0.0, 1.0 );
-	return air.radius * pow( 10.0, 3.0 * t * t * ( 3.0 - 2.0 * t ) );
-}
-
 bool CVkDevice::MakeAirImage( AirImage_t &image, VkImageViewType type, VkFormat format, uint32_t w, uint32_t h, uint32_t d, uint32_t layers )
 {
 	VkImageCreateInfo ci = { VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO };
@@ -627,10 +618,7 @@ bool CVkDevice::AirView()
 			near_ = MAX( away, 0.0 );
 		}
 		const bool bWide = a.shape == GMX_AIR_FLAT || a.shape == GMX_AIR_PLANET;
-		const double flLand = LandRadius( a, s.height );
-		if ( a.shape == GMX_AIR_FLAT )
-			out.extents[0] = (float)( flLand * flScale );
-		flFar = MAX( flFar, bWide ? 1.2 * sqrt( MAX( s.height, 0.0 ) * ( MAX( s.height, 0.0 ) + 2.0 * flLand ) ) : near_ + far_ );
+		flFar = MAX( flFar, bWide ? 1.2 * sqrt( MAX( s.height, 0.0 ) * ( MAX( s.height, 0.0 ) + 2.0 * a.radius ) ) : near_ + far_ );
 		flFirst = MIN( flFirst, near_ );
 		flLast = MAX( flLast, near_ + far_ );
 	}
@@ -669,7 +657,7 @@ bool CVkDevice::AirView()
 	memset( view.shell, 0, sizeof( view.shell ) );
 	if ( bRound )
 	{
-		const double h = seen[0].height, r = LandRadius( air.atmospheres[seen[0].index], h ), top = air.atmospheres[seen[0].index].top;
+		const double h = seen[0].height, r = air.atmospheres[seen[0].index].radius, top = air.atmospheres[seen[0].index].top;
 		for ( int k = 0; k < 3; k++ )
 			view.shell[0][k] = (float)( ( c.airs[0].up[0] * c.view[k][0] + c.airs[0].up[1] * c.view[k][1] + c.airs[0].up[2] * c.view[k][2] ) * ( r + h ) );
 		view.shell[0][3] = (float)flFar;
@@ -781,6 +769,47 @@ bool CVkDevice::AirView()
 }
 
 // The haze a draw gets, into its state. False for none
+// Flat land from high up as the planet it's a map of. For every draw in a view of the world
+void CVkDevice::BendForDraw( DxsoState_t &state )
+{
+	if ( !m_bAir || !m_pAir->landBends || !m_pAir->atmosphereCount || !m_bDepthRow || !m_bViewRow || !m_pRenderTargets[0] || m_pRenderTargets[0]->Texture()->Format() == VKFMT_NULL ||
+		IsGmxCascadeTarget() )
+		return;
+	const float *row = m_ViewRow;
+	double eye[3];
+	for ( int i = 0; i < 3; i++ )
+		eye[i] = -( (double)row[i] * row[3] + (double)row[4 + i] * row[7] + (double)row[8 + i] * row[11] );
+	const GmxAtmosphere &air = m_pAir->atmospheres[0];
+	const double height = SeeAir( air, 0, eye ).height;
+	const float share = (float)GmxLandBend( height / air.top );
+	if ( share <= 0.0f )
+		return;
+	const float ahead = m_flViewAhead;
+	// up, east and north in the view: across, up and ahead
+	for ( int k = 0; k < 3; k++ )
+	{
+		const int axis = k == 0 ? 2 : k - 1;
+		state.bend[k][0] = row[axis];
+		state.bend[k][1] = row[4 + axis];
+		state.bend[k][2] = row[8 + axis] * ahead;
+	}
+	const double north = ( air.place[1][0] * eye[0] + air.place[1][1] * eye[1] + air.place[1][2] * eye[2] + air.place[1][3] ) / air.radius;
+	state.bend[0][3] = share;
+	state.bend[1][3] = (float)air.radius;
+	state.bend[2][3] = (float)height;
+	state.bend[3][0] = (float)sin( north );
+	state.bend[3][1] = (float)cos( north );
+	state.bend[4][0] = m_Projection[0];
+	state.bend[4][1] = m_Projection[1];
+	state.bend[4][2] = m_Projection[2];
+	state.bend[4][3] = m_Projection[3];
+}
+
+bool CVkDevice::BendsLand() const
+{
+	return m_bAir && m_pAir->landBends && m_bViewRow;
+}
+
 bool CVkDevice::AirForDraw( DxsoState_t &state )
 {
 	if ( !m_bAir || !m_pPixelShader || !m_pRenderTargets[0] || m_pPixelShader->OwnAir() == 1 || m_pVertexShader->OwnAir() || IsGmxCascadeTarget() ||

@@ -38,6 +38,8 @@ namespace gmx::client
 		constexpr double SettingSize = 0.022;
 		/// The highest ground light is worked out for, as a share of the air's height
 		constexpr double GroundReach = 0.02;
+		/// How high the sun stands over a planet seen whole where it's lit as it is. The shaders have the rest of it
+		constexpr double PlanetSun = 0.6;
 		/// How far a map's land fades out at its edges, as a share of half its size, for an eye that's up high over it. From
 		/// the first height to the second, as shares of that half too
 		constexpr double LandFade = 0.25, LandFadeFrom = 0.08, LandFadeTo = 0.5;
@@ -70,6 +72,7 @@ namespace gmx::client
 			std::vector<std::shared_ptr<const GmxAir>> views;
 			/// Theirs
 			std::vector<GmxClouds> clouds;
+			std::vector<std::optional<world::LandBend>> bends;
 			std::optional<AirLit> lit;
 		};
 
@@ -222,7 +225,7 @@ namespace gmx::client
 		};
 
 		/// The light in the view, and how much brighter the eye takes it for
-		AirLit LightIn(const world::Heavens& heavens, const Seen& seen, const Vector3d& eye, double& adapted)
+		AirLit LightIn(const world::Heavens& heavens, const Seen& seen, const Vector3d& eye, double bent, double& adapted)
 		{
 			AirLit lit;
 			adapted = 1.0;
@@ -242,6 +245,11 @@ namespace gmx::client
 					near = seen.light->Through(low, rise, std::max(star.size, SettingSize));
 					sky = SkyOn(seen.light, seen.air->top, height, rise);
 					nearSky = SkyOn(seen.light, seen.air->top, low, rise);
+					if (bent > 0.0)
+					{
+						near = math::Lerp(near, seen.light->Through(low, PlanetSun, star.size), bent);
+						nearSky = math::Lerp(nearSky, SkyOn(seen.light, seen.air->top, low, PlanetSun), bent);
+					}
 				}
 				brightest = std::max(brightest, Brightness(star.light));
 				there += Brightness(Times(star.light, through)) * (0.5 + 0.5 * std::max(rise, 0.0)) + Brightness(Times(star.light, sky));
@@ -262,7 +270,7 @@ namespace gmx::client
 			}
 			lit.starlight *= adapted;
 			lit.sky.sky = lit.sky.sky * adapted + NightLight;
-			lit.sky.ground = (lit.sky.sky + lit.starlight * std::max(lit.toStar.z, 0.0)) * world::GroundReflectivity;
+			lit.sky.ground = (lit.sky.sky + lit.starlight * std::lerp(std::max(lit.toStar.z, 0.0), PlanetSun, bent)) * world::GroundReflectivity;
 			return lit;
 		}
 
@@ -297,6 +305,7 @@ namespace gmx::client
 				Send(nullptr);
 			state.views.push_back(nullptr);
 			state.clouds.push_back({});
+			state.bends.push_back({});
 			return;
 		}
 		for (const auto& air : heavens.atmospheres)
@@ -324,8 +333,17 @@ namespace gmx::client
 			PutClouds(clouds, *each.air, out->atmosphereCount);
 			Put(out->atmospheres[out->atmosphereCount++], *each.air, kept, frame);
 		}
+		std::optional<world::LandBend> bend;
+		if (!seen.empty() && seen.front().air->shape == world::AirShape::Flat && seen.front().air->lightSpherical)
+		{
+			const auto& air = *seen.front().air;
+			const double height = world::HeightIn(air, at), radius = world::LightRadiusOf(air), share = GmxLandBend(height / air.top);
+			out->landBends = true;
+			if (share > 0.0)
+				bend = world::LandBend{share, radius, height, at, (at.y - air.place.Origin().y) / radius};
+		}
 		double adapted = 1.0;
-		state.lit = LightIn(heavens, seen.empty() || seen.front().cover <= 0.0 ? Seen{} : seen.front(), at, adapted);
+		state.lit = LightIn(heavens, seen.empty() || (seen.front().cover <= 0.0 && !bend) ? Seen{} : seen.front(), at, bend ? bend->share : 0.0, adapted);
 		for (const auto& star : heavens.stars)
 		{
 			if (out->starCount >= GMX_AIR_STARS)
@@ -353,7 +371,7 @@ namespace gmx::client
 			}
 			const double least = std::min(half.x, half.y), over = at.z - land.edges->max.z;
 			const double t = least > 0.0 ? std::clamp((over / least - LandFadeFrom) / (LandFadeTo - LandFadeFrom), 0.0, 1.0) : 0.0;
-			out->landFade = static_cast<float>(LandFade * t * t * (3.0 - 2.0 * t));
+			out->landFade = static_cast<float>(LandFade * t * t * (3.0 - 2.0 * t) * (bend ? 1.0 - bend->share : 1.0));
 		}
 		const auto turn = heavens.space ? heavens.space->place : math::Matrix3x4d::Identity();
 		for (int k = 0; k < 3; ++k)
@@ -372,6 +390,7 @@ namespace gmx::client
 		Send(out);
 		state.views.push_back(std::move(out));
 		state.clouds.push_back(clouds);
+		state.bends.push_back(bend);
 	}
 
 	void EndAir()
@@ -382,6 +401,7 @@ namespace gmx::client
 		const bool had = views.back() != nullptr;
 		views.pop_back();
 		Current().clouds.pop_back();
+		Current().bends.pop_back();
 		const auto outer = views.empty() ? nullptr : views.back();
 		if (had || outer)
 			Send(outer);
@@ -416,5 +436,11 @@ namespace gmx::client
 	std::optional<AirLit> CurrentAirLight()
 	{
 		return Current().lit;
+	}
+
+	std::optional<world::LandBend> CurrentLandBend()
+	{
+		const auto& bends = Current().bends;
+		return bends.empty() ? std::nullopt : bends.back();
 	}
 }

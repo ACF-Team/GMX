@@ -823,6 +823,8 @@ private:
 	void MakeAirTables( int nLayer );
 	bool AirView();
 	bool AirForDraw( DxsoState_t &state );
+	void BendForDraw( DxsoState_t &state );
+	bool BendsLand() const;
 	VkPipeline SkyPipeline( VkFormat color, VkFormat depth, bool bStencil, uint32_t nSamples, bool bClouds );
 	bool m_bAir = false, m_bAirTried = false;
 	GmxAir *m_pAir = nullptr;

@@ -37,7 +37,7 @@ struct Atmosphere
 	vec4 up;			// at the eye, w how high that is
 	vec4 size;			// the ground's radius, the air's height, its shape, its tables' layer
 	vec4 rows[3];		// to its own space, w where the eye is in it
-	vec4 extents;		// w how far inside its sides it fades out. x a flat one's radius over the land
+	vec4 extents;		// w how far inside its sides it fades out.
 };
 
 struct Star

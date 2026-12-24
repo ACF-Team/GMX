@@ -1,6 +1,7 @@
 #pragma once
 
 #include "gmx/math/vector.h"
+#include "gmx/world/land_bend.h"
 #include "gmx/world/sky_light.h"
 
 #include <optional>
@@ -32,4 +33,6 @@ namespace gmx::client
 
 	/// The light in the last view that had any air. Nullopt without air
 	std::optional<AirLit> CurrentAirLight();
+	/// How the last view's land is bent. Nullopt for flat
+	std::optional<world::LandBend> CurrentLandBend();
 }

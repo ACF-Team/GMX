@@ -1082,6 +1082,7 @@ bool CVkDevice::PrepareDraw( D3DPRIMITIVETYPE type )
 		state->depth[2] = m_flDepthNearer;
 		state->depth[3] = reversedBias;
 		memcpy( state->depthRow, m_DepthRow, sizeof( state->depthRow ) );
+		BendForDraw( *state );
 	}
 	if ( changed( shaderState, cache.shaderState ) )
 	{

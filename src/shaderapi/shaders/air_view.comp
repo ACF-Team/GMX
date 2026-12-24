@@ -3,9 +3,6 @@
 
 // What the air does in one view: SKY all around the eye, else in front of it, step by step
 
-#ifndef SKY
-#define OVER_LAND
-#endif
 #include "air.glsl"
 #include "air_march.glsl"
 

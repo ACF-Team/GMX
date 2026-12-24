@@ -315,7 +315,7 @@ float4 main( PS_INPUT i ) : SV_Target
 	}
 
 	if ( gmx_sky.w > 0.5 )
-		diffuseLighting = GmxSkyLight( worldSpaceNormal ) * g_TintValuesTimesLightmapScale.rgb * gmx_sunColour.w + cFlashlightScreenScale.xyz;
+		diffuseLighting = GmxSkyLight( i.worldPos_projPosZ.xyz, worldSpaceNormal, g_EyePos ) * g_TintValuesTimesLightmapScale.rgb * gmx_sunColour.w + cFlashlightScreenScale.xyz;
 	diffuseLighting += GmxSunLight( i.worldPos_projPosZ.xyz, worldSpaceNormal, g_EyePos ) * g_TintValuesTimesLightmapScale.rgb * gmx_sunColour.w;
 
 	float3 diffuseComponent = albedo.xyz * diffuseLighting;

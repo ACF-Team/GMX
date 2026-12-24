@@ -1,5 +1,6 @@
 #include "gmx/client/level_renderer.h"
 
+#include "gmx/client/air.h"
 #include "gmx/client/detail_objects.h"
 #include "gmx/client/draw_host.h"
 #include "gmx/client/frame_profile.h"
@@ -3400,6 +3401,7 @@ namespace gmx::client
 			};
 			ground.watered.clear();
 			const double splitAt = GroundSplit * state.graphics->zoom;
+			const auto bend = reflection ? std::nullopt : CurrentLandBend();
 			std::vector<std::int32_t> stack(ground.roots.begin(), ground.roots.end());
 			while (!stack.empty())
 			{
@@ -3410,7 +3412,7 @@ namespace gmx::client
 					continue;
 				math::Vector3d nearest{std::clamp(eye.x, node.bounds.min.x, node.bounds.max.x), std::clamp(eye.y, node.bounds.min.y, node.bounds.max.y),
 					std::clamp(eye.z, node.bounds.min.z, node.bounds.max.z)};
-				bool split = node.level > 0 && math::Length(nearest - eye) < splitAt * node.size;
+				bool split = node.level > 0 && (bend ? partition::DistanceTo(bend->Of(node.bounds), eye) : math::Length(nearest - eye)) < splitAt * node.size;
 				if (!state.live.shownChunks.empty())
 				{
 					const auto shown = ShownOf(state, node);
@@ -4779,7 +4781,9 @@ namespace gmx::client
 		// in a split view, the depths the section being drawn reaches
 		double nearest = 0.0, farthest = std::numeric_limits<double>::infinity();
 		std::optional<std::array<double, 4>> depth;
-		std::function<bool(const partition::Bounds&)> visible = [&](const partition::Bounds& bounds) {
+		const auto bend = sunEye || waterView ? std::nullopt : CurrentLandBend();
+		std::function<bool(const partition::Bounds&)> visible = [&](const partition::Bounds& flat) {
+			const auto bounds = bend ? bend->Of(flat) : flat;
 			if (side && (side->above ? bounds.max.z - frame.z < side->height : bounds.min.z - frame.z > side->height))
 				return false;
 			if (through && !SeenThroughSeas(*through, eye, bounds))

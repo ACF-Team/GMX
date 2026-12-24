@@ -452,6 +452,9 @@ namespace gmx::world
 			auto light = NumbersIn(entity.Get("_light").value_or("255 255 255 200"));
 			light.resize(4);
 			star.light = LightOf({light[0], light[1], light[2]}, light[3]);
+			// degrees across, Earth's sun without any
+			if (double across = entity.Number("SunSpreadAngle").value_or(0.0); across > 0.0)
+				star.size = math::DegToRad(std::min(across, 90.0)) * 0.5;
 			return star;
 		}
 		return std::nullopt;

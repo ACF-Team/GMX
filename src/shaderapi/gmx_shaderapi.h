@@ -253,6 +253,13 @@ struct GmxAirStar
 	float size;					// half of what it takes up, in radians
 };
 
+// How far flat land is bent to a planet's shape for an eye that high, as a share of the air's height: 0 not at all, 1 all the way
+inline double GmxLandBend( double height )
+{
+	const double t = height <= 0.15 ? 0.0 : height >= 0.6 ? 1.0 : ( height - 0.15 ) / 0.45;
+	return t * t * ( 3.0 - 2.0 * t );
+}
+
 struct GmxAir
 {
 	int atmosphereCount;
@@ -265,6 +272,7 @@ struct GmxAir
 	float spaceTurn[3][3];		// rows, from the frame to the starry sky
 	float ground[3];			// what share of light the ground gives back where nothing's drawn
 	double landMin[2], landMax[2];	// the map's land in the frame. What's drawn there fades into what's past its edges
+	bool landBends;				// it's a planet's, seen as one from high up: GmxLandBend. The first atmosphere's
 	float landFade;				// how far from them, as a share of half its size. 0 for not at all
 	float waterFar;				// 1 when nobody draws what water mirrors, and it's to be the sky, down to 0
 };

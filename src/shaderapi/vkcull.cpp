@@ -229,7 +229,8 @@ void CVkDevice::CullWorld( const GmxWorldDraw *pDraws, int nDraws, const float *
 	m_nCullDraws = nDraws;
 	m_bPyramidKept = false;
 	m_CullPass = CULL_PLAIN;
-	if ( !CullsWorld() || !m_pDepthStencil || !m_pDepthStencil->Texture()->Info()->reversed )
+	// what hides what goes by where it is, not where it's bent to
+	if ( !CullsWorld() || BendsLand() || !m_pDepthStencil || !m_pDepthStencil->Texture()->Info()->reversed )
 		return;
 
 	// draws that can be one indirect call are a group

@@ -92,4 +92,19 @@ namespace editormap
 			return {};
 		} );
 	}
+
+	std::string Record( const std::string &map, bool everything )
+	{
+		return Try( [&]() -> std::string {
+			if ( !Made::Read( map ).objects.empty() )
+				return map + " has one already";
+			const auto opened = MapFile::Open( map );
+			if ( !opened )
+				return opened.error();
+			const auto made = MadeNow( opened->objects, map, everything );
+			printf( "           %zu of %zu objects were made\n", made.objects.size(), opened->objects.Size() );
+			const auto written = made.Write( map );
+			return written ? std::string() : written.error();
+		} );
+	}
 }

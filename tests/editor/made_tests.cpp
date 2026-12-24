@@ -268,6 +268,12 @@ TEST_F(Making, TheRecordComesBack)
 	EXPECT_EQ(MadeNow(objects, map, false).objects, back.objects);
 	EXPECT_EQ(MadeNow(objects, map, true).objects.size(), 3u);
 	EXPECT_TRUE(Made::Read(folder / "none.gmxmap").objects.empty());
+	// roads have the ways they're of
+	auto road = std::make_shared<Object>(*Entity_("path", {0, 0, 0}));
+	road->settings = std::make_shared<const Settings>(Settings{{"editor/tag", "highway=primary"}, {"editor/osmways", "123 456"}});
+	auto with = objects;
+	with.Put(road);
+	EXPECT_EQ(MadeNow(with, map, false).objects.size(), 3u);
 	// as they come out of the file
 	auto opened = MapFile::Open(map);
 	ASSERT_TRUE(opened) << opened.error();

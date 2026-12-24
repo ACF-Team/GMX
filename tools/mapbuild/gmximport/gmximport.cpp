@@ -11,6 +11,7 @@
 // "map" is the editor's (.gmxmap) or a .vmf. What was changed or deleted by hand in the editor's since the last import stays so.
 // gmximport -take <map.gmxmap> <x.vmf>: the map's ground and settings, for other programs that make things
 // gmximport -put <x.vmf> <map.gmxmap> [-all]: what they made, back in the map. -all: the last time made everything in it
+// gmximport -record <map.gmxmap> [-all]: takes what's in it for made, so what's changed by hand from then on stays
 // A map without an atmosphere gets Earth's, stars, and no air outside of it
 
 #include "editormap.h"
@@ -481,9 +482,15 @@ int main( int argc, char **argv )
 			Fail( error );
 		return 0;
 	}
+	if ( ( argc == 3 || ( argc == 4 && !strcmp( argv[3], "-all" ) ) ) && !strcmp( argv[1], "-record" ) )
+	{
+		if ( const std::string error = editormap::Record( argv[2], argc == 4 ); !error.empty() )
+			Fail( error );
+		return 0;
+	}
 	if ( argc != 2 )
 	{
-		printf( "usage: gmximport <project file>\n       gmximport -take <map.gmxmap> <x.vmf>\n       gmximport -put <x.vmf> <map.gmxmap> [-all]\n" );
+		printf( "usage: gmximport <project file>\n       gmximport -take <map.gmxmap> <x.vmf>\n       gmximport -put <x.vmf> <map.gmxmap> [-all]\n       gmximport -record <map.gmxmap> [-all]\n" );
 		return 1;
 	}
 	const auto start = std::chrono::steady_clock::now();

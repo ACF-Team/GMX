@@ -27,6 +27,8 @@ namespace gmx::editor
 		constexpr std::string_view OwnId = "gmxid";
 		constexpr std::string_view OwnIdKey = "editor/gmxid";
 		constexpr std::string_view TagKey = "editor/tag";
+		/// What OpenStreetMap ways a road is of
+		constexpr std::string_view WaysKey = "editor/osmways";
 		constexpr std::array Tags{std::string_view("generated="), std::string_view("sign=")};
 
 		struct Header
@@ -284,8 +286,10 @@ namespace gmx::editor
 
 		bool IsTagged(const Object& object)
 		{
-			const auto* tag = SettingOf(object, TagKey);
-			return tag && std::ranges::any_of(Tags, [&](std::string_view start) { return tag->starts_with(start); });
+			return object.settings && std::ranges::any_of(*object.settings, [](const auto& setting) {
+				const auto& [key, value] = setting;
+				return (key == WaysKey && !value.Str().empty()) || (key == TagKey && std::ranges::any_of(Tags, [&](std::string_view start) { return value.Str().starts_with(start); }));
+			});
 		}
 
 		std::unordered_map<Id, std::uint64_t> HashesOf(const Table& objects, const Contents& contents, const auto& wanted)

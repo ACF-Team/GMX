@@ -16,4 +16,7 @@ namespace editormap
 	/// is made of all of it. everything: with no record of the last time, all that's in the map is taken for made, not only
 	/// what has a tag. Gives back what went wrong, or nothing
 	std::string Put( const std::string &vmf, const std::string &map, bool everything );
+
+	/// Takes what's in a map with no record yet for made, so what people change from then on stays. everything as in Put
+	std::string Record( const std::string &map, bool everything );
 }

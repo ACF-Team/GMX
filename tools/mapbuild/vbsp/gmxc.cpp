@@ -2731,6 +2731,22 @@ static void PackFolder( const std::string &folder, int &packed )
 		PackFolder( inner, packed );
 }
 
+// The grass types worldspawn names, unless they're the game's own
+static void PackDetails()
+{
+	std::string name = NormalizedPath( ValueForKey( &entities[0], "detailvbsp" ) );
+	if ( name.empty() || !V_stricmp( name.c_str(), "detail.vbsp" ) )
+		return;
+	CUtlBuffer buffer;
+	if ( !g_pFullFileSystem->ReadFile( name.c_str(), "GAME", buffer ) )
+	{
+		Warning( "gmxbsp: worldspawn's detailvbsp %s isn't in the game's folders, the map has no grass\n", name.c_str() );
+		return;
+	}
+	AddBufferToPak( GetPakFile(), name.c_str(), buffer.Base(), buffer.TellPut(), false );
+	Msg( "gmxbsp: %s packed\n", name.c_str() );
+}
+
 void GmxcCollect()
 {
 	char mapName[MAX_PATH];
@@ -2743,6 +2759,7 @@ void GmxcCollect()
 		if ( packed )
 			Msg( "gmxbsp: %d files of %s%s packed\n", packed, folder, mapName );
 	}
+	PackDetails();
 	// what's made for it goes by the name it's played by
 	V_FileBase( source, mapName, sizeof( mapName ) );
 	GmxcHeightmapMaterials(

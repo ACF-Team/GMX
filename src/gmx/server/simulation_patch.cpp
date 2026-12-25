@@ -51,7 +51,7 @@ namespace gmx::server
 			AcceptInputFn originalInput = nullptr;
 			// by vtable
 			std::unordered_map<const void*, bool> moves;
-			std::unordered_map<const void*, bool> grenades;
+			std::unordered_map<const void*, bool> thinking;
 			std::unordered_map<const void*, bool> actors;
 			std::unordered_map<const void*, bool> sounds;
 		};
@@ -86,7 +86,8 @@ namespace gmx::server
 			case MoveTypeCustom:
 				return ByClass(state.moves, entity, [&] { return !platform::DerivesFrom(entity, "CBasePlayer"); });
 			case MoveTypeVPhysics:
-				return ByClass(state.grenades, entity, [&] { return platform::DerivesFrom(entity, "CBaseGrenade"); });
+				return ByClass(state.thinking, entity,
+					[&] { return platform::DerivesFrom(entity, "CBaseGrenade") || platform::DerivesFrom(entity, "CAI_BaseNPC"); });
 			default:
 				return false;
 			}

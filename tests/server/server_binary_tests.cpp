@@ -105,6 +105,16 @@ TEST_F(ShippedServer, FindsWhereConstraintsAreMade)
 	EXPECT_EQ(sites->torqueAxis, 0x15A0);
 }
 
+TEST_F(ShippedServer, FindsWherePlayersLeaveThings)
+{
+	auto sites = gmx::server::WeaponsSites::Locate(image_);
+	ASSERT_TRUE(sites) << sites.error();
+	EXPECT_EQ(Rva(sites->frameUpdate), 0x2C9630u);
+	EXPECT_EQ(Rva(sites->leaveVehicle), 0x3F62C0u);
+	EXPECT_EQ(Rva(sites->weaponDrop), 0x3FEA10u);
+	EXPECT_EQ(Rva(sites->createRagdoll), 0x6CA730u);
+}
+
 TEST_F(ShippedServer, FindsTheRagdollUpdate)
 {
 	auto update = gmx::server::sites::RagdollUpdate.Resolve(image_);

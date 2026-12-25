@@ -47,7 +47,7 @@ namespace gmx::server
 			return (*reinterpret_cast<void* (*const*)(void*)>(vtable + slotOffset))(object);
 		}
 
-		/// The edict's entity, if it's far, up to date and not in a frame already
+		/// The edict's entity, if it's far and not in a frame already
 		std::byte* FarEntity(const std::byte* edict)
 		{
 			const auto& state = Current();
@@ -57,10 +57,11 @@ namespace gmx::server
 				return nullptr;
 			auto* unknown = ReadAt<void*>(reinterpret_cast<std::uintptr_t>(edict) + state.edictUnknown);
 			auto* entity = unknown ? static_cast<std::byte*>(CallSlot(unknown, entities->Binary().getBaseEntitySlot)) : nullptr;
-			if (!entity || !entities->Origins().Tracks(entities->AbsOrigin(entity)) || !vphysics::IsFar(entities->Origin(entity)) ||
-				entities->AbsTransformDirty(entity))
+			if (!entity || !entities->Origins().Tracks(entities->AbsOrigin(entity)))
 				return nullptr;
-			return entity;
+			if (entities->AbsTransformDirty(entity))
+				reinterpret_cast<void (*)(std::byte*)>(entities->Binary().calcAbsolutePosition)(entity);
+			return vphysics::IsFar(entities->Origin(entity)) ? entity : nullptr;
 		}
 
 		void SolidMovedHook(void* engine, std::byte* edict, void* collideable, const math::Vector3f* previous, bool accurate)

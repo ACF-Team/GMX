@@ -1,6 +1,7 @@
 #include "gmx/server/weapons_patch.h"
 
 #include "gmx/hooking/detour.h"
+#include "gmx/mirror/mirror.h"
 #include "gmx/platform/rtti.h"
 #include "gmx/server/entities.h"
 #include "gmx/server/entity_frame.h"
@@ -32,6 +33,9 @@ namespace gmx::server
 		using UpdateObjectFn = bool (*)(std::byte* controller, std::byte* player, float error);
 		using PickupUseFn = void (*)(std::byte* pickup, std::byte* activator, std::byte* caller, int useType, float value);
 
+		using LeaveVehicleFn = void (*)(std::byte* player, const math::Vector3f* exitPoint, const float* exitAngles);
+		using WeaponDropFn = void (*)(std::byte* player, std::byte* weapon, const math::Vector3f* target, const math::Vector3f* velocity);
+
 		/// A target written in a frame. Only good while the floats are still these
 		struct HeldTarget
 		{
@@ -54,6 +58,11 @@ namespace gmx::server
 			ItemPostFrameFn originalUse = nullptr;
 			std::optional<Detour> pickupDetour;
 			PickupUseFn originalPickup = nullptr;
+			std::vector<Detour> leavingDetours;
+			ItemPostFrameFn originalFrameUpdate = nullptr;
+			LeaveVehicleFn originalLeave = nullptr;
+			WeaponDropFn originalDrop = nullptr;
+			ItemPostFrameFn originalRagdoll = nullptr;
 			ItemPostFrameFn original = nullptr;
 			SimulateFn simulate = nullptr;
 			SimulateFn grabSimulate = nullptr;
@@ -171,7 +180,7 @@ namespace gmx::server
 
 		/// In a frame at a far player, with the seat they're in, and what they hold kept in double after
 		template <class Call>
-		void AtPlayer(std::byte* player, Call call)
+		void AtPlayer(std::byte* player, Call call, bool keepsTarget = false)
 		{
 			auto entities = TrackedEntities();
 			if (!entities || EntityFrame::Active() || !entities->Origins().Tracks(entities->AbsOrigin(player)))
@@ -185,7 +194,8 @@ namespace gmx::server
 				if (frame.PlaceParents(player) && frame.Place(player))
 				{
 					call();
-					KeepTarget(*entities, player, origin);
+					if (keepsTarget)
+						KeepTarget(*entities, player, origin);
 					return;
 				}
 			}
@@ -194,13 +204,64 @@ namespace gmx::server
 
 		void ItemPostFrameHook(std::byte* player)
 		{
-			AtPlayer(player, [&] { Current().original(player); });
+			AtPlayer(player, [&] { Current().original(player); }, true);
 		}
 
 		/// What the player looks at and picks up
 		void PlayerUseHook(std::byte* player)
 		{
-			AtPlayer(player, [&] { Current().originalUse(player); });
+			AtPlayer(player, [&] { Current().originalUse(player); }, true);
+		}
+
+		void FrameUpdateHook(std::byte* player)
+		{
+			AtPlayer(player, [&] { Current().originalFrameUpdate(player); });
+		}
+
+		void LeaveVehicleHook(std::byte* player, const math::Vector3f* exitPoint, const float* exitAngles)
+		{
+			auto* entities = TrackedEntities();
+			auto* outer = EntityFrame::Active();
+			auto origin = entities ? entities->Origin(player) : math::Vector3d{};
+			AtPlayer(player, [&] {
+				auto* frame = EntityFrame::Active();
+				bool unset = exitPoint->x == 0.0f && exitPoint->y == 0.0f && exitPoint->z == 0.0f;
+				if (!frame || frame == outer || unset)
+					return Current().originalLeave(player, exitPoint, exitAngles);
+				auto relative = mirror::Narrow(math::Vector3d(*exitPoint) - origin);
+				Current().originalLeave(player, &relative, exitAngles);
+			});
+		}
+
+		void WeaponDropHook(std::byte* player, std::byte* weapon, const math::Vector3f* target, const math::Vector3f* velocity)
+		{
+			auto* outer = EntityFrame::Active();
+			// a place to throw it at is in the world
+			if (target)
+				return Current().originalDrop(player, weapon, target, velocity);
+			AtPlayer(player, [&] {
+				auto* frame = EntityFrame::Active();
+				if (weapon && frame && frame != outer)
+					frame->Place(weapon);
+				Current().originalDrop(player, weapon, target, velocity);
+			});
+		}
+
+		/// The ragdoll is given the player's float origin
+		void CreateRagdollHook(std::byte* player)
+		{
+			Current().originalRagdoll(player);
+			auto* entities = TrackedEntities();
+			if (!entities || !entities->Origins().Tracks(entities->AbsOrigin(player)))
+				return;
+			auto origin = entities->Origin(player);
+			if (!vphysics::IsFar(origin))
+				return;
+			entities->ForEach([&](std::byte* entity) {
+				if (entity != player && mirror::SameBits(*entities->AbsOrigin(entity), *entities->AbsOrigin(player)) &&
+					platform::DerivesFrom(entity, "CHL2MPRagdoll"))
+					entities->AcceptOrigin(entity, origin);
+			});
 		}
 
 		/// Holding what +use picked up, after the player thinks. Checks how far it is from where it's held too
@@ -209,7 +270,7 @@ namespace gmx::server
 			auto call = [&] { Current().originalPickup(pickup, activator, caller, useType, value); };
 			if (!activator)
 				return call();
-			AtPlayer(activator, call);
+			AtPlayer(activator, call, true);
 		}
 	}
 
@@ -262,9 +323,26 @@ namespace gmx::server
 		if (!playerUse)
 			return std::unexpected(playerUse.error());
 
+		auto frameUpdate = sites::WeaponFrameUpdate.Resolve(image);
+		if (!frameUpdate)
+			return std::unexpected(frameUpdate.error());
+		auto leaveVehicle = sites::LeaveVehicle.Resolve(image);
+		if (!leaveVehicle)
+			return std::unexpected(leaveVehicle.error());
+		auto dropThunk = sites::WeaponDrop.Resolve(image);
+		if (!dropThunk)
+			return std::unexpected(dropThunk.error());
+		auto weaponDrop = dropThunk->Capture<std::uintptr_t>("base");
+		if (!weaponDrop)
+			return std::unexpected(weaponDrop.error());
+		auto createRagdoll = sites::CreateRagdollEntity.Resolve(image);
+		if (!createRagdoll)
+			return std::unexpected(createRagdoll.error());
+
 		return WeaponsSites{.itemPostFrame = itemPostFrame->Address(), .playerUse = playerUse->Address(), .pickupUse = use->Address(),
 			.physgunSimulate = simulate->Address(), .controllerVTable = *controller, .activeWeaponOffset = *activeWeapon,
-			.grabSimulate = grabSimulate->Address(), .updateObject = *updateObject};
+			.grabSimulate = grabSimulate->Address(), .updateObject = *updateObject,
+			.frameUpdate = frameUpdate->Address(), .leaveVehicle = leaveVehicle->Address(), .weaponDrop = *weaponDrop, .createRagdoll = createRagdoll->Address()};
 	}
 
 	std::expected<void, std::string> WeaponsPatch::Apply(const ModuleImage& image)
@@ -321,6 +399,24 @@ namespace gmx::server
 		if (auto enabled = pickup->Enable(); !enabled)
 			return enabled;
 		state.pickupDetour.emplace(std::move(*pickup));
+		auto leaving = [&]<class Fn>(std::uintptr_t target, Fn hook, Fn& original) -> std::expected<void, std::string> {
+			auto made = Detour::Create(reinterpret_cast<void*>(target), reinterpret_cast<void*>(hook));
+			if (!made)
+				return std::unexpected(made.error());
+			original = made->Original<Fn>();
+			if (auto enabled = made->Enable(); !enabled)
+				return enabled;
+			state.leavingDetours.push_back(std::move(*made));
+			return {};
+		};
+		for (auto hooked : {leaving(found->frameUpdate, &FrameUpdateHook, state.originalFrameUpdate),
+				 leaving(found->leaveVehicle, &LeaveVehicleHook, state.originalLeave),
+				 leaving(found->weaponDrop, &WeaponDropHook, state.originalDrop),
+				 leaving(found->createRagdoll, &CreateRagdollHook, state.originalRagdoll)})
+		{
+			if (!hooked)
+				return hooked;
+		}
 		if (auto enabled = detour->Enable(); !enabled)
 			return enabled;
 		state.detour.emplace(std::move(*detour));

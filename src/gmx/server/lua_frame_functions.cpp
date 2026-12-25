@@ -259,6 +259,8 @@ namespace gmx::server
 						own.reset();
 						return CallOriginal(L);
 					}
+					// a player in a seat sees from it
+					frame->PlaceParents(entity);
 				}
 				for (int i = 1; i <= arguments; ++i)
 				{

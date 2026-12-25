@@ -68,4 +68,38 @@ namespace gmx::server::sites
 		.WithSignature(Windows64, "40 53 48 83 EC 60 8B 81 ?? ?? ?? ?? 48 8B D9 0B 81 ?? ?? ?? ?? 0B 81 ?? ?? ?? ?? A8 20")
 		.WithSlot(LinuxDev64, 471)
 		.WithSignature(LinuxDev64, "8B 87 ?? ?? ?? ?? 0B 87 ?? ?? ?? ?? 0B 87 ?? ?? ?? ?? A8 20 75 0A C3");
+
+	/// CBaseCombatCharacter::Weapon_FrameUpdate (0x1802c9630 in 2026.09.17): the active weapon's Operator_FrameUpdate,
+	/// whose animation events throw grenades
+	inline constexpr Site WeaponFrameUpdate = Site("CBaseCombatCharacter::Weapon_FrameUpdate")
+		.InVTable("CBasePlayer")
+		.WithSlot(Windows64, 323)
+		.WithSignature(Windows64, "44 8B 81 ?? ?? ?? ?? 4C 8B C9 41 83 F8 FF 74 ?? 48 8B 05 ?? ?? ?? ?? 41 8B D0 81 E2 FF 3F 00 00")
+		.WithSlot(LinuxDev64, 324)
+		.WithSignature(LinuxDev64, "55 48 89 FE 8B BF ?? ?? ?? ?? 48 89 E5 E8 ?? ?? ?? ?? 48 85 C0 74 ?? 48 89 C7 48 8B 00 5D 48 8B 80");
+
+	/// CBasePlayer::LeaveVehicle(const Vector& exitPoint, const QAngle&) (0x1803f62c0 in 2026.09.17): no exit point (zero) finds one
+	inline constexpr Site LeaveVehicle = Site("CBasePlayer::LeaveVehicle")
+		.InVTable("CBasePlayer")
+		.WithSlot(Windows64, 458)
+		.WithSignature(Windows64, "48 89 5C 24 20 56 57 41 56 48 83 EC 40 48 8B D9 49 8B F0 8B 89")
+		.WithSlot(LinuxDev64, 460)
+		.WithSignature(LinuxDev64, "55 48 89 E5 41 57 41 56 49 89 D6 41 55 41 54 53 48 83 EC 38 8B 87");
+
+	/// CHL2MP_Player::Weapon_Drop(weapon, target, velocity): only CBasePlayer's (0x1803fea10)
+	inline constexpr Site WeaponDrop = Site("CHL2MP_Player::Weapon_Drop")
+		.InVTable("CHL2MP_Player")
+		.WithSlot(Windows64, 328)
+		.WithSignature(Windows64, "E9 {base:rel32}")
+		.WithSlot(LinuxDev64, 329)
+		.WithSignature(LinuxDev64, "E9 {base:rel32}");
+
+	/// CHL2MP_Player::CreateRagdollEntity (0x1806ca730): the old one removed, then one made at the player
+	inline constexpr Site CreateRagdollEntity = Site("CHL2MP_Player::CreateRagdollEntity")
+		.InVTable("CHL2MP_Player")
+		.WithSlot(Windows64, 488)
+		.WithSignature(Windows64, "40 56 57 41 56 48 83 EC 40 48 89 6C 24 70 4C 8D B1 ?? ?? ?? ?? 33 ED 48 8B F9 41 8B 0E")
+		.WithSlot(LinuxDev64, 490)
+		.WithSignature(LinuxDev64,
+			"55 48 89 E5 41 57 41 56 41 55 41 54 49 89 FC 53 48 83 EC 28 8B 97 ?? ?? ?? ?? 4C 8D 2D ?? ?? ?? ?? 83 FA FF");
 }

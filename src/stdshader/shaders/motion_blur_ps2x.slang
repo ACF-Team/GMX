@@ -74,11 +74,15 @@ float4 main( PS_INPUT i ) : SV_Target
 	#endif
 
 	float4 cColor = { 0.0f, 0.0f, 0.0f, 0.0f };
-	float2 vUvOffset = vFinalBlurVector.xy / ( kNumSamples - 1 );
+	#if QUALITY == 0
+		// one sample, right where the pixel is. Without this it's a division by 0, which drivers do as they like with
+		float2 vUvOffset = 0.0f;
+	#else
+		float2 vUvOffset = vFinalBlurVector.xy / ( kNumSamples - 1 );
+	#endif
 	for ( int x=0; x<kNumSamples; x++ )
 	{
 		// Calculate uv
-		// QUALITY 0 has an infinite vUvOffset, fxc drops the * 0
 		float2 vUvTmp = i.vUv0.xy + float2( dx_mul( vUvOffset.x, x ), dx_mul( vUvOffset.y, x ) );
 
 		// Sample pixel

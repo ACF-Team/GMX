@@ -179,6 +179,7 @@ TEST_F(ShippedServer, FindsWhereWeaponsThink)
 	EXPECT_EQ(sites->updateObject - image_.base, 0x6DF760u);
 	EXPECT_EQ(sites->playerUse - image_.base, 0x8A4A0u);
 	EXPECT_EQ(sites->pickupUse - image_.base, 0x6D7D10u);
+	EXPECT_GT(sites->buttonsOffset, 0);
 }
 
 TEST_F(ShippedServer, FindsRadiusDamage)

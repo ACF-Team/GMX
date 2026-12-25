@@ -40,6 +40,10 @@ namespace gmx::server::sites
 	// CWeaponPhysGun's controller, and the target position in it
 	inline constexpr Value<std::ptrdiff_t> ControllerOffset =
 		Value<std::ptrdiff_t>("CWeaponPhysGun: its CPhysGunControllerPoint").With(Windows64, 0x18C0).With(LinuxDev64, 0x1908);
+	/// CWeaponPhysGun::m_hGrabbedEntity, what it holds
+	inline constexpr Value<std::ptrdiff_t> GrabbedOffset = Value<std::ptrdiff_t>("CWeaponPhysGun::m_hGrabbedEntity").With(Windows64, 0x1888).With(LinuxDev64, 0x18D0);
+	/// ...and where on it, from its origin
+	inline constexpr Value<std::ptrdiff_t> GrabbedAtOffset = Value<std::ptrdiff_t>("CWeaponPhysGun: where it holds it").With(Windows64, 0x1890).With(LinuxDev64, 0x18D8);
 	inline constexpr Value<std::ptrdiff_t> TargetOffset = Value<std::ptrdiff_t>("CPhysGunControllerPoint: its target").With(Windows64, 0x1C).With(LinuxDev64, 0x1C);
 
 	/// CGrabController (+use and the gravity gun): Simulate copies m_shadow, then ComputeShadowControl

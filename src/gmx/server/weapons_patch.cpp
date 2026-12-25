@@ -27,6 +27,9 @@ namespace gmx::server
 		constexpr std::size_t SimulateSize = 0x300;
 		/// And into CPlayerPickupController::Use its UpdateObject call
 		constexpr std::size_t UseSize = 0x400;
+		constexpr std::int32_t InAttack = 1 << 0;
+		/// physgun_maxrange is 4096
+		constexpr double PhysgunReach = 8192.0;
 
 		using ItemPostFrameFn = void (*)(std::byte* player);
 		using SimulateFn = int (*)(std::byte* controller, void* motion, void* object, float dt, void* linear, void* angular);
@@ -49,6 +52,10 @@ namespace gmx::server
 			// the game's layout (weapons_sites.h)
 			std::ptrdiff_t controllerOffset = 0;
 			std::ptrdiff_t targetOffset = 0;
+			std::ptrdiff_t grabbedOffset = 0;
+			std::ptrdiff_t grabbedAtOffset = 0;
+			// by vtable
+			std::unordered_map<const void*, bool> characters;
 			std::ptrdiff_t grabTargetOffset = 0;
 			std::optional<Detour> detour;
 			std::optional<Detour> simulateDetour;
@@ -98,6 +105,52 @@ namespace gmx::server
 			if (*reinterpret_cast<const std::uintptr_t* const*>(controller) != state.sites.controllerVTable)
 				return nullptr;
 			return controller;
+		}
+
+		/// What a physgun holds that isn't physics', an NPC: the weapon moves it itself, by its origin
+		std::byte* HeldByOrigin(const Entities& entities, std::byte* player)
+		{
+			auto& state = Current();
+			auto controller = HeldController(entities, player);
+			if (!controller)
+				return nullptr;
+			auto held = entities.FromHandle(*reinterpret_cast<const std::uint32_t*>(controller - state.controllerOffset + state.grabbedOffset));
+			return held && !entities.MovedByPhysics(held) ? held : nullptr;
+		}
+
+		/// NPCs and players
+		bool IsCharacter(const std::byte* entity)
+		{
+			auto [known, added] = Current().characters.try_emplace(*reinterpret_cast<const void* const*>(entity), false);
+			if (added)
+				known->second = platform::DerivesFrom(entity, "CBaseCombatCharacter");
+			return known->second;
+		}
+
+		/// What the player's physgun holds or is about to, in the frame before the weapon works out where it has it
+		void PlaceForPhysgun(EntityFrame& frame, Entities& entities, std::byte* player, const math::Vector3d& origin)
+		{
+			auto& state = Current();
+			auto* controller = HeldController(entities, player);
+			if (!controller)
+				return;
+			auto* weapon = controller - state.controllerOffset;
+			if (entities.FromHandle(*reinterpret_cast<const std::uint32_t*>(weapon + state.grabbedOffset)))
+			{
+				if (auto* held = HeldByOrigin(entities, player); held && frame.PlaceParents(held))
+					frame.Place(held);
+				return;
+			}
+			if (!(*reinterpret_cast<const std::int32_t*>(player + state.sites.buttonsOffset) & InAttack))
+				return;
+			std::vector<std::byte*> near;
+			entities.ForEach([&](std::byte* entity) {
+				if (entity != player && IsCharacter(entity) && !entities.HasParent(entity) && entities.Origins().Tracks(entities.AbsOrigin(entity)) &&
+					math::LengthSqr(entities.Origin(entity) - origin) <= PhysgunReach * PhysgunReach)
+					near.push_back(entity);
+			});
+			for (auto* entity : near)
+				frame.Place(entity);
 		}
 
 		/// What a frame left in a target, as world
@@ -193,7 +246,20 @@ namespace gmx::server
 				EntityFrame frame(*entities, origin);
 				if (frame.PlaceParents(player) && frame.Place(player))
 				{
+					PlaceForPhysgun(frame, *entities, player, origin);
+					auto* before = HeldByOrigin(*entities, player);
 					call();
+					// anything else grabbed just now was in the world, and the spot it's held at came out of both
+					if (auto* held = HeldByOrigin(*entities, player); held && held != before && !frame.Placed(held))
+					{
+						auto* at = reinterpret_cast<float*>(HeldController(*entities, player) - Current().controllerOffset + Current().grabbedAtOffset);
+						const float* turn = entities->CoordinateFrame(held);
+						math::Vector3d turned{turn[0] * origin.x + turn[4] * origin.y + turn[8] * origin.z,
+							turn[1] * origin.x + turn[5] * origin.y + turn[9] * origin.z,
+							turn[2] * origin.x + turn[6] * origin.y + turn[10] * origin.z};
+						auto spot = mirror::Narrow(math::Vector3d{at[0], at[1], at[2]} + turned);
+						std::memcpy(at, &spot, sizeof(spot));
+					}
 					if (keepsTarget)
 						KeepTarget(*entities, player, origin);
 					return;
@@ -298,6 +364,9 @@ namespace gmx::server
 		if (!sites::ComputeShadowControlCall.ResolveIn(simulateBytes))
 			return std::unexpected("CPhysGunControllerPoint::Simulate doesn't look as expected");
 
+		auto buttons = FindDataDescOffset(image, "m_nButtons", FieldType::Integer);
+		if (!buttons)
+			return std::unexpected(std::format("CBasePlayer::m_nButtons: {}", buttons.error()));
 		auto activeWeapon = FindDataDescOffset(image, "m_hActiveWeapon", FieldType::Unchecked);
 		if (!activeWeapon)
 			return std::unexpected(std::format("CBaseCombatCharacter::m_hActiveWeapon: {}", activeWeapon.error()));
@@ -340,7 +409,7 @@ namespace gmx::server
 			return std::unexpected(createRagdoll.error());
 
 		return WeaponsSites{.itemPostFrame = itemPostFrame->Address(), .playerUse = playerUse->Address(), .pickupUse = use->Address(),
-			.physgunSimulate = simulate->Address(), .controllerVTable = *controller, .activeWeaponOffset = *activeWeapon,
+			.physgunSimulate = simulate->Address(), .controllerVTable = *controller, .activeWeaponOffset = *activeWeapon, .buttonsOffset = *buttons,
 			.grabSimulate = grabSimulate->Address(), .updateObject = *updateObject,
 			.frameUpdate = frameUpdate->Address(), .leaveVehicle = leaveVehicle->Address(), .weaponDrop = *weaponDrop, .createRagdoll = createRagdoll->Address()};
 	}
@@ -353,8 +422,11 @@ namespace gmx::server
 		auto controllerOffset = sites::ControllerOffset.Get();
 		auto targetOffset = sites::TargetOffset.Get();
 		auto grabTargetOffset = sites::GrabTargetOffset.Get();
-		if (!controllerOffset || !targetOffset || !grabTargetOffset)
-			return std::unexpected(!controllerOffset ? controllerOffset.error() : !targetOffset ? targetOffset.error() : grabTargetOffset.error());
+		auto grabbedOffset = sites::GrabbedOffset.Get();
+		auto grabbedAtOffset = sites::GrabbedAtOffset.Get();
+		if (!controllerOffset || !targetOffset || !grabTargetOffset || !grabbedOffset || !grabbedAtOffset)
+			return std::unexpected(!controllerOffset ? controllerOffset.error() : !targetOffset ? targetOffset.error() :
+				!grabTargetOffset ? grabTargetOffset.error() : !grabbedOffset ? grabbedOffset.error() : grabbedAtOffset.error());
 		auto detour = Detour::Create(reinterpret_cast<void*>(found->itemPostFrame), reinterpret_cast<void*>(&ItemPostFrameHook));
 		if (!detour)
 			return std::unexpected(detour.error());
@@ -378,6 +450,8 @@ namespace gmx::server
 		state.controllerOffset = *controllerOffset;
 		state.targetOffset = *targetOffset;
 		state.grabTargetOffset = *grabTargetOffset;
+		state.grabbedOffset = *grabbedOffset;
+		state.grabbedAtOffset = *grabbedAtOffset;
 		state.originalUse = use->Original<ItemPostFrameFn>();
 		state.originalPickup = pickup->Original<PickupUseFn>();
 		state.original = detour->Original<ItemPostFrameFn>();

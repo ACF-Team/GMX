@@ -1,5 +1,6 @@
 #include "gmx/server/collision_property_patch.h"
 
+#include "gmx/engine/double_queries.h"
 #include "gmx/engine/partition_patch.h"
 #include "gmx/engine/trace_patch.h"
 #include "gmx/hooking/detour.h"
@@ -244,11 +245,23 @@ namespace gmx::server
 		struct Moved
 		{
 			std::unique_ptr<AtOrigin> scope;
+			std::unique_ptr<engine::QueryFrame> frame;
 			std::byte* entity;
 			bool hitboxes;
 		};
 
 		thread_local std::vector<Moved> atOrigin;
+
+		/// It tests against its physics objects, wherever they say they are
+		bool IsRagdoll(const std::byte* entity)
+		{
+			// per vtable, they're few
+			thread_local std::unordered_map<std::uintptr_t, bool> ragdolls;
+			auto [known, added] = ragdolls.try_emplace(ReadAt<std::uintptr_t>(reinterpret_cast<std::uintptr_t>(entity)), false);
+			if (added)
+				known->second = platform::DerivesFrom(entity, "CRagdollProp");
+			return known->second;
+		}
 
 		/// For a trace: a far server entity, unless it tests collisions in its own code
 		bool CollideableToOrigin(void* collideable, math::Vector3d* origin, bool* hitboxes)
@@ -269,9 +282,17 @@ namespace gmx::server
 			if (!vphysics::IsFar(position))
 				return false;
 			if (CallInt(collideable, state.getSolidSlot) == SolidCustom || (CallInt(collideable, state.getSolidFlagsSlot) & CustomTests))
-				return false;
+			{
+				if (!IsRagdoll(outer))
+					return false;
+				// in a query frame its objects' positions are relative too
+				atOrigin.push_back({std::make_unique<AtOrigin>(*entities, outer), std::make_unique<engine::QueryFrame>(position), outer, false});
+				*hitboxes = true;
+				*origin = position;
+				return true;
+			}
 
-			atOrigin.push_back({std::make_unique<AtOrigin>(*entities, outer), outer, false});
+			atOrigin.push_back({std::make_unique<AtOrigin>(*entities, outer), nullptr, outer, false});
 			// posed at the origin for the clip
 			atOrigin.back().hitboxes = MakeBonesStale(outer);
 			*hitboxes = atOrigin.back().hitboxes;
@@ -283,6 +304,7 @@ namespace gmx::server
 		{
 			auto moved = std::move(atOrigin.back());
 			atOrigin.pop_back();
+			moved.frame.reset();
 			moved.scope.reset();
 			// and where it really is for everyone else
 			if (moved.hitboxes)

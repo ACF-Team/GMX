@@ -26,6 +26,8 @@ namespace gmx::server
 		const std::uintptr_t* controllerVTable = nullptr;
 		/// CBaseCombatCharacter::m_hActiveWeapon
 		std::ptrdiff_t activeWeaponOffset = 0;
+		/// CBasePlayer::m_nButtons
+		std::ptrdiff_t buttonsOffset = 0;
 		/// CGrabController::Simulate, for +use and the gravity gun
 		std::uintptr_t grabSimulate = 0;
 		/// CGrabController::UpdateObject

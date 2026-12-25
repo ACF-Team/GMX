@@ -118,6 +118,7 @@ add_library(gmx_shaderapi SHARED
 	vkadapters.cpp
 	vkdraw.cpp
 	vkpresent.cpp
+	vkrefresh.cpp
 	vkstretch.cpp
 	vkquery.cpp
 	vkmarks.cpp

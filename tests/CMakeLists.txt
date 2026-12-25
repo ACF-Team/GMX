@@ -41,6 +41,7 @@ add_executable(gmx_tests
 	vphysics/constraint_frames_tests.cpp
 	vphysics/fast_impact_tests.cpp
 	vphysics/placement_cells_tests.cpp
+	shaderapi/refresh_rate_tests.cpp
 	world/air_light_tests.cpp
 	world/atmosphere_tests.cpp
 	world/ground_look_tests.cpp

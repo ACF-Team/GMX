@@ -386,6 +386,7 @@ void DestroyD3DTexture( CVkTexture* pD3DTex )
 {
 	if ( pD3DTex )
 	{
+		pD3DTex->m_bLetGo = true;
 #ifdef MEASURE_DRIVER_ALLOCATIONS
 		D3DRESOURCETYPE type = pD3DTex->GetType();
 		int nMipCount = pD3DTex->GetLevelCount();

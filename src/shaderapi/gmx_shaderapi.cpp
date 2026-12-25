@@ -991,6 +991,11 @@ public:
 		SetGmxHdrMap( isHdr );
 	}
 
+	bool TextureLetGo( void *texture ) override
+	{
+		return VkTexture( static_cast<IDirect3DTexture9 *>( texture ) )->m_bLetGo;
+	}
+
 	void SetHazeByVertex( bool byVertex ) override
 	{
 		if ( s_pDevice )

@@ -137,6 +137,9 @@ class CVkSurface;
 class CVkTexture : public CVkResource
 {
 public:
+	/// The material system deleted it
+	std::atomic<bool> m_bLetGo = false;
+
 	D3DRESOURCETYPE GetType() const { return m_Type; }
 	DWORD GetLevelCount() const;
 	HRESULT GetLevelDesc( UINT level, D3DSURFACE_DESC *pDesc );

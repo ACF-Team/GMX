@@ -174,6 +174,13 @@ namespace gmx::client
 			return state.sun;
 		}
 
+		/// Reloading materials gives the render targets other device textures than the ones here
+		bool Replaced(const SunShadows& state)
+		{
+			auto* api = HostNow().ShaderApi();
+			return api && std::ranges::any_of(state.deviceDepth, [api](IDirect3DTexture9* texture) { return texture && api->TextureLetGo(texture); });
+		}
+
 		bool MakeTextures(SunShadows& state, int resolution)
 		{
 			if (resolution != state.resolution)
@@ -187,6 +194,20 @@ namespace gmx::client
 				state.made = kept.made;
 				state.failed = kept.failed;
 				state.resolution = resolution;
+				state.kept = {};
+			}
+			if (state.made && Replaced(state))
+			{
+				// the render thread may still have them in a draw
+				QueueOnRenderThread([old = state.deviceDepth] {
+					for (auto* texture : old)
+					{
+						if (texture)
+							texture->Release();
+					}
+				});
+				state.deviceDepth = {};
+				state.made = false;
 				state.kept = {};
 			}
 			if (state.made || state.failed)

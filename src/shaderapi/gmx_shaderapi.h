@@ -416,4 +416,8 @@ public:
 
 	// Asked whether the map is HDR where the engine says it isn't, for one without baked light. Main thread, null for never
 	virtual void SetHdrMap( bool ( *isHdr )() ) = 0;
+
+	// Whether the material system let go of one of the textures WatchTexturesMade gave, which reloading materials does. Any
+	// thread
+	virtual bool TextureLetGo( void *texture ) = 0;
 };

@@ -124,6 +124,13 @@ namespace gmx::server
 			return frame && !frame->Suspended() && frame->Placed(entity) ? frame->Origin() : math::Vector3d{};
 		}
 
+		/// What moved with its parent, from its parent's double
+		void BringUpToDate(const Entities& entities, std::byte* entity)
+		{
+			if (entities.AbsTransformDirty(entity))
+				reinterpret_cast<void (*)(std::byte*)>(entities.Binary().calcAbsolutePosition)(entity);
+		}
+
 		void WorldSpaceSurroundingBoundsHook(std::byte* collision, float* mins, float* maxs)
 		{
 			auto& state = Current();
@@ -131,6 +138,8 @@ namespace gmx::server
 			auto outer = ReadAt<std::byte*>(reinterpret_cast<std::uintptr_t>(collision + state.outer));
 			auto type = static_cast<std::uint8_t>(collision[state.surroundType]);
 			bool tracked = entities && outer && entities->Origins().Tracks(entities->AbsOrigin(outer));
+			if (tracked)
+				BringUpToDate(*entities, outer);
 			if (!tracked || type == UseHitboxes || type == UseGameCode || entities->AbsTransformDirty(outer))
 			{
 				if (tracked)
@@ -242,7 +251,10 @@ namespace gmx::server
 				return false;
 
 			auto outer = ReadAt<std::byte*>(reinterpret_cast<std::uintptr_t>(collideable) + state.outer);
-			if (!outer || !entities->Origins().Tracks(entities->AbsOrigin(outer)) || entities->AbsTransformDirty(outer))
+			if (!outer || !entities->Origins().Tracks(entities->AbsOrigin(outer)))
+				return false;
+			BringUpToDate(*entities, outer);
+			if (entities->AbsTransformDirty(outer))
 				return false;
 			auto position = entities->Origin(outer);
 			if (!vphysics::IsFar(position))

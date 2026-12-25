@@ -57,9 +57,13 @@ namespace gmx::server
 				return nullptr;
 			auto* unknown = ReadAt<void*>(reinterpret_cast<std::uintptr_t>(edict) + state.edictUnknown);
 			auto* entity = unknown ? static_cast<std::byte*>(CallSlot(unknown, entities->Binary().getBaseEntitySlot)) : nullptr;
-			if (!entity || !entities->Origins().Tracks(entities->AbsOrigin(entity)))
+			if (!entity)
 				return nullptr;
-			if (entities->AbsTransformDirty(entity))
+			bool dirty = entities->AbsTransformDirty(entity);
+			if ((!dirty && !vphysics::IsFar(math::Vector3d(*entities->AbsOrigin(entity)))) ||
+				!entities->Origins().Tracks(entities->AbsOrigin(entity)))
+				return nullptr;
+			if (dirty)
 				reinterpret_cast<void (*)(std::byte*)>(entities->Binary().calcAbsolutePosition)(entity);
 			return vphysics::IsFar(entities->Origin(entity)) ? entity : nullptr;
 		}

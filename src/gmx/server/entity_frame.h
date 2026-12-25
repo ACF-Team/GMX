@@ -38,9 +38,13 @@ namespace gmx::server
 		const math::Vector3d& Origin() const { return origin_; }
 		bool Suspended() const { return suspended_; }
 
-		/// False if it can't be: it isn't tracked, or its transform needs working out again from a parent
+		/// False if it can't be: it isn't tracked
 		bool Place(std::byte* entity);
 		bool Placed(const std::byte* entity) const;
+		/// The game just worked a child's origin out from a placed parent: it's relative, and placed from here on
+		void PlaceWorkedOut(std::byte* entity);
+		/// Made in the frame
+		bool Made(const std::byte* entity) const;
 		/// Where an entity is that moved since it was placed, or was made in the frame: its float is relative
 		std::optional<math::Vector3d> MovedTo(std::byte* entity) const;
 		/// What an entity is parented to, all the way up. False when one of them can't be placed
@@ -82,6 +86,8 @@ namespace gmx::server
 			bool dirty = false;
 			bool bones = false;
 			bool active = false;
+			/// Lua was called on the way through SetParent: it has its parent, and its local origin is still its origin
+			bool parenting = false;
 		};
 
 		bool PlaceEntry(Entry& entry);

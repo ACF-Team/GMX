@@ -104,11 +104,33 @@ namespace gmx::server
 			return false;
 		if (Placed(entity))
 			return true;
+		if (entities_.HasParent(entity) && entities_.AbsTransformDirty(entity))
+		{
+			// up to date first, which places it when its parent is
+			reinterpret_cast<void (*)(std::byte*)>(entities_.Binary().calcAbsolutePosition)(entity);
+			if (Placed(entity))
+				return true;
+		}
 		Entry entry{.entity = entity};
 		if (!PlaceEntry(entry))
 			return false;
 		placed_.push_back(entry);
 		return true;
+	}
+
+	void EntityFrame::PlaceWorkedOut(std::byte* entity)
+	{
+		auto& abs = *entities_.AbsOrigin(entity);
+		auto value = Absolute(abs);
+		abs = mirror::Narrow(value);
+		PutTranslation(entities_.CoordinateFrame(entity), abs);
+		entities_.AcceptOrigin(entity, value);
+		Place(entity);
+	}
+
+	bool EntityFrame::Made(const std::byte* entity) const
+	{
+		return std::ranges::find(created_, entity) != created_.end();
 	}
 
 	bool EntityFrame::PlaceParents(std::byte* entity)
@@ -137,7 +159,7 @@ namespace gmx::server
 			entry.savedTranslation[i] = frame[Translation[i]];
 		// with no parent its local origin is its origin
 		entry.parented = entities_.HasParent(entity);
-		entry.localIsAbs = !entry.parented && mirror::SameBits(entry.savedLocal, entry.savedAbs);
+		entry.localIsAbs = (!entry.parented || entry.parenting) && mirror::SameBits(entry.savedLocal, entry.savedAbs);
 		// a stale transform is worked out again from the local origin, so only that has to be placed
 		entry.dirty = entities_.AbsTransformDirty(entity);
 		if (entry.dirty && !entry.localIsAbs)
@@ -173,6 +195,7 @@ namespace gmx::server
 		bool localMoved = freed || (unparented && !mirror::SameBits(local, entry.placedAbs));
 		// parented meanwhile, or moved on its parent: that's where it is now
 		bool onParent = entities_.HasParent(entry.entity) && !mirror::SameBits(local, entry.localIsAbs ? entry.placedAbs : entry.savedLocal);
+		entry.parenting = !onParent && entry.localIsAbs && entities_.HasParent(entry.entity);
 		if (onParent)
 		{
 			abs = entry.savedAbs;
@@ -333,7 +356,7 @@ namespace gmx::server
 			if (entry.entity == entity && entry.active)
 				return mirror::SameBits(abs, entry.placedAbs) ? std::nullopt : std::optional(Absolute(abs));
 		}
-		if (std::ranges::find(created_, entity) != created_.end() && Largest(abs) <= Largest(origin_) * 0.5)
+		if (Made(entity) && Largest(abs) <= Largest(origin_) * 0.5)
 			return Absolute(abs);
 		return std::nullopt;
 	}

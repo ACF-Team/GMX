@@ -135,7 +135,9 @@ namespace gmx::server
 			auto pose = objects->GetPosition(object);
 			auto written = objects->GameGetPosition(object);
 			{
-				MoveStart from(entity, state.entities->Origin(entity));
+				std::optional<MoveStart> from;
+				if (vphysics::IsFar(pose.position))
+					from.emplace(entity, state.entities->Origin(entity));
 				std::optional<OriginNudge> nudge;
 				if (SameWithinFloat(written, pose.position))
 				{
@@ -160,11 +162,12 @@ namespace gmx::server
 			auto& entities = *state.entities;
 			auto objects = vphysics::DoublePhysicsObjects();
 			auto update = [&] { state.originalRagdollUpdate(entity, physics); };
-			if (!objects || !physics || EntityFrame::Active() || !entities.Origins().Tracks(entities.AbsOrigin(entity)))
+			if (!objects || !physics || !vphysics::IsFar(math::Vector3d(*entities.AbsOrigin(entity))) || EntityFrame::Active() ||
+				!entities.Origins().Tracks(entities.AbsOrigin(entity)))
 				return update();
 			auto position = objects->GetPosition(static_cast<vphysics::GamePhysicsObject*>(physics)).position;
 			// called for each bone, the first call of a tick does it all
-			if (!vphysics::IsFar(position) || !state.updatedRagdolls.insert(entity).second)
+			if (!state.updatedRagdolls.insert(entity).second)
 				return update();
 			position.z += RagdollFrameHeight;
 			EntityFrame frame(entities, position);
@@ -198,7 +201,10 @@ namespace gmx::server
 			math::Matrix3x4f scratch;
 
 			math::Matrix3x4d parentDouble;
-			if (*reinterpret_cast<const std::uint8_t*>(entity + binary.parentAttachmentOffset) == 0)
+			// on an attachment, or a bone (FollowBone), it isn't the parent's own matrix
+			bool onParent = *reinterpret_cast<const std::uint8_t*>(entity + binary.parentAttachmentOffset) == 0 &&
+				parentToWorld(entity, &scratch) == static_cast<const void*>(entities.CoordinateFrame(parent));
+			if (onParent)
 				parentDouble = entities.ToWorld(parent);
 			else
 			{
@@ -228,12 +234,27 @@ namespace gmx::server
 		{
 			auto& state = Current();
 			auto& entities = *state.entities;
-			// in an entity frame the floats are relative to it, and it takes care of them
-			auto* frame = EntityFrame::Active();
-			bool framed = frame && !frame->Suspended();
+			if (!entities.AbsTransformDirty(entity) || !entities.HasParent(entity) || !entities.Origins().Tracks(entities.AbsOrigin(entity)))
+				return state.originalCalcAbsolutePosition(entity);
+
 			std::optional<std::pair<math::Vector3f, math::Vector3d>> child;
-			if (!framed && entities.AbsTransformDirty(entity) && entities.HasParent(entity) &&
-				entities.Origins().Tracks(entities.AbsOrigin(entity)))
+			auto* frame = EntityFrame::Active();
+			if (frame && !frame->Suspended() && !frame->Placed(entity))
+			{
+				auto* parent = entities.Parent(entity);
+				if (parent)
+					Refresh(parent);
+				bool made = frame->Made(entity) || (parent && frame->Made(parent));
+				if (made || !parent || frame->Placed(parent))
+				{
+					state.originalCalcAbsolutePosition(entity);
+					if (!made && parent)
+						frame->PlaceWorkedOut(entity);
+					return;
+				}
+			}
+			// what a frame placed is relative to it, and it takes care of it
+			if (!frame || frame->Suspended() || !frame->Placed(entity))
 			{
 				child = ChildOrigin(entity);
 				if (child)
@@ -244,6 +265,8 @@ namespace gmx::server
 			if (child && SameWithinCoarsest(*entities.AbsOrigin(entity), child->second))
 				entities.AcceptOrigin(entity, child->second);
 		}
+
+		constexpr double ParentFrameHeight = 77.140625;
 
 		/// The place on the new parent is worked out from both float matrices. In a frame at the entity they're exact
 		void SetParentHook(std::byte* entity, std::byte* parent, int attachment)
@@ -259,7 +282,8 @@ namespace gmx::server
 			if (parent)
 				Refresh(parent);
 			{
-				EntityFrame frame(entities, entities.Origin(entity));
+				// off the entity: one put on its parent's own place ends up at a local 0, which would look like it never moved
+				EntityFrame frame(entities, entities.Origin(entity) + math::Vector3d{0.0, 0.0, ParentFrameHeight});
 				if (frame.PlaceParents(entity) && frame.Place(entity) && (!parent || (frame.Place(parent) && frame.PlaceParents(parent))))
 					return state.originalSetParent(entity, parent, attachment);
 			}

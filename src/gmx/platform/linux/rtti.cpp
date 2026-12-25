@@ -1,11 +1,14 @@
 #include "gmx/platform/rtti.h"
 
+#include <algorithm>
 #include <cctype>
 #include <cstring>
 #include <cxxabi.h>
 #include <format>
 #include <span>
+#include <sys/mman.h>
 #include <typeinfo>
+#include <unistd.h>
 #include <vector>
 
 // Itanium C++ ABI RTTI: a vtable is offset-to-top, then its class's type_info, then the functions. A type_info is a
@@ -54,14 +57,44 @@ namespace gmx::platform
 				return text;
 			return text.substr(digits);
 		}
-
+		/// bloat but i think this is works
 		std::vector<std::size_t> FindPointersTo(std::span<const std::byte> image, std::uintptr_t target)
 		{
 			std::vector<std::size_t> found;
-			for (std::size_t at = 0; at + sizeof(target) <= image.size(); at += sizeof(target))
+			if (image.empty() || sizeof(target) > image.size())
+				return found;
+
+			const auto pageSize = static_cast<std::size_t>(sysconf(_SC_PAGESIZE));
+			const auto base = reinterpret_cast<std::uintptr_t>(image.data());
+			const auto totalBytes = image.size();
+
+			for (std::size_t pageOffset = 0; pageOffset < totalBytes;)
 			{
-				if (Read<std::uintptr_t>(image, at) == target)
-					found.push_back(at);
+				const auto addr = base + pageOffset;
+				const auto pageAligned = (addr / pageSize) * pageSize;
+				const auto chunkEnd = std::min(pageAligned + pageSize, base + totalBytes);
+				const auto chunkLen = chunkEnd - addr;
+
+				unsigned char vec = 0;
+				if (mincore(reinterpret_cast<void*>(pageAligned), pageSize, &vec) != 0 || (vec & 1U) == 0)
+				{
+					pageOffset = chunkEnd - base;
+					continue;
+				}
+
+				const auto limit = std::min(pageOffset + chunkLen, totalBytes - sizeof(target) + 1);
+				std::size_t at = pageOffset;
+				if (at % sizeof(target) != 0)
+					at += sizeof(target) - (at % sizeof(target));
+
+				for (; at < limit; at += sizeof(target))
+				{
+					std::uintptr_t value = 0;
+					std::memcpy(&value, image.data() + at, sizeof(value));
+					if (value == target)
+						found.push_back(at);
+				}
+				pageOffset = chunkEnd - base;
 			}
 			return found;
 		}

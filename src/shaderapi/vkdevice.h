@@ -769,7 +769,7 @@ private:
 		VkDeviceAddress address;
 	};
 	void FullBarrier();
-	void PushPyramid();
+	void PushPyramid( bool bRead );
 	void InitCull();
 	void ShutdownCull();
 	void FreePyramid();

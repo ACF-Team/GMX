@@ -185,9 +185,12 @@ bool CVkDevice::GrowCullBuffer( CullBuffer_t &buf, VkDeviceSize size )
 	return true;
 }
 
-void CVkDevice::PushPyramid()
+void CVkDevice::PushPyramid( bool bRead )
 {
 	VkDescriptorImageInfo image = { m_CullSampler, m_PyramidView, VK_IMAGE_LAYOUT_GENERAL };
+	// the shaders name it even where they don't read it
+	if ( !bRead )
+		image = { m_CullSampler, m_pDummyTextures[DXSO_SAMPLER_2D]->View( false ), VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
 	VkWriteDescriptorSet w = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET };
 	w.descriptorCount = 1;
 	w.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
@@ -211,8 +214,7 @@ void CVkDevice::DispatchCull( bool bAgain )
 	c.levels = m_PyramidViews.Count();
 	VkCommandBuffer cmd = Cmd();
 	vkCmdBindPipeline( cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_CullPipelines[0] );
-	if ( bAgain )
-		PushPyramid();
+	PushPyramid( bAgain );
 	vkCmdPushConstants( cmd, m_CullLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof( c ), &c );
 	vkCmdDispatch( cmd, m_nCullChunks, 1, 1 );
 	FullBarrier();

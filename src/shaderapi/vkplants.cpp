@@ -148,8 +148,7 @@ void CVkDevice::CullPlants( const GmxPlantCell *pCells, int nCells, const GmxPla
 	vkCmdFillBuffer( cmd, m_PlantOutput.buffer, 0, commandsAt, 0 );
 	FullBarrier();
 	vkCmdBindPipeline( cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_PlantPipeline );
-	if ( v.hides )
-		PushPyramid();
+	PushPyramid( v.hides );
 	for ( uint32_t nPass = 0; nPass < 3; nPass++ )
 	{
 		PlantConstants_t c = { in, nPass, 0 };

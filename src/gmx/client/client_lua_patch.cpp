@@ -24,6 +24,7 @@
 #include "gmx/lua/vector_library.h"
 #include "gmx/memory/code.h"
 #include "gmx/mirror/mirror.h"
+#include "gmx/platform/rtti.h"
 #include "gmx/server/lua_wrapping.h"
 
 #include <algorithm>
@@ -55,7 +56,7 @@ namespace gmx::client
 		};
 
 		/// Which of a function's arguments and results are positions (bit i is index i + 1), and the position fields
-		/// of a table given as its first argument or got back as its first result
+		/// of a table argument or of a table got back as its first result
 		struct Spec
 		{
 			Space space = Space::Always;
@@ -63,6 +64,8 @@ namespace gmx::client
 			std::uint8_t results = 0;
 			std::array<const char*, 2> argumentFields{};
 			std::array<const char*, 3> resultFields{};
+			/// Where the table argument is
+			int table = 1;
 			/// VMatrix arguments and results whose translation is a position
 			std::uint8_t matrixArguments = 0;
 			std::uint8_t matrixResults = 0;
@@ -70,6 +73,8 @@ namespace gmx::client
 			int multipliedWhen = 0;
 			/// Its positions are the current view's even without a Space of its own
 			bool ofView = false;
+			/// Zero is no position (a CTakeDamageInfo without one)
+			bool zeroIsNone = false;
 		};
 
 		constexpr std::uint8_t At(int index)
@@ -85,6 +90,7 @@ namespace gmx::client
 		constexpr Spec Seen(std::uint8_t arguments, std::uint8_t results = 0) { return {.arguments = arguments, .results = results, .ofView = true}; }
 		constexpr Spec View{.argumentFields = {"origin"}};
 		constexpr Spec Attachment{.resultFields = {"Pos"}};
+		constexpr Spec Damage(std::uint8_t arguments, std::uint8_t results = 0) { return {.arguments = arguments, .results = results, .zeroIsNone = true}; }
 		constexpr Spec TakesMatrix(std::uint8_t arguments) { return {.matrixArguments = arguments}; }
 		constexpr Spec Draws(std::uint8_t arguments) { return {.space = Space::Drawn, .arguments = arguments}; }
 
@@ -104,6 +110,14 @@ namespace gmx::client
 			{"Entity", "SetBoneMatrix", TakesMatrix(At(3))},
 			{"Entity", "SetBonePosition", Takes(At(3))},
 			{"Entity", "SetRenderBoundsWS", Takes(At(2) | At(3))},
+			{"Entity", "FireBullets", {.argumentFields = {"Src"}, .table = 2}},
+			{"Entity", "DispatchTraceAttack", {.argumentFields = {"HitPos", "StartPos"}, .table = 3}},
+			{"Entity", "GetTouchTrace", {.resultFields = {"HitPos", "StartPos"}}},
+			{"Entity", "IsLineOfSightClear", Takes(At(2))},
+			{"CTakeDamageInfo", "GetDamagePosition", Damage(0, At(1))},
+			{"CTakeDamageInfo", "SetDamagePosition", Damage(At(2))},
+			{"CTakeDamageInfo", "GetReportedPosition", Damage(0, At(1))},
+			{"CTakeDamageInfo", "SetReportedPosition", Damage(At(2))},
 			{"Player", "GetShootPos", Gives(At(1))},
 			{"PhysObj", "GetPos", Gives(At(1))},
 			{"PhysObj", "SetPos", Takes(At(2))},
@@ -133,9 +147,11 @@ namespace gmx::client
 			{"util", "TraceLine", Trace},
 			{"util", "TraceHull", Trace},
 			{"util", "TraceEntity", Trace},
+			{"util", "TraceEntityHull", Trace},
 			{"util", "PointContents", Takes(At(1))},
 			{"util", "Decal", Takes(At(2) | At(3))},
 			{"util", "DecalEx", Takes(At(3))},
+			{"util", "ScreenShake", Takes(At(1))},
 			{"render", "DrawLine", Draws(At(1) | At(2))},
 			{"render", "DrawBox", Draws(At(1))},
 			{"render", "DrawWireframeBox", Draws(At(1))},
@@ -150,6 +166,7 @@ namespace gmx::client
 			{"render", "ComputeLighting", Takes(At(1))},
 			{"render", "ComputeDynamicLighting", Takes(At(1))},
 			{"render", "GetLightColor", Takes(At(1))},
+			{"render", "GetSurfaceColor", Takes(At(1) | At(2))},
 			{"render", "ComputePixelDiameterOfSphere", Seen(At(1))},
 			{"debugoverlay", "Axis", Takes(At(1))},
 			{"debugoverlay", "Box", Takes(At(1))},
@@ -186,13 +203,16 @@ namespace gmx::client
 			{nullptr, "EmitSound", Takes(At(2))},
 		};
 
-		/// Hooks C++ runs with positions: which of their arguments are, a table argument with an origin, and whether
-		/// the table they give back has one
+		/// Hooks C++ runs with positions: which of their arguments are, a table argument with one, and whether the table
+		/// they give back has one
 		struct HookSpec
 		{
 			std::string_view name;
 			std::uint8_t arguments = 0;
 			int tableArgument = 0;
+			const char* tableField = "origin";
+			/// C++ reads the table argument again when the hook gives back true
+			bool readBack = false;
 			/// The table it gives back has an origin
 			bool resultOrigin = false;
 			/// The first thing it gives back is a position
@@ -200,16 +220,29 @@ namespace gmx::client
 		};
 
 		constexpr HookSpec Hooks[] = {
-			{"CalcView", At(2), 0, true},
-			{"CalcVehicleView", 0, 3, true},
-			{"RenderScene", At(1), 0, false},
-			{"PlayerFootstep", At(2), 0, false},
-			{"DrawPhysgunBeam", At(6), 0, false},
-			{"CalcViewModelView", At(3) | At(5), 0, false, true},
+			{.name = "CalcView", .arguments = At(2), .resultOrigin = true},
+			{.name = "CalcVehicleView", .tableArgument = 3, .resultOrigin = true},
+			{.name = "RenderScene", .arguments = At(1)},
+			{.name = "PlayerFootstep", .arguments = At(2)},
+			{.name = "DrawPhysgunBeam", .arguments = At(6)},
+			{.name = "CalcViewModelView", .arguments = At(3) | At(5), .resultPosition = true},
+			{.name = "EntityFireBullets", .tableArgument = 2, .tableField = "Src", .readBack = true},
+			{.name = "PostEntityFireBullets", .tableArgument = 2, .tableField = "Src"},
+			{.name = "EntityEmitSound", .tableArgument = 1, .tableField = "Pos", .readBack = true},
+			{.name = "PlayerFireAnimationEvent", .arguments = At(2)},
 		};
 
-		/// ENT:CalcAbsolutePosition(pos, ang), called by C++ on the entity itself. ACF's scalable entities return GetPos()
-		constexpr HookSpec EntityPosition{"CalcAbsolutePosition", At(2), 0, false, true};
+		/// Functions C++ calls on the entity itself, with a position as their first argument. ACF's scalable entities
+		/// return GetPos() from CalcAbsolutePosition
+		constexpr HookSpec EntityHooks[] = {
+			{.name = "CalcAbsolutePosition", .arguments = At(2), .resultPosition = true},
+			{.name = "FireAnimationEvent", .arguments = At(2)},
+		};
+		/// SWEP:GetTracerOrigin(), where the weapon's tracers start
+		constexpr HookSpec TracerOrigin{.name = "GetTracerOrigin", .resultPosition = true};
+
+		/// In the registry, the tables calls read back, by how deep the call is
+		constexpr const char* ReadBack = "gmx.client_read_back";
 
 		struct State
 		{
@@ -325,14 +358,14 @@ namespace gmx::client
 			{
 				if (!(spec.arguments & At(i)))
 					continue;
-				if (auto vector = wrapping::VectorArgument(L, i))
+				if (auto vector = wrapping::VectorArgument(L, i); vector && !(spec.zeroIsNone && *vector == math::Vector3d{}))
 					wrapping::ReplaceVector(L, i, *vector - *frame);
 			}
-			if (spec.argumentFields[0] && arguments >= 1 && api.type(L, 1) == lua::Table)
+			if (spec.argumentFields[0] && arguments >= spec.table && api.type(L, spec.table) == lua::Table)
 			{
-				CopyTable(api, L, 1);
+				CopyTable(api, L, spec.table);
 				for (const auto* field : spec.argumentFields)
-					ShiftField(api, L, 1, field, -*frame);
+					ShiftField(api, L, spec.table, field, -*frame);
 			}
 			// the caller's matrices get themselves back afterwards
 			std::array<std::optional<std::pair<lua::MatrixRef, math::Matrix4x4d>>, 2> matrices{};
@@ -370,7 +403,7 @@ namespace gmx::client
 			{
 				if (!(spec.results & At(i)))
 					continue;
-				if (auto vector = wrapping::VectorArgument(L, i))
+				if (auto vector = wrapping::VectorArgument(L, i); vector && !(spec.zeroIsNone && *vector == math::Vector3d{}))
 					wrapping::SetResultVector(L, i, *vector + *frame, argumentVectors);
 			}
 			if (results >= 1)
@@ -662,15 +695,76 @@ namespace gmx::client
 			return nullptr;
 		}
 
-		/// The function being called is the entity's own CalcAbsolutePosition
-		bool CallsEntityPosition(const lua::Api& api, lua::lua_State* L, int function, int arguments)
+		/// The function being called is the entity's own of that name
+		bool CallsOwn(const lua::Api& api, lua::lua_State* L, int function, std::string_view name)
 		{
-			if (arguments != 3 || api.type(L, function + 1) != lua::Userdata || !lua::VectorRef::At(api, L, function + 2))
-				return false;
-			api.getfield(L, function + 1, EntityPosition.name.data());
+			api.getfield(L, function + 1, name.data());
 			bool same = api.rawequal(L, -1, function) != 0;
 			api.settop(L, -2);
 			return same;
+		}
+
+		bool IsWeapon(std::uint32_t handle)
+		{
+			static std::unordered_map<const void*, bool> weapons;
+			auto* entity = ClientEntity(handle);
+			if (!entity)
+				return false;
+			auto [found, added] = weapons.try_emplace(*reinterpret_cast<const void* const*>(entity), false);
+			if (added)
+				found->second = platform::DerivesFrom(entity, "C_BaseCombatWeapon");
+			return found->second;
+		}
+
+		const HookSpec* EntityHook(const lua::Api& api, lua::lua_State* L, int function, int arguments, int results)
+		{
+			auto handle = arguments >= 1 && api.type(L, function + 1) == lua::Userdata ? lua::EntityHandleAt(api, L, function + 1) : std::nullopt;
+			if (!handle)
+				return nullptr;
+			if (arguments == 1)
+				return results == 1 && IsWeapon(*handle) && CallsOwn(api, L, function, TracerOrigin.name) ? &TracerOrigin : nullptr;
+			if (arguments < 3 || !lua::VectorRef::At(api, L, function + 2))
+				return nullptr;
+			for (const auto& hook : EntityHooks)
+			{
+				if (CallsOwn(api, L, function, hook.name))
+					return &hook;
+			}
+			return nullptr;
+		}
+
+		/// The positions of a table C++ made: a trace (a bullet's callback, SWEP:DoImpactEffect), or a collision
+		void TraceToWorld(const lua::Api& api, lua::lua_State* L, int index, const math::Vector3d& frame)
+		{
+			for (const char* field : {"HitPos", "StartPos"})
+				ShiftField(api, L, index, field, frame);
+		}
+
+		void KeepForReadBack(const lua::Api& api, lua::lua_State* L, int index, int slot)
+		{
+			api.getfield(L, lua::RegistryIndex, ReadBack);
+			if (api.type(L, -1) != lua::Table)
+			{
+				api.settop(L, -2);
+				api.createtable(L, 0, 0);
+				api.pushvalue(L, -1);
+				api.setfield(L, lua::RegistryIndex, ReadBack);
+			}
+			api.pushvalue(L, index);
+			api.rawseti(L, -2, slot);
+			api.settop(L, -2);
+		}
+
+		void PutBackInFrame(const lua::Api& api, lua::lua_State* L, int slot, const char* field, const math::Vector3d& frame)
+		{
+			int top = api.gettop(L);
+			api.getfield(L, lua::RegistryIndex, ReadBack);
+			api.pushnumber(L, slot);
+			api.rawget(L, top + 1);
+			ShiftField(api, L, top + 2, field, -frame);
+			api.pushnil(L);
+			api.rawseti(L, top + 1, slot);
+			api.settop(L, top);
 		}
 
 		/// hook.Call(name, gamemode, ...) from C++
@@ -692,6 +786,8 @@ namespace gmx::client
 				int first = api->gettop(L) - results + 1;
 				if (first < 1)
 					return;
+				if (hook->readBack && api->type(L, first) == lua::Boolean && api->toboolean(L, first))
+					PutBackInFrame(*api, L, static_cast<int>(calls.size()) + 1, hook->tableField, *frame);
 				if (hook->resultOrigin && api->type(L, first) == lua::Table)
 				{
 					// the table may be one Lua keeps: the frame's copy goes back to C++
@@ -715,19 +811,28 @@ namespace gmx::client
 			int name = api->gettop(L) - arguments + 1;
 			// the hook's own arguments come after its name and the gamemode
 			int first = name + 2;
-			if (frame && arguments >= 2 && api->type(L, name) == lua::String && api->type(L, name + 1) == lua::Table)
+			if (arguments >= 2 && api->type(L, name) == lua::String && api->type(L, name + 1) == lua::Table)
 			{
 				std::size_t length = 0;
 				const char* text = api->tolstring(L, name, &length);
-				hook = HookNamed({text, length});
+				std::string_view called(text, length);
+				if (frame)
+					hook = HookNamed(called);
 			}
-			else if (frame && CallsEntityPosition(*api, L, name - 1, arguments))
+			else if (frame)
 			{
-				hook = &EntityPosition;
+				hook = EntityHook(*api, L, name - 1, arguments, results);
 				// a method: the entity, then its arguments
 				first = name;
 			}
 			calls.push_back(hook);
+			if (!frame)
+				return;
+			for (int index = std::max(first, 1), top = api->gettop(L); index <= top; ++index)
+			{
+				if (api->type(L, index) == lua::Table)
+					TraceToWorld(*api, L, index, *frame);
+			}
 			if (!hook)
 				return;
 			for (int i = 1; i <= 8 && first + i - 1 <= api->gettop(L); ++i)
@@ -742,8 +847,17 @@ namespace gmx::client
 					api->remove(L, index + 1);
 				}
 			}
-			if (hook->tableArgument)
-				ShiftField(*api, L, first + hook->tableArgument - 1, "origin", *frame);
+			int table = first + hook->tableArgument - 1;
+			if (!hook->tableArgument || table > api->gettop(L) || api->type(L, table) != lua::Table)
+				return;
+			ShiftField(*api, L, table, hook->tableField, *frame);
+			// PostEntityFireBullets has the trace in its table
+			api->getfield(L, table, "Trace");
+			if (api->type(L, -1) == lua::Table)
+				TraceToWorld(*api, L, api->gettop(L), *frame);
+			api->settop(L, -2);
+			if (hook->readBack)
+				KeepForReadBack(*api, L, table, static_cast<int>(calls.size()));
 		}
 
 		std::expected<void, std::string> Install(lua::lua_State* L)

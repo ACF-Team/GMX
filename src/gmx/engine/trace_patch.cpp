@@ -44,6 +44,8 @@ namespace gmx::engine
 		using BoxTraceFn = void (*)(const std::byte* ray, int headNode, int mask, bool computeEndpoint, std::byte* trace);
 		using ClearTraceFn = void (*)(std::byte* trace);
 		using PointContentsFn = int (*)(const float* point, int headNode);
+		using TransformedBoxTraceFn = void (*)(const std::byte* ray, int headNode, int mask, const float* origin, const float* angles,
+			std::byte* trace);
 
 		/// Ray_t's and trace_t's fields (trace_sites.h), for this build
 		struct Layout
@@ -111,6 +113,7 @@ namespace gmx::engine
 			BoxTraceFn originalBoxTrace = nullptr;
 			ClearTraceFn clearTrace = nullptr;
 			PointContentsFn originalPointContents = nullptr;
+			TransformedBoxTraceFn originalTransformedBoxTrace = nullptr;
 			TraceRole role = TraceRole::Server;
 			std::atomic<CollideableToOriginFn> toOrigin = nullptr;
 			std::atomic<CollideableBackFn> back = nullptr;
@@ -403,6 +406,19 @@ namespace gmx::engine
 			auto swept = SweptBox(ray, start, delta);
 			TraceBsp(ray, headNode, mask, computeEndpoint, trace, start, delta, swept);
 		}
+
+		/// A brush model on the client, its origin in the client's frame. The world is one too, at the frame's own distance
+		void TransformedBoxTraceHook(const std::byte* ray, int headNode, int mask, const float* origin, const float* angles, std::byte* trace)
+		{
+			auto original = Current().originalTransformedBoxTrace;
+			if (!ClientSide() || !MovedFrame())
+				return original(ray, headNode, mask, origin, angles, trace);
+			if (headNode == 0)
+				return BoxTraceHook(ray, headNode, mask, true, trace);
+			// less the model's origin, the ray is in the model
+			QueryFrame model(math::Vector3d{});
+			original(ray, headNode, mask, origin, angles, trace);
+		}
 	}
 
 	namespace
@@ -495,8 +511,15 @@ namespace gmx::engine
 		if (!pointContents)
 			return std::unexpected(pointContents.error());
 
-		return TraceSites{.clipRayToCollideable = clip->Address(), .boxTrace = *boxTrace, .clearTrace = *clearTrace,
+		TraceSites found{.clipRayToCollideable = clip->Address(), .boxTrace = *boxTrace, .clearTrace = *clearTrace,
 			.pointContents = *pointContents};
+#if defined(_WIN32)
+		auto transformed = sites::TransformedBoxTrace.Resolve(image);
+		if (!transformed)
+			return std::unexpected(transformed.error());
+		found.transformedBoxTrace = transformed->Address();
+#endif
+		return found;
 	}
 
 	std::expected<void, std::string> TracePatch::Apply(const ModuleImage& image)
@@ -517,10 +540,15 @@ namespace gmx::engine
 				 std::tuple{found->boxTrace, reinterpret_cast<void*>(&BoxTraceHook), reinterpret_cast<void**>(&state.originalBoxTrace)},
 				 std::tuple{found->pointContents, reinterpret_cast<void*>(&PointContentsHook),
 					 reinterpret_cast<void**>(&state.originalPointContents)},
+				 std::tuple{found->transformedBoxTrace, reinterpret_cast<void*>(&TransformedBoxTraceHook),
+					 reinterpret_cast<void**>(&state.originalTransformedBoxTrace)},
 			 })
 		{
 			// the client's entities are already in its frame
 			if (role_ == TraceRole::Client && target == found->clipRayToCollideable)
+				continue;
+			// only the client's go through it
+			if (target == found->transformedBoxTrace && role_ == TraceRole::Server)
 				continue;
 			auto detour = Detour::Create(reinterpret_cast<void*>(target), hook);
 			if (!detour)

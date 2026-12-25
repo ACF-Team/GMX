@@ -14,7 +14,7 @@ namespace gmx::client::sites
 	inline constexpr Value<int> GetDynamicMeshSlot = Value<int>("IMatRenderContext::GetDynamicMesh slot").With(Windows64, 54);
 	// IMaterial
 	/// A subrect material (decals/scorch1_subrect) is a part of its page's texture: whether it is one, and where the part
-	/// is on it, 0 to 1. Its mapping size is the page's
+	/// is on it, 0 to 1. Its mapping size is its own part's (materialsystem.dll 0x180015520)
 	inline constexpr Value<int> InMaterialPageSlot = Value<int>("IMaterial::InMaterialPage slot").With(Windows64, 7);
 	inline constexpr Value<int> MaterialOffsetSlot = Value<int>("IMaterial::GetMaterialOffset slot").With(Windows64, 8);
 	inline constexpr Value<int> MaterialScaleSlot = Value<int>("IMaterial::GetMaterialScale slot").With(Windows64, 9);

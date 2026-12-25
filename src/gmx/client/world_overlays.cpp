@@ -195,8 +195,8 @@ namespace gmx::client
 				Virtual<void (*)(void*, float*)>(material, slots.materialOffset)(material, offset);
 				Virtual<void (*)(void*, float*)>(material, slots.materialScale)(material, part);
 			}
-			double width = std::max(1, Virtual<int (*)(void*)>(material, slots.mappingWidth)(material)) * part[0] * scale;
-			double height = std::max(1, Virtual<int (*)(void*)>(material, slots.mappingHeight)(material)) * part[1] * scale;
+			double width = std::max(1, Virtual<int (*)(void*)>(material, slots.mappingWidth)(material)) * scale;
+			double height = std::max(1, Virtual<int (*)(void*)>(material, slots.mappingHeight)(material)) * scale;
 			double reach = std::max(width, height) * 0.5;
 			auto normal = level::NearestSurfaceNormal(level, shot.position, reach + 8.0);
 			if (!normal)

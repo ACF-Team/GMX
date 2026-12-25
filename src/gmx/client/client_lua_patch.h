@@ -9,8 +9,9 @@
 // entity's bones are the doubles kept when they were set up (client/bone_setup_patch.h), and its transform functions
 // are worked out in double (client/far_entities.h). What's drawn with (render.Draw*, mesh.Position, cam.Start3D2D,
 // cam.PushModelMatrix) is only converted while it's in world space (client/render_space.h).
-// Hooks are converted where C++ calls them (CalcView, CalcVehicleView, CalcViewModelView, RenderScene,
-// PlayerFootstep, DrawPhysgunBeam), not when Lua runs them itself.
+// Hooks and entity functions are converted where C++ calls them (CalcView, CalcVehicleView, CalcViewModelView,
+// RenderScene, PlayerFootstep, DrawPhysgunBeam, EntityFireBullets, FireAnimationEvent...), not when Lua runs them itself.
+// So are the traces C++ gives Lua, a bullet's callback's too.
 // Off GMX servers nothing is installed
 
 namespace gmx::lua

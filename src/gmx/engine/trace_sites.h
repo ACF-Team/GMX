@@ -37,6 +37,12 @@ namespace gmx::engine::sites
 		.WithSignature(Windows64,
 			"48 89 5C 24 08 48 89 6C 24 10 48 89 74 24 18 48 89 7C 24 20 41 56 48 83 EC 40 45 0F B6 F1 41 8B E8 8B F2 48 8B F9 E8");
 
+	/// CM_TransformedBoxTrace(ray, headnode, mask, origin, angles, trace), what ClipRayToCollideable traces a brush model
+	/// with: CM_BoxTrace of the ray less the origin (engine.dll 0x18018ae70 in 2026.12.03). Client only
+	inline constexpr Site TransformedBoxTrace = Site("CM_TransformedBoxTrace")
+		.WithSignature(Windows64,
+			"48 8B C4 48 89 58 18 55 56 57 48 8D 68 B1 48 81 EC C0 00 00 00 F3 0F 10 41 30 48 8B D9 F3 0F 10 59 20 0F 57 D2");
+
 	/// GetPointContents, and in it the world's: CM_PointContents(point, 0)
 	inline constexpr Site GetPointContents = Site("CEngineTraceServer::GetPointContents")
 		.InVTable("CEngineTraceServer")

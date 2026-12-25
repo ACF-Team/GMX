@@ -80,6 +80,7 @@ TEST_F(ShippedEngine, FindsTheTraceClipAndWorldTrace)
 	EXPECT_NE(sites->clipRayToCollideable, 0u);
 	EXPECT_NE(sites->boxTrace, 0u);
 	EXPECT_NE(sites->clearTrace, 0u);
+	EXPECT_EQ(Rva(sites->transformedBoxTrace), 0x18AE70u);
 }
 
 TEST_F(ShippedEngine, FindsTheClientView)

@@ -46,6 +46,8 @@ namespace gmx::engine
 		std::uintptr_t clearTrace = 0;
 		/// CM_PointContents, the world part of GetPointContents
 		std::uintptr_t pointContents = 0;
+		/// CM_TransformedBoxTrace, a brush model's part of ClipRayToCollideable. 0 on Linux
+		std::uintptr_t transformedBoxTrace = 0;
 
 		static std::expected<TraceSites, std::string> Locate(const ModuleImage& image);
 	};

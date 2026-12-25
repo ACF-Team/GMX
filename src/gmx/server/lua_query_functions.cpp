@@ -277,12 +277,19 @@ namespace gmx::server
 			double range = api.tonumber(L, 3);
 			double cosine = api.tonumber(L, 4);
 			auto floatOrigin = mirror::Narrow(*origin);
-			auto floatRange = static_cast<float>(range) + 1.0f;
+			// a range less than a float step gives both corners the same float
+			float stockRange = static_cast<float>(range);
+			auto largest = static_cast<float>(std::max({std::abs(origin->x), std::abs(origin->y), std::abs(origin->z)}));
+			stockRange = std::max(stockRange, 2.0f * (std::nextafter(largest, INFINITY) - largest));
+			auto floatRange = stockRange + 1.0f;
 			math::Vector3f lo{floatOrigin.x - floatRange, floatOrigin.y - floatRange, floatOrigin.z - floatRange};
 			math::Vector3f hi{floatOrigin.x + floatRange, floatOrigin.y + floatRange, floatOrigin.z + floatRange};
 			math::Vector3d reach{range + 1.0, range + 1.0, range + 1.0};
 			std::array box{std::pair{lo, *origin - reach}, std::pair{hi, *origin + reach}};
 
+			api.pushnumber(L, stockRange);
+			api.insert(L, 3);
+			api.remove(L, 4);
 			api.pushnumber(L, -2.0);
 			api.insert(L, 4);
 			api.remove(L, 5);

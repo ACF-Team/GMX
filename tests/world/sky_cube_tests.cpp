@@ -67,6 +67,19 @@ TEST(SkyCube, EarthsAirIsBlueOverItsGround)
 	}
 }
 
+TEST(SkyCube, GroundIsAsDarkAsTheGameDrawsIt)
+{
+	world::Heavens heavens;
+	heavens.atmospheres.push_back(world::EarthAtmosphere(world::UsualUnitsPerMetre));
+	// light_environment's "255 238 210 420", 50 degrees up
+	heavens.stars.push_back({.direction = {0.4545, 0.4545, 0.766}, .light = {1.647, 1.415, 1.074}});
+	const auto colour = world::AirColour(heavens);
+	ASSERT_TRUE(colour);
+	const auto ground = (*colour)({0.0, 0.0, -1.0});
+	EXPECT_GT(ground.y, 0.05);
+	EXPECT_LT(ground.y, 0.25);
+}
+
 TEST(SkyCube, SkyboxSidesGoWhereTheEngineHasThem)
 {
 	// a white +x side

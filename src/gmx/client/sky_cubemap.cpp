@@ -1,6 +1,7 @@
 #include "gmx/client/sky_cubemap.h"
 
 #include "gmx/client/draw_host.h"
+#include "gmx/client/level_renderer.h"
 #include "gmx/client/sky_cubemap_sites.h"
 #include "gmx/engine/game_files.h"
 #include "gmx/engine/map_files_patch.h"
@@ -29,7 +30,7 @@ namespace gmx::client
 	{
 		constexpr int Size = 32;
 		/// In the file's name: another one for a cubemap made another way
-		constexpr int Version = 1;
+		constexpr int Version = 3;
 
 		using DefaultCubemapFn = void* (*)(void* textures);
 		using FindTextureFn = void* (*)(void* materials, const char* name, const char* group, bool complain, int flags);
@@ -49,6 +50,7 @@ namespace gmx::client
 			std::set<std::string> made;
 			/// The one the texture's of
 			std::string map;
+			bool hdr = false;
 			/// ITexture, null for the engine's
 			std::atomic<void*> texture = nullptr;
 		};
@@ -170,13 +172,15 @@ namespace gmx::client
 			if (!state.made.contains(map))
 				map.clear();
 		}
-		if (map == state.map)
+		const bool hdr = CurrentHdrType() != 0;
+		if (map == state.map && hdr == state.hdr)
 			return;
 		state.map = map;
+		state.hdr = hdr;
 		void* texture = nullptr;
 		if (void* materials = map.empty() ? nullptr : HostNow().Materials())
 		{
-			texture = Slot<FindTextureFn>(materials, state.findTexture)(materials, ("maps/" + map + "/cubemapdefault").c_str(), "CubeMap textures", false, 0);
+			texture = Slot<FindTextureFn>(materials, state.findTexture)(materials, ("maps/" + map + "/cubemapdefault" + (hdr ? ".hdr" : "")).c_str(), "CubeMap textures", false, 0);
 			if (texture && Slot<IsErrorFn>(texture, state.isError)(texture))
 				texture = nullptr;
 			// for good: a level that's gone can still be in what's queued to be drawn

@@ -93,7 +93,7 @@ namespace gmx::world
 		{
 			Vector3d way;
 			Vector3d light;
-			/// What the ground gives back of it
+			/// How bright the game draws ground in it
 			Vector3d ground;
 		};
 		auto light = std::make_shared<AirLight>(*air);
@@ -108,17 +108,21 @@ namespace gmx::world
 				way = across > 1e-6 ? Vector3d{way.x / across * wide, way.y / across * wide, DaySun} : Vector3d{wide, 0.0, DaySun};
 			}
 			const auto lit = light->Through(0.0, way.z, star.size) * way.z + light->Sky(0.0, way.z);
-			suns.push_back({way, star.light, Times(lit, Ground) * (1.0 / std::numbers::pi)});
+			suns.push_back({way, star.light, Times(lit, Ground)});
 		}
 		return [light, suns, height](const Vector3d& way) {
 			const auto along = math::Normalized(way);
-			Vector3d sum;
+			// ground doesn't go through the film, the game's own isn't either
+			Vector3d air, ground;
 			for (const auto& sun : suns)
 			{
 				const auto seen = light->Look(height, along.z, math::Dot(along, sun.way), sun.way.z);
-				sum += Times(seen.light + (seen.lands ? Times(seen.through, sun.ground) : Vector3d{}), sun.light);
+				// a surface gives back all of what falls on it in the game, not that over pi
+				air += Times(seen.light, sun.light) * std::numbers::pi;
+				if (seen.lands)
+					ground += Times(Times(seen.through, sun.ground), sun.light);
 			}
-			return Film(sum);
+			return Film(air) + ground;
 		};
 	}
 

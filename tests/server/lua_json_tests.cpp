@@ -27,6 +27,14 @@ TEST(LuaJson, MarksOnlyFarVectors)
 	EXPECT_EQ(*value, far);
 }
 
+TEST(LuaJson, LeavesKeysAlone)
+{
+	EXPECT_FALSE(MarkJsonVectors(R"({"[8589934592.625 1 2]" : 1})"));
+	auto marked = MarkJsonVectors(R"({"[8589934592.625 1 2]":"[8589934592.625 1 2]"})");
+	ASSERT_TRUE(marked);
+	EXPECT_EQ(*marked, R"({"[8589934592.625 1 2]":"@gmx[8589934592.625 1 2]"})");
+}
+
 TEST(LuaJson, LeavesOtherTextAlone)
 {
 	EXPECT_FALSE(MarkJsonVectors(R"({"Pos":"[1 2 3]","List":["[","]"]})"));

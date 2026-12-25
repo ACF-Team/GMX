@@ -199,6 +199,10 @@ namespace gmx::server
 			auto vector = ReadVector(json.substr(at + 1, close - at - 1));
 			if (!vector || !NeedsDouble(*vector))
 				continue;
+			// a key stays as it is
+			auto after = json.find_first_not_of(" \t\r\n", close + 1);
+			if (after != std::string_view::npos && json[after] == ':')
+				continue;
 			marked.append(json.substr(copied, at + 1 - copied)).append(Mark);
 			copied = at + 1;
 		}

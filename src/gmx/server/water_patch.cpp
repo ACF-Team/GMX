@@ -41,7 +41,7 @@ namespace gmx::server
 			{
 				at = entities->Origins().Read(floats);
 				auto* bounds = entities->SurroundingBoundsOf(reinterpret_cast<std::byte*>(floats) - entities->Binary().absOriginOffset);
-				if (bounds && std::abs(minZ - bounds->doubleMins.z) <= vphysics::FloatSlack(at.z) &&
+				if (bounds && bounds->doubleMaxs.z > bounds->doubleMins.z && std::abs(minZ - bounds->doubleMins.z) <= vphysics::FloatSlack(at.z) &&
 					std::abs(maxZ - bounds->doubleMaxs.z) <= vphysics::FloatSlack(at.z))
 				{
 					// a prop's water level is how far up its own box the surface is

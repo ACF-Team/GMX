@@ -1094,7 +1094,8 @@ int CHardwareConfig::GetDXSupportLevel() const
 {
 	if ( ShaderUtil()->GetConfig().dxSupportLevel != 0 )
 	{
-		return min( ShaderUtil()->GetConfig().dxSupportLevel, m_Caps.m_nDXSupportLevel );
+		// the DirectX 8 shaders under 90 aren't there on Vulkan
+		return min( max( ShaderUtil()->GetConfig().dxSupportLevel, 90 ), m_Caps.m_nDXSupportLevel );
 	}
 
 	return m_Caps.m_nDXSupportLevel;

@@ -8,6 +8,7 @@
 #include "gmx/client/model_lighting_patch.h"
 #include "gmx/client/far_plane_patch.h"
 #include "gmx/client/frame_step_shift.h"
+#include "gmx/client/shader_detail_patch.h"
 #include "gmx/client/showpos_patch.h"
 #include "gmx/client/sky_cubemap.h"
 #include "gmx/client/world_effects_patch.h"
@@ -109,6 +110,7 @@ namespace gmx
 			client(std::make_unique<lua::MenuStatusPatch>());
 			client(std::make_unique<lua::NetworkedVectorsClientPatch>());
 			client(std::make_unique<platform::ShaderApiPatch>());
+			client(std::make_unique<client::ShaderDetailPatch>());
 			client(std::make_unique<platform::D3D9DevicePatch>(platform::HasLaunchOption(platform::BackgroundOption)));
 		}
 #endif

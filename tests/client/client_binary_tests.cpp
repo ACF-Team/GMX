@@ -1,5 +1,6 @@
 #include "gmx/client/client_binary.h"
 #include "gmx/client/client_frame_patch.h"
+#include "gmx/client/sun_shadow_sites.h"
 #include "gmx/lua/networked_vectors_patch.h"
 #include "gmx/platform/windows/pe_image.h"
 
@@ -46,6 +47,13 @@ TEST_F(ShippedClient, FindsHowNetworkedVarsAreRead)
 	EXPECT_EQ(Rva(sites->handler), 0x9F580u);
 	EXPECT_EQ(Rva(sites->readVector), 0x524C70u);
 	EXPECT_EQ(Rva(sites->pushVector), 0x14F880u);
+}
+
+TEST_F(ShippedClient, FindsWhereOpaqueEntitiesAreDrawn)
+{
+	auto range = gmx::client::sites::DrawOpaqueRange.Resolve(image_);
+	ASSERT_TRUE(range) << range.error();
+	EXPECT_EQ(Rva(range->Address()), 0x30CD30u);
 }
 
 TEST_F(ShippedClient, FindsTheEntityLayout)

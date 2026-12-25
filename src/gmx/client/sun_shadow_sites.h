@@ -21,6 +21,15 @@ namespace gmx::client::sites
 	inline constexpr Site UpdateShadowDepthCall = Site("view->UpdateShadowDepthTexture")
 		.WithSignature(Windows64, "48 8B 0D ?? ?? ?? ?? 4C 8D 4C 24 40 4C 8B 85 ?? ?? ?? ?? 49 8B 57 30 48 8B 01 FF 90 {offset:i32}");
 
+	/// DrawOpaqueRenderables_Range(CEntry* begin, CEntry* end, ERenderDepthMode), which draws a view's opaque entities
+	/// (client.dll 0x18030cd30 in 2026.12.03). A CEntry without a renderable is skipped
+	inline constexpr Site DrawOpaqueRange = Site("DrawOpaqueRenderables_Range")
+		.WithSignature(Windows64,
+			"48 3B CA 0F 83 ?? ?? ?? ?? 55 41 54 41 57 48 83 EC 40 4C 89 6C 24 38 41 8B E8 4C 89 74 24 30 4C 8B E2 48 89 5C 24 60 4C 8B F9");
+	/// CClientRenderablesList::CEntry: the renderable is first
+	inline constexpr Value<std::size_t> RenderableEntrySize = Value<std::size_t>("CClientRenderablesList::CEntry size").With(Windows64, 0x10);
+	inline constexpr Value<int> ShadowCastTypeSlot = Value<int>("IClientRenderable::ShadowCastType slot").With(Windows64, 31);
+
 	/// util.GetSunInfo (client.dll 0x1800f0170 in 2026.09.17): the function giving the map's env_sun (C_Sun*, null
 	/// without one, 0x1801fd550) and where C_Sun keeps m_vDirection, the way to the sun
 	inline constexpr Site SunInfo = Site("util.GetSunInfo")

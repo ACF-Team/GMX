@@ -39,6 +39,7 @@ namespace gmx::client
 		constexpr double CheckTolerance = 4.0;
 
 		using RenderViewFn = void (*)(void* self, const void* view, int clearFlags, int whatToDraw);
+		using DrawOpaqueRangeFn = void (*)(std::byte* begin, std::byte* end, int depthMode);
 		using UpdateShadowDepthTextureFn = bool (*)(void* view, void* renderTarget, void* depthTexture, const void* setup);
 		/// The map's env_sun, a C_Sun, null without one
 		using GetSunFn = std::byte* (*)();
@@ -72,6 +73,12 @@ namespace gmx::client
 		{
 			std::optional<Detour> detour;
 			RenderViewFn original = nullptr;
+			std::optional<Detour> rangeDetour;
+			DrawOpaqueRangeFn drawOpaqueRange = nullptr;
+			std::size_t entrySize = 0;
+			int castTypeSlot = 0;
+			/// A cascade is being drawn
+			bool casting = false;
 			void* view = nullptr;
 			int updateSlot = 0;
 			SunShadows sun;
@@ -550,6 +557,45 @@ namespace gmx::client
 				std::thread([level, readback, sun = *sun, cascades = *state.cascades] { CheckView(level, *readback, sun, cascades); }).detach();
 		}
 
+		/// Entities without a shadow (Entity:DrawShadow(false), EF_NOSHADOW) are left out of the sun's
+		void DrawOpaqueRangeHook(std::byte* begin, std::byte* end, int depthMode)
+		{
+			auto& patch = Current();
+			if (patch.casting)
+			{
+				for (auto* entry = begin; entry < end; entry += patch.entrySize)
+				{
+					auto*& renderable = *reinterpret_cast<void**>(entry);
+					if (renderable && Virtual<int (*)(void*)>(renderable, patch.castTypeSlot)(renderable) == 0)
+						renderable = nullptr;
+				}
+			}
+			patch.drawOpaqueRange(begin, end, depthMode);
+		}
+
+		std::expected<void, std::string> HookOpaqueRange(State& state, const ModuleImage& image)
+		{
+			auto function = sites::DrawOpaqueRange.Resolve(image);
+			if (!function)
+				return std::unexpected(function.error());
+			auto size = sites::RenderableEntrySize.Get();
+			if (!size)
+				return std::unexpected(size.error());
+			auto slot = sites::ShadowCastTypeSlot.Get();
+			if (!slot)
+				return std::unexpected(slot.error());
+			auto detour = Detour::Create(reinterpret_cast<void*>(function->Address()), reinterpret_cast<void*>(&DrawOpaqueRangeHook));
+			if (!detour)
+				return std::unexpected(detour.error());
+			state.entrySize = *size;
+			state.castTypeSlot = *slot;
+			state.drawOpaqueRange = detour->Original<DrawOpaqueRangeFn>();
+			if (auto enabled = detour->Enable(); !enabled)
+				return enabled;
+			state.rangeDetour = std::move(*detour);
+			return {};
+		}
+
 		void Render(State& patch, const void* mainView)
 		{
 			auto frame = engine::ClientFrame();
@@ -587,7 +633,9 @@ namespace gmx::client
 				shadow.cacheFullSceneState = false;
 				shadow.viewToProjectionOverride = false;
 				std::memcpy(setup, &shadow, sizeof(shadow));
+				patch.casting = true;
 				Virtual<UpdateShadowDepthTextureFn>(patch.view, patch.updateSlot)(patch.view, target, depth, setup);
+				patch.casting = false;
 			});
 		}
 
@@ -632,6 +680,8 @@ namespace gmx::client
 		if (auto enabled = detour->Enable(); !enabled)
 			return enabled;
 		state.detour = std::move(*detour);
+		if (auto hooked = HookOpaqueRange(state, image); !hooked)
+			Log::Warning("sun shadows: entities without a shadow have one: {}", hooked.error());
 		// without them the sun stays where the map puts it
 		if (auto info = sites::SunInfo.Resolve(image))
 		{

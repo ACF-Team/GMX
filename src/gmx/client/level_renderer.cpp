@@ -4783,9 +4783,10 @@ namespace gmx::client
 		std::optional<std::array<double, 4>> depth;
 		const auto bend = sunEye || waterView ? std::nullopt : CurrentLandBend();
 		std::function<bool(const partition::Bounds&)> visible = [&](const partition::Bounds& flat) {
-			const auto bounds = bend ? bend->Of(flat) : flat;
-			if (side && (side->above ? bounds.max.z - frame.z < side->height : bounds.min.z - frame.z > side->height))
+			// bent, land far away is under the water's height
+			if (side && (side->above ? flat.max.z - frame.z < side->height : flat.min.z - frame.z > side->height))
 				return false;
+			const auto bounds = bend ? bend->Of(flat) : flat;
 			if (through && !SeenThroughSeas(*through, eye, bounds))
 				return false;
 			if (depth)

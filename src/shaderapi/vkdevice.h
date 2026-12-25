@@ -1148,6 +1148,8 @@ private:
 		VkSurfaceKHR surface = VK_NULL_HANDLE;
 		Swapchain_t *pChain = nullptr;
 		bool bOutdated = false;					// pChain has to be made again
+		bool bSuboptimal = false;				// the driver said so of the last present
+		int nLost = 0;							// how many times in a row pChain went out of date before it showed anything
 		uint64_t nFrame = 0;					// the last it was shown in
 		uint64_t submissions[2] = {};			// how far the cpu may run ahead
 	};

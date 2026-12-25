@@ -161,11 +161,11 @@ bool CVkDevice::CreateSwapchain( Window_t &window )
 	ci.clipped = VK_TRUE;
 	ci.oldSwapchain = pOld ? pOld->swapchain : VK_NULL_HANDLE;
 
-	// a borderless window as big as the screen looks like fullscreen to a driver: it flashes when it's left then, and
-	// programs that record the screen don't see it
+	// a window as big as the screen looks like fullscreen to a driver: it flashes when it's left then, and programs that
+	// record the screen don't see it. The engine changes the resolution by itself
 	VkSurfaceFullScreenExclusiveInfoEXT screen = { VK_STRUCTURE_TYPE_SURFACE_FULL_SCREEN_EXCLUSIVE_INFO_EXT };
 	screen.fullScreenExclusive = VK_FULL_SCREEN_EXCLUSIVE_DISALLOWED_EXT;
-	if ( m_bFullScreenChoice && m_Params.Windowed )
+	if ( m_bFullScreenChoice )
 		ci.pNext = &screen;
 
 	VkSwapchainKHR swapchain;
@@ -387,9 +387,11 @@ HRESULT CVkDevice::Present( const RECT *pSourceRect, const RECT *pDestRect, HWND
 	pChain->nAcquire = ( pChain->nAcquire + 1 ) % pChain->acquired.Count();
 	uint32_t index;
 	VkResult res = vkAcquireNextImageKHR( m_Device, pChain->swapchain, UINT64_MAX, acquired, VK_NULL_HANDLE, &index );
-	if ( res == VK_ERROR_OUT_OF_DATE_KHR || res == VK_ERROR_SURFACE_LOST_KHR )
+	if ( res == VK_ERROR_OUT_OF_DATE_KHR || res == VK_ERROR_SURFACE_LOST_KHR || res == VK_ERROR_FULL_SCREEN_EXCLUSIVE_MODE_LOST_EXT )
 	{
 		window.bOutdated = true;
+		if ( ++window.nLost == 60 )
+			Warning( "vk13: the swapchain was out of date %d times in a row (%d)\n", window.nLost, res );
 		if ( res == VK_ERROR_SURFACE_LOST_KHR )
 			DestroySwapchain( window, true );
 		window.submissions[1] = Submit();
@@ -488,8 +490,16 @@ HRESULT CVkDevice::Present( const RECT *pSourceRect, const RECT *pDestRect, HWND
 	pi.pSwapchains = &pChain->swapchain;
 	pi.pImageIndices = &index;
 	res = vkQueuePresentKHR( m_Queue, &pi );
-	if ( res == VK_ERROR_OUT_OF_DATE_KHR || res == VK_SUBOPTIMAL_KHR )
+	// it still shows. A new one that's no better is kept, making one every frame can leave the screen black
+	if ( res == VK_SUBOPTIMAL_KHR )
+		window.bOutdated = !window.bSuboptimal;
+	else if ( res == VK_ERROR_SURFACE_LOST_KHR )
+		DestroySwapchain( window, true );
+	else if ( res != VK_SUCCESS )
 		window.bOutdated = true;
+	window.bSuboptimal = res == VK_SUBOPTIMAL_KHR;
+	if ( res == VK_SUCCESS || res == VK_SUBOPTIMAL_KHR )
+		window.nLost = 0;
 	GpuFrameStart();
 	return D3D_OK;
 }

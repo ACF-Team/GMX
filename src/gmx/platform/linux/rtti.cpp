@@ -135,19 +135,45 @@ namespace gmx::platform
 		std::vector<std::uintptr_t> FindTypeInfos(const ModuleImage& image, std::string_view className)
 		{
 			auto name = Mangled(className);
-			std::string_view whole(reinterpret_cast<const char*>(image.image.data()), image.image.size());
 			std::string needle = name + '\0';
 			std::vector<std::uintptr_t> found;
-			for (auto at = whole.find(needle); at != std::string_view::npos; at = whole.find(needle, at + 1))
+			if (image.image.empty() || needle.empty() || needle.size() > image.image.size())
+				return found;
+
+			const auto base = reinterpret_cast<std::uintptr_t>(image.image.data());
+			const auto total = image.image.size();
+			const auto imageEnd = base + total;
+			const auto ranges = ReadProcessRanges();
+
+			for (const auto& range : ranges)
 			{
-				// a whole string, not the end of a longer name
-				if (at > 0 && whole[at - 1] != '\0')
+				const auto start = std::max(base, range.start);
+				const auto end = std::min(imageEnd, range.end);
+				if (start >= end || end - start < needle.size())
 					continue;
-				auto address = reinterpret_cast<std::uintptr_t>(image.image.data() + at);
-				for (auto pointer : FindPointersTo(image.image, address))
+
+				std::string_view chunk(reinterpret_cast<const char*>(start), end - start);
+				for (std::size_t pos = 0; (pos = chunk.find(needle, pos)) != std::string_view::npos; pos += 1)
 				{
-					if (pointer >= sizeof(std::uintptr_t))
-						found.push_back(reinterpret_cast<std::uintptr_t>(image.image.data() + pointer - sizeof(std::uintptr_t)));
+					const auto offset = (start - base) + pos;
+					if (pos > 0 && chunk[pos - 1] != '\0')
+						continue;
+					if (pos == 0 && offset > 0)
+					{
+						const auto prevAddr = base + offset - 1;
+						const bool prevReadable = std::any_of(ranges.begin(), ranges.end(), [&](const auto& r) {
+							return prevAddr >= r.start && prevAddr < r.end;
+							});
+						if (prevReadable && *reinterpret_cast<const char*>(prevAddr) != '\0')
+							continue;
+					}
+
+					const auto address = base + offset;
+					for (auto pointer : FindPointersTo(image.image, address))
+					{
+						if (pointer >= sizeof(std::uintptr_t))
+							found.push_back(base + pointer - sizeof(std::uintptr_t));
+					}
 				}
 			}
 			return found;

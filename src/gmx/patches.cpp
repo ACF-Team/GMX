@@ -46,6 +46,7 @@
 #include "gmx/server/server_scopes_patch.h"
 #include "gmx/server/player_physics_patch.h"
 #include "gmx/server/simulation_patch.h"
+#include "gmx/server/touch_patch.h"
 #include "gmx/server/transmit_patch.h"
 #include "gmx/server/weapons_patch.h"
 #include "gmx/server/explosions_patch.h"
@@ -146,6 +147,7 @@ namespace gmx
 		server(std::make_unique<server::LuaDoublesPatch>());
 		server(std::make_unique<server::ConstraintSourcesPatch>());
 		server(std::make_unique<server::CollisionPropertyPatch>());
+		server(std::make_unique<server::TouchPatch>());
 		server(std::make_unique<server::MovementPatch>());
 		server(std::make_unique<server::PlayerPhysicsPatch>());
 		server(std::make_unique<server::WeaponsPatch>());

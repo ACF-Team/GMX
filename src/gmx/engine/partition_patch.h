@@ -21,6 +21,9 @@ namespace gmx::engine
 	using FoundInFrame = void (*)(void* entity);
 	void SetFoundInFrame(FoundInFrame found);
 
+	/// Whether any element of the lists is in the bounds, given in world space
+	bool AnyElement(partition::ListMask lists, const partition::Bounds& bounds);
+
 	/// CSpatialPartition::Init, each level, after it ran: hooked here only, whatever the switch says
 	using PartitionInitialized = void (*)(const float* worldMin, const float* worldMax);
 	void OnPartitionInit(PartitionInitialized initialized);

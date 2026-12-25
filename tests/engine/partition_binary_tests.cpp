@@ -5,6 +5,7 @@
 #include "gmx/engine/pvs_patch.h"
 #include "gmx/engine/trace_patch.h"
 #include "gmx/platform/windows/pe_image.h"
+#include "gmx/server/touch_patch.h"
 
 #include <gtest/gtest.h>
 
@@ -71,6 +72,14 @@ TEST_F(ShippedEngine, FindsThePvsChecks)
 	EXPECT_EQ(sites->originInPvs - image_.base, 0x175650u);
 	EXPECT_EQ(sites->boxInPvs - image_.base, 0x1756C0u);
 	EXPECT_EQ(sites->recipients - image_.base, 0x166BA0u);
+}
+
+TEST_F(ShippedEngine, FindsWhereEntitiesTouch)
+{
+	auto sites = gmx::server::TouchSites::Locate(image_);
+	ASSERT_TRUE(sites) << sites.error();
+	EXPECT_EQ(Rva(sites->solidMoved), 0x178150u);
+	EXPECT_EQ(Rva(sites->triggerMoved), 0x178170u);
 }
 
 TEST_F(ShippedEngine, FindsTheTraceClipAndWorldTrace)

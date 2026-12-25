@@ -41,6 +41,8 @@ namespace gmx::server
 		/// False if it can't be: it isn't tracked, or its transform needs working out again from a parent
 		bool Place(std::byte* entity);
 		bool Placed(const std::byte* entity) const;
+		/// Where an entity is that moved since it was placed, or was made in the frame: its float is relative
+		std::optional<math::Vector3d> MovedTo(std::byte* entity) const;
 		/// What an entity is parented to, all the way up. False when one of them can't be placed
 		bool PlaceParents(std::byte* entity);
 

@@ -156,6 +156,7 @@ add_library(gmx STATIC
 	gmx/server/server_binary.cpp
 	gmx/server/simulation_patch.cpp
 	gmx/server/stored_positions.cpp
+	gmx/server/touch_patch.cpp
 	gmx/server/transmit_patch.cpp
 	gmx/server/explosions_patch.cpp
 	gmx/server/weapons_patch.cpp

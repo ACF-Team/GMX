@@ -8,6 +8,7 @@
 #include "gmx/platform/rtti.h"
 #include "gmx/server/collision_property_sites.h"
 #include "gmx/server/entities.h"
+#include "gmx/server/entity_frame.h"
 #include "gmx/vphysics/constraint_frames.h"
 
 #include <array>
@@ -116,6 +117,13 @@ namespace gmx::server
 			std::array<float, 3> savedFrame_;
 		};
 
+		/// What an entity's world positions are given relative to: the frame it's placed in, if it's in one
+		math::Vector3d FrameShift(const std::byte* entity)
+		{
+			auto* frame = EntityFrame::Active();
+			return frame && !frame->Suspended() && frame->Placed(entity) ? frame->Origin() : math::Vector3d{};
+		}
+
 		void WorldSpaceSurroundingBoundsHook(std::byte* collision, float* mins, float* maxs)
 		{
 			auto& state = Current();
@@ -150,8 +158,9 @@ namespace gmx::server
 
 			SurroundingBounds bounds{.doubleMins = origin + math::Vector3d(FloatsAt(collision, state.surroundingMins)),
 				.doubleMaxs = origin + math::Vector3d(FloatsAt(collision, state.surroundingMaxs))};
-			bounds.mins = mirror::Narrow(bounds.doubleMins);
-			bounds.maxs = mirror::Narrow(bounds.doubleMaxs);
+			auto shift = FrameShift(outer);
+			bounds.mins = mirror::Narrow(bounds.doubleMins - shift);
+			bounds.maxs = mirror::Narrow(bounds.doubleMaxs - shift);
 			Put(mins, bounds.mins);
 			Put(maxs, bounds.maxs);
 			entities->SetSurroundingBounds(outer, bounds);
@@ -176,6 +185,21 @@ namespace gmx::server
 			return true;
 		}
 
+	}
+
+	std::optional<partition::Bounds> FarSurroundingBounds(std::byte* entity, void* collideable)
+	{
+		const auto& state = Current();
+		auto* entities = TrackedEntities();
+		if (!entities || !collideable || !state.original)
+			return std::nullopt;
+		auto vtable = ReadAt<std::uintptr_t>(reinterpret_cast<std::uintptr_t>(collideable));
+		if (vtable != state.vtable && vtable != state.networkedVTable)
+			return std::nullopt;
+		float mins[3], maxs[3];
+		WorldSpaceSurroundingBoundsHook(static_cast<std::byte*>(collideable), mins, maxs);
+		auto* bounds = entities->SurroundingBoundsOf(entity);
+		return bounds ? std::optional(partition::Bounds{bounds->doubleMins, bounds->doubleMaxs}) : std::nullopt;
 	}
 
 	bool PoseBonesAgain(std::byte* entity)
@@ -251,8 +275,9 @@ namespace gmx::server
 			// UpdatePartition bloats them by a unit, adding to the float origin itself: its own rounding off
 			math::Vector3d bloat{PartitionBloat, PartitionBloat, PartitionBloat};
 			partition::Bounds bloated{bounds ? bounds->doubleMins - bloat : math::Vector3d{}, bounds ? bounds->doubleMaxs + bloat : math::Vector3d{}};
-			if (!bounds || !SameWithinFloat(math::Vector3f{mins[0], mins[1], mins[2]}, bloated.min) ||
-				!SameWithinFloat(math::Vector3f{maxs[0], maxs[1], maxs[2]}, bloated.max))
+			auto shift = bounds ? FrameShift(static_cast<const std::byte*>(entity)) : math::Vector3d{};
+			if (!bounds || !SameWithinFloat(math::Vector3f{mins[0], mins[1], mins[2]}, bloated.min - shift) ||
+				!SameWithinFloat(math::Vector3f{maxs[0], maxs[1], maxs[2]}, bloated.max - shift))
 				return std::nullopt;
 			return bloated;
 		}

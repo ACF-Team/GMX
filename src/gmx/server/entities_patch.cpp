@@ -15,6 +15,7 @@
 #include "gmx/server/entities_sites.h"
 #include "gmx/server/entity_frame.h"
 #include "gmx/server/server_binary.h"
+#include "gmx/server/touch_patch.h"
 #include "gmx/mirror/mirror.h"
 #include "gmx/vphysics/constraint_frames.h"
 #include "gmx/vphysics/creation_patch.h"
@@ -28,6 +29,7 @@
 #include <limits>
 #include <optional>
 #include <string_view>
+#include <unordered_set>
 #include <vector>
 
 namespace gmx::server
@@ -63,6 +65,9 @@ namespace gmx::server
 			VPhysicsUpdateFn originalVPhysicsUpdate = nullptr;
 			CalcAbsolutePositionFn originalCalcAbsolutePosition = nullptr;
 			SetParentFn originalSetParent = nullptr;
+			VPhysicsUpdateFn originalRagdollUpdate = nullptr;
+			/// Far ragdolls updated this tick
+			std::unordered_set<std::byte*> updatedRagdolls;
 			std::vector<Detour> detours;
 
 			Clock::time_point nextReport{};
@@ -120,9 +125,9 @@ namespace gmx::server
 		{
 			auto& state = Current();
 			auto objects = vphysics::DoublePhysicsObjects();
-			// shadows follow their entity; for them the entity's origin is the source
+			// shadows follow their entity, and what's parented its parent; for them the entity's origin is the source
 			if (!objects || !physics || !state.entities->Origins().Tracks(state.entities->AbsOrigin(entity)) ||
-				!state.entities->MovedByPhysics(entity))
+				!state.entities->MovedByPhysics(entity) || state.entities->HasParent(entity))
 				return state.originalVPhysicsUpdate(entity, physics);
 
 			// the game updates the partition and touches as soon as it sets the float, and those want the double
@@ -130,6 +135,7 @@ namespace gmx::server
 			auto pose = objects->GetPosition(object);
 			auto written = objects->GameGetPosition(object);
 			{
+				MoveStart from(entity, state.entities->Origin(entity));
 				std::optional<OriginNudge> nudge;
 				if (SameWithinFloat(written, pose.position))
 				{
@@ -139,9 +145,39 @@ namespace gmx::server
 				state.originalVPhysicsUpdate(entity, physics);
 			}
 
-			// parented and unreasonable positions don't take the physics position
+			// unreasonable positions don't take the physics position
 			if (SameWithinFloat(*state.entities->AbsOrigin(entity), pose.position))
 				state.entities->AcceptOrigin(entity, pose.position);
+		}
+
+		/// Above a ragdoll's first bone: a stored position on the frame's origin would look unset
+		constexpr double RagdollFrameHeight = 8.0;
+
+		/// A ragdoll puts its bones back together, and works out its bounds, from its objects' float positions
+		void RagdollUpdateHook(std::byte* entity, void* physics)
+		{
+			auto& state = Current();
+			auto& entities = *state.entities;
+			auto objects = vphysics::DoublePhysicsObjects();
+			auto update = [&] { state.originalRagdollUpdate(entity, physics); };
+			if (!objects || !physics || EntityFrame::Active() || !entities.Origins().Tracks(entities.AbsOrigin(entity)))
+				return update();
+			auto position = objects->GetPosition(static_cast<vphysics::GamePhysicsObject*>(physics)).position;
+			// called for each bone, the first call of a tick does it all
+			if (!vphysics::IsFar(position) || !state.updatedRagdolls.insert(entity).second)
+				return update();
+			position.z += RagdollFrameHeight;
+			EntityFrame frame(entities, position);
+			frame.Place(entity);
+			update();
+		}
+
+		/// Up to date from its parent's double, all the way down to it
+		void Refresh(std::byte* entity)
+		{
+			auto& state = Current();
+			if (state.entities->AbsTransformDirty(entity))
+				reinterpret_cast<CalcAbsolutePositionFn>(state.binary.calcAbsolutePosition)(entity);
 		}
 
 		/// Where a child's float origin is about to be worked out from its parent's float matrix, the same float, and
@@ -155,6 +191,7 @@ namespace gmx::server
 			auto* parent = entities.FromHandle(*reinterpret_cast<const std::uint32_t*>(entity + binary.moveParentOffset));
 			if (!parent || !entities.Origins().Tracks(entities.AbsOrigin(parent)))
 				return std::nullopt;
+			Refresh(parent);
 
 			auto parentToWorld = reinterpret_cast<ParentToWorldFn>(binary.parentToWorldTransform);
 			const auto* local = reinterpret_cast<const math::Vector3f*>(entity + binary.localOriginOffset);
@@ -181,7 +218,7 @@ namespace gmx::server
 				&localMatrix);
 			reinterpret_cast<ConcatTransformsFn>(binary.concatTransforms)(parentToWorld(entity, &scratch), &localMatrix, &world);
 			math::Vector3f written{world.m[0][3], world.m[1][3], world.m[2][3]};
-			if (!SameWithinFloat(written, value))
+			if (!SameWithinCoarsest(written, value))
 				return std::nullopt;
 			return std::pair{written, value};
 		}
@@ -194,21 +231,18 @@ namespace gmx::server
 			// in an entity frame the floats are relative to it, and it takes care of them
 			auto* frame = EntityFrame::Active();
 			bool framed = frame && !frame->Suspended();
+			std::optional<std::pair<math::Vector3f, math::Vector3d>> child;
 			if (!framed && entities.AbsTransformDirty(entity) && entities.HasParent(entity) &&
 				entities.Origins().Tracks(entities.AbsOrigin(entity)))
 			{
-				if (auto child = ChildOrigin(entity))
+				child = ChildOrigin(entity);
+				if (child)
 					entities.ExpectOrigin(entity, child->first, child->second);
 			}
 			state.originalCalcAbsolutePosition(entity);
-		}
-
-		/// Up to date from its parent's double, all the way down to it
-		void Refresh(std::byte* entity)
-		{
-			auto& state = Current();
-			if (state.entities->AbsTransformDirty(entity))
-				reinterpret_cast<CalcAbsolutePositionFn>(state.binary.calcAbsolutePosition)(entity);
+			// the game's own float can come out a step off that one
+			if (child && SameWithinCoarsest(*entities.AbsOrigin(entity), child->second))
+				entities.AcceptOrigin(entity, child->second);
 		}
 
 		/// The place on the new parent is worked out from both float matrices. In a frame at the entity they're exact
@@ -414,6 +448,7 @@ namespace gmx::server
 		{
 			auto& state = Current();
 			air::BeginServerFrame();
+			state.updatedRagdolls.clear();
 			state.originalGameFrame(gameDll, simulating);
 			std::vector<math::Vector3d> players;
 			if (state.entities)
@@ -463,6 +498,10 @@ namespace gmx::server
 		if (!setParent)
 			return std::unexpected(setParent.error());
 
+		auto ragdollUpdate = sites::RagdollUpdate.Resolve(image);
+		if (!ragdollUpdate)
+			return std::unexpected(ragdollUpdate.error());
+
 		auto& state = Current();
 		state.binary = *binary;
 		state.objectListSlot = *objectListSlot;
@@ -475,6 +514,7 @@ namespace gmx::server
 				 Hook(state, binary->vphysicsUpdate, &VPhysicsUpdateHook, state.originalVPhysicsUpdate),
 				 Hook(state, binary->calcAbsolutePosition, &CalcAbsolutePositionHook, state.originalCalcAbsolutePosition),
 				 Hook(state, setParent->Address(), &SetParentHook, state.originalSetParent),
+				 Hook(state, ragdollUpdate->Address(), &RagdollUpdateHook, state.originalRagdollUpdate),
 			 })
 		{
 			if (!hooked)

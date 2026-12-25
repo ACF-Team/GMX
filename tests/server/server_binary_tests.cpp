@@ -4,6 +4,8 @@
 #include "gmx/server/constraint_sources_patch.h"
 #include "gmx/server/coord_limit_patch.h"
 #include "gmx/server/datadesc.h"
+#include "gmx/server/entities.h"
+#include "gmx/server/entities_sites.h"
 #include "gmx/server/explosions_patch.h"
 #include "gmx/server/movement_patch.h"
 #include "gmx/server/player_physics_patch.h"
@@ -97,6 +99,28 @@ TEST_F(ShippedServer, FindsWhereConstraintsAreMade)
 	auto sites = gmx::server::ConstraintSourceSites::Locate(image_);
 	ASSERT_TRUE(sites) << sites.error();
 	EXPECT_EQ(sites->entries.size(), 8u);
+	EXPECT_EQ(sites->hingeAxis, 0x162C);
+	EXPECT_EQ(sites->spawnFlags, 0x18C);
+	EXPECT_EQ(Rva(sites->torqueSpawn), 0x3AB7B0u);
+	EXPECT_EQ(sites->torqueAxis, 0x15A0);
+}
+
+TEST_F(ShippedServer, FindsTheRagdollUpdate)
+{
+	auto update = gmx::server::sites::RagdollUpdate.Resolve(image_);
+	ASSERT_TRUE(update) << update.error();
+	EXPECT_EQ(Rva(update->Address()), 0x3DD410u);
+}
+
+TEST(SameWithin, CoarsestLetsTurnedAxesBeOff)
+{
+	gmx::math::Vector3d value{8589934592.0 + 100.0, 12.5, -40.0};
+	gmx::math::Vector3f close{8589934592.0f, 700.0f, -1000.0f};
+	EXPECT_FALSE(gmx::server::SameWithinFloat(close, value));
+	EXPECT_TRUE(gmx::server::SameWithinCoarsest(close, value));
+	EXPECT_FALSE(gmx::server::SameWithinCoarsest({8589934592.0f, 9000.0f, 0.0f}, value));
+	// near the origin the slack is small
+	EXPECT_FALSE(gmx::server::SameWithinCoarsest({100.0f, 0.0f, 0.0f}, {100.0, 0.1, 0.0}));
 }
 
 TEST_F(ShippedServer, FindsWhereSurroundingBoundsAreKept)

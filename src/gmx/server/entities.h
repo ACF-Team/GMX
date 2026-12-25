@@ -149,4 +149,6 @@ namespace gmx::server
 
 	/// Whether a float the game computed is that double, give or take its own rounding
 	bool SameWithinFloat(const math::Vector3f& game, const math::Vector3d& value);
+	/// The same for what was turned on the way: every axis by the coarsest one's steps
+	bool SameWithinCoarsest(const math::Vector3f& game, const math::Vector3d& value);
 }

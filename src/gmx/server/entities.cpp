@@ -1,6 +1,7 @@
 #include "gmx/server/entities.h"
 
 #include "gmx/mirror/mirror.h"
+#include "gmx/server/entity_frame.h"
 #include "gmx/vphysics/constraint_frames.h"
 
 #include <cmath>
@@ -43,6 +44,15 @@ namespace gmx::server
 	bool SameWithinFloat(const math::Vector3f& game, const math::Vector3d& value)
 	{
 		return SameWithinFloat(game.x, value.x) && SameWithinFloat(game.y, value.y) && SameWithinFloat(game.z, value.z);
+	}
+
+	bool SameWithinCoarsest(const math::Vector3f& game, const math::Vector3d& value)
+	{
+		auto largest = static_cast<float>(std::max({std::abs(value.x), std::abs(value.y), std::abs(value.z)}));
+		double step = std::max(static_cast<double>(std::nextafter(largest, INFINITY) - largest), MinimumStep);
+		auto apart = math::Vector3d(game) - value;
+		return std::isfinite(largest) && std::abs(apart.x) <= FloatSteps * step && std::abs(apart.y) <= FloatSteps * step &&
+			std::abs(apart.z) <= FloatSteps * step;
 	}
 
 	namespace
@@ -173,6 +183,11 @@ namespace gmx::server
 
 	math::Vector3d Entities::Origin(std::byte* entity)
 	{
+		if (auto* frame = EntityFrame::Active())
+		{
+			if (auto moved = frame->MovedTo(entity))
+				return *moved;
+		}
 		return origins_.Read(AbsOrigin(entity));
 	}
 

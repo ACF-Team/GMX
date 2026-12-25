@@ -22,6 +22,8 @@ namespace gmx::engine
 
 		// IPartitionEnumerator::EnumElement
 		constexpr int IterationStop = 1;
+		// PARTITION_ENGINE_TRIGGER_EDICTS
+		constexpr ListMask TriggerList = 1 << 1;
 		using EnumElementFn = int (*)(void* enumerator, void* handleEntity);
 
 		using InitFn = void (*)(void* self, const float* worldMin, const float* worldMax);
@@ -353,7 +355,8 @@ namespace gmx::engine
 			else
 				Grid().QueryBox(mask, {start - extents, start + extents}, matches.List());
 
-			Enumerate(matches.List(), enumerator);
+			// the triggers an entity moved through are read as they're found, a trace's entities aren't
+			Enumerate(matches.List(), enumerator, mask == TriggerList);
 		}
 
 		void EnumerateAtPoint(void*, int lists, const float* point, bool, void* enumerator)
@@ -460,6 +463,16 @@ namespace gmx::engine
 		// set again by the next level's Init with GMX on
 		OnGmxSwitch([](bool) { ForgetMapBounds(); });
 		return {};
+	}
+
+	bool AnyElement(partition::ListMask lists, const partition::Bounds& bounds)
+	{
+		if (!Current().grid)
+			return false;
+		QueryScope scope(lists);
+		Matches matches;
+		Grid().QueryBox(lists, bounds, matches.List());
+		return !matches.List().empty();
 	}
 
 	void OnPartitionInit(PartitionInitialized initialized)

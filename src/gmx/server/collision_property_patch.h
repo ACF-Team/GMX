@@ -1,8 +1,10 @@
 #pragma once
 
+#include "gmx/partition/spatial_grid.h"
 #include "gmx/patching/patch.h"
 
 #include <cstdint>
+#include <optional>
 
 // CCollisionProperty works an entity's surrounding bounds out in world space as float, then keeps them relative to
 // its origin: far out both are quantized, 1024 units at 2^33, and so is everything the partition finds.
@@ -28,6 +30,9 @@ namespace gmx::server
 
 	/// For an animating entity: its bones, posed again the next time they're asked for. False if it has none GMX knows
 	bool PoseBonesAgain(std::byte* entity);
+
+	/// A far entity's surrounding bounds, worked out again if they're dirty
+	std::optional<partition::Bounds> FarSurroundingBounds(std::byte* entity, void* collideable);
 
 	class CollisionPropertyPatch final : public Patch
 	{

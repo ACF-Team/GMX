@@ -323,6 +323,21 @@ namespace gmx::server
 		return std::ranges::any_of(placed_, [&](const Entry& entry) { return entry.entity == entity && entry.active; });
 	}
 
+	std::optional<math::Vector3d> EntityFrame::MovedTo(std::byte* entity) const
+	{
+		if (suspended_)
+			return std::nullopt;
+		const auto& abs = *entities_.AbsOrigin(entity);
+		for (const auto& entry : placed_)
+		{
+			if (entry.entity == entity && entry.active)
+				return mirror::SameBits(abs, entry.placedAbs) ? std::nullopt : std::optional(Absolute(abs));
+		}
+		if (std::ranges::find(created_, entity) != created_.end() && Largest(abs) <= Largest(origin_) * 0.5)
+			return Absolute(abs);
+		return std::nullopt;
+	}
+
 	math::Vector3f EntityFrame::Relative(const math::Vector3d& position) const
 	{
 		return mirror::Narrow(position - origin_);

@@ -47,21 +47,25 @@ namespace gmx::server
 			return (*reinterpret_cast<void* (*const*)(void*)>(vtable + slotOffset))(object);
 		}
 
-		/// The edict's entity, if it's far and not in a frame already
-		std::byte* FarEntity(const std::byte* edict)
+		std::byte* EntityOf(const std::byte* edict)
 		{
-			const auto& state = Current();
 			auto* entities = TrackedEntities();
-			auto* active = EntityFrame::Active();
-			if (!entities || !edict || (active && !active->Suspended()))
-				return nullptr;
-			auto* unknown = ReadAt<void*>(reinterpret_cast<std::uintptr_t>(edict) + state.edictUnknown);
-			auto* entity = unknown ? static_cast<std::byte*>(CallSlot(unknown, entities->Binary().getBaseEntitySlot)) : nullptr;
-			if (!entity)
+			auto* unknown = entities && edict ? ReadAt<void*>(reinterpret_cast<std::uintptr_t>(edict) + Current().edictUnknown) : nullptr;
+			return unknown ? static_cast<std::byte*>(CallSlot(unknown, entities->Binary().getBaseEntitySlot)) : nullptr;
+		}
+
+		/// The entity, if it's far and not in a frame already
+		std::byte* IfFar(std::byte* entity)
+		{
+			auto* entities = TrackedEntities();
+			if (!entities || !entity)
 				return nullptr;
 			bool dirty = entities->AbsTransformDirty(entity);
 			if ((!dirty && !vphysics::IsFar(math::Vector3d(*entities->AbsOrigin(entity)))) ||
 				!entities->Origins().Tracks(entities->AbsOrigin(entity)))
+				return nullptr;
+			auto* active = EntityFrame::Active();
+			if (active && !active->Suspended())
 				return nullptr;
 			if (dirty)
 				reinterpret_cast<void (*)(std::byte*)>(entities->Binary().calcAbsolutePosition)(entity);
@@ -71,7 +75,8 @@ namespace gmx::server
 		void SolidMovedHook(void* engine, std::byte* edict, void* collideable, const math::Vector3f* previous, bool accurate)
 		{
 			auto original = Current().originalSolid;
-			auto* entity = FarEntity(edict);
+			// every awake prop comes through here each tick
+			auto* entity = IfFar(OuterOf(collideable));
 			auto bounds = entity ? FarSurroundingBounds(entity, collideable) : std::nullopt;
 			if (!bounds)
 				return original(engine, edict, collideable, previous, accurate);
@@ -100,7 +105,7 @@ namespace gmx::server
 		void TriggerMovedHook(void* engine, std::byte* edict, bool accurate)
 		{
 			auto original = Current().originalTrigger;
-			auto* entity = FarEntity(edict);
+			auto* entity = IfFar(EntityOf(edict));
 			if (!entity)
 				return original(engine, edict, accurate);
 			auto& entities = *TrackedEntities();

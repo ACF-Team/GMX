@@ -31,6 +31,9 @@ namespace gmx::server
 	/// For an animating entity: its bones, posed again the next time they're asked for. False if it has none GMX knows
 	bool PoseBonesAgain(std::byte* entity);
 
+	/// The entity a CCollisionProperty is of. Null for any other collideable
+	std::byte* OuterOf(void* collideable);
+
 	/// A far entity's surrounding bounds, worked out again if they're dirty
 	std::optional<partition::Bounds> FarSurroundingBounds(std::byte* entity, void* collideable);
 

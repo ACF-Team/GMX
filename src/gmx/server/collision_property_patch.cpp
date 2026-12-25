@@ -196,6 +196,15 @@ namespace gmx::server
 
 	}
 
+	std::byte* OuterOf(void* collideable)
+	{
+		const auto& state = Current();
+		auto vtable = collideable ? ReadAt<std::uintptr_t>(reinterpret_cast<std::uintptr_t>(collideable)) : 0;
+		if (!vtable || (vtable != state.vtable && vtable != state.networkedVTable))
+			return nullptr;
+		return ReadAt<std::byte*>(reinterpret_cast<std::uintptr_t>(collideable) + state.outer);
+	}
+
 	std::optional<partition::Bounds> FarSurroundingBounds(std::byte* entity, void* collideable)
 	{
 		const auto& state = Current();

@@ -27,12 +27,16 @@ namespace gmx::lua
 		/// From the addon's lua folder, "lua/wire/wireshared.lua"
 		std::string_view file;
 		std::span<const SourceEdit> edits;
+		/// Only in versions that hold GMX's positions by themselves
+		std::string_view fixedBy = {};
 	};
 
 	std::span<const AddonFix> AddonFixes();
 
 	/// Chunk names are the file's path, from wherever the game found it: "addons/wire/lua/...", "lua/...", "@lua/..."
 	bool FixesChunk(const AddonFix& fix, std::string_view chunk);
+
+	bool NeedsFix(const AddonFix& fix, std::string_view source);
 
 	/// Nothing when an edit's text isn't there exactly once
 	std::optional<std::string> ApplyFix(const AddonFix& fix, std::string_view source);

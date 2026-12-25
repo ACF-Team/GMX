@@ -75,7 +75,7 @@ namespace gmx::lua
 			AddonFix{"Wiremod", "lua/entities/gmod_wire_cameracontroller.lua", WireCameraController},
 			AddonFix{"Wiremod", "lua/entities/gmod_wire_egp/lib/objects/3dtracker.lua", EgpTracker},
 			AddonFix{"StarfallEx", "lua/starfall/sflib.lua", StarfallLib},
-			AddonFix{"Improved Clipping", "lua/weapons/gmod_tool/stools/improved_clipping.lua", ImprovedClipping},
+			AddonFix{"Improved Clipping", "lua/weapons/gmod_tool/stools/improved_clipping.lua", ImprovedClipping, "ImprovedClipping.WriteVector("},
 			AddonFix{"Precision Alignment", "lua/weapons/gmod_tool/stools/precision_align.lua", PrecisionAlignTool},
 			AddonFix{"Precision Alignment", "lua/weapons/gmod_tool/stools/precision_align/ui.lua", PrecisionAlignPanel},
 		};
@@ -96,6 +96,8 @@ namespace gmx::lua
 			{
 				if (!FixesChunk(fix, chunk))
 					continue;
+				if (!NeedsFix(fix, source))
+					return std::nullopt;
 				auto fixed = ApplyFix(fix, source);
 				if (!fixed)
 				{
@@ -122,6 +124,11 @@ namespace gmx::lua
 			return true;
 		auto before = chunk[chunk.size() - fix.file.size() - 1];
 		return before == '/' || before == '\\' || before == '@';
+	}
+
+	bool NeedsFix(const AddonFix& fix, std::string_view source)
+	{
+		return fix.fixedBy.empty() || !source.contains(fix.fixedBy);
 	}
 
 	std::optional<std::string> ApplyFix(const AddonFix& fix, std::string_view source)

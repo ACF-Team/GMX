@@ -43,6 +43,15 @@ namespace
 		EXPECT_FALSE(lua::ApplyFix(Fix, "clamp(x, -16384, 16384) clamp(x, -16384, 16384) net.WriteFloat( pos.x )"));
 	}
 
+	TEST(AddonFixes, KnowsAVersionThatNeedsNoFix)
+	{
+		auto fix = Fix;
+		EXPECT_TRUE(lua::NeedsFix(fix, "test.WriteVector(pos)"));
+		fix.fixedBy = "test.WriteVector(";
+		EXPECT_FALSE(lua::NeedsFix(fix, "test.WriteVector(pos)"));
+		EXPECT_TRUE(lua::NeedsFix(fix, "net.WriteFloat( pos.x )"));
+	}
+
 	TEST(AddonFixes, FileNamesAreFromTheLuaFolder)
 	{
 		for (const auto& fix : lua::AddonFixes())
@@ -80,7 +89,7 @@ namespace
 				std::ifstream file(path, std::ios::binary);
 				std::stringstream source;
 				source << file.rdbuf();
-				EXPECT_TRUE(lua::ApplyFix(fix, source.str())) << path;
+				EXPECT_TRUE(!lua::NeedsFix(fix, source.str()) || lua::ApplyFix(fix, source.str())) << path;
 			}
 			if (!found)
 				std::printf("%s isn't installed\n", std::string(fix.file).c_str());

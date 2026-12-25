@@ -7,6 +7,7 @@
 #include <expected>
 #include <filesystem>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <string>
 #include <vector>
@@ -27,6 +28,21 @@ namespace gmx::updater
 	bool CanShowWindow();
 	/// Text goes to the terminal it was started from, if any
 	void UseConsole();
+
+	/// A text box of the system's own over all of a native window, null where the window's library has to do
+	class TextBox
+	{
+	public:
+		virtual ~TextBox() = default;
+		virtual std::string Text() const = 0;
+		virtual void SetText(const std::string& text) = 0;
+	};
+	std::unique_ptr<TextBox> MakeTextBox(void* window, const std::string& text);
+
+	/// Whether ChooseFolder has a picker of the system's own
+	bool HasFolderPicker();
+	/// Waits for it, with owner out of use meanwhile. Nullopt when it's cancelled
+	std::optional<std::filesystem::path> ChooseFolder(void* owner, const std::string& title, const std::filesystem::path& start);
 
 	/// False if it's still running after timeout
 	bool WaitForExit(std::uint64_t pid, std::chrono::seconds timeout);

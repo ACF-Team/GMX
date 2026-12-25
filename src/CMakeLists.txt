@@ -271,7 +271,7 @@ add_executable(gmx_updater
 )
 if(WIN32)
 	target_sources(gmx_updater PRIVATE updater/system_windows.cpp)
-	target_link_libraries(gmx_updater PRIVATE winhttp shell32 advapi32)
+	target_link_libraries(gmx_updater PRIVATE winhttp shell32 advapi32 comctl32 ole32 uuid gdi32 user32)
 	# a window, with main as its entry
 	set_target_properties(gmx_updater PROPERTIES WIN32_EXECUTABLE TRUE)
 	target_link_options(gmx_updater PRIVATE /ENTRY:mainCRTStartup)

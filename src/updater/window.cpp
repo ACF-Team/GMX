@@ -7,11 +7,14 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstdlib>
 #include <format>
 #include <fstream>
 #include <iterator>
+#include <memory>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 namespace gmx::updater
@@ -75,6 +78,17 @@ namespace gmx::updater
 		constexpr int Margin = 16;
 		constexpr auto Frame = std::chrono::milliseconds(15);
 
+		/// The system's window behind a widget, where it's used
+		void* NativeOf(MwWidget widget)
+		{
+#if defined(_WIN32)
+			return widget->lowlevel->gdi.hWnd;
+#else
+			(void)widget;
+			return nullptr;
+#endif
+		}
+
 		std::string KindLabel(update::Kind kind)
 		{
 			switch (kind)
@@ -96,6 +110,11 @@ namespace gmx::updater
 			// the installer's
 			std::vector<MwWidget> asking;
 			MwWidget folder = nullptr;
+			/// Over folder, where the system has one
+			std::unique_ptr<TextBox> folderBox;
+			/// The library's own picker, while it's open
+			MwWidget chooser = nullptr;
+			bool choosing = false;
 			MwWidget kind = nullptr;
 			MwWidget message = nullptr;
 
@@ -154,6 +173,7 @@ namespace gmx::updater
 				asking.push_back(Add(MwLabelClass, Margin, 48, Width - 2 * Margin, 18, "Folder"));
 				folder = Add(MwEntryClass, Margin, 70, Width - 2 * Margin - 30, 26, TextFromPath(suggested).c_str());
 				asking.push_back(folder);
+				folderBox = MakeTextBox(NativeOf(folder), TextFromPath(suggested));
 				auto* browse = Add(MwButtonClass, Width - Margin - 26, 70, 26, 26, "...");
 				asking.push_back(browse);
 				asking.push_back(Add(MwLabelClass, Margin, 106, Width - 2 * Margin, 18, "Install for"));
@@ -177,8 +197,39 @@ namespace gmx::updater
 				MwAddUserHandler(cancel, MwNactivateHandler, &OnCancel, this);
 			}
 
+			/// It closes itself, and doesn't say so
+			bool ChooserOpen() const
+			{
+				bool open = false;
+				auto* children = MwGetChildren(window);
+				for (auto* child = children; child && *child; ++child)
+					open = open || *child == chooser;
+				std::free(children);
+				return chooser && open;
+			}
+
+			std::string FolderText() const
+			{
+				if (folderBox)
+					return folderBox->Text();
+				const char* text = MwGetString(folder, MwNtext);
+				return text ? text : "";
+			}
+
+			void SetFolder(const std::filesystem::path& path)
+			{
+				if (folderBox)
+					folderBox->SetText(TextFromPath(path));
+				else
+					MwSetString(folder, MwNtext, TextFromPath(path).c_str());
+				ChooseKindFor(path);
+			}
+
 			void Start(Job job)
 			{
+				folderBox.reset();
+				if (ChooserOpen())
+					MwDestroyWidget(chooser);
 				if (!job.zip)
 					job.zip = zip;
 				for (auto* widget : asking)
@@ -224,25 +275,34 @@ namespace gmx::updater
 			static void MWAPI OnBrowse(MwWidget, void* user, void*)
 			{
 				auto* ui = static_cast<Ui*>(user);
-				auto* chooser = MwDirectoryChooser(ui->window, "Garry's Mod folder");
-				MwAddUserHandler(chooser, MwNdirectoryChosenHandler, &OnChosen, ui);
+				if (HasFolderPicker())
+				{
+					// clicks from before it opened still come
+					if (std::exchange(ui->choosing, true))
+						return;
+					if (auto path = ChooseFolder(NativeOf(ui->window), "Garry's Mod folder", PathFromText(ui->FolderText())))
+						ui->SetFolder(*path);
+					ui->choosing = false;
+					return;
+				}
+				if (ui->ChooserOpen())
+					return;
+				ui->chooser = MwDirectoryChooser(ui->window, "Garry's Mod folder");
+				MwAddUserHandler(ui->chooser, MwNdirectoryChosenHandler, &OnChosen, ui);
 			}
 
 			static void MWAPI OnChosen(MwWidget, void* user, void* call)
 			{
 				auto* ui = static_cast<Ui*>(user);
 				const auto* path = static_cast<const char*>(call);
-				if (!path)
-					return;
-				MwSetString(ui->folder, MwNtext, path);
-				ui->ChooseKindFor(PathFromText(path));
+				if (path)
+					ui->SetFolder(PathFromText(path));
 			}
 
 			static void MWAPI OnInstall(MwWidget, void* user, void*)
 			{
 				auto* ui = static_cast<Ui*>(user);
-				const char* text = MwGetString(ui->folder, MwNtext);
-				auto root = PathFromText(text ? text : "");
+				auto root = PathFromText(ui->FolderText());
 				auto chosen = MwGetInteger(ui->kind, MwNvalue);
 				if (chosen < 0 || chosen >= static_cast<int>(ui->kinds.size()))
 					chosen = 0;

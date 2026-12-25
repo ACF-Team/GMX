@@ -1,7 +1,9 @@
 #include "updater/system.h"
 
 #include <windows.h>
+#include <commctrl.h>
 #include <shellapi.h>
+#include <shobjidl.h>
 #include <winhttp.h>
 
 #include <cstdio>
@@ -56,6 +58,147 @@ namespace gmx::updater
 				return std::nullopt;
 			return std::filesystem::path(buffer);
 		}
+	}
+
+	namespace
+	{
+		constexpr int TextMargin = 4;
+
+		class EditBox final : public TextBox
+		{
+		public:
+			EditBox(HWND parent, const std::string& text)
+			{
+				RECT area{};
+				GetClientRect(parent, &area);
+				// Derma's font
+				font_ = CreateFontW(-13, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
+					DEFAULT_PITCH | FF_DONTCARE, L"Tahoma");
+				edit_ = CreateWindowExW(0, L"EDIT", Wide(text).c_str(), WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL, TextMargin, 0, 0, 0, parent, nullptr,
+					GetModuleHandleW(nullptr), nullptr);
+				if (!edit_)
+					return;
+				SendMessageW(edit_, WM_SETFONT, reinterpret_cast<WPARAM>(font_), FALSE);
+				// in the middle: an edit control has its text at its top
+				HDC dc = GetDC(edit_);
+				auto* before = SelectObject(dc, font_);
+				TEXTMETRICW metrics{};
+				GetTextMetricsW(dc, &metrics);
+				SelectObject(dc, before);
+				ReleaseDC(edit_, dc);
+				const int height = metrics.tmHeight + 1;
+				MoveWindow(edit_, TextMargin, (area.bottom - height) / 2, area.right - 2 * TextMargin, height, TRUE);
+				SetWindowSubclass(edit_, &Keys, 0, 0);
+				SetWindowSubclass(parent, &Behind, 0, reinterpret_cast<DWORD_PTR>(edit_));
+				parent_ = parent;
+				SetText(text);
+			}
+			~EditBox() override
+			{
+				if (IsWindow(parent_))
+					RemoveWindowSubclass(parent_, &Behind, 0);
+				if (IsWindow(edit_))
+					DestroyWindow(edit_);
+				DeleteObject(font_);
+			}
+
+			bool Made() const { return edit_ != nullptr; }
+
+			std::string Text() const override
+			{
+				std::wstring text(static_cast<std::size_t>(GetWindowTextLengthW(edit_)) + 1, L'\0');
+				text.resize(static_cast<std::size_t>(GetWindowTextW(edit_, text.data(), static_cast<int>(text.size()))));
+				return Narrow(text);
+			}
+
+			void SetText(const std::string& text) override
+			{
+				auto wide = Wide(text);
+				SetWindowTextW(edit_, wide.c_str());
+				// the folder's own name is at the end
+				SendMessageW(edit_, EM_SETSEL, wide.size(), static_cast<LPARAM>(wide.size()));
+			}
+
+		private:
+			/// Ctrl+A isn't an edit control's own on every Windows
+			static LRESULT CALLBACK Keys(HWND window, UINT message, WPARAM wide, LPARAM lengthy, UINT_PTR, DWORD_PTR)
+			{
+				constexpr WPARAM ControlA = 1;
+				if (message == WM_CHAR && wide == ControlA)
+				{
+					SendMessageW(window, EM_SETSEL, 0, -1);
+					return 0;
+				}
+				return DefSubclassProc(window, message, wide, lengthy);
+			}
+
+			/// The library draws over what's in its windows: the edit control goes on top again
+			static LRESULT CALLBACK Behind(HWND window, UINT message, WPARAM wide, LPARAM lengthy, UINT_PTR, DWORD_PTR edit)
+			{
+				const LRESULT result = DefSubclassProc(window, message, wide, lengthy);
+				if (message == WM_PAINT)
+					RedrawWindow(reinterpret_cast<HWND>(edit), nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_FRAME);
+				return result;
+			}
+
+			HWND parent_ = nullptr;
+			HWND edit_ = nullptr;
+			HFONT font_ = nullptr;
+		};
+
+		template <class T>
+		struct Released
+		{
+			T* pointer = nullptr;
+			~Released()
+			{
+				if (pointer)
+					pointer->Release();
+			}
+		};
+	}
+
+	std::unique_ptr<TextBox> MakeTextBox(void* window, const std::string& text)
+	{
+		auto box = std::make_unique<EditBox>(static_cast<HWND>(window), text);
+		if (!box->Made())
+			return nullptr;
+		return box;
+	}
+
+	bool HasFolderPicker()
+	{
+		return true;
+	}
+
+	std::optional<std::filesystem::path> ChooseFolder(void* owner, const std::string& title, const std::filesystem::path& start)
+	{
+		const bool initialized = SUCCEEDED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE));
+		std::optional<std::filesystem::path> chosen;
+		{
+			Released<IFileOpenDialog> dialog;
+			if (SUCCEEDED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dialog.pointer))))
+			{
+				FILEOPENDIALOGOPTIONS options = 0;
+				dialog.pointer->GetOptions(&options);
+				dialog.pointer->SetOptions(options | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST);
+				dialog.pointer->SetTitle(Wide(title).c_str());
+				Released<IShellItem> folder;
+				if (!start.empty() && SUCCEEDED(SHCreateItemFromParsingName(start.c_str(), nullptr, IID_PPV_ARGS(&folder.pointer))))
+					dialog.pointer->SetFolder(folder.pointer);
+				Released<IShellItem> result;
+				PWSTR path = nullptr;
+				if (SUCCEEDED(dialog.pointer->Show(static_cast<HWND>(owner))) && SUCCEEDED(dialog.pointer->GetResult(&result.pointer)) &&
+					SUCCEEDED(result.pointer->GetDisplayName(SIGDN_FILESYSPATH, &path)))
+				{
+					chosen = std::filesystem::path(path);
+					CoTaskMemFree(path);
+				}
+			}
+		}
+		if (initialized)
+			CoUninitialize();
+		return chosen;
 	}
 
 	void Initialize(int, char**)

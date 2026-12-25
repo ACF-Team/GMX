@@ -93,6 +93,21 @@ namespace gmx::updater
 		return std::string(value);
 	}
 
+	std::unique_ptr<TextBox> MakeTextBox(void*, const std::string&)
+	{
+		return nullptr;
+	}
+
+	bool HasFolderPicker()
+	{
+		return false;
+	}
+
+	std::optional<std::filesystem::path> ChooseFolder(void*, const std::string&, const std::filesystem::path&)
+	{
+		return std::nullopt;
+	}
+
 	bool CanShowWindow()
 	{
 		auto display = Environment("DISPLAY");

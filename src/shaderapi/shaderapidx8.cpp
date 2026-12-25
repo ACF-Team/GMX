@@ -7886,7 +7886,9 @@ void CShaderAPIDx8::SetRenderTargetEx( int nRenderTargetID, ShaderAPITextureHand
 		}
 		else
 		{	
-			HRESULT hr = ((CVkTexture*)tex.GetTexture())->GetSurfaceLevel( 0, &pZSurface );
+			// null when its format couldn't be made
+			if ( tex.GetTexture() )
+				((CVkTexture*)tex.GetTexture())->GetSurfaceLevel( 0, &pZSurface );
 		}
 
 		if ( !pZSurface )

@@ -106,6 +106,8 @@ struct VkFormatInfo_t
 };
 
 const VkFormatInfo_t *VkFormatInfo( D3DFORMAT fmt );
+/// The 24-bit depth formats are kept as float, before anything is made
+void VkUseFloatDepth( bool bUse );
 
 //-----------------------------------------------------------------------------
 // Refcounted base, D3D9 style lifetime without COM

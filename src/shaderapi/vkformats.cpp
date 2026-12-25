@@ -53,8 +53,31 @@ static const VkFormatInfo_t s_Formats[] = {
 	{ VKFMT_NULL,			VK_FORMAT_R8_UNORM,				VK_FORMAT_UNDEFINED,			IDENT,						1, 1, false, false },
 };
 
+// The 24-bit depth formats on cards without them (AMD's). Vulkan has one of each pair everywhere
+static const VkFormatInfo_t s_FloatDepth[] = {
+	{ D3DFMT_D24S8,			VK_FORMAT_D32_SFLOAT_S8_UINT,	VK_FORMAT_UNDEFINED,			IDENT,						4, 1, true, true },
+	{ D3DFMT_D24X8,			VK_FORMAT_D32_SFLOAT,			VK_FORMAT_UNDEFINED,			IDENT,						4, 1, true, false },
+	{ VKFMT_INTZ,			VK_FORMAT_D32_SFLOAT_S8_UINT,	VK_FORMAT_UNDEFINED,			IDENT,						4, 1, true, true },
+	{ VKFMT_DF24,			VK_FORMAT_D32_SFLOAT,			VK_FORMAT_UNDEFINED,			IDENT,						4, 1, true, false },
+};
+
+static bool s_bFloatDepth = false;
+
+void VkUseFloatDepth( bool bUse )
+{
+	s_bFloatDepth = bUse;
+}
+
 const VkFormatInfo_t *VkFormatInfo( D3DFORMAT fmt )
 {
+	if ( s_bFloatDepth )
+	{
+		for ( const VkFormatInfo_t &f : s_FloatDepth )
+		{
+			if ( f.d3d == fmt )
+				return &f;
+		}
+	}
 	for ( const VkFormatInfo_t &f : s_Formats )
 	{
 		if ( f.d3d == fmt )

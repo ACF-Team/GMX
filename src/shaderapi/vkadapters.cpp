@@ -289,6 +289,15 @@ bool CVkAdapters::Init()
 		Warning( "vulkan: no Vulkan 1.3 device drives a monitor\n" );
 		return false;
 	}
+
+	bool bFloatDepth = false;
+	for ( int i = 0; i < m_Adapters.Count(); i++ )
+	{
+		for ( VkFormat format : { VK_FORMAT_D24_UNORM_S8_UINT, VK_FORMAT_X8_D24_UNORM_PACK32 } )
+			bFloatDepth |= !FormatSupported( i, format, VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT, VK_IMAGE_TYPE_2D,
+				VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT );
+	}
+	VkUseFloatDepth( bFloatDepth );
 	return true;
 }
 
@@ -442,6 +451,10 @@ HRESULT CVkAdapters::CheckDeviceType( UINT adapter, D3DDEVTYPE type, D3DFORMAT a
 
 bool CVkAdapters::FormatSupported( UINT adapter, VkFormat format, VkFormatFeatureFlags features, VkImageType type, VkImageUsageFlags usage )
 {
+	// test aid: a card without the 24-bit depth formats
+	static const bool s_bNo24 = CommandLine()->FindParm( "-gmx_test_no_d24" ) != 0;
+	if ( s_bNo24 && ( format == VK_FORMAT_D24_UNORM_S8_UINT || format == VK_FORMAT_X8_D24_UNORM_PACK32 ) )
+		return false;
 	VkFormatProperties props;
 	vkGetPhysicalDeviceFormatProperties( m_Adapters[adapter].physical, format, &props );
 	if ( ( props.optimalTilingFeatures & features ) != features )

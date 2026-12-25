@@ -236,15 +236,15 @@ namespace gmx::client
 							state.deviceDepth[c] = texture;
 						}
 					});
-				if (!state.depth[c])
+				// without a device texture there's nothing to draw into
+				if (!state.depth[c] || !state.deviceDepth[c])
 					return false;
 			}
 			if (!state.dummy)
 				return false;
 			state.failed = false;
 			state.made = true;
-			Log::Info("sun shadows: {} cascades of {}x{}{}", SunCascades, resolution, resolution,
-				state.deviceDepth[0] ? "" : ", their device textures weren't seen, so they can't be checked");
+			Log::Info("sun shadows: {} cascades of {}x{}", SunCascades, resolution, resolution);
 			return true;
 		}
 

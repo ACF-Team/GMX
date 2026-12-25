@@ -12,6 +12,7 @@
 #include "gmx/platform/process.h"
 
 #include <algorithm>
+#include <bit>
 #include <chrono>
 #include <cmath>
 #include <cstring>
@@ -102,6 +103,12 @@ namespace gmx::client
 		} sunInfo;
 		/// gpGlobals
 		std::byte* const* clientGlobals = nullptr;
+
+		/// A D24S8 texel's depth. Cards without the format keep a float, whose top byte is only 0 next to nothing
+		float DepthOf(std::uint32_t texel)
+		{
+			return texel >> 24 ? std::bit_cast<float>(texel) : static_cast<float>(texel / 16777215.0);
+		}
 
 		template <class Fn>
 		Fn Virtual(void* object, int slot)
@@ -339,7 +346,7 @@ namespace gmx::client
 							{
 								const auto* row = reinterpret_cast<const std::uint32_t*>(static_cast<const std::byte*>(locked.pBits) + static_cast<std::size_t>(y) * locked.Pitch);
 								for (int x = 0; x < side; ++x)
-									out[static_cast<std::size_t>(y) * side + static_cast<std::size_t>(x)] = static_cast<float>((row[x] & 0xFFFFFF) / 16777215.0);
+									out[static_cast<std::size_t>(y) * side + static_cast<std::size_t>(x)] = DepthOf(row[x]);
 							}
 							memory->UnlockRect();
 						}

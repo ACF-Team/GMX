@@ -5,9 +5,11 @@
 #include "gmx/mirror/mirror.h"
 #include "gmx/server/entities.h"
 #include "gmx/server/lua_wrapping.h"
+#include "gmx/vphysics/constraint_frames.h"
 #include "gmx/vphysics/contact_point_patch.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 #include <map>
 #include <optional>
@@ -158,6 +160,57 @@ namespace gmx::server
 
 	namespace
 	{
+		// a hoverball's height, a coordinate somebody networks on its own
+		const Store Numbers[] = {
+			{"Entity", "SetDTFloat", "GetDTFloat", Owner::Entity, Key::Argument},
+			{"Entity", "SetNWFloat", "GetNWFloat", Owner::Entity, Key::Argument, "SetNetworkedFloat", "GetNetworkedFloat"},
+			{"Entity", "SetNW2Float", "GetNW2Float", Owner::Entity, Key::Argument, "SetNetworked2Float", "GetNetworked2Float"},
+		};
+
+		std::map<Slot, double>& KeptNumbers()
+		{
+			static std::map<Slot, double> kept;
+			return kept;
+		}
+
+		bool FarNumber(double value)
+		{
+			return std::abs(value) >= vphysics::FarFromOrigin && std::isfinite(value);
+		}
+
+		int NumberSetter(lua_State* L)
+		{
+			const auto& api = Lua();
+			double value = api.type(L, 3) == lua::Number ? api.tonumber(L, 3) : 0.0;
+			if (!FarNumber(value) || static_cast<double>(static_cast<float>(value)) == value)
+				return CallOriginal(L);
+			auto slot = SlotOf(L, *static_cast<const Store*>(api.touserdata(L, Data)));
+			int results = CallOriginal(L);
+			auto& kept = KeptNumbers();
+			if (kept.size() >= MaxKept)
+				kept.clear();
+			if (slot)
+				kept[*slot] = value;
+			return results;
+		}
+
+		int NumberGetter(lua_State* L)
+		{
+			const auto& api = Lua();
+			auto slot = KeptNumbers().empty() ? std::nullopt : SlotOf(L, *static_cast<const Store*>(api.touserdata(L, Data)));
+			int results = CallOriginal(L);
+			if (!slot || results < 1 || api.type(L, -1) != lua::Number || !FarNumber(api.tonumber(L, -1)))
+				return results;
+			auto found = KeptNumbers().find(*slot);
+			if (found == KeptNumbers().end() || static_cast<float>(found->second) != static_cast<float>(api.tonumber(L, -1)))
+				return results;
+			api.pushnumber(L, found->second);
+			return 1;
+		}
+	}
+
+	namespace
+	{
 		// CTakeDamageInfo: force, then these
 		constexpr std::ptrdiff_t DamagePositionField = 0x0C;
 		constexpr std::ptrdiff_t ReportedPositionField = 0x18;
@@ -228,6 +281,13 @@ namespace gmx::server
 			wrap(store.meta, store.getter, &Getter, store);
 			wrap(store.meta, store.aliasSetter, &Setter, store);
 			wrap(store.meta, store.aliasGetter, &Getter, store);
+		}
+		for (const auto& store : Numbers)
+		{
+			wrap(store.meta, store.setter, &NumberSetter, store);
+			wrap(store.meta, store.getter, &NumberGetter, store);
+			wrap(store.meta, store.aliasSetter, &NumberSetter, store);
+			wrap(store.meta, store.aliasGetter, &NumberGetter, store);
 		}
 		if (!missing.empty())
 			return std::unexpected(missing);

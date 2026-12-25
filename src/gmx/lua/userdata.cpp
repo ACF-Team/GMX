@@ -174,6 +174,13 @@ namespace gmx::lua
 		Set(value);
 	}
 
+	std::array<std::uint32_t, 16> MatrixRef::FloatBits() const
+	{
+		std::array<std::uint32_t, 16> bits;
+		std::memcpy(bits.data(), floats_, sizeof(bits));
+		return bits;
+	}
+
 	void PushMatrix(const Api& api, lua_State* L, const math::Matrix4x4d& value, int metatable)
 	{
 		if (metatable < 0 && metatable > RegistryIndex)

@@ -50,6 +50,7 @@ namespace gmx::server
 			{.meta = "Entity", .name = "GetAttachment", .fields = true},
 			{.meta = "Entity", .name = "GetBonePosition", .results = Arg(1)},
 			{.meta = "Entity", .name = "GetBoneMatrix"},
+			{.meta = "Entity", .name = "CopyBoneMatrix", .matrices = Arg(3)},
 			{.meta = "Entity", .name = "GetWorldTransformMatrix"},
 			{.meta = "Entity", .name = "WorldSpaceAABB", .results = Args({1, 2})},
 			{.meta = "Entity", .name = "IsPointInBounds", .points = Arg(2)},
@@ -115,15 +116,20 @@ namespace gmx::server
 			vector.Set(frame.Absolute(floats));
 		}
 
+		void Convert(const lua::MatrixRef& matrix, const EntityFrame& frame)
+		{
+			auto relative = mirror::Narrow(matrix.Translation());
+			auto largest = std::max({std::abs(frame.Origin().x), std::abs(frame.Origin().y), std::abs(frame.Origin().z)});
+			if (std::max({std::abs(relative.x), std::abs(relative.y), std::abs(relative.z)}) <= largest * 0.5)
+				matrix.SetTranslation(frame.Absolute(relative));
+		}
+
 		void ConvertResult(lua_State* L, int index, const EntityFrame& frame, bool point, bool fields)
 		{
 			const auto& api = Lua();
 			if (auto matrix = lua::MatrixRef::At(api, L, index))
 			{
-				auto relative = mirror::Narrow(matrix->Translation());
-				auto largest = std::max({std::abs(frame.Origin().x), std::abs(frame.Origin().y), std::abs(frame.Origin().z)});
-				if (std::max({std::abs(relative.x), std::abs(relative.y), std::abs(relative.z)}) <= largest * 0.5)
-					matrix->SetTranslation(frame.Absolute(relative));
+				Convert(*matrix, frame);
 				return;
 			}
 			if (point)
@@ -271,11 +277,24 @@ namespace gmx::server
 					}
 				}
 
+				// an output, left alone when there's nothing to write
+				std::vector<std::pair<lua::MatrixRef, std::array<std::uint32_t, 16>>> outputs;
+				for (int i = 1; i <= arguments; ++i)
+				{
+					if (auto matrix = Has(spec.matrices, i) ? lua::MatrixRef::At(api, L, i) : std::nullopt)
+						outputs.emplace_back(*matrix, matrix->FloatBits());
+				}
+
 				// Lua's calls stepped out of any frame on the way in
 				engine::QueryFrame queries(frame->Origin());
 				ok = CallOriginalInFrame(L, results);
 				for (const auto& [vector, value] : moved)
 					vector.Set(value);
+				for (const auto& [matrix, before] : outputs)
+				{
+					if (matrix.FloatBits() != before)
+						Convert(matrix, *frame);
+				}
 				if (ok)
 				{
 					for (int i = 1; i <= results; ++i)

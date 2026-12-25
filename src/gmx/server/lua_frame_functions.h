@@ -27,6 +27,8 @@ namespace gmx::server
 		std::uint32_t results = 0;
 		/// Bit n: argument n is a table whose Src, Pos, StartPos and HitPos are world points (a bullet)
 		std::uint32_t tables = 0;
+		/// Bit n: argument n is a VMatrix it writes a world transform into
+		std::uint32_t matrices = 0;
 		/// Table results' Pos, HitPos and StartPos are world points
 		bool fields = false;
 		/// The frame is at the entity in argument 1; otherwise at the first world point

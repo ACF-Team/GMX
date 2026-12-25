@@ -93,6 +93,7 @@ namespace gmx::client
 		constexpr Spec Attachment{.resultFields = {"Pos"}};
 		constexpr Spec Damage(std::uint8_t arguments, std::uint8_t results = 0) { return {.arguments = arguments, .results = results, .zeroIsNone = true}; }
 		constexpr Spec TakesMatrix(std::uint8_t arguments) { return {.matrixArguments = arguments}; }
+		constexpr Spec GivesMatrix(std::uint8_t results) { return {.matrixResults = results}; }
 		constexpr Spec Draws(std::uint8_t arguments) { return {.space = Space::Drawn, .arguments = arguments}; }
 
 		struct Wrapped
@@ -127,6 +128,8 @@ namespace gmx::client
 			{"PhysObj", "ApplyForceOffset", Takes(At(3))},
 			{"PhysObj", "CalculateForceOffset", Takes(At(3))},
 			{"PhysObj", "GetVelocityAtPoint", Takes(At(2))},
+			{"PhysObj", "GetPositionMatrix", GivesMatrix(At(1))},
+			{"PhysObj", "GetShadowPos", Gives(At(1))},
 			{"Vector", "ToScreen", Seen(At(1))},
 			{"CLuaEmitter", "Add", Takes(At(3))},
 			{"CLuaEmitter", "SetPos", Takes(At(2))},
@@ -459,6 +462,58 @@ namespace gmx::client
 			int results = wrapping::CallOriginal(L);
 			if (auto matrix = results >= 1 ? lua::MatrixRef::At(api, L, 1) : std::nullopt)
 				matrix->SetTranslation(BoneInWorld(handle, bone, matrix->Translation(), from));
+			return results;
+		}
+
+		/// Entity:CopyBoneMatrix(bone, matrix) writes into the matrix, and leaves it alone without that bone
+		int CopyBoneMatrixWrapper(lua::lua_State* L)
+		{
+			const auto& api = wrapping::Lua();
+			auto matrix = engine::ClientFrame() ? lua::MatrixRef::At(api, L, 3) : std::nullopt;
+			if (!matrix)
+				return wrapping::CallOriginal(L);
+			auto handle = lua::EntityHandleAt(api, L, 1);
+			int bone = static_cast<int>(api.tonumber(L, 2));
+			auto from = FrameOf(api, L);
+			auto before = matrix->FloatBits();
+			int results = wrapping::CallOriginal(L);
+			if (matrix->FloatBits() != before)
+				matrix->SetTranslation(BoneInWorld(handle, bone, matrix->Translation(), from));
+			return results;
+		}
+
+		/// Entity:GetParentWorldTransformMatrix(), the identity without a parent
+		int ParentTransformWrapper(lua::lua_State* L)
+		{
+			const auto& api = wrapping::Lua();
+			auto from = FrameOf(api, L);
+			if (!from)
+				return wrapping::CallOriginal(L);
+			int top = api.gettop(L);
+			bool parented = wrapping::CallMethod(L, "GetMoveParent", 1) && lua::EntityHandleAt(api, L, -1).value_or(InvalidHandle) != InvalidHandle;
+			api.settop(L, top);
+			int results = wrapping::CallOriginal(L);
+			if (auto matrix = parented && results >= 1 ? lua::MatrixRef::At(api, L, 1) : std::nullopt)
+				matrix->SetTranslation(matrix->Translation() + *from);
+			return results;
+		}
+
+		/// cam.GetViewMatrix() turns world positions into the view's
+		int ViewMatrixWrapper(lua::lua_State* L)
+		{
+			auto frame = Moved();
+			int results = wrapping::CallOriginal(L);
+			if (!frame || !InWorld(Space::View3D))
+				return results;
+			auto origin = DrawingOrigin(*frame);
+			if (auto matrix = results >= 1 ? lua::MatrixRef::At(wrapping::Lua(), L, 1) : std::nullopt)
+			{
+				auto value = matrix->Get();
+				math::Vector3d turned;
+				for (std::size_t row = 0; row < 3; ++row)
+					turned[row] = value.m[row][0] * origin.x + value.m[row][1] * origin.y + value.m[row][2] * origin.z;
+				matrix->SetTranslation(value.Translation() - turned);
+			}
 			return results;
 		}
 
@@ -966,6 +1021,21 @@ namespace gmx::client
 				++missing;
 			}
 			if (auto wrapped = wrapping::WrapWith(*api, L, "Entity", "GetBoneMatrix", &BoneMatrixWrapper, nullptr); !wrapped)
+			{
+				Log::Warning("client lua: not wrapped: {}", wrapped.error());
+				++missing;
+			}
+			if (auto wrapped = wrapping::WrapWith(*api, L, "Entity", "CopyBoneMatrix", &CopyBoneMatrixWrapper, nullptr); !wrapped)
+			{
+				Log::Warning("client lua: not wrapped: {}", wrapped.error());
+				++missing;
+			}
+			if (auto wrapped = wrapping::WrapWith(*api, L, "Entity", "GetParentWorldTransformMatrix", &ParentTransformWrapper, nullptr); !wrapped)
+			{
+				Log::Warning("client lua: not wrapped: {}", wrapped.error());
+				++missing;
+			}
+			if (auto wrapped = wrapping::WrapLibraryWith(*api, L, "cam", "GetViewMatrix", &ViewMatrixWrapper, nullptr); !wrapped)
 			{
 				Log::Warning("client lua: not wrapped: {}", wrapped.error());
 				++missing;

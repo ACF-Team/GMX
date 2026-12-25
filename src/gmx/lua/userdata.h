@@ -5,6 +5,7 @@
 #include "gmx/math/matrix.h"
 #include "gmx/math/vector.h"
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
@@ -98,6 +99,8 @@ namespace gmx::lua
 		void SetTranslation(const math::Vector3d& translation) const;
 
 		float* Floats() const { return floats_; }
+		/// To tell whether the game wrote into it
+		std::array<std::uint32_t, 16> FloatBits() const;
 
 	private:
 		MatrixRef(float* floats, double* doubles) : floats_(floats), doubles_(doubles) {}

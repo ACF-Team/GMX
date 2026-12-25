@@ -4,6 +4,7 @@
 #include "gmx/client/game_files.h"
 #include "gmx/client/render_thread.h"
 #include "gmx/log.h"
+#include "gmx/world/sky_cube.h"
 #include "gmx/world/vtf.h"
 #include "shaderapi/gmx_shaderapi.h"
 
@@ -31,8 +32,8 @@ namespace gmx::client
 			return exponent <= 0 ? std::uint16_t{0} : static_cast<std::uint16_t>((bits >> 16 & 0x8000) | static_cast<std::uint32_t>(exponent) << 10 | (bits >> 13 & 0x3ff));
 		}
 
-		using Side = std::optional<world::Texture>;
-		using Sides = std::array<Side, 6>;
+		/// east, west, north, south, up and down, as sky.frag's Stars counts them
+		using Sides = world::SkyboxSides;
 
 		struct Made
 		{
@@ -51,25 +52,6 @@ namespace gmx::client
 		{
 			static State state;
 			return state;
-		}
-
-		/// east, west, north, south, up and down, as sky.frag's Stars counts them
-		constexpr std::array Suffixes{"rt", "lf", "bk", "ft", "up", "dn"};
-
-		/// Where a way is on its side, 0 to 1 from the picture's upper left, as the engine's MakeSkyVec lays them out
-		std::array<float, 2> PlaceOn(int side, float x, float y, float z)
-		{
-			float s = 0.0f, t = 0.0f;
-			switch (side)
-			{
-			case 0: s = -y, t = z; break;
-			case 1: s = y, t = z; break;
-			case 2: s = x, t = z; break;
-			case 3: s = -x, t = z; break;
-			case 4: s = -y, t = -x; break;
-			default: s = -y, t = x; break;
-			}
-			return {(s + 1.0f) * 0.5f, 1.0f - (t + 1.0f) * 0.5f};
 		}
 
 		Made Make(const Sides& sides)
@@ -101,7 +83,7 @@ namespace gmx::client
 							way[static_cast<std::size_t>(axis)] = side % 2 ? -1.0f : 1.0f;
 							way[static_cast<std::size_t>((axis + 1) % 3)] = across(column);
 							way[static_cast<std::size_t>((axis + 2) % 3)] = across(row);
-							auto [u, v] = PlaceOn(side, way[0], way[1], way[2]);
+							auto [u, v] = world::PlaceOnSkybox(side, way[0], way[1], way[2]);
 							// a side that's half as high has only what's over the horizon
 							v *= static_cast<float>(texture->width) / static_cast<float>(texture->height);
 							if (v > 1.0f)
@@ -149,7 +131,7 @@ namespace gmx::client
 		bool any = false;
 		for (std::size_t i = 0; i < sides.size(); ++i)
 		{
-			const auto vmt = LoadVmt("materials/skybox/" + Normalized(name) + Suffixes[i] + ".vmt");
+			const auto vmt = LoadVmt("materials/skybox/" + Normalized(name) + world::SkyboxSuffixes[i] + ".vmt");
 			const auto base = vmt ? vmt->Get("$basetexture") : std::nullopt;
 			if (!base)
 				continue;

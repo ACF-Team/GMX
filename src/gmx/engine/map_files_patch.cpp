@@ -13,9 +13,11 @@
 #include "gmxmaplib.h"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cctype>
+#include <cstring>
 #include <filesystem>
 #include <format>
 #include <fstream>
@@ -115,6 +117,9 @@ namespace gmx::engine
 			std::optional<PendingLevel> lastOpened;
 			/// Held while a level is read, so two asking at once read it once
 			std::mutex reading;
+			/// The GMX map of either kind the engine opened last, and where its stock lumps are
+			std::optional<PendingLevel> stockMap;
+			std::atomic<DefaultCubemapMaker> makeCubemap = nullptr;
 		};
 
 		State& Current()
@@ -432,6 +437,7 @@ namespace gmx::engine
 			if (auto map = GmxMapAt(fileSystem, *name, path, pathId))
 			{
 				std::scoped_lock lock(state.mutex);
+				state.stockMap = map;
 				state.lastOpened = std::move(map);
 				return std::nullopt;
 			}
@@ -440,7 +446,10 @@ namespace gmx::engine
 			{
 				std::scoped_lock lock(state.mutex);
 				if (data)
+				{
 					state.lastOpened.reset();
+					state.stockMap.reset();
+				}
 				return std::nullopt;
 			}
 
@@ -455,7 +464,57 @@ namespace gmx::engine
 				known = state.converted.insert_or_assign(*name, std::move(*converted)).first;
 			}
 			state.lastOpened.reset();
+			state.stockMap = PendingLevel{fileSystem, *name, known->second.stockPath, std::nullopt, false};
 			return known->second.stockPath;
+		}
+
+		/// The entity lump of a map with stock lumps, empty when it doesn't read
+		std::string EntitiesOf(const PendingLevel& map)
+		{
+			void* file = Current().openEx(map.fileSystem, map.path.c_str(), "rb", 0, map.pathId ? map.pathId->c_str() : nullptr, nullptr);
+			if (!file)
+				return {};
+			auto* base = BaseOf(map.fileSystem);
+			// ident, version, then each lump's offset and length. The first is the entities'
+			std::vector<std::uint8_t> header, text;
+			std::array<std::int32_t, 2> lump{};
+			if (ReadAt(base, file, 0, 16, header))
+				std::memcpy(lump.data(), header.data() + 8, sizeof(lump));
+			if (lump[0] > 0 && lump[1] > 0)
+				ReadAt(base, file, static_cast<std::size_t>(lump[0]), static_cast<std::size_t>(lump[1]), text);
+			Slot<CloseFn>(base, Offsets().closeSlot)(base, file);
+			while (!text.empty() && text.back() == 0)
+				text.pop_back();
+			return {text.begin(), text.end()};
+		}
+
+		/// The file to open in place of a GMX map's own default cubemap, which isn't there
+		std::optional<std::string> DefaultCubemap(void* fileSystem, const char* name)
+		{
+			auto& state = Current();
+			auto make = state.makeCubemap.load();
+			if (!make || !name)
+				return std::nullopt;
+			const std::string_view given(name);
+			const bool ldr = given.ends_with("cubemapdefault.vtf"), hdr = given.ends_with("cubemapdefault.hdr.vtf");
+			if (!ldr && !hdr)
+				return std::nullopt;
+			std::optional<PendingLevel> map;
+			{
+				std::scoped_lock lock(state.mutex);
+				map = state.stockMap;
+			}
+			if (!map || !Lower(given).ends_with(std::format("maps/{}/{}", map->name, given.substr(given.size() - (hdr ? 22 : 18)))))
+				return std::nullopt;
+			// its own, from its pakfile
+			if (void* file = state.openEx(fileSystem, name, "rb", 0, "GAME", nullptr))
+			{
+				auto* base = BaseOf(fileSystem);
+				Slot<CloseFn>(base, Offsets().closeSlot)(base, file);
+				return std::nullopt;
+			}
+			const auto entities = EntitiesOf(*map);
+			return entities.empty() ? std::nullopt : make(map->name, entities, hdr);
 		}
 
 		/// The IFileSystem the hooks have seen, for where it isn't registered as an interface
@@ -467,6 +526,8 @@ namespace gmx::engine
 			seenFileSystem = self;
 			if (auto stock = Redirect(self, name, pathId))
 				return state.openEx(self, stock->c_str(), options, flags, nullptr, resolved);
+			if (auto made = DefaultCubemap(self, name))
+				return state.openEx(self, made->c_str(), options, flags, nullptr, resolved);
 			return state.openEx(self, name, options, flags, pathId, resolved);
 		}
 
@@ -476,6 +537,8 @@ namespace gmx::engine
 			seenFileSystem = FileSystemOf(self);
 			if (auto stock = Redirect(FileSystemOf(self), name, pathId))
 				return state.open(self, stock->c_str(), options, nullptr);
+			if (auto made = DefaultCubemap(FileSystemOf(self), name))
+				return state.open(self, made->c_str(), options, nullptr);
 			return state.open(self, name, options, pathId);
 		}
 
@@ -490,6 +553,18 @@ namespace gmx::engine
 			}
 			state.addSearchPath(self, path, pathId, addType);
 		}
+	}
+
+	void SetDefaultCubemapMaker(DefaultCubemapMaker maker)
+	{
+		Current().makeCubemap = maker;
+	}
+
+	std::string LastOpenedGmxMap()
+	{
+		auto& state = Current();
+		std::scoped_lock lock(state.mutex);
+		return state.stockMap ? state.stockMap->name : std::string{};
 	}
 
 	std::filesystem::path CacheFolder(void* fileSystem)

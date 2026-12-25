@@ -316,7 +316,7 @@ namespace gmx::world
 
 	Vector3d AirLight::Sky(double height, double up) const
 	{
-		constexpr int Up = 6, Around = 6, Steps = 16;
+		constexpr int Up = 6, Around = 6;
 		if (!(height < top_))
 			return {};
 		height = std::max(height, 0.0);
@@ -327,23 +327,31 @@ namespace gmx::world
 			// as many for as much light on something facing up
 			const double wayUp = std::sqrt((i / Around + 0.5) / Up), wayAcross = std::sqrt(1.0 - wayUp * wayUp), around = (i % Around + 0.5) * Pi / Around;
 			const double c = wayAcross * std::cos(around) * across + wayUp * up;
-			const Ray ray(radius_, top_, height, wayUp, true);
-			Vector3d through{1.0, 1.0, 1.0};
-			double at = 0.0;
-			for (int s = 0; s < Steps; ++s)
-			{
-				const double next = StepAt(s + 1, Steps, ray.end, ray.low), step = next - at, mid = 0.5 * (at + next);
-				at = next;
-				const double h = std::min(ray.HeightAt(mid), top_);
-				const auto air = At(h);
-				const double star = (ray.r * up + mid * c) / (radius_ + h);
-				const auto left = Exp(-air.lost * step), toStar = ThroughKept(h, star), again = Again(h, star);
-				const auto give = Times(toStar, air.gas * GasPhase(c) + Times(air.haze, HazePhase(c, air.hazeForward, air.hazeBlue))) + Times(again, air.gas + air.haze);
-				for (std::size_t k = 0; k < 3; ++k)
-					sum[k] += air.lost[k] > 0.0 ? through[k] * give[k] * (1.0 - left[k]) / air.lost[k] : 0.0;
-				through = Times(through, left);
-			}
+			sum += Look(height, wayUp, c, up).light;
 		}
 		return sum * (Pi / (Up * Around));
+	}
+
+	AirLight::Seen AirLight::Look(double height, double wayUp, double toStar, double up) const
+	{
+		constexpr int Steps = 16;
+		const Ray ray(radius_, top_, height, wayUp, true);
+		Seen seen;
+		seen.lands = ray.lands;
+		double at = 0.0;
+		for (int s = 0; s < Steps; ++s)
+		{
+			const double next = StepAt(s + 1, Steps, ray.end, ray.low), step = next - at, mid = 0.5 * (at + next);
+			at = next;
+			const double h = std::min(ray.HeightAt(mid), top_);
+			const auto air = At(h);
+			const double star = (ray.r * up + mid * toStar) / (radius_ + h);
+			const auto left = Exp(-air.lost * step), through = ThroughKept(h, star), again = Again(h, star);
+			const auto give = Times(through, air.gas * GasPhase(toStar) + Times(air.haze, HazePhase(toStar, air.hazeForward, air.hazeBlue))) + Times(again, air.gas + air.haze);
+			for (std::size_t k = 0; k < 3; ++k)
+				seen.light[k] += air.lost[k] > 0.0 ? seen.through[k] * give[k] * (1.0 - left[k]) / air.lost[k] : 0.0;
+			seen.through = Times(seen.through, left);
+		}
+		return seen;
 	}
 }

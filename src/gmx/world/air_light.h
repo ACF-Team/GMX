@@ -50,6 +50,18 @@ namespace gmx::world
 		/// What the sky gives something facing up, over the light the star gives outside the air
 		math::Vector3d Sky(double height, double up) const;
 
+		/// What's seen from height along a way, over the light the star gives outside the air
+		struct Seen
+		{
+			math::Vector3d light;
+			/// The share of what's behind it that comes through
+			math::Vector3d through{1.0, 1.0, 1.0};
+			/// On the ground
+			bool lands = false;
+		};
+		/// wayUp: the sine of the way's elevation. toStar: the cosine from it to the star, which is up by the sine of its own
+		Seen Look(double height, double wayUp, double toStar, double up) const;
+
 	private:
 		AirAtHeight At(double height) const;
 		double HorizonAt(double height) const;

@@ -23,6 +23,7 @@ add_library(gmx_level STATIC
 	gmx/patching/site.cpp
 	gmx/patching/target.cpp
 	gmx/world/air_light.cpp
+	gmx/world/sky_cube.cpp
 	gmx/world/atmosphere.cpp
 	gmx/world/ground_look.cpp
 	gmx/world/heavens.cpp
@@ -201,6 +202,7 @@ if(WIN32)
 		gmx/client/world_effects_patch.cpp
 		gmx/client/world_objects.cpp
 		gmx/client/showpos_patch.cpp
+		gmx/client/sky_cubemap.cpp
 		gmx/engine/client_view_patch.cpp
 		gmx/client/sea_water.cpp
 		gmx/client/sun_shadows_patch.cpp

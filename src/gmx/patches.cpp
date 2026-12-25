@@ -9,6 +9,7 @@
 #include "gmx/client/far_plane_patch.h"
 #include "gmx/client/frame_step_shift.h"
 #include "gmx/client/showpos_patch.h"
+#include "gmx/client/sky_cubemap.h"
 #include "gmx/client/world_effects_patch.h"
 #include "gmx/engine/client_view_patch.h"
 #include "gmx/platform/d3d9_device_patch.h"
@@ -99,6 +100,7 @@ namespace gmx
 			client(std::make_unique<client::EngineShiftPatch>());
 			client(std::make_unique<client::BoneSetupPatch>());
 			client(std::make_unique<client::ShowPosPatch>());
+			client(std::make_unique<client::SkyCubemapPatch>());
 			client(std::make_unique<client::FarPlanePatch>());
 			client(std::make_unique<client::SunShadowsPatch>());
 			client(std::make_unique<client::WorldEffectsPatch>());

@@ -6,6 +6,7 @@
 #include "gmx/client/game_drawing.h"
 #include "gmx/client/model_lighting_patch.h"
 #include "gmx/client/sea_water.h"
+#include "gmx/client/sky_cubemap.h"
 #include "gmx/vphysics/level_physics.h"
 #include "gmx/engine/double_queries.h"
 #include "gmx/engine/handshake_patch.h"
@@ -496,6 +497,8 @@ namespace gmx::client
 				if (auto list = EntityList(state.image))
 					state.entityList = *list;
 			}
+			if (stage == FrameStart)
+				UseSkyCubemap();
 			if (stage == FrameStart && state.entityList)
 				Update(state);
 			state.frameStage(self, stage);

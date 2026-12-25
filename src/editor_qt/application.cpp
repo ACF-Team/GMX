@@ -5,6 +5,7 @@
 #include "editor_qt/area_host.h"
 #include "editor_qt/browser.h"
 #include "editor_qt/drag.h"
+#include "editor_qt/game_player.h"
 #include "editor_qt/game_views.h"
 #include "editor_qt/level_maker.h"
 #include "editor_qt/logic/content.h"
@@ -331,6 +332,19 @@ namespace gmx::editor
 			}, Qt::QueuedConnection);
 		};
 		window.resetLayout = [this] { main_->ResetLayout(); };
+		if (const auto game = GameFolder(), program = QCoreApplication::applicationDirPath() + "/gmxbsp.exe"; !game.isEmpty() && QFile::exists(program))
+		{
+			gamePlayer_ = std::make_unique<GamePlayer>(game, program, nullptr);
+			gamePlayer_->changed = [this] { main_->ShowDoing(); };
+			gamePlayer_->failed = [this](const QString& text) { ShowError(text); };
+			gamePlayer_->made = [this](const std::filesystem::path& bsp) { TakeCompiled(bsp); };
+			window.play = [this] { Play(true); };
+			window.compile = [this] { Play(false); };
+			window.playsAtCamera = [this] { return store.Is("play.at_camera", true); };
+			window.playAtCamera = [this](bool on) { store.Set("play.at_camera", on ? "1" : "0"); };
+			window.compilesFast = [this] { return store.Is("play.fast", false); };
+			window.compileFast = [this](bool on) { store.Set("play.fast", on ? "1" : "0"); };
+		}
 		window.pickFile = [this](const std::string& title, const std::string& filter) {
 			const auto file = QFileDialog::getOpenFileName(main_.get(), Q(title), DefaultFolder(), Q(filter));
 			return file.isEmpty() ? std::filesystem::path() : PathOf(file);
@@ -647,8 +661,66 @@ namespace gmx::editor
 		return folder_.isEmpty() ? std::filesystem::path() : PathOf(folder_ + "/unsaved");
 	}
 
+	bool Application::Playing() const
+	{
+		return gamePlayer_ && gamePlayer_->Busy();
+	}
+
+	void Application::Play(bool play)
+	{
+		if (Playing())
+			return gamePlayer_->Stop();
+		auto* file = editor.File();
+		if (!file)
+			return;
+		if (file->Saving() || file->Changed() || file->Path().empty())
+		{
+			afterSave_ = [this, play] { Play(play); };
+			if (!file->Saving())
+				SaveMap(false);
+			return;
+		}
+		GamePlayer::Order order{file->Path(), play, store.Is("play.fast", false), {}};
+		if (store.Is("play.at_camera", true))
+		{
+			// the view that was used last, or any that looks as a player does
+			if (editor.view && !editor.view->camera.orthographic)
+				order.camera = editor.view->camera;
+			for (const auto* host : hosts_)
+			{
+				for (const auto& placed : host->All().Place({0, 0, 1000, 1000}))
+				{
+					const auto* view = dynamic_cast<ViewPanel*>(host->PanelOf(placed.id));
+					if (!order.camera && view && !view->state.camera.orthographic)
+						order.camera = view->state.camera;
+				}
+			}
+		}
+		gamePlayer_->background = background;
+		gamePlayer_->Start(std::move(order));
+	}
+
+	void Application::TakeCompiled(const std::filesystem::path& bsp)
+	{
+		// the views show a big map as it was last compiled, from beside it
+		if (!editor.File() || !levels_ || editor.ObjectCount() <= LevelMaker::MostObjects)
+			return;
+		auto beside = editor.File()->Path().replace_extension(".bsp");
+		std::error_code error;
+		if (GamePlayer::GameName(editor.File()->Path()) + ".bsp" != TextOf(bsp.filename()) || std::filesystem::equivalent(beside, bsp, error))
+			return;
+		game_->SetLevel({});
+		std::filesystem::remove(beside, error);
+		std::filesystem::create_hard_link(bsp, beside, error);
+		if (error)
+			std::filesystem::copy_file(bsp, beside, std::filesystem::copy_options::overwrite_existing, error);
+		ShowLevel();
+	}
+
 	QString Application::Doing() const
 	{
+		if (Playing())
+			return gamePlayer_->Doing();
 		if (const auto* now = next_ ? &*next_ : opening_ ? &*opening_ : nullptr; now && !now->name.isEmpty())
 			return "Opening \"" + now->name + "\"";
 		const auto* file = editor.File();

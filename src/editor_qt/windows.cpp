@@ -755,14 +755,18 @@ namespace gmx::editor
 		row->addWidget(tabs_);
 		// after the tabs have what they need
 		row->addItem(new QSpacerItem(0, 0, QSizePolicy::MinimumExpanding));
-		auto* play = new Button(top, "play", "Play");
-		play->clicked = [this] { app_.Run("map.play"); };
-		SetTip(*play, "Play", [&app = app_] { return KeyTextOf(app, "map.play"); });
-		play->setEnabled(app_.editor.commands.CanRun("map.play"));
-		play->setFixedWidth(play->sizeHint().width());
-		row->addWidget(play);
+		play_ = new Button(top, "play", "Play");
+		play_->clicked = [this] { app_.Run("map.play"); };
+		SetTip(*play_, "Play", [&app = app_] { return KeyTextOf(app, "map.play"); });
+		play_->setEnabled(app_.editor.commands.CanRun("map.play"));
+		play_->setFixedWidth(play_->sizeHint().width());
+		row->addWidget(play_);
 		auto* how = new Button(top, "down");
-		how->setEnabled(play->isEnabled());
+		how->setEnabled(play_->isEnabled());
+		how->menu = [this](QMenu& menu) {
+			FillMenu(menu, app_, PlayMenu());
+			StayOpen(menu);
+		};
 		how->setFixedWidth(how->sizeHint().width());
 		SetTip(*how, "Play Options");
 		row->setSpacing(look.Px(6));
@@ -917,6 +921,8 @@ namespace gmx::editor
 
 	void MainWindow::ShowDoing()
 	{
+		play_->SetIcon(app_.Playing() ? "close" : "play");
+		play_->SetText(app_.Playing() ? "Stop" : "Play");
 		status_->update();
 	}
 

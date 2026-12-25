@@ -134,6 +134,7 @@ add_library(gmx_editor_window STATIC
 	browser_panel.cpp
 	choice_list.cpp
 	drag.cpp
+	game_player.cpp
 	game_views.cpp
 	level_maker.cpp
 	look.cpp

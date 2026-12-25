@@ -151,7 +151,15 @@ namespace gmx::editor
 			std::function<void(const std::filesystem::path&)> openRecent;
 			std::function<void()> save;
 			std::function<void()> saveAs;
+			/// Stops it when it's at it
 			std::function<void()> play;
+			std::function<void()> compile;
+			/// Where the view's camera is, not at the player's start
+			std::function<void(bool on)> playAtCamera;
+			std::function<bool()> playsAtCamera;
+			/// Bigger, and less of it is checked
+			std::function<void(bool on)> compileFast;
+			std::function<bool()> compilesFast;
 			std::function<void()> quit;
 			std::function<void()> preferences;
 			std::function<void()> aboutQt;

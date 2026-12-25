@@ -4,6 +4,7 @@
 #include "gmx/level/level.h"
 #include "gmx/log.h"
 #include "gmx/lua/chunk_loader.h"
+#include "gmx/lua/editor_play.h"
 #include "gmx/lua/userdata.h"
 #include "gmx/math/transform.h"
 
@@ -285,6 +286,14 @@ namespace gmx::air
 			api.setfield(L, lua::GlobalsIndex, StartName);
 			if (auto started = StartAirLua(api, L); !started)
 				Log::Error("atmospheres: {}", started.error());
+			api.getfield(L, lua::RegistryIndex, RealmField);
+			const bool server = RealmAt(L, -1) == Realm::Server;
+			api.settop(L, -2);
+			if (server)
+			{
+				if (auto started = lua::StartEditorPlay(api, L); !started)
+					Log::Error("the editor's play: {}", started.error());
+			}
 			return 0;
 		}
 

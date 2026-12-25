@@ -55,7 +55,10 @@ namespace gmx::editor
 			{"map.entity_report", "Entity Report...", ""},
 			{"map.go_to", "Go to Coordinates...", ""},
 		});
-		add("map.play", "Play", window_, "", "play", [this] { window.play(); }, Has(window.play));
+		add("map.play", "Play", window_, "F9", "play", [this] { window.play(); }, Has(window.play));
+		add("map.compile", "Compile", window_, "Ctrl F9", "", [this] { window.compile(); }, Has(window.compile));
+		add("play.at_camera", "At Camera", window_, "", "", [this] { window.playAtCamera(!window.playsAtCamera()); }, Has(window.play), [this] { return window.playsAtCamera && window.playsAtCamera(); });
+		add("play.fast", "Fast Compile", window_, "", "", [this] { window.compileFast(!window.compilesFast()); }, Has(window.play), [this] { return window.compilesFast && window.compilesFast(); });
 
 		add("window.new", "New Window", window_, "", "", [this] { window.newWindow(); }, Has(window.newWindow));
 		add("window.fullscreen", "Toggle Window Fullscreen", window_, "", "", [this] { window.fullscreen(); }, Has(window.fullscreen));

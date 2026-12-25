@@ -115,6 +115,7 @@ add_library(gmx STATIC
 	gmx/lua/addon_fixes.cpp
 	gmx/lua/chunk_loader.cpp
 	gmx/lua/coordinate_enums_patch.cpp
+	gmx/lua/editor_play.cpp
 	gmx/lua/gmx_table.cpp
 	gmx/lua/lua_calls_patch.cpp
 	gmx/lua/matrix_library.cpp

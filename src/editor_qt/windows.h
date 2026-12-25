@@ -11,6 +11,7 @@
 
 namespace gmx::editor
 {
+	class Button;
 	class Slider;
 	class NumberField;
 
@@ -66,6 +67,7 @@ namespace gmx::editor
 		Bar* bar_ = nullptr;
 		Tools* tools_ = nullptr;
 		Status* status_ = nullptr;
+		Button* play_ = nullptr;
 		bool shown_ = false;
 	};
 

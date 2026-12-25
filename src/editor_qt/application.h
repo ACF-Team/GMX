@@ -32,6 +32,7 @@ namespace gmx::editor
 
 	class AreaHost;
 	class Content;
+	class GamePlayer;
 	class GameViews;
 	class LevelMaker;
 	class LiveMeshes;
@@ -101,6 +102,8 @@ namespace gmx::editor
 		/// Waits until all that's to be on disk is. Nothing's kept from then on
 		void CloseFiles();
 		bool Leaving() const { return leaving_; }
+		/// Whether the map's being compiled for the game
+		bool Playing() const;
 		/// What the status bar says for as long as it's so. Empty for nothing
 		QString Doing() const;
 
@@ -161,6 +164,10 @@ namespace gmx::editor
 		QString GameFolder() const;
 		std::filesystem::path UnsavedFolder() const;
 
+		/// Saves the map, compiles it into the game and plays it there. Stops that when it's at it
+		void Play(bool play);
+		/// What was made for the game, for the views too
+		void TakeCompiled(const std::filesystem::path& bsp);
 		void ShowLevel();
 		/// Beside the open one, empty for none
 		std::filesystem::path CompiledMap() const;
@@ -173,6 +180,7 @@ namespace gmx::editor
 		QString folder_;
 		std::unique_ptr<GameViews> game_;
 		std::unique_ptr<LevelMaker> levels_;
+		std::unique_ptr<GamePlayer> gamePlayer_;
 		std::unique_ptr<Content> content_;
 		std::unique_ptr<MaterialPictures> pictures_;
 		std::unique_ptr<SoundPlayer> player_;

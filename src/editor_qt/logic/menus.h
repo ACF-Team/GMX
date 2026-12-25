@@ -14,6 +14,8 @@ namespace gmx::editor
 	Menu ObjectMenu(Mode mode, bool terrain = false);
 	/// Those with a key of their own
 	Menu AddMenu(Mode mode);
+	/// Under the Play button
+	Menu PlayMenu();
 	Menu ApplyMenu();
 	/// Ctrl Tab's and the mode button's
 	Menu ModeMenu();

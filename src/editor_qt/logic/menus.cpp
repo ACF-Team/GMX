@@ -62,6 +62,11 @@ namespace gmx::editor
 		return {Sub("Mesh", shapes), Run("add.curve"), Run("add.heightmap"), Run("add.heightmap_image"), Run("add.entity")};
 	}
 
+	Menu PlayMenu()
+	{
+		return {Run("play.at_camera"), Run("play.fast"), Line, Run("map.compile")};
+	}
+
 	Menu ApplyMenu()
 	{
 		return {Run("apply.location"), Run("apply.rotation"), Run("apply.scale"), Line, Run("apply.all"), Run("apply.rotation_scale")};
@@ -79,7 +84,7 @@ namespace gmx::editor
 			Sub("Edit", {Run("edit.undo"), Run("edit.redo"), Line, Run("edit.cut"), Run("edit.copy"), Run("edit.paste"), Line, Run("object.duplicate"), Run("object.delete"), Line,
 						 Run("object.group"), Run("object.ungroup"), Line, Run("edit.preferences")}),
 			Sub("Map", {Run("snap.toggle"), Run("grid.smaller"), Run("grid.bigger"), Run("texture.lock"), Line, Run("map.entity_report"), Run("map.check"), Run("map.information"),
-						Run("map.go_to"), Line, Run("map.properties"), Line, Run("map.play")}),
+						Run("map.go_to"), Line, Run("map.properties"), Line, Run("map.compile"), Run("map.play")}),
 			Sub("View", {Run("view.toolbar"), Run("view.sidebar"), Line, Run("view.frame_selected"), Run("view.frame_all"), Run("view.center_cursor"), Line, Run("view.quad")}),
 			Sub("Window", {Run("window.new"), Run("window.fullscreen"), Line, Run("window.next_layout"), Run("window.previous_layout"), Run("window.reset_layout")}),
 			Sub("Help", {Run("help.about_qt")}),

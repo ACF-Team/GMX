@@ -1,5 +1,6 @@
 #include "gmx/client/render_space.h"
 
+#include "gmx/client/level_renderer_sites.h"
 #include "gmx/client/render_space_sites.h"
 
 #include <array>
@@ -105,6 +106,25 @@ namespace gmx::client
 			return out;
 		}
 
+		struct MatrixSlots
+		{
+			int matrixMode = 0;
+			int pushMatrix = 0;
+			int popMatrix = 0;
+			int translate = 0;
+		};
+
+		const MatrixSlots& KnownMatrixSlots()
+		{
+			static const MatrixSlots slots{*sites::MatrixModeSlot.Get(), *sites::PushMatrixSlot.Get(), *sites::PopMatrixSlot.Get(), *sites::TranslateSlot.Get()};
+			return slots;
+		}
+
+		int ModeOf(MatrixStack stack)
+		{
+			return stack == MatrixStack::View ? MaterialView : MaterialModel;
+		}
+
 		bool IsIdentity(const Matrix& m)
 		{
 			for (int i = 0; i < 16; ++i)
@@ -171,6 +191,28 @@ namespace gmx::client
 			eye[static_cast<std::size_t>(c)] = -(m[static_cast<std::size_t>(c)] * m[3] + m[static_cast<std::size_t>(4 + c)] * m[7] +
 				m[static_cast<std::size_t>(8 + c)] * m[11]);
 		return eye;
+	}
+
+	void PushTranslation(MatrixStack stack, const math::Vector3d& by)
+	{
+		const auto& slots = KnownMatrixSlots();
+		WithContext([&](void* context) {
+			Virtual<void (*)(void*, int)>(context, slots.matrixMode)(context, ModeOf(stack));
+			Virtual<void (*)(void*)>(context, slots.pushMatrix)(context);
+			Virtual<void (*)(void*, float, float, float)>(context, slots.translate)(context, static_cast<float>(by.x), static_cast<float>(by.y),
+				static_cast<float>(by.z));
+			return true;
+		});
+	}
+
+	void PopTranslation(MatrixStack stack)
+	{
+		const auto& slots = KnownMatrixSlots();
+		WithContext([&](void* context) {
+			Virtual<void (*)(void*, int)>(context, slots.matrixMode)(context, ModeOf(stack));
+			Virtual<void (*)(void*)>(context, slots.popMatrix)(context);
+			return true;
+		});
 	}
 
 	std::optional<ViewFog> CurrentFog()

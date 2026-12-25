@@ -336,6 +336,11 @@ namespace gmx::client
 		return frame + Vector3d(floats);
 	}
 
+	std::byte* ClientEntity(std::uint32_t handle)
+	{
+		return EntityOf(handle);
+	}
+
 	std::optional<math::Vector3d> FrameOfEntity(std::optional<std::uint32_t> handle)
 	{
 		if (handle && Placing())

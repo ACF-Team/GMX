@@ -4,6 +4,7 @@
 #include "gmx/lua/lua_api.h"
 #include "gmx/math/vector.h"
 
+#include <cstddef>
 #include <cstdint>
 #include <expected>
 #include <optional>
@@ -20,6 +21,9 @@ namespace gmx::client
 	/// An entity's origin in double from its floats (from the frame): the double the server sent, while the client
 	/// still has the entity there, else the floats from the frame
 	math::Vector3d ExactOrigin(std::uint32_t handle, const math::Vector3f& floats, const math::Vector3d& frame);
+
+	/// The C_BaseEntity behind a handle, null without one
+	std::byte* ClientEntity(std::uint32_t handle);
 
 	/// Where an entity's floats are measured from: the frame, or its own origin while its bones are set up
 	std::optional<math::Vector3d> FrameOfEntity(std::optional<std::uint32_t> handle);

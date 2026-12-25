@@ -7,6 +7,7 @@
 #include "gmx/client/effect_data.h"
 #include "gmx/client/far_entities.h"
 #include "gmx/client/frame_step_shift.h"
+#include "gmx/client/own_views.h"
 #include "gmx/client/render_space.h"
 #include "gmx/client/world_objects.h"
 #include "gmx/engine/double_queries.h"
@@ -25,6 +26,7 @@
 #include "gmx/mirror/mirror.h"
 #include "gmx/server/lua_wrapping.h"
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <cstring>
@@ -64,8 +66,10 @@ namespace gmx::client
 			/// VMatrix arguments and results whose translation is a position
 			std::uint8_t matrixArguments = 0;
 			std::uint8_t matrixResults = 0;
-			/// The matrix arguments are relative when this argument is true (cam.PushModelMatrix's multiply)
-			int relativeWhen = 0;
+			/// The matrix arguments go on top of the current one when this argument is true (cam.PushModelMatrix's multiply)
+			int multipliedWhen = 0;
+			/// Its positions are the current view's even without a Space of its own
+			bool ofView = false;
 		};
 
 		constexpr std::uint8_t At(int index)
@@ -77,7 +81,8 @@ namespace gmx::client
 		constexpr Spec Gives(std::uint8_t results) { return {.results = results}; }
 
 		constexpr Spec Trace{.argumentFields = {"start", "endpos"}, .resultFields = {"HitPos", "StartPos"}};
-		/// cam.Start3D and the like are Lua, over cam.Start
+		/// Theirs are in the current view, whatever's drawn
+		constexpr Spec Seen(std::uint8_t arguments, std::uint8_t results = 0) { return {.arguments = arguments, .results = results, .ofView = true}; }
 		constexpr Spec View{.argumentFields = {"origin"}};
 		constexpr Spec Attachment{.resultFields = {"Pos"}};
 		constexpr Spec TakesMatrix(std::uint8_t arguments) { return {.matrixArguments = arguments}; }
@@ -107,7 +112,7 @@ namespace gmx::client
 			{"PhysObj", "ApplyForceOffset", Takes(At(3))},
 			{"PhysObj", "CalculateForceOffset", Takes(At(3))},
 			{"PhysObj", "GetVelocityAtPoint", Takes(At(2))},
-			{"Vector", "ToScreen", Takes(At(1))},
+			{"Vector", "ToScreen", Seen(At(1))},
 			{"CLuaEmitter", "Add", Takes(At(3))},
 			{"CLuaEmitter", "SetPos", Takes(At(2))},
 			{"CLuaEmitter", "GetPos", Gives(At(1))},
@@ -145,7 +150,7 @@ namespace gmx::client
 			{"render", "ComputeLighting", Takes(At(1))},
 			{"render", "ComputeDynamicLighting", Takes(At(1))},
 			{"render", "GetLightColor", Takes(At(1))},
-			{"render", "ComputePixelDiameterOfSphere", Takes(At(1))},
+			{"render", "ComputePixelDiameterOfSphere", Seen(At(1))},
 			{"debugoverlay", "Axis", Takes(At(1))},
 			{"debugoverlay", "Box", Takes(At(1))},
 			{"debugoverlay", "BoxAngles", Takes(At(1))},
@@ -162,9 +167,8 @@ namespace gmx::client
 			// a world box to fill
 			{"effects", "Bubbles", Takes(At(1) | At(2))},
 			{"effects", "TracerSound", Takes(At(1) | At(2))},
-			{"cam", "Start", View},
 			{"cam", "Start3D2D", {.space = Space::View3D, .arguments = At(1)}},
-			{"cam", "PushModelMatrix", {.space = Space::View3D, .matrixArguments = At(1), .relativeWhen = 2}},
+			{"cam", "PushModelMatrix", {.space = Space::View3D, .matrixArguments = At(1), .multipliedWhen = 2}},
 			{"cam", "GetModelMatrix", {.space = Space::Model, .matrixResults = At(1)}},
 			{"render", "RenderView", View},
 			{"render", "GetViewSetup", {.resultFields = {"origin"}}},
@@ -176,7 +180,7 @@ namespace gmx::client
 			{"util", "ParticleTracer", Takes(At(2) | At(3))},
 			{"util", "ParticleTracerEx", Takes(At(2) | At(3))},
 			{nullptr, "ParticleEffect", Takes(At(2))},
-			{nullptr, "EyePos", Gives(At(1))},
+			{nullptr, "EyePos", Seen(0, At(1))},
 			{nullptr, "MainEyePos", Gives(At(1))},
 			{nullptr, "ParticleEmitter", Takes(At(1))},
 			{nullptr, "EmitSound", Takes(At(2))},
@@ -245,6 +249,12 @@ namespace gmx::client
 			return Moved();
 		}
 
+		bool IsIdentity(const math::Matrix4x4d& matrix)
+		{
+			constexpr auto identity = math::Matrix4x4d::Identity();
+			return std::equal(&matrix.m[0][0], &matrix.m[0][0] + 16, &identity.m[0][0]);
+		}
+
 		/// Whether the positions of a function of this space are world positions now
 		bool InWorld(Space space)
 		{
@@ -307,6 +317,8 @@ namespace gmx::client
 			const auto& spec = *static_cast<const Spec*>(api.touserdata(L, wrapping::Data));
 			if (!InWorld(spec.space))
 				return wrapping::CallOriginal(L);
+			if (spec.space != Space::Always || spec.ofView)
+				frame = DrawingOrigin(*frame);
 
 			int arguments = api.gettop(L);
 			for (int i = 1; i <= arguments && i <= 8; ++i)
@@ -325,7 +337,9 @@ namespace gmx::client
 			// the caller's matrices get themselves back afterwards
 			std::array<std::optional<std::pair<lua::MatrixRef, math::Matrix4x4d>>, 2> matrices{};
 			std::size_t moved = 0;
-			bool relative = spec.relativeWhen && spec.relativeWhen <= arguments && api.toboolean(L, spec.relativeWhen);
+			// on top of no matrix, a multiplied one is a world matrix like any other
+			bool multiplied = spec.multipliedWhen && spec.multipliedWhen <= arguments && api.toboolean(L, spec.multipliedWhen);
+			bool relative = multiplied && !CurrentRenderSpace().modelIdentity;
 			for (int i = 1; i <= arguments && i <= 8 && !relative && moved < matrices.size(); ++i)
 			{
 				if (!(spec.matrixArguments & At(i)))
@@ -333,6 +347,9 @@ namespace gmx::client
 				if (auto matrix = lua::MatrixRef::At(api, L, i))
 				{
 					auto value = matrix->Get();
+					// nothing on top of nothing: what's drawn stays in world space
+					if (multiplied && IsIdentity(value))
+						continue;
 					matrices[moved++].emplace(*matrix, value);
 					matrix->SetTranslation(value.Translation() - *frame);
 				}
@@ -492,6 +509,7 @@ namespace gmx::client
 			auto frame = Moved();
 			if (!frame || api.type(L, 2) != lua::Table || api.toboolean(L, 3))
 				return wrapping::CallOriginal(L);
+			frame = DrawingOrigin(*frame);
 			// the caller's matrices get themselves back afterwards
 			std::vector<std::pair<lua::MatrixRef, math::Matrix4x4d>> moved;
 			for (int i = 1;; ++i)
@@ -597,7 +615,7 @@ namespace gmx::client
 			const auto& api = wrapping::Lua();
 			bool stored = api.type(L, 1) == lua::Userdata && lua::TypeOf(api.touserdata(L, 1)) == TypeMesh;
 			auto frame = Moved();
-			meshFrame = !stored && frame && CurrentRenderSpace().World() ? frame : std::nullopt;
+			meshFrame = !stored && frame && CurrentRenderSpace().World() ? std::optional(DrawingOrigin(*frame)) : std::nullopt;
 			return wrapping::CallOriginal(L);
 		}
 
@@ -623,6 +641,8 @@ namespace gmx::client
 			auto normal = frame ? wrapping::VectorArgument(L, normalAt) : std::nullopt;
 			if (!normal || api.type(L, normalAt + 1) != lua::Number)
 				return wrapping::CallOriginal(L);
+			if (normalAt == LibraryPlane)
+				frame = DrawingOrigin(*frame);
 			api.pushnumber(L, api.tonumber(L, normalAt + 1) - math::Dot(*normal, *frame));
 			api.insert(L, normalAt + 1);
 			api.remove(L, normalAt + 2);
@@ -802,6 +822,11 @@ namespace gmx::client
 					++missing;
 				}
 			}
+			if (auto views = InstallOwnViews(*api, L, Current().binary); !views)
+			{
+				Log::Warning("client lua: not wrapped: {}", views.error());
+				++missing;
+			}
 			if (auto objects = InstallWorldObjects(*api, L); !objects)
 			{
 				Log::Warning("client lua: not wrapped: {}", objects.error());
@@ -860,6 +885,7 @@ namespace gmx::client
 
 		void Rendered(const math::Vector3d& frame, const math::Vector3d& player)
 		{
+			ForgetOwnViews();
 			PlaceProjectedTextures(Current().client.load(), frame, player);
 		}
 

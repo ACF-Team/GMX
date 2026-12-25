@@ -23,12 +23,6 @@ namespace gmx::client
 		constexpr std::size_t BoneFloats = 12;
 		/// C_BaseEntity::m_pMoveChild, the handle after m_pMoveParent (client.dll 2026.12.03)
 		constexpr std::ptrdiff_t MoveChildAfterParent = 4;
-		/// C_BaseAnimating::m_Attachments, a CUtlVector<CAttachmentData> 0x40 after m_CachedBoneData: its memory and
-		/// count from the cached bones' count (client.dll 2026.12.03)
-		constexpr std::ptrdiff_t AttachmentsAfterBoneCount = 0x30;
-		constexpr std::ptrdiff_t AttachmentCountAfterBoneCount = 0x40;
-		/// CAttachmentData: m_AttachmentToWorld first
-		constexpr std::size_t AttachmentFloats = 19;
 
 		using SetupBonesFn = bool (*)(void* renderable, float* out, int maxBones, int mask, double time);
 		using GetAbsOriginFn = const math::Vector3f* (*)(void* entity);
@@ -182,6 +176,16 @@ namespace gmx::client
 				std::memcpy(out, cache, count * BoneFloats * sizeof(float));
 			return done;
 		}
+	}
+
+	void BeginPlaced(std::uint32_t handle, const math::Vector3d& origin)
+	{
+		placed.push_back({handle, origin});
+	}
+
+	void EndPlaced()
+	{
+		placed.pop_back();
 	}
 
 	bool Placing()

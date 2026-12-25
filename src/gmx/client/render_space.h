@@ -1,5 +1,7 @@
 #pragma once
 
+#include "gmx/math/vector.h"
+
 #include <array>
 #include <optional>
 
@@ -35,6 +37,16 @@ namespace gmx::client
 
 	/// Where the current view's eye is, from its view matrix
 	std::optional<std::array<float, 3>> CurrentEye();
+
+	enum class MatrixStack
+	{
+		View,
+		Model,
+	};
+
+	/// Moves what's drawn until PopTranslation: the current view or model matrix, times a translation
+	void PushTranslation(MatrixStack stack, const math::Vector3d& by);
+	void PopTranslation(MatrixStack stack);
 
 	/// MaterialFogMode_t
 	enum class FogMode

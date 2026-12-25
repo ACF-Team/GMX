@@ -195,6 +195,7 @@ if(WIN32)
 		gmx/client/far_entities.cpp
 		gmx/client/far_plane_patch.cpp
 		gmx/client/frame_requests.cpp
+		gmx/client/own_views.cpp
 		gmx/client/frame_step_shift.cpp
 		gmx/client/model_lighting_patch.cpp
 		gmx/client/world_effects_patch.cpp

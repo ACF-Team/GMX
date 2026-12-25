@@ -3,6 +3,7 @@
 #include "gmx/math/vector.h"
 #include "gmx/patching/patch.h"
 
+#include <cstddef>
 #include <cstdint>
 #include <optional>
 
@@ -15,8 +16,19 @@
 
 namespace gmx::client
 {
+	/// C_BaseAnimating::m_Attachments, a CUtlVector<CAttachmentData> 0x40 after m_CachedBoneData: its memory and
+	/// count from the cached bones' count (client.dll 2026.12.03)
+	inline constexpr std::ptrdiff_t AttachmentsAfterBoneCount = 0x30;
+	inline constexpr std::ptrdiff_t AttachmentCountAfterBoneCount = 0x40;
+	/// CAttachmentData: m_AttachmentToWorld first
+	inline constexpr std::size_t AttachmentFloats = 19;
+
 	/// Bones are being set up on this thread for an entity placed at the frame
 	bool Placing();
+
+	/// Its floats are measured from origin until EndPlaced, for Lua called meanwhile
+	void BeginPlaced(std::uint32_t handle, const math::Vector3d& origin);
+	void EndPlaced();
 
 	/// The origin an entity's floats are measured from while it's placed for its bones
 	std::optional<math::Vector3d> PlacedOrigin(std::uint32_t handle);

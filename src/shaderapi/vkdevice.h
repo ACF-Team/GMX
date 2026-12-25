@@ -114,8 +114,34 @@ void VkUseFloatDepth( bool bUse );
 //-----------------------------------------------------------------------------
 // The device and its resources are reached from more than one thread: the game loads textures and models on its main
 // thread while the render thread draws, as d3d9 allows a D3DCREATE_MULTITHREADED device. Every entry point takes this
-std::recursive_mutex &VkDeviceMutex();
-#define VK_LOCK() std::lock_guard<std::recursive_mutex> vkLock( VkDeviceMutex() )
+class CVkMutex
+{
+public:
+	void lock()
+	{
+		const DWORD nThread = GetCurrentThreadId();
+		if ( m_nOwner.load( std::memory_order_relaxed ) != nThread )
+		{
+			AcquireSRWLockExclusive( &m_Lock );
+			m_nOwner.store( nThread, std::memory_order_relaxed );
+		}
+		m_nDepth++;
+	}
+	void unlock()
+	{
+		if ( --m_nDepth )
+			return;
+		m_nOwner.store( 0, std::memory_order_relaxed );
+		ReleaseSRWLockExclusive( &m_Lock );
+	}
+
+private:
+	SRWLOCK m_Lock = SRWLOCK_INIT;
+	std::atomic<DWORD> m_nOwner = 0;
+	int m_nDepth = 0;
+};
+extern CVkMutex g_VkMutex;
+#define VK_LOCK() std::lock_guard<CVkMutex> vkLock( g_VkMutex )
 
 class CVkResource
 {
@@ -169,7 +195,7 @@ public:
 	UINT Layers() const { return m_Type == D3DRTYPE_CUBETEXTURE ? 6 : 1; }
 	bool IsHostOnly() const { return m_Image == VK_NULL_HANDLE; }
 	VkImage Image() const { return m_Image; }
-	VkImageView View( bool bSRGB );
+	VkImageView View( bool bSRGB ) { return m_View[bSRGB] ? m_View[bSRGB] : MakeView( bSRGB ); }
 	VkImageView AttachmentView( UINT layer, UINT level, bool bSRGB );
 	VkImageAspectFlags Aspect() const;
 	CVkSurface *Surface( UINT layer, UINT level );
@@ -188,6 +214,7 @@ private:
 
 	HRESULT Lock( UINT layer, UINT level, const RECT *pRect, const D3DBOX *pBox, DWORD flags, void **ppBits, INT *pPitch, INT *pSlicePitch );
 	HRESULT Unlock( UINT layer, UINT level );
+	VkImageView MakeView( bool bSRGB );
 	size_t LevelSize( UINT level, UINT *pPitch, UINT *pSlicePitch ) const;
 
 	CVkDevice *m_pDevice;
@@ -304,6 +331,8 @@ public:
 	int BytecodeDwords() const { return m_Code.Count(); }
 	const DxsoShaderInfo_t &Info() const { return m_Info; }
 	uint64_t Id() const { return m_nId; }
+	uint32_t Samplers() const { return m_nSamplers; }		// a bit each
+	int Constants() const { return m_nConstants; }			// it reads float ones from c0 up to this
 
 	// translated + compiled on first use of each variant, null if that failed
 	VkShaderModule Module( const DxsoVariant_t &variant );
@@ -341,12 +370,16 @@ private:
 	uint64_t m_nId;
 	CUtlVector<DWORD> m_Code;
 	DxsoShaderInfo_t m_Info;
+	uint32_t m_nSamplers = 0;
+	int m_nConstants = 0;
 	bool m_bValid;
 	CUtlVector<Variant_t> m_Variants;
 
 	const struct NativeShader_t *m_pNative = nullptr;
 	const struct NativeShaderVariant_t *m_pNativeVariant = nullptr;
 	CUtlVector<int32_t> m_SpecValues;
+	const struct NativeShaderVariant_t *m_pModuleOf = nullptr;	// what m_Module was made from
+	VkShaderModule m_Module = VK_NULL_HANDLE;
 	mutable int m_nOwnAir = -1;		// not known yet
 };
 
@@ -355,12 +388,14 @@ class CVkVertexDecl : public CVkResource
 public:
 	const D3DVERTEXELEMENT9 *Elements() const { return m_Elements.Base(); }
 	int ElementCount() const { return m_Elements.Count(); }
+	uint64_t Id() const { return m_nId; }
 
 private:
 	friend class CVkDevice;
 	CVkVertexDecl( const D3DVERTEXELEMENT9 *pElements );
 	~CVkVertexDecl() {}
 
+	uint64_t m_nId;
 	CUtlVector<D3DVERTEXELEMENT9> m_Elements;
 };
 
@@ -611,6 +646,8 @@ public:
 	void WaitSubmission( uint64_t n, uint64_t nanoseconds );
 	bool IsSubmissionDone( uint64_t n );
 	uint64_t CurrentSubmission() const { return m_nSubmission; }
+	// the one that finishes what was drawn so far
+	uint64_t LastSubmission() const { return m_nDrawsRecorded ? m_nSubmission : m_nSubmission - 1; }
 
 	void Transition( CVkTexture *pTex, VkImageLayout layout );
 	void EndRendering();
@@ -970,6 +1007,7 @@ private:
 
 	// d3d9 state as d3d9 sees it
 	DWORD m_RenderStates[256];
+	bool m_bDrawStateSet = true;		// what DrawState_t and DxsoState_t are made of, since the last draw. Writing the array directly has to set it
 	DWORD m_SamplerStates[20][14];
 	VkSampler m_SlotSamplers[20][4];	// what Sampler gave for a slot's states, by compare and cube, until they change
 	DWORD m_TextureStageStates[8][33];
@@ -1182,6 +1220,7 @@ private:
 	void ShutdownDraw();
 	std::string PipelineCacheName() const;
 	bool PrepareDraw( D3DPRIMITIVETYPE type );
+	void BindIndices( VkCommandBuffer cmd, VkBuffer buffer, VkDeviceSize offset, VkIndexType type );
 	VkSampler Sampler( int slot, bool bCompare, bool bCube );
 	CVkTexture *DummyTexture( DxsoSamplerType_t type );
 
@@ -1195,7 +1234,6 @@ private:
 	int m_nUploadChunk;
 	// draws recorded since the last submission
 	int m_nDrawsRecorded = 0;
-	bool m_bFrameStarted = false;	// some of the frame is submitted
 	CVkTexture *m_pDummyTextures[4];
 	CVkBuffer *m_pDummyVertices;
 	bool m_bUPActive;
@@ -1208,10 +1246,12 @@ private:
 	CVkTexture *m_pGmxNoCascade;		// 1x1 depth 1.0, bound while the cascades aren't
 	CVkTexture *m_pGmxCascadeTargets[GMX_SUN_CASCADES];	// the cascades last bound, kept while they're drawn again
 	bool m_bGmxSunOnModel;
+	bool m_bGmxSunSet = true, m_bGmxGroundSet = true;	// since a draw last looked
 	uint32_t m_nGmxRawCascades;		// pixel samplers that read a cascade's depth as it is, for gmx.dll's own shaders
 	VkSampler m_GmxCompareSampler;
 	UploadSlice_t m_VSConstSlice, m_PSConstSlice;
 	uint64_t m_nVSConstSubmission, m_nPSConstSubmission;
+	int m_nVSConstsSent = 0, m_nPSConstsSent = 0;	// float ones, from c0 on
 };
 
 extern CVkAdapters *g_pVkAdapters;

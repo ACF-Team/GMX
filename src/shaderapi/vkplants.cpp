@@ -202,11 +202,13 @@ void CVkDevice::DrawPlants()
 		rs[D3DRS_ZWRITEENABLE] = write;
 		rs[D3DRS_ALPHATESTENABLE] = alphaTest;
 	}
+	m_bDrawStateSet = true;
 	DrawRecorded();
 }
 
 void CVkDevice::DrawPlantBatch()
 {
+	m_bDrawStateSet = true;
 	if ( !PrepareDraw( D3DPT_TRIANGLELIST ) )
 		return;
 	VkCommandBuffer cmd = Cmd();

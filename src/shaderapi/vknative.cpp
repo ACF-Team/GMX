@@ -10,6 +10,7 @@
 #include "tier0/icommandline.h"
 #include "tier1/interface.h"
 #include "tier1/strtools.h"
+#include "materialsystem/ishadersystem_declarations.h"
 
 #include "tier0/memdbgon.h"
 
@@ -94,6 +95,21 @@ CVkShader::CVkShader( CVkDevice *pDevice, const NativeShader_t *pNative, int nCo
 
 	const NativeShaderVariant_t *v = m_pNativeVariant;
 	m_Info.bPixel = pNative->bPixel;
+	if ( pNative->bPixel )
+	{
+		// ps_2_x has no more
+		m_nConstants = V_strstr( pNative->name, "_ps20" ) ? 32 : 224;
+	}
+	else
+	{
+		m_nConstants = 256;
+		// one that isn't skinning reads the first bone, and the rest are after it
+		for ( int i = 0; i < pNative->nCombos; i++ )
+		{
+			if ( !V_strcmp( pNative->combos[i].name, "SKINNING" ) && !m_SpecValues[i] )
+				m_nConstants = VERTEX_SHADER_MODEL + 3;
+		}
+	}
 	m_Info.major = 3;
 	for ( int i = 0; i < v->nInputs; i++ )
 		m_Info.inputs.push_back( { v->inputs[i].usage, v->inputs[i].usageIndex, v->inputs[i].location } );
@@ -101,7 +117,10 @@ CVkShader::CVkShader( CVkDevice *pDevice, const NativeShader_t *pNative, int nCo
 	{
 		const NativeShaderSampler_t &smp = v->samplers[i];
 		if ( smp.reg >= 0 && smp.reg < 16 )
+		{
 			m_Info.samplers[smp.reg] = (DxsoSamplerType_t)smp.type;
+			m_nSamplers |= smp.type != DXSO_SAMPLER_NONE ? 1u << smp.reg : 0;
+		}
 	}
 	if ( !pNative->bPixel )
 		m_Info.vsOutputs = v->varyings;

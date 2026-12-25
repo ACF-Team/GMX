@@ -37,14 +37,7 @@ struct PipelineKey_t
 {
 	uint64_t vs, ps;
 	DxsoVariant_t vsVariant, psVariant;
-	struct Attrib_t
-	{
-		uint8_t location, binding;
-		uint16_t offset;
-		uint32_t format;
-	} attribs[16];
-	uint32_t nAttribs;
-	uint32_t bindingMask;
+	uint32_t inputs;		// in DrawCache_t::inputs
 	uint32_t color[4];
 	uint32_t depth;
 	uint32_t samples;
@@ -53,9 +46,44 @@ struct PipelineKey_t
 		uint8_t enable, src, dst, op, srcA, dstA, opA, mask;
 	} blend[4];
 	uint8_t topologyClass, fillMode, plain;
-	uint16_t instanceMask;		// streams stepped per instance
+	uint8_t unused[5];
+	uint32_t instanceMask;		// streams stepped per instance
+};
+
+// What a vertex shader reads from the streams
+struct VertexInputs_t
+{
+	struct Attrib_t
+	{
+		uint8_t location, binding;
+		uint16_t offset;
+		uint32_t format;
+	} attribs[16];
+	uint32_t nAttribs;
+	uint32_t bindingMask;
 };
 #pragma pack( pop )
+static_assert( sizeof( PipelineKey_t ) % 8 == 0, "PipelineHash_t goes by eights" );
+
+struct PipelineHash_t
+{
+	size_t operator()( const PipelineKey_t &key ) const
+	{
+		uint64_t words[sizeof( PipelineKey_t ) / 8], hash = 0;
+		memcpy( words, &key, sizeof( words ) );
+		for ( uint64_t w : words )
+		{
+			hash = ( hash ^ w ) * 0x9E3779B97F4A7C15ull;
+			hash ^= hash >> 32;
+		}
+		return (size_t)hash;
+	}
+};
+
+struct PipelineSame_t
+{
+	bool operator()( const PipelineKey_t &a, const PipelineKey_t &b ) const { return !memcmp( &a, &b, sizeof( a ) ); }
+};
 
 // plain.frag's
 struct PlainConstants_t
@@ -83,12 +111,30 @@ struct DrawState_t
 
 struct CVkDevice::DrawCache_t
 {
-	std::unordered_map<std::string, VkPipeline> pipelines;
+	std::unordered_map<PipelineKey_t, VkPipeline, PipelineHash_t, PipelineSame_t> pipelines;
 	std::unordered_map<std::string, VkSampler> samplers;
 
 	// the last draw's pipeline
 	PipelineKey_t key;
 	VkPipeline pipeline = VK_NULL_HANDLE;
+
+	// every different one, and which one a shader and a declaration make
+	std::vector<VertexInputs_t> inputs;
+	struct InputsOf_t
+	{
+		uint64_t vs, decl;
+		uint32_t inputs;
+	} inputsOf[256] = {};
+	uint32_t FindInputs( const VertexInputs_t &in )
+	{
+		for ( uint32_t i = 0; i < inputs.size(); i++ )
+		{
+			if ( !memcmp( &inputs[i], &in, sizeof( in ) ) )
+				return i;
+		}
+		inputs.push_back( in );
+		return (uint32_t)inputs.size() - 1;
+	}
 
 	// what the command buffer has: a draw sets only what's different
 	VkPipeline boundPipeline;
@@ -96,7 +142,14 @@ struct CVkDevice::DrawCache_t
 	VkDescriptorBufferInfo buffers[DXSO_BINDING_COUNT];
 	VkDescriptorImageInfo images[DXSO_BINDING_COUNT];
 	uint32_t bindings;		// which of those are pushed
+	struct Stream_t
+	{
+		VkBuffer buffer;
+		VkDeviceSize offset, stride;
+	} streams[16];
+	Stream_t indices;		// the stride is its VkIndexType
 	DxsoState_t shaderState;
+	bool bPlainState;
 	UploadSlice_t shaderStateSlice;
 	GmxSun_t sun;
 	UploadSlice_t sunSlice;
@@ -579,7 +632,9 @@ bool CVkDevice::PrepareDraw( D3DPRIMITIVETYPE type )
 	// a translated vs feeding a native ps writes zeros where d3d9 would have left the varying unset
 	if ( !m_pVertexShader->IsNative() )
 		vsVar.psReads = psReads & ~vsInfo.vsOutputs;
-	for ( int i = 0; i < 16; i++ )
+	const uint32_t psSamplers = bDepthOnly ? 0 : m_pPixelShader->Samplers(), samplers = psSamplers | ( m_pVertexShader->Samplers() & 0xF ) << 16;
+	unsigned long i;
+	for ( uint32_t left = psSamplers; _BitScanForward( &i, left ); left &= left - 1 )
 	{
 		if ( psInfo.samplers[i] != DXSO_SAMPLER_2D || !m_pTextures[i] || !IsShadowFormat( m_pTextures[i]->Format() ) )
 			continue;
@@ -591,7 +646,10 @@ bool CVkDevice::PrepareDraw( D3DPRIMITIVETYPE type )
 			psVar.depthSamplers |= 1 << i;
 	}
 	DxsoState_t shaderState;
-	memset( &shaderState, 0, sizeof( shaderState ) );
+	// with an atmosphere or a reversed depth it has more in it than the setters know of
+	const bool bPlainState = !m_bAir && !IsDepthReversed();
+	if ( !bPlainState )
+		memset( &shaderState, 0, sizeof( shaderState ) );
 	psVar.air = bColor && !bPlain && AirForDraw( shaderState ) ? GMX_AIR_BY_PIXEL : 0;
 	if ( psVar.air && m_bHazeByVertex && shaderState.air[0] == GMX_AIR_WHOLE && !m_pVertexShader->IsNative() && !m_pPixelShader->IsNative() )
 		vsVar.air = psVar.air = GMX_AIR_BY_VERTEX;
@@ -613,12 +671,10 @@ bool CVkDevice::PrepareDraw( D3DPRIMITIVETYPE type )
 	}
 
 	// textures go read only before the rendering scope opens
-	CVkTexture *pBound[20] = {};
-	for ( int i = 0; i < 20; i++ )
+	CVkTexture *pBound[20];
+	for ( uint32_t left = samplers; _BitScanForward( &i, left ); left &= left - 1 )
 	{
 		DxsoSamplerType_t st = i < 16 ? psInfo.samplers[i] : vsInfo.samplers[i - 16];
-		if ( st == DXSO_SAMPLER_NONE )
-			continue;
 		CVkTexture *pTex = m_pTextures[i];
 		// d3d9 lets a texture of the wrong type sit there, Vulkan needs the declared one
 		D3DRESOURCETYPE want = st == DXSO_SAMPLER_CUBE ? D3DRTYPE_CUBETEXTURE : st == DXSO_SAMPLER_VOLUME ? D3DRTYPE_VOLUMETEXTURE : D3DRTYPE_TEXTURE;
@@ -659,63 +715,78 @@ bool CVkDevice::PrepareDraw( D3DPRIMITIVETYPE type )
 		key.ps = 0;
 		key.psVariant = DxsoVariant_t();
 	}
-	uint32_t found = 0;
+	DrawCache_t &cache = *m_pDrawCache;
 	const bool bPlants = m_nPlantBatch >= 0, bWorld = m_nWorldDraws || bPlants;
-	if ( bWorld )
+	DrawCache_t::InputsOf_t &known = cache.inputsOf[( key.vs * 31 + m_pDecl->Id() ) % ARRAYSIZE( cache.inputsOf )];
+	if ( !bWorld && known.vs == key.vs && known.decl == m_pDecl->Id() )
 	{
-		static const struct { uint8_t usage, index; uint32_t stream; VkFormat format; uint16_t offset; } world[] = {
-			{ D3DDECLUSAGE_POSITION, 0, WORLD_STREAM, VK_FORMAT_R32G32B32_SFLOAT, offsetof( GmxWorldVertex, position ) },
-			{ D3DDECLUSAGE_NORMAL, 0, WORLD_STREAM, VK_FORMAT_R8G8B8A8_SNORM, offsetof( GmxWorldVertex, normal ) },
-			{ D3DDECLUSAGE_TEXCOORD, 0, WORLD_STREAM, VK_FORMAT_R32G32_SFLOAT, offsetof( GmxWorldVertex, uv ) },
-			{ D3DDECLUSAGE_COLOR, 0, WORLD_STREAM, VK_FORMAT_B8G8R8A8_UNORM, offsetof( GmxWorldVertex, color ) },
-			{ D3DDECLUSAGE_TANGENT, 0, WORLD_STREAM, VK_FORMAT_R8G8B8A8_SNORM, offsetof( GmxWorldBumpVertex, tangentS ) },
-			{ D3DDECLUSAGE_BINORMAL, 0, WORLD_STREAM, VK_FORMAT_R8G8B8A8_SNORM, offsetof( GmxWorldBumpVertex, tangentT ) },
-			// GMX_WORLD_OFFSET
-			{ D3DDECLUSAGE_TEXCOORD, 7, WORLD_OFFSET_STREAM, VK_FORMAT_R32G32B32_SFLOAT, 0 },
-		};
-		for ( const auto &w : world )
+		key.inputs = known.inputs;
+	}
+	else
+	{
+		VertexInputs_t made;
+		memset( &made, 0, sizeof( made ) );
+		uint32_t found = 0;
+		if ( bWorld )
 		{
-			if ( ( w.usage == D3DDECLUSAGE_TANGENT || w.usage == D3DDECLUSAGE_BINORMAL ) && ( bPlants || !m_pWorldDraws[0].bump ) )
-				continue;
+			static const struct { uint8_t usage, index; uint32_t stream; VkFormat format; uint16_t offset; } world[] = {
+				{ D3DDECLUSAGE_POSITION, 0, WORLD_STREAM, VK_FORMAT_R32G32B32_SFLOAT, offsetof( GmxWorldVertex, position ) },
+				{ D3DDECLUSAGE_NORMAL, 0, WORLD_STREAM, VK_FORMAT_R8G8B8A8_SNORM, offsetof( GmxWorldVertex, normal ) },
+				{ D3DDECLUSAGE_TEXCOORD, 0, WORLD_STREAM, VK_FORMAT_R32G32_SFLOAT, offsetof( GmxWorldVertex, uv ) },
+				{ D3DDECLUSAGE_COLOR, 0, WORLD_STREAM, VK_FORMAT_B8G8R8A8_UNORM, offsetof( GmxWorldVertex, color ) },
+				{ D3DDECLUSAGE_TANGENT, 0, WORLD_STREAM, VK_FORMAT_R8G8B8A8_SNORM, offsetof( GmxWorldBumpVertex, tangentS ) },
+				{ D3DDECLUSAGE_BINORMAL, 0, WORLD_STREAM, VK_FORMAT_R8G8B8A8_SNORM, offsetof( GmxWorldBumpVertex, tangentT ) },
+				// GMX_WORLD_OFFSET
+				{ D3DDECLUSAGE_TEXCOORD, 7, WORLD_OFFSET_STREAM, VK_FORMAT_R32G32B32_SFLOAT, 0 },
+			};
+			for ( const auto &w : world )
+			{
+				if ( ( w.usage == D3DDECLUSAGE_TANGENT || w.usage == D3DDECLUSAGE_BINORMAL ) && ( bPlants || !m_pWorldDraws[0].bump ) )
+					continue;
+				for ( const DxsoSemantic_t &in : vsInfo.inputs )
+				{
+					if ( in.usage != w.usage || in.index != w.index )
+						continue;
+					found |= 1u << in.reg;
+					// a plant's turn and size are its fourth
+					const VkFormat format = bPlants && w.stream == WORLD_OFFSET_STREAM ? VK_FORMAT_R32G32B32A32_SFLOAT : w.format;
+					made.attribs[made.nAttribs++] = { (uint8_t)in.reg, (uint8_t)w.stream, w.offset, (uint32_t)format };
+					made.bindingMask |= 1u << w.stream;
+				}
+			}
+			key.instanceMask |= 1u << WORLD_OFFSET_STREAM;
+		}
+		for ( int e = 0; !bWorld && e < m_pDecl->ElementCount() && made.nAttribs < 16; e++ )
+		{
+			const D3DVERTEXELEMENT9 &el = m_pDecl->Elements()[e];
 			for ( const DxsoSemantic_t &in : vsInfo.inputs )
 			{
-				if ( in.usage != w.usage || in.index != w.index )
+				if ( in.usage != el.Usage || in.index != el.UsageIndex || ( found & ( 1u << in.reg ) ) )
 					continue;
 				found |= 1u << in.reg;
-				// a plant's turn and size are its fourth
-				const VkFormat format = bPlants && w.stream == WORLD_OFFSET_STREAM ? VK_FORMAT_R32G32B32A32_SFLOAT : w.format;
-				key.attribs[key.nAttribs++] = { (uint8_t)in.reg, (uint8_t)w.stream, w.offset, (uint32_t)format };
-				key.bindingMask |= 1u << w.stream;
+				VertexInputs_t::Attrib_t &a = made.attribs[made.nAttribs++];
+				a.location = (uint8_t)in.reg;
+				a.binding = (uint8_t)el.Stream;
+				a.offset = el.Offset;
+				a.format = DeclFormat( el.Type );
+				made.bindingMask |= 1u << el.Stream;
 			}
 		}
-		key.instanceMask |= 1u << WORLD_OFFSET_STREAM;
-	}
-	for ( int e = 0; !bWorld && e < m_pDecl->ElementCount() && key.nAttribs < 16; e++ )
-	{
-		const D3DVERTEXELEMENT9 &el = m_pDecl->Elements()[e];
 		for ( const DxsoSemantic_t &in : vsInfo.inputs )
 		{
-			if ( in.usage != el.Usage || in.index != el.UsageIndex || ( found & ( 1u << in.reg ) ) )
+			if ( ( found & ( 1u << in.reg ) ) || made.nAttribs >= 16 )
 				continue;
-			found |= 1u << in.reg;
-			PipelineKey_t::Attrib_t &a = key.attribs[key.nAttribs++];
+			VertexInputs_t::Attrib_t &a = made.attribs[made.nAttribs++];
 			a.location = (uint8_t)in.reg;
-			a.binding = (uint8_t)el.Stream;
-			a.offset = el.Offset;
-			a.format = DeclFormat( el.Type );
-			key.bindingMask |= 1u << el.Stream;
+			a.binding = DUMMY_STREAM;
+			a.format = VK_FORMAT_R32G32B32A32_SFLOAT;
+			made.bindingMask |= 1u << DUMMY_STREAM;
 		}
+		key.inputs = cache.FindInputs( made );
+		if ( !bWorld )
+			known = { key.vs, m_pDecl->Id(), key.inputs };
 	}
-	for ( const DxsoSemantic_t &in : vsInfo.inputs )
-	{
-		if ( ( found & ( 1u << in.reg ) ) || key.nAttribs >= 16 )
-			continue;
-		PipelineKey_t::Attrib_t &a = key.attribs[key.nAttribs++];
-		a.location = (uint8_t)in.reg;
-		a.binding = DUMMY_STREAM;
-		a.format = VK_FORMAT_R32G32B32A32_SFLOAT;
-		key.bindingMask |= 1u << DUMMY_STREAM;
-	}
+	const uint32_t bindingMask = cache.inputs[key.inputs].bindingMask;
 
 	const DWORD *rs = m_RenderStates;
 	for ( int i = 0; i < 4; i++ )
@@ -747,29 +818,33 @@ bool CVkDevice::PrepareDraw( D3DPRIMITIVETYPE type )
 	{
 		for ( uint32_t s = 1; s < 16; s++ )
 		{
-			if ( ( key.bindingMask & ( 1u << s ) ) && ( m_StreamFreq[s] & D3DSTREAMSOURCE_INSTANCEDATA ) )
+			if ( ( bindingMask & ( 1u << s ) ) && ( m_StreamFreq[s] & D3DSTREAMSOURCE_INSTANCEDATA ) )
 				key.instanceMask |= 1u << s;
 		}
 	}
 
-	DrawCache_t &cache = *m_pDrawCache;
 	const bool bAll = m_bStateLost;
 	m_bStateLost = false;
 	if ( bAll )
 	{
 		cache.boundPipeline = VK_NULL_HANDLE;
 		cache.bindings = 0;
+		memset( cache.streams, 0, sizeof( cache.streams ) );
+		cache.indices = {};
 	}
+	// those bind their own
+	if ( bWorld )
+		cache.streams[WORLD_STREAM] = cache.streams[WORLD_OFFSET_STREAM] = cache.indices = {};
 	VkPipeline pipeline = cache.pipeline;
 	const bool bSameKey = pipeline && !memcmp( &key, &cache.key, sizeof( key ) );
-	std::string k;
+	bool bNew = false;
 	if ( !bSameKey )
 	{
-		k.assign( (const char *)&key, sizeof( key ) );
-		auto it = cache.pipelines.find( k );
-		pipeline = it != cache.pipelines.end() ? it->second : VK_NULL_HANDLE;
+		auto it = cache.pipelines.find( key );
+		bNew = it == cache.pipelines.end();
+		pipeline = bNew ? VK_NULL_HANDLE : it->second;
 	}
-	if ( !pipeline && !cache.pipelines.count( k ) )
+	if ( bNew )
 	{
 		VkPipelineShaderStageCreateInfo stages[2] = { { VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO }, { VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO } };
 		stages[0].stage = VK_SHADER_STAGE_VERTEX_BIT;
@@ -789,16 +864,17 @@ bool CVkDevice::PrepareDraw( D3DPRIMITIVETYPE type )
 		uint32_t nBindings = 0;
 		for ( uint32_t s = 0; s < 16; s++ )
 		{
-			if ( key.bindingMask & ( 1u << s ) )
+			if ( bindingMask & ( 1u << s ) )
 				bindings[nBindings++] = { s, 0, ( key.instanceMask & ( 1u << s ) ) ? VK_VERTEX_INPUT_RATE_INSTANCE : VK_VERTEX_INPUT_RATE_VERTEX };
 		}
 		VkVertexInputAttributeDescription attribs[16];
-		for ( uint32_t a = 0; a < key.nAttribs; a++ )
-			attribs[a] = { key.attribs[a].location, key.attribs[a].binding, (VkFormat)key.attribs[a].format, key.attribs[a].offset };
+		const VertexInputs_t &in = cache.inputs[key.inputs];
+		for ( uint32_t a = 0; a < in.nAttribs; a++ )
+			attribs[a] = { in.attribs[a].location, in.attribs[a].binding, (VkFormat)in.attribs[a].format, in.attribs[a].offset };
 		VkPipelineVertexInputStateCreateInfo vi = { VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO };
 		vi.vertexBindingDescriptionCount = nBindings;
 		vi.pVertexBindingDescriptions = bindings;
-		vi.vertexAttributeDescriptionCount = key.nAttribs;
+		vi.vertexAttributeDescriptionCount = in.nAttribs;
 		vi.pVertexAttributeDescriptions = attribs;
 
 		VkPipelineInputAssemblyStateCreateInfo ia = { VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO };
@@ -875,7 +951,7 @@ bool CVkDevice::PrepareDraw( D3DPRIMITIVETYPE type )
 		pipeline = VK_NULL_HANDLE;
 		if ( vkCreateGraphicsPipelines( m_Device, m_PipelineCache, 1, &gci, nullptr, &pipeline ) != VK_SUCCESS )
 			Warning( "vk13: vkCreateGraphicsPipelines failed\n" );
-		m_pDrawCache->pipelines[k] = pipeline;
+		cache.pipelines[key] = pipeline;
 	}
 	if ( !pipeline )
 	{
@@ -903,146 +979,150 @@ bool CVkDevice::PrepareDraw( D3DPRIMITIVETYPE type )
 		vkCmdPushConstants( cmd, m_PipelineLayout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof( plain ), &plain );
 	}
 
-	// dynamic state, y flipped so clip space matches d3d9
-	DrawState_t now;
-	memset( &now, 0, sizeof( now ) );
-	const DrawState_t &was = cache.state;
+	const bool bReversed = IsDepthReversed(), bCascade = IsGmxCascadeTarget();
 	auto changed = [&]( const auto &a, const auto &b ) { return bAll || memcmp( &a, &b, sizeof( a ) ) != 0; };
-	VkViewport &vkvp = now.viewport;
-	vkvp.x = (float)m_Viewport.X;
-	vkvp.y = (float)( m_Viewport.Y + m_Viewport.Height );
-	vkvp.width = (float)MAX( 1u, m_Viewport.Width );
-	vkvp.height = -(float)MAX( 1u, m_Viewport.Height );
-	const bool bReversed = IsDepthReversed();
-	vkvp.minDepth = bReversed ? 1.0f - m_Viewport.MaxZ : m_Viewport.MinZ;
-	vkvp.maxDepth = bReversed ? 1.0f - m_Viewport.MinZ : m_Viewport.MaxZ;
-	if ( changed( now.viewport, was.viewport ) )
-		vkCmdSetViewport( cmd, 0, 1, &vkvp );
-
-	// d3d9 never draws outside the viewport
-	LONG sx0 = (LONG)m_Viewport.X, sy0 = (LONG)m_Viewport.Y;
-	LONG sx1 = sx0 + (LONG)m_Viewport.Width, sy1 = sy0 + (LONG)m_Viewport.Height;
-	if ( rs[D3DRS_SCISSORTESTENABLE] )
+	// dynamic state, y flipped so clip space matches d3d9
+	if ( bAll || m_bDrawStateSet || cache.state.topology != Topology( type ) )
 	{
-		sx0 = MAX( sx0, m_Scissor.left );
-		sy0 = MAX( sy0, m_Scissor.top );
-		sx1 = MIN( sx1, m_Scissor.right );
-		sy1 = MIN( sy1, m_Scissor.bottom );
-	}
-	sx0 = clamp( sx0, 0, (LONG)m_RenderSize.width );
-	sx1 = clamp( sx1, sx0, (LONG)m_RenderSize.width );
-	sy0 = clamp( sy0, 0, (LONG)m_RenderSize.height );
-	sy1 = clamp( sy1, sy0, (LONG)m_RenderSize.height );
-	now.scissor = { { sx0, sy0 }, { (uint32_t)( sx1 - sx0 ), (uint32_t)( sy1 - sy0 ) } };
-	if ( changed( now.scissor, was.scissor ) )
-		vkCmdSetScissor( cmd, 0, 1, &now.scissor );
+		DrawState_t now;
+		memset( &now, 0, sizeof( now ) );
+		const DrawState_t &was = cache.state;
+		VkViewport &vkvp = now.viewport;
+		vkvp.x = (float)m_Viewport.X;
+		vkvp.y = (float)( m_Viewport.Y + m_Viewport.Height );
+		vkvp.width = (float)MAX( 1u, m_Viewport.Width );
+		vkvp.height = -(float)MAX( 1u, m_Viewport.Height );
+		vkvp.minDepth = bReversed ? 1.0f - m_Viewport.MaxZ : m_Viewport.MinZ;
+		vkvp.maxDepth = bReversed ? 1.0f - m_Viewport.MinZ : m_Viewport.MaxZ;
+		if ( changed( now.viewport, was.viewport ) )
+			vkCmdSetViewport( cmd, 0, 1, &vkvp );
 
-	// d3d9 calls clockwise front, the flipped viewport keeps that winding
-	if ( bAll )
-		vkCmdSetFrontFace( cmd, VK_FRONT_FACE_CLOCKWISE );
-	now.cull = rs[D3DRS_CULLMODE] == D3DCULL_CCW ? VK_CULL_MODE_BACK_BIT : rs[D3DRS_CULLMODE] == D3DCULL_CW ? VK_CULL_MODE_FRONT_BIT : VK_CULL_MODE_NONE;
-	if ( changed( now.cull, was.cull ) )
-		vkCmdSetCullMode( cmd, now.cull );
-	now.topology = Topology( type );
-	if ( changed( now.topology, was.topology ) )
-		vkCmdSetPrimitiveTopology( cmd, now.topology );
-
-	now.depthTest = m_bRenderingDepth && rs[D3DRS_ZENABLE] != D3DZB_FALSE;
-	now.depthWrite = now.depthTest && rs[D3DRS_ZWRITEENABLE];
-	now.depthCompare = (VkCompareOp)( rs[D3DRS_ZFUNC] - 1 );
-	if ( bReversed )
-	{
-		switch ( now.depthCompare )
+		// d3d9 never draws outside the viewport
+		LONG sx0 = (LONG)m_Viewport.X, sy0 = (LONG)m_Viewport.Y;
+		LONG sx1 = sx0 + (LONG)m_Viewport.Width, sy1 = sy0 + (LONG)m_Viewport.Height;
+		if ( rs[D3DRS_SCISSORTESTENABLE] )
 		{
-		case VK_COMPARE_OP_LESS: now.depthCompare = VK_COMPARE_OP_GREATER; break;
-		case VK_COMPARE_OP_LESS_OR_EQUAL: now.depthCompare = VK_COMPARE_OP_GREATER_OR_EQUAL; break;
-		case VK_COMPARE_OP_GREATER: now.depthCompare = VK_COMPARE_OP_LESS; break;
-		case VK_COMPARE_OP_GREATER_OR_EQUAL: now.depthCompare = VK_COMPARE_OP_LESS_OR_EQUAL; break;
+			sx0 = MAX( sx0, m_Scissor.left );
+			sy0 = MAX( sy0, m_Scissor.top );
+			sx1 = MIN( sx1, m_Scissor.right );
+			sy1 = MIN( sy1, m_Scissor.bottom );
 		}
-	}
-	if ( changed( now.depthTest, was.depthTest ) )
-		vkCmdSetDepthTestEnable( cmd, now.depthTest );
-	if ( changed( now.depthWrite, was.depthWrite ) )
-		vkCmdSetDepthWriteEnable( cmd, now.depthWrite );
-	if ( changed( now.depthCompare, was.depthCompare ) )
-		vkCmdSetDepthCompareOp( cmd, now.depthCompare );
+		sx0 = clamp( sx0, 0, (LONG)m_RenderSize.width );
+		sx1 = clamp( sx1, sx0, (LONG)m_RenderSize.width );
+		sy0 = clamp( sy0, 0, (LONG)m_RenderSize.height );
+		sy1 = clamp( sy1, sy0, (LONG)m_RenderSize.height );
+		now.scissor = { { sx0, sy0 }, { (uint32_t)( sx1 - sx0 ), (uint32_t)( sy1 - sy0 ) } };
+		if ( changed( now.scissor, was.scissor ) )
+			vkCmdSetScissor( cmd, 0, 1, &now.scissor );
 
-	float bias = DwordToFloat( rs[D3DRS_DEPTHBIAS] ), slope = DwordToFloat( rs[D3DRS_SLOPESCALEDEPTHBIAS] );
-	// the flashlight's shadow bias is in depth, which across a cascade's range is tens of units. The world goes in
-	// without one and the shaders bias their lookups
-	if ( IsGmxCascadeTarget() )
-		bias = slope = 0.0f;
-	// a reversed surface's constant bias is the vertex shader's: Vulkan's steps get finer with a float's distance
-	const float reversedBias = bReversed ? -bias : 0.0f;
-	if ( bReversed )
-	{
-		bias = 0.0f;
-		slope = -slope;
-	}
-	now.depthBias = bias != 0.0f || slope != 0.0f;
-	if ( changed( now.depthBias, was.depthBias ) )
-		vkCmdSetDepthBiasEnable( cmd, now.depthBias );
-	if ( now.depthBias )
-	{
-		// d3d9 biases in depth units, Vulkan in steps of the depth format
-		float scale = 16777216.0f;
-		if ( m_bRenderingDepth && m_pDepthStencil->Texture()->Info()->format == VK_FORMAT_D16_UNORM )
-			scale = 65536.0f;
-		now.bias = bias * scale;
-		now.slope = slope;
-		if ( changed( now.bias, was.bias ) || changed( now.slope, was.slope ) )
-			vkCmdSetDepthBias( cmd, now.bias, 0.0f, now.slope );
-	}
+		// d3d9 calls clockwise front, the flipped viewport keeps that winding
+		if ( bAll )
+			vkCmdSetFrontFace( cmd, VK_FRONT_FACE_CLOCKWISE );
+		now.cull = rs[D3DRS_CULLMODE] == D3DCULL_CCW ? VK_CULL_MODE_BACK_BIT : rs[D3DRS_CULLMODE] == D3DCULL_CW ? VK_CULL_MODE_FRONT_BIT : VK_CULL_MODE_NONE;
+		if ( changed( now.cull, was.cull ) )
+			vkCmdSetCullMode( cmd, now.cull );
+		now.topology = Topology( type );
+		if ( changed( now.topology, was.topology ) )
+			vkCmdSetPrimitiveTopology( cmd, now.topology );
 
-	now.stencilTest = m_bRenderingDepth && m_pDepthStencil->Texture()->Info()->stencil && rs[D3DRS_STENCILENABLE];
-	if ( changed( now.stencilTest, was.stencilTest ) )
-		vkCmdSetStencilTestEnable( cmd, now.stencilTest );
-	if ( now.stencilTest )
-	{
-		now.stencil[0] = StencilState( rs, false );
-		now.stencil[1] = StencilState( rs, rs[D3DRS_TWOSIDEDSTENCILMODE] != 0 );
-		for ( int side = 0; side < 2; side++ )
+		now.depthTest = m_bRenderingDepth && rs[D3DRS_ZENABLE] != D3DZB_FALSE;
+		now.depthWrite = now.depthTest && rs[D3DRS_ZWRITEENABLE];
+		now.depthCompare = (VkCompareOp)( rs[D3DRS_ZFUNC] - 1 );
+		if ( bReversed )
 		{
-			const VkStencilOpState &op = now.stencil[side];
-			if ( changed( op, was.stencil[side] ) )
-				vkCmdSetStencilOp( cmd, side ? VK_STENCIL_FACE_BACK_BIT : VK_STENCIL_FACE_FRONT_BIT, op.failOp, op.passOp, op.depthFailOp, op.compareOp );
+			switch ( now.depthCompare )
+			{
+			case VK_COMPARE_OP_LESS: now.depthCompare = VK_COMPARE_OP_GREATER; break;
+			case VK_COMPARE_OP_LESS_OR_EQUAL: now.depthCompare = VK_COMPARE_OP_GREATER_OR_EQUAL; break;
+			case VK_COMPARE_OP_GREATER: now.depthCompare = VK_COMPARE_OP_LESS; break;
+			case VK_COMPARE_OP_GREATER_OR_EQUAL: now.depthCompare = VK_COMPARE_OP_LESS_OR_EQUAL; break;
+			}
 		}
-	}
-	now.stencilMask = rs[D3DRS_STENCILMASK] & 0xFF;
-	now.stencilWriteMask = rs[D3DRS_STENCILWRITEMASK] & 0xFF;
-	now.stencilRef = rs[D3DRS_STENCILREF] & 0xFF;
-	if ( changed( now.stencilMask, was.stencilMask ) )
-		vkCmdSetStencilCompareMask( cmd, VK_STENCIL_FACE_FRONT_AND_BACK, now.stencilMask );
-	if ( changed( now.stencilWriteMask, was.stencilWriteMask ) )
-		vkCmdSetStencilWriteMask( cmd, VK_STENCIL_FACE_FRONT_AND_BACK, now.stencilWriteMask );
-	if ( changed( now.stencilRef, was.stencilRef ) )
-		vkCmdSetStencilReference( cmd, VK_STENCIL_FACE_FRONT_AND_BACK, now.stencilRef );
+		if ( changed( now.depthTest, was.depthTest ) )
+			vkCmdSetDepthTestEnable( cmd, now.depthTest );
+		if ( changed( now.depthWrite, was.depthWrite ) )
+			vkCmdSetDepthWriteEnable( cmd, now.depthWrite );
+		if ( changed( now.depthCompare, was.depthCompare ) )
+			vkCmdSetDepthCompareOp( cmd, now.depthCompare );
 
-	DWORD bf = rs[D3DRS_BLENDFACTOR];
-	for ( int i = 0; i < 4; i++ )
-		now.blendConst[i] = ( ( bf >> ( i < 3 ? 16 - i * 8 : 24 ) ) & 0xFF ) / 255.0f;
-	if ( changed( now.blendConst, was.blendConst ) )
-		vkCmdSetBlendConstants( cmd, now.blendConst );
-	cache.state = now;
+		float bias = DwordToFloat( rs[D3DRS_DEPTHBIAS] ), slope = DwordToFloat( rs[D3DRS_SLOPESCALEDEPTHBIAS] );
+		// the flashlight's shadow bias is in depth, which across a cascade's range is tens of units. The world goes in
+		// without one and the shaders bias their lookups
+		if ( bCascade )
+			bias = slope = 0.0f;
+		if ( bReversed )
+		{
+			bias = 0.0f;
+			slope = -slope;
+		}
+		now.depthBias = bias != 0.0f || slope != 0.0f;
+		if ( changed( now.depthBias, was.depthBias ) )
+			vkCmdSetDepthBiasEnable( cmd, now.depthBias );
+		if ( now.depthBias )
+		{
+			// d3d9 biases in depth units, Vulkan in steps of the depth format
+			float scale = 16777216.0f;
+			if ( m_bRenderingDepth && m_pDepthStencil->Texture()->Info()->format == VK_FORMAT_D16_UNORM )
+				scale = 65536.0f;
+			now.bias = bias * scale;
+			now.slope = slope;
+			if ( changed( now.bias, was.bias ) || changed( now.slope, was.slope ) )
+				vkCmdSetDepthBias( cmd, now.bias, 0.0f, now.slope );
+		}
+
+		now.stencilTest = m_bRenderingDepth && m_pDepthStencil->Texture()->Info()->stencil && rs[D3DRS_STENCILENABLE];
+		if ( changed( now.stencilTest, was.stencilTest ) )
+			vkCmdSetStencilTestEnable( cmd, now.stencilTest );
+		if ( now.stencilTest )
+		{
+			now.stencil[0] = StencilState( rs, false );
+			now.stencil[1] = StencilState( rs, rs[D3DRS_TWOSIDEDSTENCILMODE] != 0 );
+			for ( int side = 0; side < 2; side++ )
+			{
+				const VkStencilOpState &op = now.stencil[side];
+				if ( changed( op, was.stencil[side] ) )
+					vkCmdSetStencilOp( cmd, side ? VK_STENCIL_FACE_BACK_BIT : VK_STENCIL_FACE_FRONT_BIT, op.failOp, op.passOp, op.depthFailOp, op.compareOp );
+			}
+		}
+		now.stencilMask = rs[D3DRS_STENCILMASK] & 0xFF;
+		now.stencilWriteMask = rs[D3DRS_STENCILWRITEMASK] & 0xFF;
+		now.stencilRef = rs[D3DRS_STENCILREF] & 0xFF;
+		if ( changed( now.stencilMask, was.stencilMask ) )
+			vkCmdSetStencilCompareMask( cmd, VK_STENCIL_FACE_FRONT_AND_BACK, now.stencilMask );
+		if ( changed( now.stencilWriteMask, was.stencilWriteMask ) )
+			vkCmdSetStencilWriteMask( cmd, VK_STENCIL_FACE_FRONT_AND_BACK, now.stencilWriteMask );
+		if ( changed( now.stencilRef, was.stencilRef ) )
+			vkCmdSetStencilReference( cmd, VK_STENCIL_FACE_FRONT_AND_BACK, now.stencilRef );
+
+		DWORD bf = rs[D3DRS_BLENDFACTOR];
+		for ( int i = 0; i < 4; i++ )
+			now.blendConst[i] = ( ( bf >> ( i < 3 ? 16 - i * 8 : 24 ) ) & 0xFF ) / 255.0f;
+		if ( changed( now.blendConst, was.blendConst ) )
+			vkCmdSetBlendConstants( cmd, now.blendConst );
+		cache.state = now;
+	}
 
 	// constants, uploaded again when they changed or the submission moved on
 	VkDeviceSize uboAlign = MAX( (VkDeviceSize)16, m_Props.limits.minUniformBufferOffsetAlignment );
-	if ( m_bVSConstsDirty || m_nVSConstSubmission != m_nSubmission )
+	if ( m_bVSConstsDirty || m_nVSConstSubmission != m_nSubmission || m_nVSConstsSent < m_pVertexShader->Constants() )
 	{
 		m_VSConstSlice = Upload( sizeof( VsConstBlock_t ), uboAlign );
 		VsConstBlock_t *p = (VsConstBlock_t *)m_VSConstSlice.ptr;
-		memcpy( p->c, m_VSConstF, sizeof( p->c ) );
+		m_nVSConstsSent = m_pVertexShader->Constants();
+		memcpy( p->c, m_VSConstF, m_nVSConstsSent * sizeof( p->c[0] ) );
 		memcpy( p->i, m_VSConstI, sizeof( p->i ) );
 		for ( int i = 0; i < 16; i++ )
 			p->b[i] = m_VSConstB[i] ? 1 : 0;
 		m_bVSConstsDirty = false;
 		m_nVSConstSubmission = m_nSubmission;
 	}
-	if ( m_bPSConstsDirty || m_nPSConstSubmission != m_nSubmission )
+	const int nPSConstants = bDepthOnly ? 0 : m_pPixelShader->Constants();
+	if ( m_bPSConstsDirty || m_nPSConstSubmission != m_nSubmission || m_nPSConstsSent < nPSConstants )
 	{
 		m_PSConstSlice = Upload( sizeof( PsConstBlock_t ), uboAlign );
 		PsConstBlock_t *p = (PsConstBlock_t *)m_PSConstSlice.ptr;
-		memcpy( p->c, m_PSConstF, sizeof( p->c ) );
+		m_nPSConstsSent = nPSConstants;
+		memcpy( p->c, m_PSConstF, nPSConstants * sizeof( p->c[0] ) );
 		memcpy( p->i, m_PSConstI, sizeof( p->i ) );
 		for ( int i = 0; i < 16; i++ )
 			p->b[i] = m_PSConstB[i] ? 1 : 0;
@@ -1050,47 +1130,55 @@ bool CVkDevice::PrepareDraw( D3DPRIMITIVETYPE type )
 		m_nPSConstSubmission = m_nSubmission;
 	}
 
-	DxsoState_t *state = &shaderState;
-	state->halfPixel[0] = 1.0f / MAX( 1u, m_Viewport.Width );
-	state->halfPixel[1] = -1.0f / MAX( 1u, m_Viewport.Height );
-	state->halfPixel[2] = (float)m_Viewport.X;
-	state->halfPixel[3] = (float)m_Viewport.Y;
-	if ( rs[D3DRS_FOGENABLE] )
+	if ( bAll || m_bDrawStateSet || !bPlainState || !cache.bPlainState )
 	{
-		DWORD fc = rs[D3DRS_FOGCOLOR];
-		state->fogColor[0] = ( ( fc >> 16 ) & 0xFF ) / 255.0f;
-		state->fogColor[1] = ( ( fc >> 8 ) & 0xFF ) / 255.0f;
-		state->fogColor[2] = ( fc & 0xFF ) / 255.0f;
-		float start = DwordToFloat( rs[D3DRS_FOGSTART] ), end = DwordToFloat( rs[D3DRS_FOGEND] );
-		state->fogParams[0] = start;
-		state->fogParams[1] = end;
-		state->fogParams[2] = DwordToFloat( rs[D3DRS_FOGDENSITY] );
-		state->fogParams[3] = end != start ? 1.0f / ( end - start ) : 0.0f;
-		state->fogMode[0] = rs[D3DRS_FOGTABLEMODE] == D3DFOG_NONE ? 1 : 2;
-		state->fogMode[1] = rs[D3DRS_FOGTABLEMODE];
+		if ( bPlainState )
+			memset( &shaderState, 0, sizeof( shaderState ) );
+		DxsoState_t *state = &shaderState;
+		state->halfPixel[0] = 1.0f / MAX( 1u, m_Viewport.Width );
+		state->halfPixel[1] = -1.0f / MAX( 1u, m_Viewport.Height );
+		state->halfPixel[2] = (float)m_Viewport.X;
+		state->halfPixel[3] = (float)m_Viewport.Y;
+		if ( rs[D3DRS_FOGENABLE] )
+		{
+			DWORD fc = rs[D3DRS_FOGCOLOR];
+			state->fogColor[0] = ( ( fc >> 16 ) & 0xFF ) / 255.0f;
+			state->fogColor[1] = ( ( fc >> 8 ) & 0xFF ) / 255.0f;
+			state->fogColor[2] = ( fc & 0xFF ) / 255.0f;
+			float start = DwordToFloat( rs[D3DRS_FOGSTART] ), end = DwordToFloat( rs[D3DRS_FOGEND] );
+			state->fogParams[0] = start;
+			state->fogParams[1] = end;
+			state->fogParams[2] = DwordToFloat( rs[D3DRS_FOGDENSITY] );
+			state->fogParams[3] = end != start ? 1.0f / ( end - start ) : 0.0f;
+			state->fogMode[0] = rs[D3DRS_FOGTABLEMODE] == D3DFOG_NONE ? 1 : 2;
+			state->fogMode[1] = rs[D3DRS_FOGTABLEMODE];
+		}
+		if ( rs[D3DRS_ALPHATESTENABLE] )
+		{
+			state->alphaTest[0] = rs[D3DRS_ALPHAFUNC];
+			state->alphaRef[0] = ( rs[D3DRS_ALPHAREF] & 0xFF ) / 255.0f;
+		}
+		state->clipMask[0] = rs[D3DRS_CLIPPLANEENABLE] & 0xFF;
+		memcpy( state->clipPlanes, m_ClipPlanes, sizeof( state->clipPlanes ) );
+		if ( bReversed )
+		{
+			state->depth[0] = 1.0f;
+			state->depth[1] = m_bDepthRow ? 1.0f : 0.0f;
+			state->depth[2] = m_flDepthNearer;
+			// the constant bias is the vertex shader's: Vulkan's steps get finer with a float's distance
+			state->depth[3] = bCascade ? 0.0f : -DwordToFloat( rs[D3DRS_DEPTHBIAS] );
+			memcpy( state->depthRow, m_DepthRow, sizeof( state->depthRow ) );
+			BendForDraw( *state );
+		}
+		if ( changed( shaderState, cache.shaderState ) )
+		{
+			cache.shaderState = shaderState;
+			cache.shaderStateSlice = Upload( sizeof( DxsoState_t ), uboAlign );
+			memcpy( cache.shaderStateSlice.ptr, &shaderState, sizeof( shaderState ) );
+		}
 	}
-	if ( rs[D3DRS_ALPHATESTENABLE] )
-	{
-		state->alphaTest[0] = rs[D3DRS_ALPHAFUNC];
-		state->alphaRef[0] = ( rs[D3DRS_ALPHAREF] & 0xFF ) / 255.0f;
-	}
-	state->clipMask[0] = rs[D3DRS_CLIPPLANEENABLE] & 0xFF;
-	memcpy( state->clipPlanes, m_ClipPlanes, sizeof( state->clipPlanes ) );
-	if ( bReversed )
-	{
-		state->depth[0] = 1.0f;
-		state->depth[1] = m_bDepthRow ? 1.0f : 0.0f;
-		state->depth[2] = m_flDepthNearer;
-		state->depth[3] = reversedBias;
-		memcpy( state->depthRow, m_DepthRow, sizeof( state->depthRow ) );
-		BendForDraw( *state );
-	}
-	if ( changed( shaderState, cache.shaderState ) )
-	{
-		cache.shaderState = shaderState;
-		cache.shaderStateSlice = Upload( sizeof( DxsoState_t ), uboAlign );
-		memcpy( cache.shaderStateSlice.ptr, &shaderState, sizeof( shaderState ) );
-	}
+	cache.bPlainState = bPlainState;
+	m_bDrawStateSet = false;
 	const UploadSlice_t &st = cache.shaderStateSlice;
 
 	VkDescriptorBufferInfo bufs[3] = {
@@ -1126,10 +1214,8 @@ bool CVkDevice::PrepareDraw( D3DPRIMITIVETYPE type )
 	};
 	for ( uint32_t i = 0; i < 3; i++ )
 		buffer( i, bufs[i] );
-	for ( int i = 0; i < 20; i++ )
+	for ( uint32_t left = samplers; _BitScanForward( &i, left ); left &= left - 1 )
 	{
-		if ( !pBound[i] )
-			continue;
 		bool bShadow = i < 16 && ( psVar.depthSamplers & ( 1 << i ) );
 		bool bSRGB = m_SamplerStates[i][D3DSAMP_SRGBTEXTURE] != 0;
 		imgs[i].sampler = Sampler( i, bShadow, pBound[i]->GetType() == D3DRTYPE_CUBETEXTURE );
@@ -1137,27 +1223,32 @@ bool CVkDevice::PrepareDraw( D3DPRIMITIVETYPE type )
 		imgs[i].imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
 		image( i < 16 ? DXSO_BINDING_PS_SAMPLERS + i : DXSO_BINDING_VS_SAMPLERS + ( i - 16 ), imgs[i] );
 	}
-	GmxSun_t sun = m_GmxSun;
-	sun.mode[2] = m_bGmxSunOnModel ? 1.0f : 0.0f;
-	if ( changed( sun, cache.sun ) )
+	if ( bAll || m_bGmxSunSet )
 	{
-		cache.sun = sun;
-		cache.sunSlice = Upload( sizeof( GmxSun_t ), uboAlign );
-		memcpy( cache.sunSlice.ptr, &sun, sizeof( sun ) );
+		GmxSun_t sun = m_GmxSun;
+		sun.mode[2] = m_bGmxSunOnModel ? 1.0f : 0.0f;
+		if ( changed( sun, cache.sun ) )
+		{
+			cache.sun = sun;
+			cache.sunSlice = Upload( sizeof( GmxSun_t ), uboAlign );
+			memcpy( cache.sunSlice.ptr, &sun, sizeof( sun ) );
+		}
+		for ( int c = 0; c < GMX_SUN_CASCADES; c++ )
+		{
+			cascadeImgs[c] = { m_GmxCompareSampler, pCascades[c]->View( false ), VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
+			image( DXSO_BINDING_GMX_SUN_CASCADES + c, cascadeImgs[c] );
+		}
+		m_bGmxSunSet = false;
 	}
 	buffer( DXSO_BINDING_GMX_SUN, { cache.sunSlice.buffer, cache.sunSlice.offset, sizeof( GmxSun_t ) } );
-	if ( changed( m_GmxGround, cache.ground ) )
+	if ( ( bAll || m_bGmxGroundSet ) && changed( m_GmxGround, cache.ground ) )
 	{
 		cache.ground = m_GmxGround;
 		cache.groundSlice = Upload( sizeof( GmxGroundConstants ), uboAlign );
 		memcpy( cache.groundSlice.ptr, &m_GmxGround, sizeof( m_GmxGround ) );
 	}
+	m_bGmxGroundSet = false;
 	buffer( DXSO_BINDING_GMX_GROUND, { cache.groundSlice.buffer, cache.groundSlice.offset, sizeof( GmxGroundConstants ) } );
-	for ( int i = 0; i < GMX_SUN_CASCADES; i++ )
-	{
-		cascadeImgs[i] = { m_GmxCompareSampler, pCascades[i]->View( false ), VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
-		image( DXSO_BINDING_GMX_SUN_CASCADES + i, cascadeImgs[i] );
-	}
 	for ( int i = 0; i < 2; i++ )
 	{
 		VkDescriptorImageInfo &air = airImgs[i];
@@ -1177,10 +1268,9 @@ bool CVkDevice::PrepareDraw( D3DPRIMITIVETYPE type )
 		m_pfnPushDescriptorSet( cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_PipelineLayout, 0, nWrites, writes );
 
 	// vertex streams
-	for ( uint32_t s = 0; s < 16; s++ )
+	unsigned long s;
+	for ( uint32_t left = bWorld ? bindingMask & ( 1u << DUMMY_STREAM ) : bindingMask; _BitScanForward( &s, left ); left &= left - 1 )
 	{
-		if ( !( key.bindingMask & ( 1u << s ) ) || ( ( m_nWorldDraws || m_nPlantBatch >= 0 ) && s != DUMMY_STREAM ) )
-			continue;
 		VkBuffer buf;
 		VkDeviceSize off, stride;
 		if ( s == DUMMY_STREAM )
@@ -1213,6 +1303,10 @@ bool CVkDevice::PrepareDraw( D3DPRIMITIVETYPE type )
 			buf = pVB->Buffer();
 			pVB->m_nLastUse = m_nSubmission;
 		}
+		DrawCache_t::Stream_t &bound = cache.streams[s];
+		if ( bound.buffer == buf && bound.offset == off && bound.stride == stride )
+			continue;
+		bound = { buf, off, stride };
 		vkCmdBindVertexBuffers2( cmd, s, 1, &buf, &off, nullptr, &stride );
 	}
 	m_GpuCounts[0]++;
@@ -1222,12 +1316,22 @@ bool CVkDevice::PrepareDraw( D3DPRIMITIVETYPE type )
 //-----------------------------------------------------------------------------
 // The draw calls
 //-----------------------------------------------------------------------------
+void CVkDevice::BindIndices( VkCommandBuffer cmd, VkBuffer buffer, VkDeviceSize offset, VkIndexType type )
+{
+	DrawCache_t::Stream_t &bound = m_pDrawCache->indices;
+	if ( bound.buffer == buffer && bound.offset == offset && bound.stride == (VkDeviceSize)type )
+		return;
+	bound = { buffer, offset, (VkDeviceSize)type };
+	vkCmdBindIndexBuffer( cmd, buffer, offset, type );
+}
+
 HRESULT CVkDevice::DrawPrimitive( D3DPRIMITIVETYPE type, UINT startVertex, UINT primCount )
 {
 	VK_LOCK();
 	if ( !primCount || !PrepareDraw( type ) )
 		return D3D_OK;
 	vkCmdDraw( Cmd(), VertexCount( type, primCount ), 1, startVertex, 0 );
+	m_nDrawsRecorded++;
 	return D3D_OK;
 }
 
@@ -1247,7 +1351,7 @@ HRESULT CVkDevice::DrawIndexedPrimitive( D3DPRIMITIVETYPE type, INT baseVertex, 
 	if ( !primCount || !m_pIndices || !PrepareDraw( type ) )
 		return D3D_OK;
 	VkCommandBuffer cmd = Cmd();
-	vkCmdBindIndexBuffer( cmd, m_pIndices->Buffer(), 0, m_pIndices->IndexFormat() == D3DFMT_INDEX32 ? VK_INDEX_TYPE_UINT32 : VK_INDEX_TYPE_UINT16 );
+	BindIndices( cmd, m_pIndices->Buffer(), 0, m_pIndices->IndexFormat() == D3DFMT_INDEX32 ? VK_INDEX_TYPE_UINT32 : VK_INDEX_TYPE_UINT16 );
 	m_pIndices->m_nLastUse = m_nSubmission;
 	UINT instances = ( m_StreamFreq[0] & D3DSTREAMSOURCE_INDEXEDDATA ) ? ( m_StreamFreq[0] & 0x3fffffff ) : 1;
 	vkCmdDrawIndexed( cmd, VertexCount( type, primCount ), instances ? instances : 1, startIndex, baseVertex, 0 );
@@ -1266,7 +1370,10 @@ HRESULT CVkDevice::DrawPrimitiveUP( D3DPRIMITIVETYPE type, UINT primCount, const
 	m_nUPStride = stride;
 	m_bUPActive = true;
 	if ( PrepareDraw( type ) )
+	{
 		vkCmdDraw( Cmd(), nVerts, 1, 0, 0 );
+		m_nDrawsRecorded++;
+	}
 	m_bUPActive = false;
 
 	// d3d9 unbinds stream 0 after an UP draw
@@ -1290,8 +1397,9 @@ HRESULT CVkDevice::DrawIndexedPrimitiveUP( D3DPRIMITIVETYPE type, UINT minIndex,
 	if ( PrepareDraw( type ) )
 	{
 		VkCommandBuffer cmd = Cmd();
-		vkCmdBindIndexBuffer( cmd, indices.buffer, indices.offset, indexSize == 4 ? VK_INDEX_TYPE_UINT32 : VK_INDEX_TYPE_UINT16 );
+		BindIndices( cmd, indices.buffer, indices.offset, indexSize == 4 ? VK_INDEX_TYPE_UINT32 : VK_INDEX_TYPE_UINT16 );
 		vkCmdDrawIndexed( cmd, nIndices, 1, 0, 0, 0 );
+		m_nDrawsRecorded++;
 	}
 	m_bUPActive = false;
 
@@ -1332,6 +1440,7 @@ void CVkDevice::SetAirView( const float *pMatrix )
 void CVkDevice::SetGmxSunOnModel( bool bOn )
 {
 	VK_LOCK();
+	m_bGmxSunSet = m_bGmxSunSet || m_bGmxSunOnModel != bOn;
 	m_bGmxSunOnModel = bOn;
 }
 
@@ -1381,6 +1490,7 @@ bool CVkDevice::GmxSunForShaders( GmxSun_t &sun, int nFirstSampler )
 void CVkDevice::SetGmxGround( const GmxGroundConstants *pGround )
 {
 	VK_LOCK();
+	m_bGmxGroundSet = true;
 	if ( pGround )
 		m_GmxGround = *pGround;
 	else
@@ -1390,6 +1500,7 @@ void CVkDevice::SetGmxGround( const GmxGroundConstants *pGround )
 void CVkDevice::SetGmxSun( const GmxSun_t &sun, CVkTexture *const *ppCascades )
 {
 	VK_LOCK();
+	m_bGmxSunSet = m_bDrawStateSet = true;
 	m_GmxSun = sun;
 	for ( int i = 0; i < GMX_SUN_CASCADES; i++ )
 	{

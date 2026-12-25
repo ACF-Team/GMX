@@ -158,6 +158,7 @@ void CVkDevice::ResetState()
 	};
 	for ( auto &d : s_Defaults )
 		m_RenderStates[d.state] = d.value;
+	m_bDrawStateSet = true;
 
 	memset( m_SlotSamplers, 0, sizeof( m_SlotSamplers ) );
 	for ( auto &s : m_SamplerStates )
@@ -599,15 +600,11 @@ uint64_t CVkDevice::Submit( VkSemaphore wait, VkSemaphore signal )
 	return n;
 }
 
-// Every submission costs the card a wait, a quarter of a millisecond in 4x MSAA. The engine waits for the last frame's first
-// one before it starts another frame, so that's a small one and the rest is nearly all in the next
+// Every submission costs the card a wait, a quarter of a millisecond in 4x MSAA
 void CVkDevice::DrawRecorded()
 {
-	const int nMost = m_bFrameStarted ? 2048 : 150;
-	if ( ++m_nDrawsRecorded < nMost || m_pActiveOcclusion )
-		return;
-	Submit();
-	m_bFrameStarted = true;
+	if ( ++m_nDrawsRecorded >= 2048 && !m_pActiveOcclusion )
+		Submit();
 }
 
 void CVkDevice::Retire( bool bNow )
@@ -1406,6 +1403,7 @@ HRESULT CVkDevice::SetRenderTarget( DWORD index, CVkSurface *pSurface )
 		m_Viewport.MinZ = 0.0f;
 		m_Viewport.MaxZ = 1.0f;
 		m_Scissor = { 0, 0, (LONG)pSurface->Width(), (LONG)pSurface->Height() };
+		m_bDrawStateSet = true;
 	}
 	return D3D_OK;
 }
@@ -1457,6 +1455,7 @@ void CVkDevice::TargetsChanged()
 		h = MIN( h, p->Height() );
 	}
 	m_bRenderingDepth = m_pDepthStencil && m_pDepthStencil->Width() >= w && m_pDepthStencil->Height() >= h;
+	m_bDrawStateSet = true;
 }
 
 void CVkDevice::BeginRendering()
@@ -1516,6 +1515,7 @@ void CVkDevice::BeginRendering()
 		OpenOcclusionSlot( m_pActiveOcclusion );
 	m_bRenderingSRGB = bSRGB;
 	m_RenderSize = { w, h };
+	m_bDrawStateSet = true;
 }
 
 void CVkDevice::EndRendering()
@@ -1618,6 +1618,7 @@ HRESULT CVkDevice::SetViewport( const D3DVIEWPORT9 *pViewport )
 {
 	VK_LOCK();
 	m_Viewport = *pViewport;
+	m_bDrawStateSet = true;
 	return D3D_OK;
 }
 
@@ -1632,6 +1633,7 @@ HRESULT CVkDevice::SetScissorRect( const RECT *pRect )
 {
 	VK_LOCK();
 	m_Scissor = *pRect;
+	m_bDrawStateSet = true;
 	return D3D_OK;
 }
 
@@ -1643,6 +1645,7 @@ HRESULT CVkDevice::SetRenderState( D3DRENDERSTATETYPE state, DWORD value )
 	VK_LOCK();
 	if ( (UINT)state >= ARRAYSIZE( m_RenderStates ) )
 		return D3DERR_INVALIDCALL;
+	m_bDrawStateSet = m_bDrawStateSet || m_RenderStates[state] != value;
 	m_RenderStates[state] = value;
 	return D3D_OK;
 }
@@ -1739,6 +1742,7 @@ HRESULT CVkDevice::SetClipPlane( DWORD index, const float *pPlane )
 	if ( index >= 8 )
 		return D3DERR_INVALIDCALL;
 	memcpy( m_ClipPlanes[index], pPlane, sizeof( m_ClipPlanes[index] ) );
+	m_bDrawStateSet = true;
 	return D3D_OK;
 }
 
@@ -1941,6 +1945,7 @@ void CVkDevice::RestoreState( const SavedState_t &state )
 	memcpy( m_ClipPlanes, state.clipPlanes, sizeof( m_ClipPlanes ) );
 	m_Viewport = state.viewport;
 	m_Scissor = state.scissor;
+	m_bDrawStateSet = true;
 }
 
 template <class T> static void Drop( T *&p )

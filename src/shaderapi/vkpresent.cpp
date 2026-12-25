@@ -490,7 +490,6 @@ HRESULT CVkDevice::Present( const RECT *pSourceRect, const RECT *pDestRect, HWND
 	res = vkQueuePresentKHR( m_Queue, &pi );
 	if ( res == VK_ERROR_OUT_OF_DATE_KHR || res == VK_SUBOPTIMAL_KHR )
 		window.bOutdated = true;
-	m_bFrameStarted = false;
 	GpuFrameStart();
 	return D3D_OK;
 }

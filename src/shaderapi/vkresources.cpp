@@ -12,11 +12,7 @@
 
 #include "tier0/memdbgon.h"
 
-std::recursive_mutex &VkDeviceMutex()
-{
-	static std::recursive_mutex s_Mutex;
-	return s_Mutex;
-}
+CVkMutex g_VkMutex;
 
 ULONG CVkResource::AddRef()
 {
@@ -299,7 +295,7 @@ HRESULT CVkTexture::UnlockBox( UINT level )
 	return Unlock( 0, level );
 }
 
-VkImageView CVkTexture::View( bool bSRGB )
+VkImageView CVkTexture::MakeView( bool bSRGB )
 {
 	VK_LOCK();
 	if ( bSRGB && m_pInfo->srgb == VK_FORMAT_UNDEFINED )
@@ -652,6 +648,9 @@ CVkShader::CVkShader( CVkDevice *pDevice, bool bPixel, const DWORD *pFunction ) 
 	m_bValid = DxsoParse( (const uint32_t *)m_Code.Base(), m_Info, error );
 	if ( !m_bValid )
 		Warning( "vk13: can't use shader, %s\n", error.c_str() );
+	m_nConstants = !bPixel ? 256 : m_Info.major < 3 ? 32 : 224;
+	for ( int i = 0; i < 16; i++ )
+		m_nSamplers |= m_Info.samplers[i] != DXSO_SAMPLER_NONE ? 1u << i : 0;
 }
 
 CVkShader::~CVkShader()
@@ -667,7 +666,13 @@ VkShaderModule CVkShader::Module( const DxsoVariant_t &variant )
 {
 	VK_LOCK();
 	if ( m_pNative )
-		return m_pDevice->NativeModule( m_pNative, NativeVariant( variant.depthSamplers ) );
+	{
+		const NativeShaderVariant_t *pVariant = NativeVariant( variant.depthSamplers );
+		if ( pVariant != m_pModuleOf )
+			m_Module = m_pDevice->NativeModule( m_pNative, pVariant );
+		m_pModuleOf = pVariant;
+		return m_Module;
+	}
 	if ( !m_bValid )
 		return VK_NULL_HANDLE;
 	for ( Variant_t &v : m_Variants )
@@ -704,6 +709,7 @@ VkShaderModule CVkShader::Module( const DxsoVariant_t &variant )
 
 CVkVertexDecl::CVkVertexDecl( const D3DVERTEXELEMENT9 *pElements )
 {
+	m_nId = VkNextShaderId();
 	for ( const D3DVERTEXELEMENT9 *p = pElements; p->Stream != 0xFF; p++ )
 		m_Elements.AddToTail( *p );
 }
@@ -754,7 +760,7 @@ HRESULT CVkQuery::Issue( DWORD flags )
 	}
 	if ( flags & D3DISSUE_END )
 	{
-		m_nSubmission = m_pDevice->CurrentSubmission();
+		m_nSubmission = m_pDevice->LastSubmission();
 		m_bIssued = true;
 	}
 	return D3D_OK;

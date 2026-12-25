@@ -2,13 +2,15 @@
 
 #include "gmx/patching/patch.h"
 
+#include <cstddef>
 #include <cstdint>
 #include <expected>
 #include <string>
 #include <vector>
 
 // Tells vphysics which constraint entity is being activated (gmx::vphysics::ConstraintSource): its double frame
-// and the vector keyvalues Lua set on it. The constraint entities' CreateConstraint, and phys_spring's Activate
+// and the vector keyvalues Lua set on it. The constraint entities' CreateConstraint, and phys_spring's Activate.
+// A hinge's and a phys_torque's axis are worked out in the entity itself, and put right there
 
 namespace gmx::server
 {
@@ -21,6 +23,13 @@ namespace gmx::server
 		};
 		/// CPhysConstraint::CreateConstraint per class, then CPhysicsSpring::Activate
 		std::vector<Entry> entries;
+		/// CPhysHinge's m_hinge.worldAxisDirection
+		std::ptrdiff_t hingeAxis = 0;
+		/// CBaseEntity::m_spawnflags
+		std::ptrdiff_t spawnFlags = 0;
+		/// CPhysTorque::Spawn and m_axis
+		std::uintptr_t torqueSpawn = 0;
+		std::ptrdiff_t torqueAxis = 0;
 
 		static std::expected<ConstraintSourceSites, std::string> Locate(const ModuleImage& image);
 	};

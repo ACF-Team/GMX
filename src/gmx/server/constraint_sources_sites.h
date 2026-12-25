@@ -12,6 +12,17 @@ namespace gmx::server::sites
 	inline constexpr Value<int> CreateConstraintSlot = Value<int>("CPhysConstraint::CreateConstraint slot").With(Windows64, 247).With(LinuxDev64, 248);
 	inline constexpr Value<int> ActivateSlot = Value<int>("CBaseEntity::Activate slot").With(Windows64, 33).With(LinuxDev64, 34);
 
+	/// CPhysTorque::Spawn (0x1803ab7b0 in 2026.09.17): its axis is the axis keyvalue less its origin, normalized
+	inline constexpr Site TorqueSpawn = Site("CPhysTorque::Spawn")
+		.InVTable("CPhysTorque")
+		.WithSlot(Windows64, 22)
+		.WithSignature(Windows64, "48 89 5C 24 10 57 48 83 EC 20 8B 81 ?? ?? ?? ?? 48 8D 54 24 30 83 C8 14")
+		.WithSlot(LinuxDev64, 23)
+		.WithSignature(LinuxDev64, "55 48 89 E5 41 55 41 54 53 48 89 FB 48 83 EC 08 8B 87 ?? ?? ?? ?? 41 89 C4 41 83 CC 14");
+	inline constexpr Site TorqueAxis = Site("CPhysTorque::m_axis")
+		.WithSignature(Windows64, "48 8D 8B {axis:i32} F3 0F 10 01 F3 0F 5C 83 ?? ?? ?? ?? F3 0F 10 49 04")
+		.WithSignature(LinuxDev64, "F3 0F 7E 83 {axis:i32} 48 8D BB ?? ?? ?? ?? F3 0F 7E 8B");
+
 	// IPhysicsEnvironment slots, in bytes into the vtable, MSVC order: the symbolled Linux vphysics less its second
 	// destructor. On Linux, with it: 8 more
 	inline constexpr Value<std::int32_t> CreateSpring =

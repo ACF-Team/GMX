@@ -4,7 +4,9 @@
 #include "gmx/memory/code.h"
 #include "gmx/platform/rtti.h"
 #include "gmx/server/constraint_sources_sites.h"
+#include "gmx/server/datadesc.h"
 #include "gmx/server/entities.h"
+#include "gmx/vphysics/constraint_frames.h"
 #include "gmx/vphysics/constraint_patch.h"
 
 #include <array>
@@ -36,14 +38,25 @@ namespace gmx::server
 		};
 		constexpr std::size_t ClassCount = std::size(Classes);
 		constexpr std::size_t FunctionReach = 0x600;
+		constexpr std::size_t TorqueSpawnReach = 0x100;
+		/// hl_constraint_info_t::swapped, read by CPhysLength::CreateConstraint (0x1803b10c8 in 2026.09.17)
+		constexpr std::size_t InfoSwapped = 0x38;
+		// SF_SLIDE_LIMIT_ENDS
+		constexpr std::int32_t SlideLimitEnds = 0x0002;
 
-		using CreateConstraintFn = void* (*)(std::byte* self, void* group, const void* info);
+		using CreateConstraintFn = void* (*)(std::byte* self, void* group, const std::byte* info);
 		using ActivateFn = void (*)(std::byte* self);
 
 		struct State
 		{
 			std::vector<Detour> detours;
 			std::array<void*, ClassCount> originals{};
+			/// CPhysHinge's m_hinge.worldAxisDirection
+			std::ptrdiff_t hingeAxis = 0;
+			std::ptrdiff_t spawnFlags = 0;
+			/// CPhysTorque::m_axis
+			std::ptrdiff_t torqueAxis = 0;
+			ActivateFn originalTorqueSpawn = nullptr;
 		};
 
 		State& Current()
@@ -53,11 +66,17 @@ namespace gmx::server
 		}
 
 		/// The constraint entities being activated on this thread, innermost last
-		thread_local std::vector<std::byte*> activating;
+		struct Active
+		{
+			std::byte* entity;
+			/// hl_constraint_info_t, null for a spring
+			const std::byte* info;
+		};
+		thread_local std::vector<Active> activating;
 
 		struct Activating
 		{
-			explicit Activating(std::byte* entity) { activating.push_back(entity); }
+			explicit Activating(std::byte* entity, const std::byte* info = nullptr) { activating.push_back({entity, info}); }
 			~Activating() { activating.pop_back(); }
 			Activating(const Activating&) = delete;
 			Activating& operator=(const Activating&) = delete;
@@ -69,7 +88,7 @@ namespace gmx::server
 			if (activating.empty() || !entities)
 				return std::nullopt;
 
-			auto entity = activating.back();
+			auto [entity, info] = activating.back();
 			if (!entities->Origins().Tracks(entities->AbsOrigin(entity)))
 				return std::nullopt;
 
@@ -85,14 +104,44 @@ namespace gmx::server
 				source.addLength = keyValues->Number("addlength");
 				source.gearRatio = keyValues->Number("gearratio");
 			}
+			std::int32_t spawnFlags;
+			std::memcpy(&spawnFlags, entity + Current().spawnFlags, sizeof(spawnFlags));
+			source.slideLimited = (spawnFlags & SlideLimitEnds) != 0;
+			if (info)
+				source.swapped = info[InfoSwapped] != std::byte{0};
 			return source;
 		}
 
-		template <std::size_t index>
-		void* CreateConstraintHook(std::byte* self, void* group, const void* info)
+		/// The game takes hingeaxis less the origin in float, and makes no hinge when that's zero
+		void FixHingeAxis(std::byte* self)
 		{
-			Activating scope(self);
+			auto source = CurrentSource();
+			if (!source || !source->hingeAxis || !vphysics::IsFar(source->Origin()))
+				return;
+			auto axis = vphysics::SnapToAxis(vphysics::UnitDirection(*source->hingeAxis - source->Origin())).ToFloat();
+			std::memcpy(self + Current().hingeAxis, &axis, sizeof(axis));
+		}
+
+		template <std::size_t index>
+		void* CreateConstraintHook(std::byte* self, void* group, const std::byte* info)
+		{
+			Activating scope(self, info);
+			if constexpr (std::string_view(Classes[index].className) == "CPhysHinge")
+				FixHingeAxis(self);
 			return reinterpret_cast<CreateConstraintFn>(Current().originals[index])(self, group, info);
+		}
+
+		void TorqueSpawnHook(std::byte* self)
+		{
+			auto& state = Current();
+			state.originalTorqueSpawn(self);
+			auto* entities = TrackedEntities();
+			auto* keyValues = entities ? entities->KeyValuesOf(self) : nullptr;
+			auto end = keyValues ? keyValues->Vector("axis") : std::nullopt;
+			if (!end || !entities->Origins().Tracks(entities->AbsOrigin(self)) || !vphysics::IsFar(entities->Origin(self)))
+				return;
+			auto axis = vphysics::UnitDirection(*end - entities->Origin(self)).ToFloat();
+			std::memcpy(self + state.torqueAxis, &axis, sizeof(axis));
 		}
 
 		template <std::size_t index>
@@ -171,6 +220,26 @@ namespace gmx::server
 				return std::unexpected(std::format("{} slot {} doesn't create its constraint as expected", expected.className, *slot));
 			found.entries.push_back({expected.className, function});
 		}
+
+		auto torqueSpawn = sites::TorqueSpawn.Resolve(image);
+		if (!torqueSpawn)
+			return std::unexpected(torqueSpawn.error());
+		auto axis = sites::TorqueAxis.ResolveIn({reinterpret_cast<const std::byte*>(torqueSpawn->Address()), TorqueSpawnReach});
+		if (!axis)
+			return std::unexpected(axis.error());
+		auto torqueAxis = axis->Capture<std::ptrdiff_t>("axis");
+		if (!torqueAxis)
+			return std::unexpected(torqueAxis.error());
+		found.torqueSpawn = torqueSpawn->Address();
+		found.torqueAxis = *torqueAxis;
+		auto hingeAxis = FindDataDescOffset(image, "m_hinge.worldAxisDirection", FieldType::Vector);
+		if (!hingeAxis)
+			return std::unexpected(hingeAxis.error());
+		found.hingeAxis = *hingeAxis;
+		auto spawnFlags = FindDataDescOffset(image, "m_spawnflags", FieldType::Integer);
+		if (!spawnFlags)
+			return std::unexpected(spawnFlags.error());
+		found.spawnFlags = *spawnFlags;
 		return found;
 	}
 
@@ -181,6 +250,9 @@ namespace gmx::server
 			return std::unexpected(found.error());
 
 		auto& state = Current();
+		state.hingeAxis = found->hingeAxis;
+		state.torqueAxis = found->torqueAxis;
+		state.spawnFlags = found->spawnFlags;
 		auto hooks = Hooks(std::make_index_sequence<ClassCount>{});
 		for (std::size_t i = 0; i < ClassCount; ++i)
 		{
@@ -193,6 +265,15 @@ namespace gmx::server
 			state.originals[i] = detour->Original<void*>();
 			state.detours.push_back(std::move(*detour));
 		}
+
+		auto torque = Detour::Create(reinterpret_cast<void*>(found->torqueSpawn), reinterpret_cast<void*>(&TorqueSpawnHook));
+		if (!torque)
+		{
+			state.detours.clear();
+			return std::unexpected(torque.error());
+		}
+		state.originalTorqueSpawn = torque->Original<ActivateFn>();
+		state.detours.push_back(std::move(*torque));
 
 		for (auto& detour : state.detours)
 		{

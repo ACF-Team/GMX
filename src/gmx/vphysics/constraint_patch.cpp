@@ -74,6 +74,7 @@ namespace gmx::vphysics
 		}
 		namespace Spring
 		{
+			constexpr std::size_t NaturalLength = 4;
 			constexpr std::size_t Start = 16;
 			constexpr std::size_t End = 28;
 			constexpr std::size_t UseLocal = 40;
@@ -210,8 +211,7 @@ namespace gmx::vphysics
 			auto axis = SnapToAxis(UnitDirection(*source->slideAxis - source->Origin()));
 			Put(params, Sliding::Axis, math::VectorIRotate(axis, pair.reference).ToFloat());
 
-			// no limits when they're equal
-			if (Get<float>(params, Sliding::LimitMin) == Get<float>(params, Sliding::LimitMax))
+			if (!source->slideLimited)
 				return;
 			auto limits = SlideEnds(axis, source->Origin(), *source->slideAxis, pair.attached.Origin());
 			Put(params, Sliding::LimitMin, static_cast<float>(limits.min));
@@ -230,22 +230,16 @@ namespace gmx::vphysics
 				Put(params, Ballsocket::Positions, std::array{reference.ToFloat(), attached.ToFloat()});
 		}
 
-		double Residual(const math::Vector3f& game, const math::Vector3d& ours)
-		{
-			return math::Length(math::Vector3d(game) - ours);
-		}
-
 		void FixLength(const Pair& pair, std::byte* params)
 		{
 			auto source = Source();
 			if (!source || !source->attachPoint)
 				return;
 
-			// the two ends can come swapped, by which object is the reference
 			auto game = Get<std::array<math::Vector3f, 2>>(params, Length::Positions);
 			auto a = source->Origin();
 			auto b = *source->attachPoint;
-			if (Residual(game[0], math::VectorITransform(b, pair.reference)) < Residual(game[0], math::VectorITransform(a, pair.reference)))
+			if (source->swapped.value_or(false))
 				std::swap(a, b);
 
 			auto reference = math::VectorITransform(a, pair.reference);
@@ -429,14 +423,22 @@ namespace gmx::vphysics
 			if (!pair || !source || !source->springAxis || Get<bool>(params, Spring::UseLocal))
 				return state.originalSpring(world, start, end, params);
 
-			// m_start and m_end get swapped so the end is nearer the end object
 			auto gameStart = Get<math::Vector3f>(params, Spring::Start);
-			auto a = source->Origin();
-			auto b = *source->springAxis;
-			if (Residual(gameStart, b) < Residual(gameStart, a))
-				std::swap(a, b);
-			if (!CloseEnough(gameStart, a, pair->Distance()) || !CloseEnough(Get<math::Vector3f>(params, Spring::End), b, pair->Distance()))
+			auto gameEnd = Get<math::Vector3f>(params, Spring::End);
+			auto ends = SpringEnds(source->Origin(), *source->springAxis, pair->attached.Origin());
+			const auto& [a, b] = ends;
+			auto isGame = [&](const math::Vector3d& first, const math::Vector3d& second)
+			{ return CloseEnough(gameStart, first, pair->Distance()) && CloseEnough(gameEnd, second, pair->Distance()); };
+			if (!isGame(a, b) && !isGame(b, a))
 				return state.originalSpring(world, start, end, params);
+
+			// without a length of its own it's measured in float when it spawns
+			if (source->length.value_or(0.0) <= 0.0)
+			{
+				auto length = math::Length(a - b);
+				if (std::abs(Get<float>(params, Spring::NaturalLength) - length) <= 2.0 * FloatSlack(pair->Distance()))
+					Put(params, Spring::NaturalLength, static_cast<float>(length));
+			}
 
 			Put(params, Spring::Start, math::VectorITransform(a, pair->reference).ToFloat());
 			Put(params, Spring::End, math::VectorITransform(b, pair->attached).ToFloat());

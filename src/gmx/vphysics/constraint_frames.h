@@ -22,6 +22,8 @@ namespace gmx::vphysics
 		std::optional<math::Vector3d> attachPoint;
 		std::optional<math::Vector3d> hingeAxis;
 		std::optional<math::Vector3d> slideAxis;
+		/// A slide stops at its ends
+		bool slideLimited = false;
 		std::optional<math::Vector3d> springAxis;
 		/// The rope's explicit "length", which wins over the measured one when positive
 		std::optional<double> length;
@@ -29,6 +31,8 @@ namespace gmx::vphysics
 		std::optional<math::Vector3d> position2;
 		std::optional<double> addLength;
 		std::optional<double> gearRatio;
+		/// Its objects are the other way round: the attach point is on the reference object
+		std::optional<bool> swapped;
 
 		math::Vector3d Origin() const { return frame.Origin(); }
 	};
@@ -52,6 +56,9 @@ namespace gmx::vphysics
 	/// Whether two attachment matrices agree to the float slack of where they were computed
 	bool CloseEnough(const math::Matrix3x4f& game, const math::Matrix3x4d& ours, double distance);
 	bool CloseEnough(const math::Vector3f& game, const math::Vector3d& ours, double distance);
+
+	/// CPhysicsSpring's start and end, swapped when the start is nearer to the end object
+	std::array<math::Vector3d, 2> SpringEnds(const math::Vector3d& start, const math::Vector3d& end, const math::Vector3d& attached);
 
 	struct SlideLimits
 	{

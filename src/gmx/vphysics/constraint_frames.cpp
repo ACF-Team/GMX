@@ -84,6 +84,13 @@ namespace gmx::vphysics
 		return std::abs(game.x - ours.x) <= slack && std::abs(game.y - ours.y) <= slack && std::abs(game.z - ours.z) <= slack;
 	}
 
+	std::array<math::Vector3d, 2> SpringEnds(const math::Vector3d& start, const math::Vector3d& end, const math::Vector3d& attached)
+	{
+		if (math::Length(end - attached) < math::Length(start - attached))
+			return {start, end};
+		return {end, start};
+	}
+
 	SlideLimits SlideEnds(const math::Vector3d& axis, const math::Vector3d& start, const math::Vector3d& end,
 		const math::Vector3d& attached)
 	{

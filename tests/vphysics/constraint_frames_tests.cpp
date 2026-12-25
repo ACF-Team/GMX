@@ -43,6 +43,17 @@ TEST(ConstraintFrames, SlideEndsAreRelativeToTheAttachedObject)
 	EXPECT_EQ(limits.max, 0.0);
 }
 
+TEST(ConstraintFrames, SpringEndsSwapWhenTheStartIsNearerTheEndObject)
+{
+	Vector3d start{Far, 0, 0}, end{Far + 10, 0, 0};
+	auto ends = vphysics::SpringEnds(start, end, {Far + 12, 0, 0});
+	EXPECT_EQ(ends[0], start);
+	EXPECT_EQ(ends[1], end);
+	ends = vphysics::SpringEnds(start, end, {Far - 3, 0, 0});
+	EXPECT_EQ(ends[0], end);
+	EXPECT_EQ(ends[1], start);
+}
+
 TEST(ConstraintFrames, SlackFollowsFloat)
 {
 	EXPECT_LT(vphysics::FloatSlack(100.0), 0.02);

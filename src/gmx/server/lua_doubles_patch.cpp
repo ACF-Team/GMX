@@ -17,6 +17,7 @@
 #include "gmx/platform/process.h"
 #include "gmx/server/lua_entity_functions.h"
 #include "gmx/server/lua_frame_functions.h"
+#include "gmx/server/lua_json.h"
 #include "gmx/server/lua_matrix_functions.h"
 #include "gmx/server/lua_stored_vectors.h"
 #include "gmx/server/lua_query_functions.h"
@@ -70,6 +71,8 @@ namespace gmx::server
 				Log::Warning("lua: not wrapped: {}", matrices.error());
 			if (auto stored = InstallStoredVectors(*api, L); !stored)
 				Log::Warning("lua: not wrapped: {}", stored.error());
+			if (auto json = InstallJsonFunctions(*api, L); !json)
+				Log::Warning("lua: not wrapped: {}", json.error());
 			if (auto anchored = lua::InstallAnchoredFunctions(*api, L, lua::SharedAnchoredFunctions()); !anchored)
 				Log::Warning("lua: not wrapped: {}", anchored.error());
 			if (auto world = InstallWorldChecks(*api, L); !world)

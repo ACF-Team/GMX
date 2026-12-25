@@ -146,6 +146,7 @@ add_library(gmx STATIC
 	gmx/server/lua_doubles_patch.cpp
 	gmx/server/lua_entity_functions.cpp
 	gmx/server/lua_frame_functions.cpp
+	gmx/server/lua_json.cpp
 	gmx/server/lua_matrix_functions.cpp
 	gmx/server/lua_stored_vectors.cpp
 	gmx/server/lua_query_functions.cpp

@@ -37,6 +37,7 @@ add_executable(gmx_tests
 	recipe/surface_tests.cpp
 	update/update_fuzz_tests.cpp
 	update/update_tests.cpp
+	server/lua_json_tests.cpp
 	vphysics/broadphase_tests.cpp
 	vphysics/constraint_frames_tests.cpp
 	vphysics/fast_impact_tests.cpp

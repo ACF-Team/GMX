@@ -509,8 +509,19 @@ namespace gmx::server
 					number = value;
 			}
 
-			int results = CallOriginal(L);
 			auto entities = TrackedEntities();
+			auto handle = lua::EntityHandleAt(api, L, 1);
+			bool places = entities && entity && vector && key && *key == "origin";
+			std::optional<OriginNudge> nudge;
+			if (places)
+			{
+				nudge.emplace(*entities, entity, mirror::Narrow(*vector), *vector);
+				entities->ExpectOrigin(entity, *vector);
+			}
+			int results = CallOriginal(L);
+			nudge.reset();
+			if (places && entities->FromHandle(*handle) == entity && SameWithinFloat(*entities->AbsOrigin(entity), *vector))
+				entities->AcceptOrigin(entity, *vector);
 			if (entities && entity && key)
 			{
 				if (vector)

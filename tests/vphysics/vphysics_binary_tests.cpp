@@ -1,4 +1,5 @@
 #include "gmx/platform/windows/pe_image.h"
+#include "gmx/vphysics/buoyancy_patch.h"
 #include "gmx/vphysics/drag_sites.h"
 #include "gmx/vphysics/broadphase_patch.h"
 #include "gmx/vphysics/constraint_patch.h"
@@ -147,6 +148,14 @@ TEST_F(ShippedVPhysics, LocatesTheConstraintSolver)
 	EXPECT_EQ(sites->coreOriginOffset, 0xF0);
 	EXPECT_EQ(sites->constraintsOffset, 0x30);
 	EXPECT_EQ(sites->constraintCountOffset, 0x2A);
+}
+
+TEST_F(ShippedVPhysics, LocatesTheBuoyancyController)
+{
+	auto sites = gmx::vphysics::BuoyancySites::Locate(image_);
+	ASSERT_TRUE(sites) << sites.error();
+	EXPECT_EQ(sites->simulate - image_.base, 0x8BCE0u);
+	EXPECT_EQ(sites->objectMatrix - image_.base, 0x73B80u);
 }
 
 TEST_F(ShippedVPhysics, LocatesTheMindistSearches)

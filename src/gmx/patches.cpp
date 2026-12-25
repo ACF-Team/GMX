@@ -48,9 +48,11 @@
 #include "gmx/server/simulation_patch.h"
 #include "gmx/server/touch_patch.h"
 #include "gmx/server/transmit_patch.h"
+#include "gmx/server/water_patch.h"
 #include "gmx/server/weapons_patch.h"
 #include "gmx/server/explosions_patch.h"
 #include "gmx/vphysics/broadphase_patch.h"
+#include "gmx/vphysics/buoyancy_patch.h"
 #include "gmx/vphysics/constraint_patch.h"
 #include "gmx/vphysics/constraint_solver_patch.h"
 #include "gmx/vphysics/contact_point_patch.h"
@@ -139,6 +141,7 @@ namespace gmx
 		both(std::make_unique<vphysics::ContactPointPatch>());
 		both(std::make_unique<vphysics::ShadowPatch>());
 		both(std::make_unique<vphysics::DragPatch>());
+		both(std::make_unique<vphysics::BuoyancyPatch>());
 		server(std::make_unique<engine::PartitionPatch>());
 		both(std::make_unique<engine::TracePatch>(game ? engine::TraceRole::Both : engine::TraceRole::Server));
 		server(std::make_unique<engine::PvsPatch>());
@@ -153,6 +156,7 @@ namespace gmx
 		server(std::make_unique<server::WeaponsPatch>());
 		server(std::make_unique<server::ExplosionsPatch>());
 		server(std::make_unique<server::SimulationPatch>());
+		server(std::make_unique<server::WaterPatch>());
 		server(std::make_unique<server::TransmitPatch>());
 		server(std::make_unique<lua::CoordinateEnumsPatch>(false));
 		server(std::make_unique<lua::NetworkedVectorsServerPatch>());

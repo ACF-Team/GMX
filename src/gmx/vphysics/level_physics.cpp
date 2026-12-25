@@ -692,7 +692,15 @@ namespace gmx::vphysics
 				return;
 			const auto& sea = state.level->seas[static_cast<std::size_t>(placement.sea)];
 			alignas(16) std::byte fluid[FluidSize]{};
-			if (!SeaFluid(PhysicsInterfaces().collision, sea, sea.surface, fluid))
+			// vphysics keeps the plane against the object, worked out in float: far out both relative to it
+			std::optional<engine::QueryFrame> frame;
+			double surface = sea.surface;
+			if (!state.client && IsFar(origin))
+			{
+				frame.emplace(origin);
+				surface -= origin.z;
+			}
+			if (!SeaFluid(PhysicsInterfaces().collision, sea, surface, fluid))
 				return;
 			placement.fluid = Virtual<void* (*)(void*, void*, void*)>(environment, PhysicsSlots().createFluidController)(environment, object,
 				fluid + slots.fluidParams);

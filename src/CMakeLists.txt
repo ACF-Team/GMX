@@ -160,8 +160,10 @@ add_library(gmx STATIC
 	gmx/server/touch_patch.cpp
 	gmx/server/transmit_patch.cpp
 	gmx/server/explosions_patch.cpp
+	gmx/server/water_patch.cpp
 	gmx/server/weapons_patch.cpp
 	gmx/vphysics/broadphase_patch.cpp
+	gmx/vphysics/buoyancy_patch.cpp
 	gmx/vphysics/client_world.cpp
 	gmx/vphysics/constraint_frames.cpp
 	gmx/vphysics/constraint_patch.cpp

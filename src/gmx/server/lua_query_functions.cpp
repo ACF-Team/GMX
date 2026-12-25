@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <cmath>
 #include <array>
+#include <utility>
 
 namespace gmx::server
 {
@@ -148,7 +149,14 @@ namespace gmx::server
 			auto maxs = VectorArgument(L, 2);
 			if (!mins || !maxs || !AnyFar({*mins, *maxs}))
 				return CallOriginal(L);
-			std::array points{*mins, *maxs};
+			// far out a small box's corners are the same float, and which is which is only known by them
+			auto low = mirror::Narrow(*mins), high = mirror::Narrow(*maxs);
+			if (mirror::SameBits(low, high))
+			{
+				high.x = std::nextafter(high.x, INFINITY);
+				ReplaceVector(L, 2, math::Vector3d(high));
+			}
+			std::array points{std::pair{low, *mins}, std::pair{high, *maxs}};
 			engine::DoubleQuery query(points);
 			return CallOriginal(L);
 		}

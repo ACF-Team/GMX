@@ -171,7 +171,16 @@ namespace gmx::server
 		bool unparented = freed || (entry.localIsAbs && !entities_.HasParent(entry.entity));
 		// a player who left a seat has a local origin in the frame, not from the seat
 		bool localMoved = freed || (unparented && !mirror::SameBits(local, entry.placedAbs));
-		if (!absMoved && !localMoved)
+		// parented meanwhile, or moved on its parent: that's where it is now
+		bool onParent = entities_.HasParent(entry.entity) && !mirror::SameBits(local, entry.localIsAbs ? entry.placedAbs : entry.savedLocal);
+		if (onParent)
+		{
+			abs = entry.savedAbs;
+			for (std::size_t i = 0; i < 3; ++i)
+				frame[Translation[i]] = entry.savedTranslation[i];
+			entities_.SetAbsTransformDirty(entry.entity);
+		}
+		else if (!absMoved && !localMoved)
 		{
 			abs = entry.savedAbs;
 			local = entry.savedLocal;

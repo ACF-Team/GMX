@@ -125,6 +125,25 @@ namespace gmx::server
 		std::unordered_set<std::byte*> players_;
 	};
 
+	/// The game skips setting an entity to the float it has already, but far out its double can be another: what's parented
+	/// to it and the partition would hear nothing of the move. While this is there its float is a step off, and it's put
+	/// back if the game didn't set it. Before ExpectOrigin
+	class OriginNudge
+	{
+	public:
+		OriginNudge(Entities& entities, std::byte* entity, const math::Vector3f& written, const math::Vector3d& origin);
+		~OriginNudge();
+		OriginNudge(const OriginNudge&) = delete;
+		OriginNudge& operator=(const OriginNudge&) = delete;
+
+	private:
+		Entities& entities_;
+		std::byte* entity_ = nullptr;
+		math::Vector3f was_;
+		math::Vector3f nudged_;
+		math::Vector3d value_;
+	};
+
 	/// Null until server.dll has loaded
 	Entities* TrackedEntities();
 

@@ -68,10 +68,15 @@ namespace gmx::server
 			auto target = VectorArgument(L, 2);
 			auto entities = TrackedEntities();
 			auto before = (entities && handle) ? entities->FromHandle(*handle) : nullptr;
-			// what the teleport moves along with the entity (its physics, a player's shadow) wants the double too
+			std::optional<OriginNudge> nudge;
 			if (before && target)
+			{
+				nudge.emplace(*entities, before, mirror::Narrow(*target), *target);
+				// what the teleport moves along with the entity (its physics, a player's shadow) wants the double too
 				entities->ExpectOrigin(before, *target);
+			}
 			int results = CallOriginal(L);
+			nudge.reset();
 
 			auto entity = (entities && handle) ? entities->FromHandle(*handle) : nullptr;
 			if (!entity || !target)
@@ -147,9 +152,14 @@ namespace gmx::server
 			auto target = VectorArgument(L, 2);
 			auto entities = TrackedEntities();
 			bool world = entity && target && !entities->HasParent(entity);
+			std::optional<OriginNudge> nudge;
 			if (world)
+			{
+				nudge.emplace(*entities, entity, mirror::Narrow(*target), *target);
 				entities->ExpectOrigin(entity, *target);
+			}
 			int results = CallOriginal(L);
+			nudge.reset();
 			if (world && entities->FromHandle(*handle) == entity && SameWithinFloat(*entities->AbsOrigin(entity), *target))
 				entities->AcceptOrigin(entity, *target);
 			return results;
@@ -411,6 +421,9 @@ namespace gmx::server
 			return vector;
 		}
 
+		/// A few float steps, as a part of the largest coordinate
+		constexpr double AgreeingSteps = 4.0 / 8388608.0;
+
 		/// Our double result, if the stock float one agrees with it: the same calculation, just float
 		template <class Compute>
 		int AgreeingResult(lua_State* L, Compute compute)
@@ -418,7 +431,12 @@ namespace gmx::server
 			return ReplacingResult(L, [&]() -> std::optional<math::Vector3d> {
 				auto ours = compute();
 				auto stock = VectorArgument(L, 1);
-				if (!ours || !stock || !SameWithinFloat(mirror::Narrow(*stock), *ours))
+				if (!ours || !stock)
+					return std::nullopt;
+				// a turned box brings the coarsest axis into the others
+				const double coarsest = std::max({std::abs(ours->x), std::abs(ours->y), std::abs(ours->z)});
+				const auto apart = *stock - *ours;
+				if (!SameWithinFloat(mirror::Narrow(*stock), *ours) && std::max({std::abs(apart.x), std::abs(apart.y), std::abs(apart.z)}) > coarsest * AgreeingSteps)
 					return std::nullopt;
 				return ours;
 			});

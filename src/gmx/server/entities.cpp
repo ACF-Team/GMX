@@ -1,6 +1,7 @@
 #include "gmx/server/entities.h"
 
 #include "gmx/mirror/mirror.h"
+#include "gmx/vphysics/constraint_frames.h"
 
 #include <cmath>
 #include <algorithm>
@@ -207,5 +208,32 @@ namespace gmx::server
 	void Entities::AcceptOrigin(std::byte* entity, const math::Vector3d& origin)
 	{
 		origins_.Accept(AbsOrigin(entity), origin);
+	}
+
+	OriginNudge::OriginNudge(Entities& entities, std::byte* entity, const math::Vector3f& written, const math::Vector3d& origin) : entities_(entities)
+	{
+		auto* abs = entity ? entities.AbsOrigin(entity) : nullptr;
+		if (!abs || !vphysics::IsFar(origin) || !entities.Origins().Tracks(abs) || !mirror::SameBits(*abs, written))
+			return;
+		value_ = entities.Origin(entity);
+		if (value_ == origin)
+			return;
+		entity_ = entity;
+		was_ = nudged_ = *abs;
+		nudged_.x = std::nextafter(nudged_.x, 0.0f);
+		*abs = nudged_;
+		entities.AcceptOrigin(entity, value_);
+	}
+
+	OriginNudge::~OriginNudge()
+	{
+		if (!entity_)
+			return;
+		// it can be gone
+		auto* abs = entities_.AbsOrigin(entity_);
+		if (!entities_.Origins().Tracks(abs) || !mirror::SameBits(*abs, nudged_))
+			return;
+		*abs = was_;
+		entities_.AcceptOrigin(entity_, value_);
 	}
 }

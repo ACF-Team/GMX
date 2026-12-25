@@ -39,6 +39,7 @@ namespace gmx::server
 		using VPhysicsUpdateFn = void (*)(std::byte* entity, void* physics);
 		using GetBaseEntityFn = std::byte* (*)(void* handleEntity);
 		using CalcAbsolutePositionFn = void (*)(std::byte* entity);
+		using SetParentFn = void (*)(std::byte* entity, std::byte* parent, int attachment);
 		using ParentToWorldFn = const math::Matrix3x4f* (*)(std::byte* entity, math::Matrix3x4f* scratch);
 		using AngleMatrixFn = void (*)(const float* angles, const math::Vector3f* position, math::Matrix3x4f* matrix);
 		using ConcatTransformsFn = void (*)(const math::Matrix3x4f* a, const math::Matrix3x4f* b, math::Matrix3x4f* out);
@@ -61,6 +62,7 @@ namespace gmx::server
 			GameFrameFn originalGameFrame = nullptr;
 			VPhysicsUpdateFn originalVPhysicsUpdate = nullptr;
 			CalcAbsolutePositionFn originalCalcAbsolutePosition = nullptr;
+			SetParentFn originalSetParent = nullptr;
 			std::vector<Detour> detours;
 
 			Clock::time_point nextReport{};
@@ -127,10 +129,15 @@ namespace gmx::server
 			auto object = static_cast<vphysics::GamePhysicsObject*>(physics);
 			auto pose = objects->GetPosition(object);
 			auto written = objects->GameGetPosition(object);
-			if (SameWithinFloat(written, pose.position))
-				state.entities->ExpectOrigin(entity, written, pose.position);
-
-			state.originalVPhysicsUpdate(entity, physics);
+			{
+				std::optional<OriginNudge> nudge;
+				if (SameWithinFloat(written, pose.position))
+				{
+					nudge.emplace(*state.entities, entity, written, pose.position);
+					state.entities->ExpectOrigin(entity, written, pose.position);
+				}
+				state.originalVPhysicsUpdate(entity, physics);
+			}
 
 			// parented and unreasonable positions don't take the physics position
 			if (SameWithinFloat(*state.entities->AbsOrigin(entity), pose.position))
@@ -194,6 +201,35 @@ namespace gmx::server
 					entities.ExpectOrigin(entity, child->first, child->second);
 			}
 			state.originalCalcAbsolutePosition(entity);
+		}
+
+		/// Up to date from its parent's double, all the way down to it
+		void Refresh(std::byte* entity)
+		{
+			auto& state = Current();
+			if (state.entities->AbsTransformDirty(entity))
+				reinterpret_cast<CalcAbsolutePositionFn>(state.binary.calcAbsolutePosition)(entity);
+		}
+
+		/// The place on the new parent is worked out from both float matrices. In a frame at the entity they're exact
+		void SetParentHook(std::byte* entity, std::byte* parent, int attachment)
+		{
+			auto& state = Current();
+			auto& entities = *state.entities;
+			auto* active = EntityFrame::Active();
+			auto far = [&](std::byte* each) { return each && entities.Origins().Tracks(entities.AbsOrigin(each)) && vphysics::IsFar(entities.Origin(each)); };
+			if ((active && !active->Suspended()) || (!far(entity) && !far(parent)) || !entities.Origins().Tracks(entities.AbsOrigin(entity)))
+				return state.originalSetParent(entity, parent, attachment);
+
+			Refresh(entity);
+			if (parent)
+				Refresh(parent);
+			{
+				EntityFrame frame(entities, entities.Origin(entity));
+				if (frame.PlaceParents(entity) && frame.Place(entity) && (!parent || (frame.Place(parent) && frame.PlaceParents(parent))))
+					return state.originalSetParent(entity, parent, attachment);
+			}
+			state.originalSetParent(entity, parent, attachment);
 		}
 
 		/// A physics object is being made for an entity, at its float origin through float metres. Most code sets
@@ -423,6 +459,10 @@ namespace gmx::server
 		if (!objectListSlot)
 			return std::unexpected(objectListSlot.error());
 
+		auto setParent = sites::SetParent.Resolve(image);
+		if (!setParent)
+			return std::unexpected(setParent.error());
+
 		auto& state = Current();
 		state.binary = *binary;
 		state.objectListSlot = *objectListSlot;
@@ -434,6 +474,7 @@ namespace gmx::server
 				 Hook(state, binary->gameFrame, &GameFrameHook, state.originalGameFrame),
 				 Hook(state, binary->vphysicsUpdate, &VPhysicsUpdateHook, state.originalVPhysicsUpdate),
 				 Hook(state, binary->calcAbsolutePosition, &CalcAbsolutePositionHook, state.originalCalcAbsolutePosition),
+				 Hook(state, setParent->Address(), &SetParentHook, state.originalSetParent),
 			 })
 		{
 			if (!hooked)

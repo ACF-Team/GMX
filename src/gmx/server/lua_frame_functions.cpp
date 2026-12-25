@@ -189,6 +189,15 @@ namespace gmx::server
 			std::optional<math::Vector3d> origin;
 			bool needed = false;
 			std::vector<std::byte*> involved;
+			// a bullet starts there, wherever who fires it is
+			for (int i = 1; i <= arguments && !origin; ++i)
+			{
+				if (!Has(spec.tables, i) || api.type(L, i) != lua::Table)
+					continue;
+				api.getfield(L, i, "Src");
+				origin = VectorArgument(L, -1);
+				api.settop(L, -2);
+			}
 			auto consider = [&](std::byte* entity) {
 				if (!entity || !entities->Origins().Tracks(entities->AbsOrigin(entity)))
 					return;

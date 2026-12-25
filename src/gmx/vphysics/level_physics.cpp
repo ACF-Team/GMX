@@ -70,6 +70,8 @@ namespace gmx::vphysics
 			std::ptrdiff_t collideSolids = 0;
 			std::ptrdiff_t collideKeyValues = 0;
 			int isCollisionModelUsed = 0;
+			int getPerformanceSettings = 0;
+			int setPerformanceSettings = 0;
 			int blockName = 0;
 			int finished = 0;
 			int parseFluid = 0;
@@ -102,6 +104,8 @@ namespace gmx::vphysics
 					.collideSolids = get(sites::CollideSolids),
 					.collideKeyValues = get(sites::CollideKeyValues),
 					.isCollisionModelUsed = get(sites::IsCollisionModelUsedSlot),
+					.getPerformanceSettings = get(sites::GetPerformanceSettingsSlot),
+					.setPerformanceSettings = get(sites::SetPerformanceSettingsSlot),
 					.blockName = get(sites::BlockNameSlot),
 					.finished = get(sites::FinishedSlot),
 					.parseFluid = get(sites::ParseFluidSlot),
@@ -1685,6 +1689,38 @@ namespace gmx::vphysics
 		clientEnvironmentGlobal = global;
 	}
 
+	namespace
+	{
+		/// physics_performanceparams_t
+		struct PerformanceSettings
+		{
+			int collisionsPerTimestep;
+			int collisionChecksPerTimestep;
+			/// in/s
+			float maxVelocity;
+			float maxAngularVelocity;
+			float lookAheadWorld;
+			float lookAheadObject;
+			float minFrictionMass;
+			float maxFrictionMass;
+		};
+		/// The server's, and the client's own
+		constexpr float StockMaxVelocity = 4000.0f, StockClientMaxVelocity = 2000.0f;
+		constexpr float LevelMaxVelocity = 1000000.0f;
+
+		/// GMX maps are too big for the game's own limit. One a server has set itself stays
+		void RaiseSpeedLimit(void* environment, bool client)
+		{
+			const auto& slots = *KnownSlots();
+			PerformanceSettings settings{};
+			Virtual<void (*)(void*, PerformanceSettings*)>(environment, slots.getPerformanceSettings)(environment, &settings);
+			if (std::abs(settings.maxVelocity - (client ? StockClientMaxVelocity : StockMaxVelocity)) > 1.0f)
+				return;
+			settings.maxVelocity = LevelMaxVelocity;
+			Virtual<void (*)(void*, const PerformanceSettings*)>(environment, slots.setPerformanceSettings)(environment, &settings);
+		}
+	}
+
 	void UpdateLevelPhysics(bool client, const std::optional<math::Vector3d>& player, std::span<const math::Vector3d> players)
 	{
 		auto& state = Current(client);
@@ -1784,6 +1820,7 @@ namespace gmx::vphysics
 				return;
 		}
 		state.level = level;
+		RaiseSpeedLimit(environment, client);
 		state.shapes = LevelInstanceShapes();
 		// what the environment has before the map's are made
 		if (client)

@@ -172,6 +172,41 @@ namespace gmx::server
 			return CallOriginal(L);
 		}
 
+		int UtilPointContents(lua_State* L)
+		{
+			auto point = VectorArgument(L, 1);
+			if (!point || !AnyFar({*point}))
+				return CallOriginal(L);
+			std::array points{*point};
+			engine::DoubleQuery query(points);
+			return CallOriginal(L);
+		}
+
+		/// navmesh.GetGroundHeight(position): steps up out of solid by less than a far float's step, without end
+		int NavGroundHeight(lua_State* L)
+		{
+			const auto& api = Lua();
+			auto position = VectorArgument(L, 1);
+			if (!position || !vphysics::IsFar(*position))
+				return CallOriginal(L);
+			ReplaceVector(L, 1, {});
+			int results = 0;
+			bool ok;
+			{
+				engine::QueryFrame frame(*position);
+				ok = CallOriginalInFrame(L, results);
+			}
+			if (!ok)
+				return api.error(L);
+			if (results >= 1 && api.type(L, 1) == lua::Number)
+			{
+				api.pushnumber(L, api.tonumber(L, 1) + position->z);
+				api.insert(L, 1);
+				api.remove(L, 2);
+			}
+			return results;
+		}
+
 		// SOLID_NONE, SOLID_BBOX, FSOLID_FORCE_WORLD_ALIGNED
 		constexpr int SolidNone = 0;
 		constexpr int SolidBox = 2;
@@ -374,6 +409,8 @@ namespace gmx::server
 			{"ents", "FindAlongRay", EntsFindAlongRay},
 			{"ents", "FindInSphere", EntsFindInSphere},
 			{"ents", "FindInCone", EntsFindInCone},
+			{"navmesh", "GetGroundHeight", NavGroundHeight},
+			{"util", "PointContents", UtilPointContents},
 		};
 		for (const auto& [library, field, function] : Wrappers)
 		{

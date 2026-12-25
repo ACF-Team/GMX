@@ -62,7 +62,12 @@ void KeepRefreshRate( void *pWindow, bool bFullScreen )
 	constexpr UINT_PTR Timer = 0x474d58;
 	constexpr UINT EveryMs = 250;
 	if ( bFullScreen )
+	{
 		SetTimer( hWnd, Timer, EveryMs, &CheckRefreshRate );
+		// it doesn't run while the game loads
+		if ( GetWindowThreadProcessId( hWnd, nullptr ) == GetCurrentThreadId() )
+			CheckRefreshRate( hWnd, 0, 0, 0 );
+	}
 	else
 		KillTimer( hWnd, Timer );
 }

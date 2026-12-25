@@ -93,6 +93,8 @@ namespace gmx::server
 		std::vector<Entry> placed_;
 		std::vector<std::byte*> created_;
 		std::vector<void*> objects_;
+		/// The same while it's suspended
+		std::vector<void*> setAside_;
 		EntityFrame* outer_;
 		bool suspended_ = false;
 		bool damageAtOrigin_[2] = {};

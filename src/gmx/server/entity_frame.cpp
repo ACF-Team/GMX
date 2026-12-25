@@ -243,7 +243,9 @@ namespace gmx::server
 		if (suspended_)
 			return;
 		// the call into Lua sets the query frame aside itself
+		auto made = objects_;
 		ObjectsToWorld();
+		setAside_ = std::move(made);
 		for (auto& entry : placed_)
 			Restore(entry);
 		// made so far: in world space for Lua, and placed with the rest after
@@ -263,6 +265,18 @@ namespace gmx::server
 		suspended_ = false;
 		for (auto& entry : placed_)
 			PlaceEntry(entry);
+		// what's still being made goes on in the frame
+		if (auto objects = vphysics::DoublePhysicsObjects())
+		{
+			for (auto* object : setAside_)
+			{
+				auto* game = static_cast<vphysics::GamePhysicsObject*>(object);
+				auto pose = objects->GetPosition(game);
+				objects->SetPosition(game, pose.position - origin_, pose.angles, true);
+				objects_.push_back(object);
+			}
+		}
+		setAside_.clear();
 	}
 
 	void EntityFrame::CreatedObject(void* object)
@@ -273,6 +287,7 @@ namespace gmx::server
 	void EntityFrame::DestroyedObject(void* object)
 	{
 		std::erase(objects_, object);
+		std::erase(setAside_, object);
 		if (outer_)
 			outer_->DestroyedObject(object);
 	}

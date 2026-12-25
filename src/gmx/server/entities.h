@@ -79,6 +79,8 @@ namespace gmx::server
 		std::int32_t EngineFlags(std::byte* entity) const;
 		void SetAbsTransformDirty(std::byte* entity);
 		bool HasParent(std::byte* entity) const;
+		/// Null without one
+		std::byte* Parent(std::byte* entity) const;
 		/// m_rgflCoordinateFrame, the game's float matrix3x4_t
 		float* CoordinateFrame(std::byte* entity) const;
 

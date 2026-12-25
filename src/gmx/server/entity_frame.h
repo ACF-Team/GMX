@@ -41,6 +41,8 @@ namespace gmx::server
 		/// False if it can't be: it isn't tracked, or its transform needs working out again from a parent
 		bool Place(std::byte* entity);
 		bool Placed(const std::byte* entity) const;
+		/// What an entity is parented to, all the way up. False when one of them can't be placed
+		bool PlaceParents(std::byte* entity);
 
 		/// From the entity list while the frame is open. Removed tells the outer frames too
 		void Created(std::byte* entity);
@@ -74,6 +76,7 @@ namespace gmx::server
 			std::vector<StoredPositions::Moved> stored;
 			math::Vector3f placedAbs;
 			bool localIsAbs = false;
+			bool parented = false;
 			bool dirty = false;
 			bool bones = false;
 			bool active = false;

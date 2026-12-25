@@ -147,6 +147,11 @@ namespace gmx::server
 		return *reinterpret_cast<const std::uint32_t*>(entity + binary_.moveParentOffset) != InvalidHandle;
 	}
 
+	std::byte* Entities::Parent(std::byte* entity) const
+	{
+		return HasParent(entity) ? FromHandle(*reinterpret_cast<const std::uint32_t*>(entity + binary_.moveParentOffset)) : nullptr;
+	}
+
 	std::int32_t Entities::EngineFlags(std::byte* entity) const
 	{
 		std::int32_t flags;

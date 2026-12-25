@@ -169,7 +169,7 @@ namespace gmx::server
 			return held;
 		}
 
-		/// In a frame at a far player, and what it holds kept in double after
+		/// In a frame at a far player, with the seat they're in, and what they hold kept in double after
 		template <class Call>
 		void AtPlayer(std::byte* player, Call call)
 		{
@@ -182,7 +182,7 @@ namespace gmx::server
 
 			{
 				EntityFrame frame(*entities, origin);
-				if (frame.Place(player))
+				if (frame.PlaceParents(player) && frame.Place(player))
 				{
 					call();
 					KeepTarget(*entities, player, origin);

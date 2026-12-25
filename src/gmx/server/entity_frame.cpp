@@ -111,6 +111,16 @@ namespace gmx::server
 		return true;
 	}
 
+	bool EntityFrame::PlaceParents(std::byte* entity)
+	{
+		for (auto* parent = entities_.Parent(entity); parent; parent = entities_.Parent(parent))
+		{
+			if (!Place(parent))
+				return false;
+		}
+		return true;
+	}
+
 	bool EntityFrame::PlaceEntry(Entry& entry)
 	{
 		auto* entity = entry.entity;
@@ -126,7 +136,8 @@ namespace gmx::server
 		for (std::size_t i = 0; i < 3; ++i)
 			entry.savedTranslation[i] = frame[Translation[i]];
 		// with no parent its local origin is its origin
-		entry.localIsAbs = !entities_.HasParent(entity) && mirror::SameBits(entry.savedLocal, entry.savedAbs);
+		entry.parented = entities_.HasParent(entity);
+		entry.localIsAbs = !entry.parented && mirror::SameBits(entry.savedLocal, entry.savedAbs);
 		// a stale transform is worked out again from the local origin, so only that has to be placed
 		entry.dirty = entities_.AbsTransformDirty(entity);
 		if (entry.dirty && !entry.localIsAbs)
@@ -156,8 +167,10 @@ namespace gmx::server
 		auto* frame = entities_.CoordinateFrame(entry.entity);
 		bool absMoved = !mirror::SameBits(abs, entry.placedAbs);
 		// SetLocalOrigin leaves the abs origin stale
-		bool unparented = entry.localIsAbs && !entities_.HasParent(entry.entity);
-		bool localMoved = unparented && !mirror::SameBits(local, entry.placedAbs);
+		bool freed = entry.parented && !entities_.HasParent(entry.entity);
+		bool unparented = freed || (entry.localIsAbs && !entities_.HasParent(entry.entity));
+		// a player who left a seat has a local origin in the frame, not from the seat
+		bool localMoved = freed || (unparented && !mirror::SameBits(local, entry.placedAbs));
 		if (!absMoved && !localMoved)
 		{
 			abs = entry.savedAbs;

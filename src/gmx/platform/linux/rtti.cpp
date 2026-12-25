@@ -9,6 +9,10 @@
 #include <typeinfo>
 #include <unistd.h>
 #include <vector>
+#include <fstream>
+#include <sstream>
+#include <string>
+#include <utility>
 
 // Itanium C++ ABI RTTI: a vtable is offset-to-top, then its class's type_info, then the functions. A type_info is a
 // vtable pointer then its mangled name, "14CServerGameDLL" for a class at namespace scope

@@ -131,6 +131,7 @@ add_executable(gmx_editor_tests
 	editor/mapping_tests.cpp
 	editor/mesh_tree_tests.cpp
 	editor/operation_tests.cpp
+	editor/packing_tests.cpp
 	editor/sculpt_mode_tests.cpp
 	editor/sculpt_tests.cpp
 	editor/select_tests.cpp

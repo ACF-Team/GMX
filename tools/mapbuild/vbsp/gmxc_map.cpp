@@ -4,6 +4,7 @@
 
 #include "editor/files.h"
 #include "editor/map_file.h"
+#include "editor/packing.h"
 #include "editor/runs.h"
 #include "gmx/math/transform.h"
 
@@ -348,6 +349,7 @@ namespace gmxc
 			Source(MapFile::Opened opened, bool meshes);
 
 			const MapKeys& World() const override { return world_; }
+			MapFiles ReadPacked(const std::string& game) const override;
 			std::size_t EntityCount() const override { return entities_.size(); }
 			const std::string& EntityClass(std::size_t i) const override { return entities_[i] ? entities_[i]->entity->classname.Str() : none_; }
 			MapEntity TakeEntity(std::size_t i) override;
@@ -375,6 +377,7 @@ namespace gmxc
 
 			const std::string none_;
 			MapKeys world_;
+			std::vector<std::string> packed_;
 			std::vector<std::string> warnings_;
 			std::vector<ObjectPtr> entities_, solids_, placed_, curves_, heightmaps_;
 			std::unordered_set<Id> hiddenCurves_;
@@ -422,6 +425,27 @@ namespace gmxc
 			return lines;
 		}
 
+		MapFiles Source::ReadPacked(const std::string& game) const
+		{
+			MapFiles out;
+			if (packed_.empty())
+				return out;
+			const auto files = GameFiles::Find(PlacesOf(PathOf(game)));
+			auto found = FindFilesToPack(*files, packed_);
+			for (const auto file : found.files)
+			{
+				if (auto bytes = files->Read(file))
+					out.files.emplace_back(files->Name(file), std::move(*bytes));
+				else
+					found.missing.emplace_back(files->Name(file));
+			}
+			for (const auto& name : found.missing)
+				out.warnings.push_back(std::format("{} isn't there to pack", name));
+			for (const auto file : found.others)
+				out.warnings.push_back(std::format("{} is {}'s, not packed", files->Name(file), SlashedOf(files->PlaceOf(file).path.parent_path().filename())));
+			return out;
+		}
+
 		void Source::NoteModifiers(const Object& object)
 		{
 			if (object.settings && std::ranges::any_of(*object.settings, [](const auto& setting) { return setting.first.Str().starts_with("modifiers/modifier"); }))
@@ -437,6 +461,7 @@ namespace gmxc
 		Source::Source(MapFile::Opened opened, bool meshes)
 		{
 			warnings_ = std::move(opened.warnings);
+			packed_ = PackedIn(opened.settings);
 			for (const auto& section : opened.settings.sections)
 			{
 				if (!Same(section.name.Str(), "world"))

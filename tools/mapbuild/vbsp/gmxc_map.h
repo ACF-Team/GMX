@@ -91,6 +91,15 @@ namespace gmxc
 		hammermesh::Heightmap heights;
 	};
 
+	/// What goes into the map's pakfile
+	struct MapFiles
+	{
+		/// By name in the game
+		std::vector<std::pair<std::string, std::vector<std::uint8_t>>> files;
+		/// What was marked and isn't in them, a line each
+		std::vector<std::string> warnings;
+	};
+
 	class MapSource
 	{
 	public:
@@ -99,6 +108,8 @@ namespace gmxc
 		virtual ~MapSource() = default;
 
 		virtual const MapKeys &World() const = 0;
+		/// The files marked to be packed and what they need. game is Garry's Mod's folder
+		virtual MapFiles ReadPacked( const std::string &game ) const = 0;
 
 		// Each is let go as it's taken, once
 		virtual std::size_t EntityCount() const = 0;

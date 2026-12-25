@@ -36,6 +36,7 @@ add_library(gmx_editor STATIC
 	object.cpp
 	object_text.cpp
 	ogg.cpp
+	packing.cpp
 	parallel.cpp
 	pick.cpp
 	region.cpp

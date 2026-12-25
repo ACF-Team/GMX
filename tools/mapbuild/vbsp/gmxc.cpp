@@ -2747,6 +2747,33 @@ static void PackDetails()
 	Msg( "gmxbsp: %s packed\n", name.c_str() );
 }
 
+// What the map's own list says to pack
+static void PackMarked()
+{
+	gmxc::MapSource *map = GmxcOpenedMap();
+	// not for a view of it
+	if ( !map || g_bGMXNoMeshes )
+		return;
+	std::string game = gamedir;
+	while ( !game.empty() && ( game.back() == '/' || game.back() == '\\' ) )
+		game.pop_back();
+	const gmxc::MapFiles packed = map->ReadPacked( game.substr( 0, game.find_last_of( "/\\" ) ) );
+	int count = 0;
+	double size = 0.0;
+	for ( const auto &file : packed.files )
+	{
+		if ( FileExistsInPak( GetPakFile(), file.first.c_str() ) )
+			continue;
+		AddBufferToPak( GetPakFile(), file.first.c_str(), (void *)file.second.data(), (int)file.second.size(), false );
+		++count;
+		size += (double)file.second.size();
+	}
+	for ( const std::string &line : packed.warnings )
+		Warning( "gmxbsp: %s\n", line.c_str() );
+	if ( count )
+		Msg( "gmxbsp: %d marked files packed, %.1f MB\n", count, size / 1048576.0 );
+}
+
 void GmxcCollect()
 {
 	char mapName[MAX_PATH];
@@ -2760,6 +2787,7 @@ void GmxcCollect()
 			Msg( "gmxbsp: %d files of %s%s packed\n", packed, folder, mapName );
 	}
 	PackDetails();
+	PackMarked();
 	// what's made for it goes by the name it's played by
 	V_FileBase( source, mapName, sizeof( mapName ) );
 	GmxcHeightmapMaterials(

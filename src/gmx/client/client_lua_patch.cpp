@@ -13,6 +13,7 @@
 #include "gmx/engine/double_queries.h"
 #include "gmx/engine/origin_encoding_patch.h"
 #include "gmx/hooking/detour.h"
+#include "gmx/level/level.h"
 #include "gmx/log.h"
 #include "gmx/lua/anchored_functions.h"
 #include "gmx/lua/gmx_table.h"
@@ -767,6 +768,59 @@ namespace gmx::client
 			api.settop(L, top);
 		}
 
+		constexpr std::string_view PreOpaque = "PreDrawOpaqueRenderables", PostOpaque = "PostDrawOpaqueRenderables";
+
+		/// render.SetScissorRect(0, 0, 0, 0, enable)
+		void DrawNothing(const lua::Api& api, lua::lua_State* L, bool enable)
+		{
+			int top = api.gettop(L);
+			api.getfield(L, lua::GlobalsIndex, "render");
+			if (api.type(L, -1) == lua::Table)
+			{
+				api.getfield(L, -1, "SetScissorRect");
+				for (int i = 0; i < 4; ++i)
+					api.pushnumber(L, 0.0);
+				api.pushboolean(L, enable);
+				lua::PCallInFrame(L, 5, 0);
+			}
+			api.settop(L, top);
+		}
+
+		/// PreDrawOpaqueRenderables(depth, skybox, skybox3D) and its Post. Without a 3D skybox the engine calls the world's
+		/// own drawing the skybox's, and scripts skip that. A GMX map runs them as one with a 3D skybox does: once for the
+		/// skybox, where nothing shows, then for the world
+		void SkyArguments(const lua::Api& api, lua::lua_State* L, int name, int arguments, std::string_view hook)
+		{
+			int first = name + 2;
+			if (arguments != 5 || !api.toboolean(L, first + 1) || api.toboolean(L, first + 2) || !level::CurrentLevel())
+				return;
+			api.pushboolean(L, false);
+			api.insert(L, first + 1);
+			api.remove(L, first + 2);
+			if (hook != PreOpaque)
+				return;
+			int top = api.gettop(L);
+			DrawNothing(api, L, true);
+			for (auto sky : {PreOpaque, PostOpaque})
+			{
+				api.pushvalue(L, name - 1);
+				api.pushlstring(L, sky.data(), sky.size());
+				api.pushvalue(L, name + 1);
+				api.pushvalue(L, first);
+				api.pushboolean(L, true);
+				api.pushboolean(L, true);
+				if (lua::PCallInFrame(L, arguments, 0) != 0)
+				{
+					api.pushlstring(L, "\n", 1);
+					api.getfield(L, lua::GlobalsIndex, "ErrorNoHalt");
+					api.insert(L, top + 1);
+					lua::PCallInFrame(L, 2, 0);
+				}
+				api.settop(L, top);
+			}
+			DrawNothing(api, L, false);
+		}
+
 		/// hook.Call(name, gamemode, ...) from C++
 		void ObserveCall(bool entering, lua::lua_State* L, int arguments, int results, int status)
 		{
@@ -816,7 +870,9 @@ namespace gmx::client
 				std::size_t length = 0;
 				const char* text = api->tolstring(L, name, &length);
 				std::string_view called(text, length);
-				if (frame)
+				if (called == PreOpaque || called == PostOpaque)
+					SkyArguments(*api, L, name, arguments, called);
+				else if (frame)
 					hook = HookNamed(called);
 			}
 			else if (frame)

@@ -3,6 +3,8 @@
 // (gmx.dll). With -nogmx nothing but the stock launcher runs.
 // CreateInterface and cvar go straight to the stock one
 
+#include "gmx/platform/cpu_features.h"
+
 #include <cwctype>
 #include <filesystem>
 #include <string>
@@ -75,17 +77,25 @@ extern "C" int LauncherMain(HINSTANCE instance, HINSTANCE previous, LPSTR comman
 	// the engine's HTML system falls back to a bare LoadLibrary("html_chromium.dll"), found here
 	SetDllDirectoryW(directory.c_str());
 
-	// gmx.dll patches each game module as it loads, so it has to be in before the stock launcher starts the engine
-	if (!HasOption(L"-nogmx"))
+	if (HasOption(L"-nogmx"))
+		return main(instance, previous, commandLine, show);
+#if defined(GMX_REQUIRES_AVX2)
+	// without them gmx.dll takes the game down before it can say why
+	if (!gmx::platform::CpuHasAvx2())
 	{
-		auto gmxPath = directory / L"gmx.dll";
-		HMODULE gmx = Load(gmxPath);
-		auto boot = gmx ? reinterpret_cast<void (*)()>(GetProcAddress(gmx, "GmxBoot")) : nullptr;
-		if (boot)
-			boot();
-		else
-			Complain(L"GMX couldn't load:\n" + gmxPath.wstring() + L"\n\nThe game starts without it. Start it with -nogmx to skip GMX.");
+		Complain(L"GMX needs a CPU with AVX2 and FMA.\n\nThe game starts without it. Start it with -nogmx to skip GMX.");
+		return main(instance, previous, commandLine, show);
 	}
+#endif
+
+	// gmx.dll patches each game module as it loads, so it has to be in before the stock launcher starts the engine
+	auto gmxPath = directory / L"gmx.dll";
+	HMODULE gmx = Load(gmxPath);
+	auto boot = gmx ? reinterpret_cast<void (*)()>(GetProcAddress(gmx, "GmxBoot")) : nullptr;
+	if (boot)
+		boot();
+	else
+		Complain(L"GMX couldn't load:\n" + gmxPath.wstring() + L"\n\nThe game starts without it. Start it with -nogmx to skip GMX.");
 	return main(instance, previous, commandLine, show);
 }
 

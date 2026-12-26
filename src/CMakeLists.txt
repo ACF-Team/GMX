@@ -364,6 +364,11 @@ if(WIN32)
 	add_library(gmx_launcher SHARED launcher/windows/launcher.cpp launcher/windows/launcher.def)
 	set_target_properties(gmx_launcher PROPERTIES PREFIX "" OUTPUT_NAME launcher)
 	gmx_configure_target(gmx_launcher)
+	target_include_directories(gmx_launcher PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+	# itself built without it, to say so
+	if(GMX_AVX2)
+		target_compile_definitions(gmx_launcher PRIVATE GMX_REQUIRES_AVX2)
+	endif()
 endif()
 
 # For driving GMX from outside the game

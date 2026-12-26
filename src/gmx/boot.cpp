@@ -7,6 +7,7 @@
 #include "gmx/patches.h"
 #include "gmx/patching/failure_report.h"
 #include "gmx/patching/patch_registry.h"
+#include "gmx/patching/target.h"
 #include "gmx/platform/background_window.h"
 #include "gmx/platform/module_watcher.h"
 #include "gmx/platform/process.h"
@@ -118,6 +119,12 @@ namespace gmx
 
 		std::error_code error;
 		std::filesystem::remove(platform::ThisModulePath().replace_filename(FailureReportName), error);
+
+#if defined(__linux__)
+		// its srcds is built with GCC 4.8, dev's with GCC 14: nearly none of the Linux sites are there
+		if (CurrentTarget().branch == Branch::X86_64)
+			Fatal("the x86-64 branch's Linux server isn't supported, use the dev branch's (-beta dev)");
+#endif
 
 		try
 		{

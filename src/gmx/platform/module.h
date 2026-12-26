@@ -7,6 +7,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace gmx
 {
@@ -19,6 +20,8 @@ namespace gmx
 		std::span<const std::byte> code;
 		/// The whole mapped image, headers included
 		std::span<const std::byte> image;
+		/// What can be read of it, lowest first. ELF segments can have holes between them
+		std::vector<std::span<const std::byte>> readable;
 	};
 }
 

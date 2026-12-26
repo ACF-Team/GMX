@@ -6,6 +6,7 @@
 #include "gmx/engine/origin_encoding_sites.h"
 #include "gmx/hooking/detour.h"
 #include "gmx/log.h"
+#include "gmx/memory/image_search.h"
 #include "gmx/mirror/mirror.h"
 #include "gmx/platform/process.h"
 
@@ -471,14 +472,10 @@ namespace gmx::engine
 		/// The row whose GetTypeNameString gives typeName: `lea rax, name` then `ret`
 		std::expected<void**, std::string> FindRow(const ModuleImage& image, std::string_view typeName)
 		{
-			std::string_view whole(reinterpret_cast<const char*>(image.image.data()), image.image.size());
-			auto needle = std::string(typeName) + '\0';
-			auto nameAt = whole.find(needle);
-			while (nameAt != std::string_view::npos && nameAt > 0 && whole[nameAt - 1] != '\0')
-				nameAt = whole.find(needle, nameAt + 1);
-			if (nameAt == std::string_view::npos)
+			auto names = FindStrings(image, typeName);
+			if (names.empty())
 				return std::unexpected(std::format("no {} name", typeName));
-			auto name = image.base + nameAt;
+			auto name = names.front();
 
 			const auto* code = reinterpret_cast<const std::uint8_t*>(image.code.data());
 			auto codeBase = reinterpret_cast<std::uintptr_t>(image.code.data());
@@ -499,13 +496,12 @@ namespace gmx::engine
 				return std::unexpected(std::format("no GetTypeNameString for {}", typeName));
 
 			const auto& layout = Offsets();
-			auto* words = reinterpret_cast<const std::uintptr_t*>(image.image.data());
-			auto count = image.image.size() / sizeof(std::uintptr_t);
-			for (std::size_t i = layout.typeName; i + layout.rowFunctions - layout.typeName <= count; ++i)
+			for (auto* word : FindWords(image, nameFunction))
 			{
-				if (words[i] != nameFunction)
+				auto rowAt = reinterpret_cast<std::uintptr_t>(word - layout.typeName);
+				if (!IsReadable(image, rowAt, layout.rowFunctions * sizeof(std::uintptr_t)))
 					continue;
-				auto** row = reinterpret_cast<void**>(image.base + (i - layout.typeName) * sizeof(std::uintptr_t));
+				auto** row = reinterpret_cast<void**>(rowAt);
 				bool allCode = true;
 				for (std::size_t f = 0; f < layout.rowFunctions; ++f)
 				{

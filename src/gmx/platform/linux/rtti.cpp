@@ -1,10 +1,11 @@
 #include "gmx/platform/rtti.h"
 
+#include "gmx/memory/code.h"
+#include "gmx/memory/image_search.h"
+
 #include <cctype>
-#include <cstring>
 #include <cxxabi.h>
 #include <format>
-#include <span>
 #include <typeinfo>
 #include <vector>
 
@@ -15,14 +16,6 @@ namespace gmx::platform
 {
 	namespace
 	{
-		template <class T>
-		T Read(std::span<const std::byte> image, std::size_t offset)
-		{
-			T value;
-			std::memcpy(&value, image.data() + offset, sizeof(T));
-			return value;
-		}
-
 		std::string Mangled(std::string_view className)
 		{
 			std::vector<std::string_view> parts;
@@ -55,35 +48,14 @@ namespace gmx::platform
 			return text.substr(digits);
 		}
 
-		std::vector<std::size_t> FindPointersTo(std::span<const std::byte> image, std::uintptr_t target)
-		{
-			std::vector<std::size_t> found;
-			for (std::size_t at = 0; at + sizeof(target) <= image.size(); at += sizeof(target))
-			{
-				if (Read<std::uintptr_t>(image, at) == target)
-					found.push_back(at);
-			}
-			return found;
-		}
-
 		/// The type_infos in image whose name is the class's
 		std::vector<std::uintptr_t> FindTypeInfos(const ModuleImage& image, std::string_view className)
 		{
-			auto name = Mangled(className);
-			std::string_view whole(reinterpret_cast<const char*>(image.image.data()), image.image.size());
-			std::string needle = name + '\0';
 			std::vector<std::uintptr_t> found;
-			for (auto at = whole.find(needle); at != std::string_view::npos; at = whole.find(needle, at + 1))
+			for (auto name : FindStrings(image, Mangled(className)))
 			{
-				// a whole string, not the end of a longer name
-				if (at > 0 && whole[at - 1] != '\0')
-					continue;
-				auto address = reinterpret_cast<std::uintptr_t>(image.image.data() + at);
-				for (auto pointer : FindPointersTo(image.image, address))
-				{
-					if (pointer >= sizeof(std::uintptr_t))
-						found.push_back(reinterpret_cast<std::uintptr_t>(image.image.data() + pointer - sizeof(std::uintptr_t)));
-				}
+				for (auto* pointer : FindWords(image, name))
+					found.push_back(reinterpret_cast<std::uintptr_t>(pointer - 1));
 			}
 			return found;
 		}
@@ -134,11 +106,11 @@ namespace gmx::platform
 		auto offsetToTop = -static_cast<std::intptr_t>(baseOffset);
 		for (auto typeInfo : typeInfos)
 		{
-			for (auto at : FindPointersTo(image.image, typeInfo))
+			for (auto* pointer : FindWords(image, typeInfo))
 			{
-				if (at < sizeof(std::intptr_t) || Read<std::intptr_t>(image.image, at - sizeof(std::intptr_t)) != offsetToTop)
-					continue;
-				found.push_back(reinterpret_cast<const std::uintptr_t*>(image.image.data() + at + sizeof(std::uintptr_t)));
+				auto before = reinterpret_cast<std::uintptr_t>(pointer - 1);
+				if (IsReadable(image, before, sizeof(std::intptr_t)) && ReadAt<std::intptr_t>(before) == offsetToTop)
+					found.push_back(pointer + 1);
 			}
 		}
 		if (found.size() != 1)

@@ -4,6 +4,8 @@
 #include <cctype>
 #include <filesystem>
 #include <link.h>
+#include <unistd.h>
+#include <utility>
 #include <vector>
 
 namespace gmx::platform::linux_elf
@@ -15,6 +17,32 @@ namespace gmx::platform::linux_elf
 			std::string lower(text);
 			std::ranges::transform(lower, lower.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
 			return lower;
+		}
+
+		/// Whole pages of the readable segments, joined where they touch. GCC 4.8's linker leaves 2 MB holes in between
+		std::vector<std::span<const std::byte>> ReadableParts(const dl_phdr_info& info, std::uintptr_t low, std::uintptr_t high)
+		{
+			static const auto page = static_cast<std::uintptr_t>(sysconf(_SC_PAGESIZE));
+			std::vector<std::pair<std::uintptr_t, std::uintptr_t>> parts;
+			// PT_LOAD is in address order
+			for (int i = 0; i < info.dlpi_phnum; ++i)
+			{
+				const auto& header = info.dlpi_phdr[i];
+				if (header.p_type != PT_LOAD || !(header.p_flags & PF_R))
+					continue;
+				auto start = info.dlpi_addr + header.p_vaddr;
+				auto end = (start + header.p_memsz + page - 1) & ~(page - 1);
+				start = std::max(start & ~(page - 1), low);
+				end = std::min(end, high);
+				if (!parts.empty() && start <= parts.back().second)
+					parts.back().second = std::max(parts.back().second, end);
+				else
+					parts.emplace_back(start, end);
+			}
+			std::vector<std::span<const std::byte>> readable;
+			for (auto [start, end] : parts)
+				readable.emplace_back(reinterpret_cast<const std::byte*>(start), end - start);
+			return readable;
 		}
 
 		/// Every loadable segment, start of the first to end of the last; code is the executable ones'
@@ -40,7 +68,10 @@ namespace gmx::platform::linux_elf
 			image.name = LogicalName(std::filesystem::path(info.dlpi_name ? info.dlpi_name : "").filename().string());
 			image.base = low == UINTPTR_MAX ? info.dlpi_addr : low;
 			if (low != UINTPTR_MAX)
+			{
 				image.image = {reinterpret_cast<const std::byte*>(low), high - low};
+				image.readable = ReadableParts(info, low, high);
+			}
 			if (codeLow != UINTPTR_MAX)
 				image.code = {reinterpret_cast<const std::byte*>(codeLow), codeHigh - codeLow};
 			return image;

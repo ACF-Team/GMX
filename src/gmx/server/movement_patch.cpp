@@ -3,12 +3,14 @@
 #include "gmx/engine/double_queries.h"
 #include "gmx/hooking/detour.h"
 #include "gmx/memory/code.h"
+#include "gmx/memory/image_search.h"
 #include "gmx/mirror/mirror.h"
 #include "gmx/server/entities.h"
 #include "gmx/server/movement_sites.h"
 #include "gmx/vphysics/constraint_frames.h"
 
 #include <algorithm>
+#include <iterator>
 #include <mutex>
 #include <span>
 #include <string>
@@ -111,18 +113,6 @@ namespace gmx::server
 			state.originalStep(player, &world, surface, volume, force);
 		}
 
-		/// Where a whole NUL-terminated string sits in the image
-		std::vector<std::uintptr_t> FindStrings(const ModuleImage& image, std::string_view text)
-		{
-			std::string_view haystack(reinterpret_cast<const char*>(image.image.data()), image.image.size());
-			std::string terminated(1, '\0');
-			terminated.append(text).push_back('\0');
-			std::vector<std::uintptr_t> found;
-			for (auto at = haystack.find(terminated); at != std::string_view::npos; at = haystack.find(terminated, at + 1))
-				found.push_back(image.base + at + 1);
-			return found;
-		}
-
 		/// lea rdx, [rip + target] somewhere in the first bytes
 		/// lea reg, [rip + target] within reach: rdx for MSVC's call, rsi for GCC's
 		bool LoadsAddress(std::uintptr_t function, std::uintptr_t target, std::size_t reach)
@@ -151,13 +141,16 @@ namespace gmx::server
 			if (!messageReach)
 				return std::unexpected(messageReach.error());
 			auto code = reinterpret_cast<std::uintptr_t>(image.code.data());
-			auto words = reinterpret_cast<const std::uintptr_t*>(image.image.data());
+			std::vector<const std::uintptr_t*> methods;
+			for (auto name : names)
+				std::ranges::copy(FindWords(image, name), std::back_inserter(methods));
 			std::optional<std::ptrdiff_t> found;
-			for (std::size_t i = 0; i + 3 < image.image.size() / sizeof(std::uintptr_t); ++i)
+			for (auto* method : methods)
 			{
-				if (std::ranges::find(names, words[i]) == names.end())
+				auto functionAt = reinterpret_cast<std::uintptr_t>(method) + *methodFunction;
+				if (!IsReadable(image, functionAt, sizeof(std::uintptr_t)))
 					continue;
-				auto function = words[i + *methodFunction / sizeof(std::uintptr_t)];
+				auto function = ReadAt<std::uintptr_t>(functionAt);
 				if (function < code || function >= code + image.code.size() || !LoadsAddress(function, messages.front(), *messageReach))
 					continue;
 				std::span<const std::byte> body{reinterpret_cast<const std::byte*>(function), 0x80};

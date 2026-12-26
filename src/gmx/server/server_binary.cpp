@@ -1,6 +1,7 @@
 #include "gmx/server/server_binary.h"
 
 #include "gmx/memory/code.h"
+#include "gmx/memory/image_search.h"
 #include "gmx/server/datadesc.h"
 #include "gmx/server/server_binary_sites.h"
 
@@ -22,11 +23,10 @@ namespace gmx::server
 			auto reach = sites::StringReach.Get();
 			if (!reach)
 				return false;
-			std::string_view haystack(reinterpret_cast<const char*>(image.image.data()), image.image.size());
-			auto found = haystack.find(std::string(text) + '\0');
-			if (found == std::string_view::npos)
+			auto found = FindBytes(image, std::string(text) + '\0');
+			if (found.empty())
 				return false;
-			auto target = image.base + found;
+			auto target = found.front();
 
 			for (auto at = function; at + 7 <= function + *reach; ++at)
 			{

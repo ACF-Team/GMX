@@ -8,6 +8,7 @@
 #include "gmx/lua/networked_vectors_sites.h"
 #include "gmx/lua/userdata.h"
 #include "gmx/memory/code.h"
+#include "gmx/memory/image_search.h"
 #include "gmx/memory/signature.h"
 #include "gmx/mirror/mirror.h"
 
@@ -17,6 +18,7 @@
 #include <cstring>
 #include <format>
 #include <optional>
+#include <string>
 #include <string_view>
 #include <vector>
 
@@ -67,22 +69,12 @@ namespace gmx::lua
 		thread_local bool handling = false;
 		thread_local std::optional<Received> received;
 
-		/// Where a whole NUL-terminated string sits in the image. Without one, where it ends a longer string: GCC's
-		/// linker keeps "NetworkedVar" only as the tail of "SetNetworkedVar" and "GetNetworkedVar"
-		std::vector<std::uintptr_t> FindStrings(const ModuleImage& image, std::string_view text)
+		/// Without a whole string, where it ends a longer one: GCC's linker keeps "NetworkedVar" only as the tail of
+		/// "SetNetworkedVar" and "GetNetworkedVar"
+		std::vector<std::uintptr_t> FindStringsOrTails(const ModuleImage& image, std::string_view text)
 		{
-			std::string_view haystack(reinterpret_cast<const char*>(image.image.data()), image.image.size());
-			std::string terminated(1, '\0');
-			terminated.append(text).push_back('\0');
-			std::vector<std::uintptr_t> found;
-			for (auto at = haystack.find(terminated); at != std::string_view::npos; at = haystack.find(terminated, at + 1))
-				found.push_back(image.base + at + 1);
-			if (!found.empty())
-				return found;
-			auto tail = std::string_view(terminated).substr(1);
-			for (auto at = haystack.find(tail); at != std::string_view::npos; at = haystack.find(tail, at + 1))
-				found.push_back(image.base + at);
-			return found;
+			auto found = FindStrings(image, text);
+			return found.empty() ? FindBytes(image, std::string(text) + '\0') : found;
 		}
 
 		/// A rel32 operand somewhere in the first bytes of code that points at any of targets
@@ -212,9 +204,9 @@ namespace gmx::lua
 
 	std::expected<NetworkedVarServerSites, std::string> NetworkedVarServerSites::Locate(const ModuleImage& image)
 	{
-		auto names = FindStrings(image, MessageName);
-		auto errors = FindStrings(image, WriteVectorError);
-		// the name can be the tail of more than one longer string (FindStrings): the sender refers to one of them
+		auto names = FindStringsOrTails(image, MessageName);
+		auto errors = FindStringsOrTails(image, WriteVectorError);
+		// the name can be the tail of more than one longer string (FindStringsOrTails): the sender refers to one of them
 		if (names.empty() || errors.size() != 1)
 			return std::unexpected("the NetworkedVar message's strings aren't there");
 		auto code = reinterpret_cast<std::uintptr_t>(image.code.data());
@@ -257,7 +249,7 @@ namespace gmx::lua
 
 	std::expected<NetworkedVarClientSites, std::string> NetworkedVarClientSites::Locate(const ModuleImage& image)
 	{
-		auto names = FindStrings(image, MessageName);
+		auto names = FindStringsOrTails(image, MessageName);
 		if (names.size() != 1)
 			return std::unexpected("the NetworkedVar message's name isn't there");
 		auto code = reinterpret_cast<std::uintptr_t>(image.code.data());

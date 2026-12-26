@@ -1,5 +1,6 @@
 #include "gmx/server/datadesc.h"
 
+#include "gmx/memory/image_search.h"
 #include "gmx/server/datadesc_sites.h"
 
 #include <algorithm>
@@ -63,20 +64,10 @@ namespace gmx::server
 
 		std::optional<std::uintptr_t> FindName(const ModuleImage& image, std::string_view name)
 		{
-			std::string_view haystack(reinterpret_cast<const char*>(image.image.data()), image.image.size());
-			std::string terminated(name);
-			terminated.push_back('\0');
-
-			std::optional<std::uintptr_t> found;
-			for (auto at = haystack.find(terminated); at != std::string_view::npos; at = haystack.find(terminated, at + 1))
-			{
-				if (at > 0 && haystack[at - 1] != '\0')
-					continue;
-				if (found)
-					return std::nullopt;
-				found = image.base + at;
-			}
-			return found;
+			auto found = FindStrings(image, name);
+			if (found.size() != 1)
+				return std::nullopt;
+			return found.front();
 		}
 
 		bool IsRexW(std::uint8_t byte)

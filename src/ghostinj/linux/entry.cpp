@@ -1,5 +1,6 @@
 #include "gmx/boot.h"
 #include "gmx/platform/cpu_features.h"
+#include "gmx/platform/process.h"
 
 #include <cstdio>
 #include <cstring>
@@ -8,7 +9,8 @@
 #include <string>
 #include <unistd.h>
 
-// dedicated_srv.so dlopens <cwd>/ghostinj64.dll with -usegh, before engine_srv.so: GMX starts from its constructor
+// dedicated_srv.so dlopens <cwd>/ghostinj64.dll with -usegh, before engine_srv.so: GMX starts from its constructor.
+// LD_PRELOAD does as well
 
 namespace
 {
@@ -42,6 +44,8 @@ namespace
 		if (NoGmx())
 			return;
 		RequireCpu();
-		gmx::Boot();
+		// LD_PRELOAD with srcds_run puts this in the shell and all it starts
+		if (gmx::platform::IsDedicatedServer())
+			gmx::Boot();
 	}
 }

@@ -17,6 +17,7 @@ add_library(gmx_level STATIC
 	gmx/level/sweeps.cpp
 	gmx/log.cpp
 	gmx/math/transform.cpp
+	gmx/memory/image_search.cpp
 	gmx/memory/signature.cpp
 	gmx/partition/spatial_grid.cpp
 	gmx/patching/near_miss.cpp
@@ -323,6 +324,8 @@ target_compile_definitions(ghostinj PRIVATE SWDS)
 # dedicated_srv.so dlopens <cwd>/ghostinj64.dll, an ELF object under that name
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
 	set_target_properties(ghostinj PROPERTIES OUTPUT_NAME ghostinj64 SUFFIX ".dll")
+	# with LD_PRELOAD an exported LuaJIT takes over lua_shared_srv.so's own calls to it
+	target_link_options(ghostinj PRIVATE LINKER:--exclude-libs,ALL)
 endif()
 
 if(WIN32)

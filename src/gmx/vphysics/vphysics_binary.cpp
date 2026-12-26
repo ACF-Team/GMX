@@ -2,6 +2,7 @@
 
 #include "gmx/memory/code.h"
 #include "gmx/vphysics/ivp_sites.h"
+#include "gmx/memory/image_search.h"
 #include "gmx/vphysics/vphysics_binary_sites.h"
 
 #include <algorithm>
@@ -106,12 +107,8 @@ namespace gmx::vphysics
 		// CPhysicsObject's vtable is the one place holding GetPosition at its slot
 		std::size_t positionSlot = static_cast<std::size_t>(*getPositionSlot);
 		std::vector<std::uintptr_t> vtables;
-		auto image64 = reinterpret_cast<const std::uintptr_t*>(image.image.data());
-		for (std::size_t i = positionSlot; i < image.image.size() / sizeof(std::uintptr_t); ++i)
-		{
-			if (image64[i] == getPosition->Address())
-				vtables.push_back(reinterpret_cast<std::uintptr_t>(&image64[i - positionSlot]));
-		}
+		for (auto* slot : FindWords(image, getPosition->Address()))
+			vtables.push_back(reinterpret_cast<std::uintptr_t>(slot - positionSlot));
 		if (vtables.size() != 1)
 			return std::unexpected(std::format("{} vtables hold GetPosition, expected one", vtables.size()));
 

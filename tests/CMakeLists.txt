@@ -78,6 +78,9 @@ if(WIN32)
 		vphysics/vphysics_binary_tests.cpp
 	)
 endif()
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+	target_sources(gmx_tests PRIVATE platform/linux/elf_image_tests.cpp)
+endif()
 
 # Tests that read the game's binaries skip themselves when they aren't there
 set(GMX_GAME_BIN_DIR "${GMX_DEDICATED_DIR}/bin/win64" CACHE PATH "Game bin folder the binary tests read")
@@ -107,8 +110,20 @@ add_library(gmx_test_module SHARED fixtures/test_module.cpp)
 add_dependencies(gmx_tests gmx_test_module)
 target_compile_definitions(gmx_tests PRIVATE GMX_TEST_MODULE_PATH="$<TARGET_FILE:gmx_test_module>")
 
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+	add_library(gmx_test_holes_module SHARED fixtures/holes_module.cpp)
+	target_link_options(gmx_test_holes_module PRIVATE LINKER:-z,max-page-size=0x200000 LINKER:-z,noseparate-code)
+	add_dependencies(gmx_tests gmx_test_holes_module)
+	target_compile_definitions(gmx_tests PRIVATE GMX_TEST_HOLES_MODULE_PATH="$<TARGET_FILE:gmx_test_holes_module>")
+endif()
+
 include(GoogleTest)
 gtest_discover_tests(gmx_tests)
+
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+	add_test(NAME ServerExports COMMAND ${CMAKE_COMMAND} -DNM=${CMAKE_NM} -DFILE=$<TARGET_FILE:ghostinj>
+		-P ${CMAKE_CURRENT_SOURCE_DIR}/platform/linux/exports_test.cmake)
+endif()
 
 # The editor, without the rest of GMX
 add_executable(gmx_editor_tests

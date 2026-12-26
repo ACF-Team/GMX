@@ -3,7 +3,6 @@
 #include "gmx/math/matrix.h"
 #include "gmx/math/vector.h"
 
-#include <array>
 #include <optional>
 
 // Constraint attachment frames in double. The game works them out from float world positions: the constraint
@@ -56,9 +55,6 @@ namespace gmx::vphysics
 	/// Whether two attachment matrices agree to the float slack of where they were computed
 	bool CloseEnough(const math::Matrix3x4f& game, const math::Matrix3x4d& ours, double distance);
 	bool CloseEnough(const math::Vector3f& game, const math::Vector3d& ours, double distance);
-
-	/// CPhysicsSpring's start and end, swapped when the start is nearer to the end object
-	std::array<math::Vector3d, 2> SpringEnds(const math::Vector3d& start, const math::Vector3d& end, const math::Vector3d& attached);
 
 	struct SlideLimits
 	{

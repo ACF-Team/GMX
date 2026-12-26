@@ -414,7 +414,9 @@ namespace gmx::vphysics
 			state.originalAnchor(hinge, index, exact.data());
 		}
 
-		/// phys_spring passes world ends; given in local space vphysics keeps them exact
+		/// phys_spring passes world ends; given in local space vphysics keeps them exact.
+		/// NOTE: the SDK swaps ends that look the wrong way round, GMod doesn't (CPhysicsSpring::Activate, server.dll
+		/// 0x1803e8270 in 2026.09.17)
 		void* SpringHook(void* world, GamePhysicsObject* start, GamePhysicsObject* end, std::byte* params)
 		{
 			auto& state = Current();
@@ -425,11 +427,8 @@ namespace gmx::vphysics
 
 			auto gameStart = Get<math::Vector3f>(params, Spring::Start);
 			auto gameEnd = Get<math::Vector3f>(params, Spring::End);
-			auto ends = SpringEnds(source->Origin(), *source->springAxis, pair->attached.Origin());
-			const auto& [a, b] = ends;
-			auto isGame = [&](const math::Vector3d& first, const math::Vector3d& second)
-			{ return CloseEnough(gameStart, first, pair->Distance()) && CloseEnough(gameEnd, second, pair->Distance()); };
-			if (!isGame(a, b) && !isGame(b, a))
+			const auto a = source->Origin(), b = *source->springAxis;
+			if (!CloseEnough(gameStart, a, pair->Distance()) || !CloseEnough(gameEnd, b, pair->Distance()))
 				return state.originalSpring(world, start, end, params);
 
 			// without a length of its own it's measured in float when it spawns

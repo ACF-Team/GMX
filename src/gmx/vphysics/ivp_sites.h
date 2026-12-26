@@ -31,6 +31,9 @@ namespace gmx::vphysics::sites
 	/// pos_world_f_core_last_psi
 	inline constexpr Value<std::ptrdiff_t> IvpCorePosition =
 		Value<std::ptrdiff_t>("IVP_Core::pos_world_f_core_last_psi").With(Windows64, 0x150).With(LinuxDev64, 0x150);
+	/// time_of_last_psi, a double. 0 until its first step or beam (sub_18009A870 in 2026.09.17 writes it), and only then does waking
+	/// it (sub_1800892B0) keep its speed
+	inline constexpr Value<std::ptrdiff_t> IvpCoreLastStep = Value<std::ptrdiff_t>("IVP_Core::time_of_last_psi").With(Windows64, 0x1D0).With(LinuxDev64, 0x1D0);
 
 	// IVP_Real_Object
 	inline constexpr Value<std::ptrdiff_t> IvpObjectEnvironment =

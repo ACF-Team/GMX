@@ -92,7 +92,7 @@ namespace gmx::vphysics
 			if (object && objects && math::Vector3d(near) != *place)
 			{
 				math::Angle turned = angles ? math::Angle{angles[0], angles[1], angles[2]} : math::Angle{};
-				objects->SetPosition(object, *place, turned, true);
+				objects->PlaceNew(object, *place, turned);
 			}
 			return object;
 		}

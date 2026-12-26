@@ -1,6 +1,7 @@
 #include "gmx/vphysics/vphysics_binary.h"
 
 #include "gmx/memory/code.h"
+#include "gmx/vphysics/ivp_sites.h"
 #include "gmx/vphysics/vphysics_binary_sites.h"
 
 #include <algorithm>
@@ -172,6 +173,13 @@ namespace gmx::vphysics
 		}
 		if (secondCore != binary.coreOffset)
 			return std::unexpected("IVP_Core origins read two different core offsets");
+
+		auto speed = sites::IvpCoreSpeed.Get();
+		auto lastStep = sites::IvpCoreLastStep.Get();
+		if (!speed || !lastStep)
+			return std::unexpected(!speed ? speed.error() : lastStep.error());
+		binary.coreSpeedOffset = *speed;
+		binary.coreLastStepOffset = *lastStep;
 
 		return binary;
 	}

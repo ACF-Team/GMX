@@ -62,6 +62,9 @@ namespace gmx::vphysics
 		/// IVP_Core: m_world_f_core_last_psi's origin, and pos_world_f_core_last_psi
 		std::ptrdiff_t coreOriginOffset = 0;
 		std::ptrdiff_t corePositionOffset = 0;
+		/// sites::IvpCoreSpeed and IvpCoreLastStep
+		std::ptrdiff_t coreSpeedOffset = 0;
+		std::ptrdiff_t coreLastStepOffset = 0;
 
 		// IPhysicsObject vtable byte offsets
 		std::ptrdiff_t enableCollisionsSlot = 0;

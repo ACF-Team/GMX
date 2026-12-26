@@ -80,6 +80,21 @@ namespace gmx::vphysics
 		return FieldAt<void*>(object, binary_.shadowControllerOffset) != nullptr;
 	}
 
+	void PhysicsObjectDouble::PlaceNew(GamePhysicsObject* object, const math::Vector3d& position, const math::Angle& angles) const
+	{
+		auto* core = static_cast<std::byte*>(FieldAt<void*>(IvpObject(object), binary_.coreOffset));
+		auto& lastStep = *reinterpret_cast<double*>(core + binary_.coreLastStepOffset);
+		auto& speed = *reinterpret_cast<math::Vector3f*>(core + binary_.coreSpeedOffset);
+		const bool fresh = lastStep == 0.0;
+		const auto kept = speed;
+		SetPosition(object, position, angles, true);
+		if (fresh)
+		{
+			lastStep = 0.0;
+			speed = kept;
+		}
+	}
+
 	void PhysicsObjectDouble::SetPositionMatrix(GamePhysicsObject* object, const float* matrix, const math::Vector3d& position,
 		bool teleport) const
 	{

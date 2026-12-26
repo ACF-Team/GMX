@@ -310,7 +310,7 @@ namespace gmx::server
 			if (auto frame = engine::ThreadFrame())
 			{
 				auto pose = objects->GetPosition(object);
-				objects->SetPosition(object, *frame + pose.position, pose.angles, true);
+				objects->PlaceNew(object, *frame + pose.position, pose.angles);
 				return;
 			}
 
@@ -323,7 +323,7 @@ namespace gmx::server
 			// ragdoll bones and the like aren't made at the entity origin
 			auto pose = objects->GetPosition(object);
 			if (SameWithinFloat(floatOrigin, pose.position))
-				objects->SetPosition(object, origin, pose.angles, true);
+				objects->PlaceNew(object, origin, pose.angles);
 		}
 
 		/// A float position vphysics was given for an entity's object: its origin, or another the entity keeps

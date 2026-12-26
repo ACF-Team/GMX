@@ -28,12 +28,15 @@
 #include <chrono>
 #include <cmath>
 #include <cstring>
+#include <future>
 #include <limits>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <numbers>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace gmx::client
@@ -106,14 +109,41 @@ namespace gmx::client
 			IDirect3DIndexBuffer9* indices = nullptr;
 		};
 
+		/// A8R8G8B8 texels
+		using Atlas = std::vector<std::uint32_t>;
+
+		struct ImpostorPicture
+		{
+			/// Each view's part of its cell the model covers, from 0 to 1 across and down, for its quads to cover no more
+			std::vector<std::array<float, 4>> covers;
+			/// Their mips
+			std::vector<Atlas> albedo;
+			std::vector<Atlas> normal;
+		};
+
 		/// A model drawn far off as a picture of it: LOD 0 seen from around it and above, its colour in one atlas and its
 		/// normals in another, sRGB like the textures. Render thread
 		struct Impostor
 		{
 			IDirect3DTexture9* albedo = nullptr;
 			IDirect3DTexture9* normal = nullptr;
-			/// Each view's part of its cell the model covers, from 0 to 1 across and down, for its quads to cover no more
 			std::vector<std::array<float, 4>> covers;
+			/// Drawn, and on its way: read back a few passes on, worked out on another thread, then uploaded
+			struct Making
+			{
+				IDirect3DSurface9* albedo = nullptr;
+				IDirect3DSurface9* normal = nullptr;
+				long long pass = 0;
+				std::future<ImpostorPicture> picture;
+				ImpostorPicture done;
+
+				~Making()
+				{
+					Retire(albedo);
+					Retire(normal);
+				}
+			};
+			std::unique_ptr<Making> making;
 			bool tried = false;
 		};
 
@@ -999,12 +1029,12 @@ CaptureTargets CapturePs(CaptureOut i)
 			IDirect3DVertexShader9* captureVs = nullptr;
 			IDirect3DPixelShader9* capturePs = nullptr;
 			IDirect3DVertexDeclaration9* captureDeclaration = nullptr;
-			/// What impostors are drawn into, and read back through
+			/// What impostors are drawn into
 			IDirect3DTexture9* captureAlbedo = nullptr;
 			IDirect3DTexture9* captureNormal = nullptr;
 			IDirect3DSurface9* captureDepth = nullptr;
-			IDirect3DSurface9* readAlbedo = nullptr;
-			IDirect3DSurface9* readNormal = nullptr;
+			/// The passes that weren't a water view's
+			long long passes = 0;
 		};
 
 		Gpu& GpuNow()
@@ -1350,9 +1380,7 @@ CaptureTargets CapturePs(CaptureOut i)
 				FAILED(device.CreateVertexDeclaration(capture, &gpu.captureDeclaration)) || !gpu.quad || !gpu.quadIndices ||
 				FAILED(device.CreateTexture(width, height, 1, D3DUSAGE_RENDERTARGET, D3DFMT_A8R8G8B8, D3DPOOL_DEFAULT, &gpu.captureAlbedo, nullptr)) ||
 				FAILED(device.CreateTexture(width, height, 1, D3DUSAGE_RENDERTARGET, D3DFMT_A8R8G8B8, D3DPOOL_DEFAULT, &gpu.captureNormal, nullptr)) ||
-				FAILED(device.CreateDepthStencilSurface(width, height, D3DFMT_D24X8, D3DMULTISAMPLE_NONE, 0, TRUE, &gpu.captureDepth, nullptr)) ||
-				FAILED(device.CreateOffscreenPlainSurface(width, height, D3DFMT_A8R8G8B8, D3DPOOL_SYSTEMMEM, &gpu.readAlbedo, nullptr)) ||
-				FAILED(device.CreateOffscreenPlainSurface(width, height, D3DFMT_A8R8G8B8, D3DPOOL_SYSTEMMEM, &gpu.readNormal, nullptr)))
+				FAILED(device.CreateDepthStencilSurface(width, height, D3DFMT_D24X8, D3DMULTISAMPLE_NONE, 0, TRUE, &gpu.captureDepth, nullptr)))
 			{
 				Log::Error("static props: what impostors are made with wasn't made, far props are drawn as models");
 				return false;
@@ -1360,9 +1388,6 @@ CaptureTargets CapturePs(CaptureOut i)
 			gpu.impostorsFailed = false;
 			return true;
 		}
-
-		/// A8R8G8B8 texels
-		using Atlas = std::vector<std::uint32_t>;
 
 		std::uint32_t Channel(std::uint32_t texel, int shift)
 		{
@@ -1523,13 +1548,59 @@ CaptureTargets CapturePs(CaptureOut i)
 			return out;
 		}
 
-		/// The model's impostor for a skin, made the first time it's asked for. Render thread
-		bool MakeImpostor(Gpu& gpu, IDirect3DDevice9& device, Model& model, int skin)
+		/// What's read back of an impostor's views to what's uploaded. Any thread
+		ImpostorPicture PictureOf(Atlas albedo, Atlas normal)
 		{
-			auto& impostor = model.impostors[skin];
-			if (impostor.tried)
-				return impostor.albedo != nullptr;
-			impostor.tried = true;
+			int width = ImpostorCell * ImpostorAzimuths, height = ImpostorCell * ImpostorElevations;
+			ImpostorPicture picture;
+			// each view's covered texels' bounds, a texel wider each way for filtering
+			picture.covers.assign(ImpostorAzimuths * ImpostorElevations, {0.0f, 0.0f, 0.0f, 0.0f});
+			for (int view = 0; view < ImpostorAzimuths * ImpostorElevations; ++view)
+			{
+				int x0 = (view % ImpostorAzimuths) * ImpostorCell, y0 = (view / ImpostorAzimuths) * ImpostorCell;
+				int left = ImpostorCell, top = ImpostorCell, right = -1, bottom = -1;
+				for (int y = 0; y < ImpostorCell; ++y)
+				{
+					for (int x = 0; x < ImpostorCell; ++x)
+					{
+						if (Channel(albedo[static_cast<std::size_t>(y0 + y) * width + x0 + x], 24) < 128)
+							continue;
+						left = std::min(left, x);
+						right = std::max(right, x);
+						top = std::min(top, y);
+						bottom = std::max(bottom, y);
+					}
+				}
+				if (right < 0)
+					continue;
+				auto edge = [](int texel) { return std::clamp(static_cast<float>(texel) / ImpostorCell, 0.0f, 1.0f); };
+				picture.covers[static_cast<std::size_t>(view)] = {edge(left - 1), edge(top - 1), edge(right + 2), edge(bottom + 2)};
+			}
+			Spread(albedo, normal, width, height);
+			std::vector<double> covered(ImpostorAzimuths * ImpostorElevations);
+			for (int view = 0; view < ImpostorAzimuths * ImpostorElevations; ++view)
+			{
+				int x0 = (view % ImpostorAzimuths) * ImpostorCell, y0 = (view / ImpostorAzimuths) * ImpostorCell, over = 0;
+				for (int y = y0; y < y0 + ImpostorCell; ++y)
+					for (int x = x0; x < x0 + ImpostorCell; ++x)
+						over += Channel(albedo[static_cast<std::size_t>(y) * width + x], 24) >= 128;
+				covered[static_cast<std::size_t>(view)] = static_cast<double>(over) / (ImpostorCell * ImpostorCell);
+			}
+			picture.albedo.push_back(std::move(albedo));
+			picture.normal.push_back(std::move(normal));
+			for (int level = 1; level < ImpostorMips; ++level)
+			{
+				int w = width >> (level - 1), h = height >> (level - 1);
+				picture.albedo.push_back(Halved(picture.albedo.back(), w, h));
+				picture.normal.push_back(Halved(picture.normal.back(), w, h));
+				KeepCoverage(picture.albedo.back(), w / 2, covered, ImpostorCell >> level);
+			}
+			return picture;
+		}
+
+		/// Draws the model's views for a skin's impostor and has them read back. Render thread
+		bool DrawImpostor(Gpu& gpu, IDirect3DDevice9& device, Model& model, int skin, Impostor& impostor)
+		{
 			platform::DeviceMemoryTag tag("impostors");
 			if (!MakeImpostorShared(gpu, device) || !MakeModel(device, model) || model.gpu.empty())
 				return false;
@@ -1639,65 +1710,62 @@ CaptureTargets CapturePs(CaptureOut i)
 				if (surface)
 					surface->Release();
 			}
-			bool read = SUCCEEDED(device.GetRenderTargetData(albedoTarget, gpu.readAlbedo)) &&
-				SUCCEEDED(device.GetRenderTargetData(normalTarget, gpu.readNormal));
+			auto making = std::make_unique<Impostor::Making>();
+			making->pass = gpu.passes;
+			const auto w = static_cast<UINT>(width), h = static_cast<UINT>(height);
+			bool read = SUCCEEDED(device.CreateOffscreenPlainSurface(w, h, D3DFMT_A8R8G8B8, D3DPOOL_SYSTEMMEM, &making->albedo, nullptr)) &&
+				SUCCEEDED(device.CreateOffscreenPlainSurface(w, h, D3DFMT_A8R8G8B8, D3DPOOL_SYSTEMMEM, &making->normal, nullptr)) &&
+				SUCCEEDED(device.GetRenderTargetData(albedoTarget, making->albedo)) && SUCCEEDED(device.GetRenderTargetData(normalTarget, making->normal));
 			albedoTarget->Release();
 			normalTarget->Release();
-			auto albedo = read ? ReadBack(gpu.readAlbedo, width, height) : std::nullopt;
-			auto normal = read ? ReadBack(gpu.readNormal, width, height) : std::nullopt;
-			if (!albedo || !normal)
-				return false;
+			if (read)
+				impostor.making = std::move(making);
+			return read;
+		}
 
-			// each view's covered texels' bounds, a texel wider each way for filtering
-			impostor.covers.assign(ImpostorAzimuths * ImpostorElevations, {0.0f, 0.0f, 0.0f, 0.0f});
-			for (int view = 0; view < ImpostorAzimuths * ImpostorElevations; ++view)
+		/// Takes an impostor that's on its way further, without waiting. True when that took a moment. Render thread
+		bool GoOnMaking(Gpu& gpu, IDirect3DDevice9& device, Impostor& impostor)
+		{
+			// the frames the GPU can be behind, and a pass or two more
+			constexpr long long PassesToRead = 5;
+			auto& making = *impostor.making;
+			int width = ImpostorCell * ImpostorAzimuths, height = ImpostorCell * ImpostorElevations;
+			if (making.albedo)
 			{
-				int x0 = (view % ImpostorAzimuths) * ImpostorCell, y0 = (view / ImpostorAzimuths) * ImpostorCell;
-				int left = ImpostorCell, top = ImpostorCell, right = -1, bottom = -1;
-				for (int y = 0; y < ImpostorCell; ++y)
+				if (gpu.passes - making.pass < PassesToRead)
+					return false;
+				auto albedo = ReadBack(making.albedo, width, height);
+				auto normal = ReadBack(making.normal, width, height);
+				if (!albedo || !normal)
 				{
-					for (int x = 0; x < ImpostorCell; ++x)
-					{
-						if (Channel((*albedo)[static_cast<std::size_t>(y0 + y) * width + x0 + x], 24) < 128)
-							continue;
-						left = std::min(left, x);
-						right = std::max(right, x);
-						top = std::min(top, y);
-						bottom = std::max(bottom, y);
-					}
+					impostor.making.reset();
+					return true;
 				}
-				if (right < 0)
-					continue;
-				auto edge = [](int texel) { return std::clamp(static_cast<float>(texel) / ImpostorCell, 0.0f, 1.0f); };
-				impostor.covers[static_cast<std::size_t>(view)] = {edge(left - 1), edge(top - 1), edge(right + 2), edge(bottom + 2)};
+				Retire(std::exchange(making.albedo, nullptr));
+				Retire(std::exchange(making.normal, nullptr));
+				making.picture = std::async(std::launch::async, PictureOf, std::move(*albedo), std::move(*normal));
+				return true;
 			}
-			Spread(*albedo, *normal, width, height);
-			std::vector<double> covered(ImpostorAzimuths * ImpostorElevations);
-			for (int view = 0; view < ImpostorAzimuths * ImpostorElevations; ++view)
+			if (making.picture.valid())
 			{
-				int x0 = (view % ImpostorAzimuths) * ImpostorCell, y0 = (view / ImpostorAzimuths) * ImpostorCell, over = 0;
-				for (int y = y0; y < y0 + ImpostorCell; ++y)
-					for (int x = x0; x < x0 + ImpostorCell; ++x)
-						over += Channel((*albedo)[static_cast<std::size_t>(y) * width + x], 24) >= 128;
-				covered[static_cast<std::size_t>(view)] = static_cast<double>(over) / (ImpostorCell * ImpostorCell);
+				if (making.picture.wait_for(std::chrono::seconds(0)) != std::future_status::ready)
+					return false;
+				making.done = making.picture.get();
 			}
-			std::vector<Atlas> albedoMips{std::move(*albedo)}, normalMips{std::move(*normal)};
-			for (int level = 1; level < ImpostorMips; ++level)
+			platform::DeviceMemoryTag tag("impostors");
+			// one of the two a pass
+			if (!impostor.normal)
 			{
-				int w = width >> (level - 1), h = height >> (level - 1);
-				albedoMips.push_back(Halved(albedoMips.back(), w, h));
-				normalMips.push_back(Halved(normalMips.back(), w, h));
-				KeepCoverage(albedoMips.back(), w / 2, covered, ImpostorCell >> level);
+				impostor.normal = AtlasTexture(device, making.done.normal, width, height);
+				if (!impostor.normal)
+					impostor.making.reset();
+				return true;
 			}
-			impostor.albedo = AtlasTexture(device, albedoMips, width, height);
-			impostor.normal = AtlasTexture(device, normalMips, width, height);
-			if (!impostor.albedo || !impostor.normal)
-			{
-				Retire(impostor.albedo);
-				Retire(impostor.normal);
-				impostor = {.tried = true};
-				return false;
-			}
+			impostor.albedo = AtlasTexture(device, making.done.albedo, width, height);
+			impostor.covers = std::move(making.done.covers);
+			if (!impostor.albedo)
+				Retire(std::exchange(impostor.normal, nullptr));
+			impostor.making.reset();
 			return true;
 		}
 	}
@@ -2434,6 +2502,8 @@ CaptureTargets CapturePs(CaptureOut i)
 	{
 		/// Impostors made a pass at most, the rest drawn as models until theirs are made
 		constexpr int ImpostorsMadePerPass = 1;
+		/// Props under this many pixels wait for their impostor, larger ones are drawn as models until it's there
+		constexpr float PixelsWithout = 24.0f;
 
 		/// A placement's props in the view's frame
 		Placed PlacedAt(const PropPlacement& placement, const math::Vector3d& frame)
@@ -2478,26 +2548,38 @@ CaptureTargets CapturePs(CaptureOut i)
 		{
 			float pixels = waterView ? ImpostorPixels * WaterImpostorScale : ImpostorPixels;
 			int made = 0;
-			// by kind: 0 not looked at this pass, 1 has an impostor, 2 has none yet
-			std::vector<std::uint8_t> impostorOf(field.kinds.size());
+			enum class Has : std::uint8_t
+			{
+				NotLooked,
+				Impostor,
+				None,
+				/// Not yet
+				Making,
+			};
+			std::vector<Has> impostorOf(field.kinds.size());
 			auto ready = [&](std::uint32_t kind) {
-				if (impostorOf[kind] != 0)
-					return impostorOf[kind] == 1;
+				auto& has = impostorOf[kind];
+				if (has != Has::NotLooked)
+					return has;
 				const auto& k = field.kinds[kind];
-				bool has = false;
-				if (auto found = k.model->impostors.find(k.skin); found != k.model->impostors.end() && found->second.tried)
-					has = found->second.albedo != nullptr;
-				else if (made < ImpostorsMadePerPass)
+				auto& impostor = k.model->impostors[k.skin];
+				if ((!impostor.tried || impostor.making) && made < ImpostorsMadePerPass)
 				{
-					++made;
 					ProfileTimer timer(ProfilePart::ImpostorsMade, 1);
-					has = MakeImpostor(gpu, device, *k.model, k.skin);
+					if (impostor.making)
+						made += GoOnMaking(gpu, device, impostor);
+					else
+					{
+						++made;
+						impostor.tried = true;
+						DrawImpostor(gpu, device, *k.model, k.skin, impostor);
+					}
 				}
-				else
-					return false;
-				impostorOf[kind] = has ? 1 : 2;
+				has = !impostor.tried || impostor.making ? Has::Making : impostor.albedo ? Has::Impostor : Has::None;
 				return has;
 			};
+			if (!waterView)
+				++gpu.passes;
 			// by kind, whether the node being looked at or one above it drew them as impostors or left them out
 			std::vector<std::uint8_t> done(field.kinds.size());
 			// the kinds marked done, the deepest node's last
@@ -2533,9 +2615,10 @@ CaptureTargets CapturePs(CaptureOut i)
 					else if (!node.leaf && wide > LeastSplit && farthest * LeastPixels >= range.radius * seen.pixelsAtOne)
 						left = true;
 					// the water's reflection and refraction leave far props out
-					else if (distance * pixels >= range.radius * seen.pixelsAtOne && (waterView || ready(range.kind)))
+					else if (const auto has = distance * pixels < range.radius * seen.pixelsAtOne ? Has::None : waterView ? Has::Impostor : ready(range.kind);
+							 has == Has::Impostor || (has == Has::Making && distance * PixelsWithout >= range.radius * seen.pixelsAtOne))
 					{
-						if (!waterView)
+						if (!waterView && has == Has::Impostor)
 							impostors.push_back({&field.roots[node.root], range.kind, range.first, range.count, distance});
 						marked.push_back(range.kind);
 					}

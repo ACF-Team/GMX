@@ -927,6 +927,8 @@ namespace gmx::client
 				std::string_view called(text, length);
 				if (called == PreOpaque || called == PostOpaque)
 					SkyArguments(*api, L, name, arguments, called);
+				else if (called == "NotifyShouldTransmit")
+					EntityTransmitted();
 				else if (frame)
 					hook = HookNamed(called);
 			}

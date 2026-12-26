@@ -29,6 +29,9 @@ namespace gmx::client
 	using RenderedFn = void (*)(const math::Vector3d& frame, const math::Vector3d& player);
 	void OnRendered(RenderedFn rendered);
 
+	/// The client got an entity (again) and has told Lua. Main thread
+	void EntityTransmitted();
+
 	/// Where the frame should be for a player at position, given where it is now
 	math::Vector3d FrameFor(const math::Vector3d& position, const math::Vector3d& current,
 		const std::optional<std::pair<math::Vector3d, math::Vector3d>>& map);

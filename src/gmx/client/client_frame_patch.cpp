@@ -37,6 +37,7 @@ namespace gmx::client
 	{
 		// ClientFrameStage_t
 		constexpr int FrameStart = 0;
+		constexpr int NetUpdateEnd = 4;
 		constexpr int RenderEnd = 6;
 
 		/// The checks for a reasonable position (Lua's SetPos, removing "crazy" physics) take the server's limit, from the
@@ -160,6 +161,8 @@ namespace gmx::client
 			std::vector<RenderedFn> rendered;
 			/// Where the local player is, in world space, as of this frame's start
 			std::optional<math::Vector3d> player;
+			/// Entities came in since the last update's end
+			bool transmitted = false;
 		};
 
 		State& Current()
@@ -419,6 +422,26 @@ namespace gmx::client
 			reinterpret_cast<SetLocalOriginFn>(b.setLocalOrigin)(entity, &local);
 		}
 
+		/// An entity that comes in is at zero until it gets its origin, and that doesn't tell its children. Client-only ones
+		/// Lua parents to it in NotifyShouldTransmit (Starfall's holograms) would stay at zero
+		void RefreshChildren(State& state)
+		{
+			auto getEntity = Virtual<GetEntityFn>(state.entityList, GetClientEntitySlot);
+			auto setLocalOrigin = reinterpret_cast<SetLocalOriginFn>(state.binary.setLocalOrigin);
+			for (int index = NetworkedEntries; index < EntityEntries; ++index)
+			{
+				auto* entity = getEntity(state.entityList, index);
+				if (!entity || !platform::DerivesFrom(entity, "C_BaseEntity") || !HasParent(state, entity))
+					continue;
+				// setting what it already has does nothing
+				auto local = Field<math::Vector3f>(entity, state.binary.localOrigin);
+				auto other = local;
+				other.x = local.x == 0.0f ? 1.0f : 0.0f;
+				setLocalOrigin(entity, &other);
+				setLocalOrigin(entity, &local);
+			}
+		}
+
 		void MoveFrame(State& state, const math::Vector3d& from, const math::Vector3d& to)
 		{
 			auto delta = to - from;
@@ -550,6 +573,12 @@ namespace gmx::client
 			if (stage == FrameStart && state.entityList)
 				Update(state);
 			state.frameStage(self, stage);
+			if (stage == NetUpdateEnd && state.transmitted)
+			{
+				state.transmitted = false;
+				if (state.entityList && engine::ClientFrame())
+					RefreshChildren(state);
+			}
 			if (stage == RenderEnd && state.player)
 			{
 				if (auto frame = engine::ClientFrame())
@@ -569,6 +598,11 @@ namespace gmx::client
 	void OnRendered(RenderedFn rendered)
 	{
 		Current().rendered.push_back(rendered);
+	}
+
+	void EntityTransmitted()
+	{
+		Current().transmitted = true;
 	}
 
 	math::Vector3d FrameFor(const math::Vector3d& position, const math::Vector3d& current,

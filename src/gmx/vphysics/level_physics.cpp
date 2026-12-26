@@ -1706,6 +1706,7 @@ namespace gmx::vphysics
 			int collisionChecksPerTimestep;
 			/// in/s
 			float maxVelocity;
+			/// deg/s
 			float maxAngularVelocity;
 			float lookAheadWorld;
 			float lookAheadObject;
@@ -1715,16 +1716,21 @@ namespace gmx::vphysics
 		/// The server's, and the client's own
 		constexpr float StockMaxVelocity = 4000.0f, StockClientMaxVelocity = 2000.0f;
 		constexpr float LevelMaxVelocity = 1000000.0f;
+		/// Set as 7200 and 3600 with a step of 1/66 s, and kept by the step, which is 0.015 s from then on
+		constexpr float StockMaxAngularVelocity = 7200.0f / 66.0f / 0.015f, StockClientMaxAngularVelocity = 3600.0f / 66.0f / 0.015f;
+		/// Past about 100,000 vphysics' drag stops a spinning object dead
+		constexpr float LevelMaxAngularVelocity = 36000.0f;
 
-		/// GMX maps are too big for the game's own limit. One a server has set itself stays
-		void RaiseSpeedLimit(void* environment, bool client)
+		/// GMX maps are too big for the game's own limits. One a server has set itself stays
+		void RaiseSpeedLimits(void* environment, bool client)
 		{
 			const auto& slots = *KnownSlots();
 			PerformanceSettings settings{};
 			Virtual<void (*)(void*, PerformanceSettings*)>(environment, slots.getPerformanceSettings)(environment, &settings);
-			if (std::abs(settings.maxVelocity - (client ? StockClientMaxVelocity : StockMaxVelocity)) > 1.0f)
-				return;
-			settings.maxVelocity = LevelMaxVelocity;
+			if (std::abs(settings.maxVelocity - (client ? StockClientMaxVelocity : StockMaxVelocity)) < 1.0f)
+				settings.maxVelocity = LevelMaxVelocity;
+			if (std::abs(settings.maxAngularVelocity - (client ? StockClientMaxAngularVelocity : StockMaxAngularVelocity)) < 1.0f)
+				settings.maxAngularVelocity = LevelMaxAngularVelocity;
 			Virtual<void (*)(void*, const PerformanceSettings*)>(environment, slots.setPerformanceSettings)(environment, &settings);
 		}
 	}
@@ -1828,7 +1834,7 @@ namespace gmx::vphysics
 				return;
 		}
 		state.level = level;
-		RaiseSpeedLimit(environment, client);
+		RaiseSpeedLimits(environment, client);
 		state.shapes = LevelInstanceShapes();
 		// what the environment has before the map's are made
 		if (client)

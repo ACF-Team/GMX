@@ -2,6 +2,7 @@
 // the main menu is up (gmx/client/vgui_status.h)
 
 #include "vgui/gmx_vgui.h"
+#include "vgui/renderer_text.h"
 #include "vgui/sdk_globals.h"
 #include "vgui/status.h"
 
@@ -30,7 +31,7 @@ void Say(const char* format, ...)
 
 namespace
 {
-	int Report(EXCEPTION_POINTERS* exception)
+	int Report(const char* what, EXCEPTION_POINTERS* exception)
 	{
 		const auto* record = exception->ExceptionRecord;
 		HMODULE module = nullptr;
@@ -38,21 +39,24 @@ namespace
 		GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
 			static_cast<LPCSTR>(record->ExceptionAddress), &module);
 		GetModuleFileNameA(module, name, MAX_PATH);
-		Say("the loading dialog's row failed: exception %08x at %s+%llx", record->ExceptionCode, V_UnqualifiedFileName(name),
+		Say("%s failed: exception %08x at %s+%llx", what, record->ExceptionCode, V_UnqualifiedFileName(name),
 			static_cast<unsigned long long>(static_cast<char*>(record->ExceptionAddress) - reinterpret_cast<char*>(module)));
 		return EXCEPTION_EXECUTE_HANDLER;
 	}
 
-	// A game update that changes VGUI's interfaces costs the row, not the game
-	int InstallGuarded()
+	// A game update that changes VGUI's interfaces costs that part, not the game
+	bool Guarded(const char* what, bool (*install)())
 	{
 		__try
 		{
-			return InstallStatus() ? 1 : 0;
+			if (install())
+				return true;
+			Say("%s didn't start", what);
+			return false;
 		}
-		__except (Report(GetExceptionInformation()))
+		__except (Report(what, GetExceptionInformation()))
 		{
-			return 0;
+			return false;
 		}
 	}
 }
@@ -80,5 +84,6 @@ extern "C" __declspec(dllexport) int GmxVguiInstall(const GmxVguiHost* from)
 		Say("VGUI's interfaces aren't there");
 		return 0;
 	}
-	return InstallGuarded();
+	Guarded("the video options' Vulkan rows", &InstallRendererText);
+	return Guarded("the loading dialog's row", &InstallStatus) ? 1 : 0;
 }

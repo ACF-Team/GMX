@@ -4,6 +4,8 @@
 #include "gmx/log.h"
 #include "gmx/network_version.h"
 #include "gmx/platform/process.h"
+#include "gmx/platform/shader_api_patch.h"
+#include "shaderapi/gmx_shaderapi.h"
 #include "vgui/gmx_vgui.h"
 
 #include <windows.h>
@@ -44,12 +46,19 @@ namespace gmx::client
 			Log::Info("vgui: {}", message);
 		}
 
+		int Vulkan(int installed[2], int card[2])
+		{
+			auto* api = platform::ShaderApi();
+			return api && api->VulkanVersions(installed, card) ? 1 : 0;
+		}
+
 		const GmxVguiHost host{
 			.version = GMX_VGUI_VERSION,
 			.server = &Server,
 			.serverNetwork = &ServerNetwork,
 			.network = NetworkVersion,
 			.log = &Say,
+			.vulkan = &Vulkan,
 		};
 	}
 

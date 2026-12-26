@@ -420,4 +420,7 @@ public:
 	// Whether the material system let go of one of the textures WatchTexturesMade gave, which reloading materials does. Any
 	// thread
 	virtual bool TextureLetGo( void *texture ) = 0;
+
+	// Major and minor version of the installed Vulkan and of the card's. False without a device
+	virtual bool VulkanVersions( int installed[2], int card[2] ) = 0;
 };

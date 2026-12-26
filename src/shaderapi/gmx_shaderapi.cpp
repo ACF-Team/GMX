@@ -996,6 +996,19 @@ public:
 		return VkTexture( static_cast<IDirect3DTexture9 *>( texture ) )->m_bLetGo;
 	}
 
+	bool VulkanVersions( int installed[2], int card[2] ) override
+	{
+		uint32_t nInstalled = 0;
+		if ( !s_pDevice || vkEnumerateInstanceVersion( &nInstalled ) != VK_SUCCESS )
+			return false;
+		const uint32_t nCard = s_pDevice->Props().apiVersion;
+		installed[0] = VK_API_VERSION_MAJOR( nInstalled );
+		installed[1] = VK_API_VERSION_MINOR( nInstalled );
+		card[0] = VK_API_VERSION_MAJOR( nCard );
+		card[1] = VK_API_VERSION_MINOR( nCard );
+		return true;
+	}
+
 	void SetHazeByVertex( bool byVertex ) override
 	{
 		if ( s_pDevice )

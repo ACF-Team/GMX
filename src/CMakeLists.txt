@@ -340,6 +340,7 @@ endif()
 if(WIN32)
 	add_library(gmx_vgui SHARED
 		vgui/main.cpp
+		vgui/renderer_text.cpp
 		vgui/status.cpp
 		vgui/sdk_globals.cpp
 		${GMX_SOURCESDK_DIR}/public/tier0/memoverride.cpp

@@ -14,8 +14,8 @@ namespace gmx::vphysics::sites
 		Value<int>("IPhysicsObject::CalculateVelocityOffset slot").With(Windows64, 63).With(LinuxDev64, 64);
 
 	/// LocalToWorld and WorldToLocal: through GetPositionMatrix (0x18001cd60 and 0x18001e3e0 in 2026.12.03)
-	inline constexpr Value<int> LocalToWorldSlot = Value<int>("IPhysicsObject::LocalToWorld slot").With(Windows64, 55);
-	inline constexpr Value<int> WorldToLocalSlot = Value<int>("IPhysicsObject::WorldToLocal slot").With(Windows64, 56);
+	inline constexpr Value<int> LocalToWorldSlot = Value<int>("IPhysicsObject::LocalToWorld slot").With(Windows64, 55).With(LinuxDev64, 56);
+	inline constexpr Value<int> WorldToLocalSlot = Value<int>("IPhysicsObject::WorldToLocal slot").With(Windows64, 56).With(LinuxDev64, 57);
 
 	/// CreateFrictionSnapshot: its maker loads CPhysicsFrictionSnapshot's vtable (0x18001b180 in 2026.12.03)
 	inline constexpr Value<int> CreateFrictionSnapshotSlot = Value<int>("IPhysicsObject::CreateFrictionSnapshot slot").With(Windows64, 79);

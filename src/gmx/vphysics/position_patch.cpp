@@ -285,6 +285,74 @@ namespace gmx::vphysics
 			return result;
 		}
 
+		/// Its matrix with the rotation as stock has it and the origin in double, in the world
+		math::Matrix3x4d WorldMatrix(const State& state, void* object)
+		{
+			float matrix[12];
+			state.originalMatrix(object, matrix);
+			auto world = AsDouble(matrix);
+			auto origin = DoublePhysicsObjects()->GetPosition(static_cast<GamePhysicsObject*>(object)).position;
+			world.m[0][3] = origin.x;
+			world.m[1][3] = origin.y;
+			world.m[2][3] = origin.z;
+			return world;
+		}
+
+		/// The frame LocalToWorld's and WorldToLocal's world points are relative to. On Windows a server object's come out of
+		/// GetPositionMatrix's hook. GCC copied GetPositionMatrix into both
+		std::optional<math::Vector3d> PointFrame([[maybe_unused]] const State& state, const void* object)
+		{
+#if defined(_WIN32)
+			return ClientObjectFrame(object);
+#else
+			return FrameFor(state, object, nullptr);
+#endif
+		}
+
+		/// The game's, as vphysics' own are only springs' ends from the game
+		void LocalToWorldHook(void* object, float* world, const float* local)
+		{
+			auto& state = Current();
+			auto frame = PointFrame(state, object);
+			if (!frame || !DoublePhysicsObjects() || !world || !local)
+				return state.originalLocalToWorld(object, world, local);
+			auto relative = mirror::Narrow(math::VectorTransform(math::Vector3d(FloatsAt(local)), WorldMatrix(state, object)) - *frame);
+			world[0] = relative.x;
+			world[1] = relative.y;
+			world[2] = relative.z;
+		}
+
+		void WorldToLocalHook(void* object, float* local, const float* world)
+		{
+			auto& state = Current();
+			auto frame = PointFrame(state, object);
+			if (!frame || !DoublePhysicsObjects() || !world || !local)
+				return state.originalWorldToLocal(object, local, world);
+			auto in = math::VectorITransform(*frame + math::Vector3d(FloatsAt(world)), WorldMatrix(state, object)).ToFloat();
+			local[0] = in.x;
+			local[1] = in.y;
+			local[2] = in.z;
+		}
+
+		/// Whether it gets GetPositionMatrix from the vtable, as LocalToWorld and WorldToLocal do: call [rax + slot * 8], or
+		/// GCC's mov rax, [rax + slot * 8]
+		bool CallsPositionMatrix(std::uintptr_t function, int positionMatrixSlot)
+		{
+			constexpr std::size_t Reach = 0x30;
+			for (std::size_t at = 0; at + 7 <= Reach; ++at)
+			{
+				auto code = function + at;
+#if defined(_WIN32)
+				if (ReadAt<std::uint8_t>(code) == 0xFF && ReadAt<std::uint8_t>(code + 1) == 0x90)
+					return ReadAt<std::int32_t>(code + 2) == positionMatrixSlot * 8;
+#else
+				if (ReadAt<std::uint8_t>(code) == 0x48 && ReadAt<std::uint8_t>(code + 1) == 0x8B && ReadAt<std::uint8_t>(code + 2) == 0x80)
+					return ReadAt<std::int32_t>(code + 3) == positionMatrixSlot * 8;
+#endif
+			}
+			return false;
+		}
+
 #if defined(_WIN32)
 		/// The point comes out of IVP's floats in the world: a client's object's goes back relative to the client frame
 		bool GetContactPointHook(void* object, float* point, void** other)
@@ -333,59 +401,6 @@ namespace gmx::vphysics
 					return reinterpret_cast<const std::uintptr_t*>(code + 7 + ReadAt<std::int32_t>(code + 3));
 			}
 			return nullptr;
-		}
-
-		/// Its matrix with the rotation as stock has it and the origin in double, in the world
-		math::Matrix3x4d WorldMatrix(const State& state, void* object)
-		{
-			float matrix[12];
-			state.originalMatrix(object, matrix);
-			auto world = AsDouble(matrix);
-			auto origin = DoublePhysicsObjects()->GetPosition(static_cast<GamePhysicsObject*>(object)).position;
-			world.m[0][3] = origin.x;
-			world.m[1][3] = origin.y;
-			world.m[2][3] = origin.z;
-			return world;
-		}
-
-		/// The game's, as vphysics' own are only springs' ends from the game: a client's object's world points are relative
-		/// to the client frame
-		void LocalToWorldHook(void* object, float* world, const float* local)
-		{
-			auto& state = Current();
-			auto frame = ClientObjectFrame(object);
-			if (!frame || !DoublePhysicsObjects() || !world || !local)
-				return state.originalLocalToWorld(object, world, local);
-			auto relative = mirror::Narrow(math::VectorTransform(math::Vector3d(FloatsAt(local)), WorldMatrix(state, object)) - *frame);
-			world[0] = relative.x;
-			world[1] = relative.y;
-			world[2] = relative.z;
-		}
-
-		void WorldToLocalHook(void* object, float* local, const float* world)
-		{
-			auto& state = Current();
-			auto frame = ClientObjectFrame(object);
-			if (!frame || !DoublePhysicsObjects() || !world || !local)
-				return state.originalWorldToLocal(object, local, world);
-			auto in = math::VectorITransform(*frame + math::Vector3d(FloatsAt(world)), WorldMatrix(state, object)).ToFloat();
-			local[0] = in.x;
-			local[1] = in.y;
-			local[2] = in.z;
-		}
-
-		/// Whether its first call is GetPositionMatrix through the vtable (call [rax + slot * 8]), as LocalToWorld's and
-		/// WorldToLocal's are
-		bool CallsPositionMatrix(std::uintptr_t function, int positionMatrixSlot)
-		{
-			constexpr std::size_t Reach = 0x30;
-			for (std::size_t at = 0; at + 6 <= Reach; ++at)
-			{
-				auto code = function + at;
-				if (ReadAt<std::uint8_t>(code) == 0xFF && ReadAt<std::uint8_t>(code + 1) == 0x90)
-					return ReadAt<std::int32_t>(code + 2) == positionMatrixSlot * 8;
-			}
-			return false;
 		}
 
 		/// Whether it loads metres to inches from a constant, as GetContactPoint does
@@ -502,22 +517,6 @@ namespace gmx::vphysics
 			return enabled;
 		state.pointDetours.push_back(std::move(*shadowDetour));
 
-#if defined(_WIN32)
-		// only the game's own client has objects of its own
-		auto contactPointSlot = sites::GetContactPointSlot.Get();
-		if (!contactPointSlot)
-			return std::unexpected(contactPointSlot.error());
-		auto contactPoint = binary->objectVTable[*contactPointSlot];
-		if (!ScalesToInches(contactPoint))
-			return std::unexpected(std::format("IPhysicsObject slot {} doesn't look like GetContactPoint", *contactPointSlot));
-		auto contactDetour = Detour::Create(reinterpret_cast<void*>(contactPoint), reinterpret_cast<void*>(&GetContactPointHook));
-		if (!contactDetour)
-			return std::unexpected(contactDetour.error());
-		state.originalContactPoint = contactDetour->Original<GetContactPointFn>();
-		if (auto enabled = contactDetour->Enable(); !enabled)
-			return enabled;
-		state.pointDetours.push_back(std::move(*contactDetour));
-
 		int positionMatrixSlot = -1;
 		for (int slot = 0; slot < 128 && positionMatrixSlot < 0; ++slot)
 		{
@@ -542,6 +541,23 @@ namespace gmx::vphysics
 				return enabled;
 			state.pointDetours.push_back(std::move(*made));
 		}
+
+#if defined(_WIN32)
+		// only the game's own client has objects of its own
+		auto contactPointSlot = sites::GetContactPointSlot.Get();
+		if (!contactPointSlot)
+			return std::unexpected(contactPointSlot.error());
+		auto contactPoint = binary->objectVTable[*contactPointSlot];
+		if (!ScalesToInches(contactPoint))
+			return std::unexpected(std::format("IPhysicsObject slot {} doesn't look like GetContactPoint", *contactPointSlot));
+		auto contactDetour = Detour::Create(reinterpret_cast<void*>(contactPoint), reinterpret_cast<void*>(&GetContactPointHook));
+		if (!contactDetour)
+			return std::unexpected(contactDetour.error());
+		state.originalContactPoint = contactDetour->Original<GetContactPointFn>();
+		if (auto enabled = contactDetour->Enable(); !enabled)
+			return enabled;
+		state.pointDetours.push_back(std::move(*contactDetour));
+
 		auto createSnapshotSlot = sites::CreateFrictionSnapshotSlot.Get();
 		if (!createSnapshotSlot)
 			return std::unexpected(createSnapshotSlot.error());

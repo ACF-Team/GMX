@@ -611,8 +611,6 @@ namespace gmx::client
 			/// By LOD node, empty without a tree
 			std::vector<LodDraw> lod;
 			std::vector<PropPlacement> props;
-			/// Each of the map's meshes, as drawn merged, for how near the view is to them
-			std::vector<partition::Bounds> meshBounds;
 			std::shared_ptr<const PropField> field;
 			Ground ground;
 			level::LightLayout light;
@@ -729,8 +727,7 @@ namespace gmx::client
 			std::uint64_t splitFrame = 0;
 			math::Vector3d splitEye;
 			ViewMatrix splitProjection{};
-			std::optional<ViewClearance> view;
-			/// The seas' surfaces in or near that view (SeaNearView), from where (in the world) and in which ground frame.
+			/// The seas' surfaces in or near the main view (SeaNearView), from where (in the world) and in which ground frame.
 			/// Unknown without the view's frustum
 			struct SeaSight
 			{
@@ -3003,8 +3000,6 @@ namespace gmx::client
 					auto corner = level.Corner(tile);
 					Merge(state, level, *graphics, batches, key, keyCorner, corner, pieceOf(meshIndex, false, place, mapWidth),
 						place ? static_cast<int>(place->page) : NoPage);
-					const auto& local = level.meshBounds[meshIndex];
-					graphics->meshBounds.push_back({local.min + corner, local.max + corner});
 				}
 			}
 			// the LOD nodes' own meshes, each node's batched together
@@ -3951,47 +3946,6 @@ namespace gmx::client
 			}
 		}
 
-		/// From the eye to the nearest of the map's drawn world, by its boxes, up to reach
-		double Clearance(const State& state, const math::Vector3d& eye, double reach)
-		{
-			double nearest = reach;
-			for (const auto& bounds : state.graphics->meshBounds)
-				nearest = std::min(nearest, partition::DistanceTo(bounds, eye));
-			if (state.graphics->field)
-				nearest = PropFieldDistance(*state.graphics->field, eye, nearest);
-			for (const auto& sea : state.level->seas)
-			{
-				double dx = std::max({sea.areaMin[0] - eye.x, 0.0, eye.x - sea.areaMax[0]});
-				double dy = std::max({sea.areaMin[1] - eye.y, 0.0, eye.y - sea.areaMax[1]});
-				nearest = std::min(nearest, std::sqrt(dx * dx + dy * dy + (eye.z - sea.surface) * (eye.z - sea.surface)));
-			}
-			math::Vector3d around{nearest, nearest, nearest};
-			state.level->sweeps.ForEachCellTouching(partition::Bounds{eye - around, eye + around},
-				[&](std::uint32_t cell) { nearest = std::min(nearest, partition::DistanceTo(state.level->sweeps.BoundsOf(cell), eye)); });
-			const auto& ground = state.graphics->ground;
-			std::vector<std::int32_t> stack(ground.roots.begin(), ground.roots.end());
-			while (!stack.empty())
-			{
-				const auto& node = ground.nodes[static_cast<std::size_t>(stack.back())];
-				stack.pop_back();
-				double distance = partition::DistanceTo(node.bounds, eye);
-				if (distance >= nearest)
-					continue;
-				bool leaf = true;
-				for (auto child : node.children)
-				{
-					if (child >= 0)
-					{
-						stack.push_back(child);
-						leaf = false;
-					}
-				}
-				if (leaf)
-					nearest = distance;
-			}
-			return nearest;
-		}
-
 		/// A view's depth split: the projection that draws what's past DepthSplit (only in the view's first world lists),
 		/// the view's own, and the plane nearer than the split, in the world for the material system and in clip space for
 		/// the props
@@ -4750,7 +4704,6 @@ namespace gmx::client
 		}
 		if (!(flags & (ReflectionPass | RefractionPass)) && !sunEye)
 		{
-			state.view = ViewClearance{view.ToFloat(), Clearance(state, eye, ViewClearanceReach)};
 			state.graphics->eye = eye;
 			if (!state.seaSight || state.seaSight->frame != state.graphics->ground.frame || state.seaSight->eye != eye)
 			{
@@ -5033,18 +4986,12 @@ namespace gmx::client
 		if (!state.materials)
 			return;
 		Release(state);
-		state.view.reset();
 		state.seaSight.reset();
 		state.level = level;
 		state.live.shownChunks.clear();
 		if (level)
 			Build(state, *level);
 		state.firstDraw = state.graphics && level->light.Lit();
-	}
-
-	std::optional<ViewClearance> LastViewClearance()
-	{
-		return Current().view;
 	}
 
 	const level::LightLayout* CurrentLightLayout()

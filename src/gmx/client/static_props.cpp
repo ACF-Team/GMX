@@ -2420,33 +2420,6 @@ CaptureTargets CapturePs(CaptureOut i)
 		return count;
 	}
 
-	double PropFieldDistance(const PropField& field, const math::Vector3d& point, double reach)
-	{
-		double nearest = reach;
-		auto visit = [&](this auto& self, std::int32_t index) -> void {
-			const auto& node = field.nodes[static_cast<std::size_t>(index)];
-			double distance = partition::DistanceTo({node.min, node.max}, point);
-			if (distance >= nearest)
-				return;
-			if (node.leaf)
-			{
-				nearest = distance;
-				return;
-			}
-			for (auto child : node.children)
-			{
-				if (child >= 0)
-					self(child);
-			}
-		};
-		for (const auto& root : field.roots)
-		{
-			if (root.node >= 0)
-				visit(root.node);
-		}
-		return nearest;
-	}
-
 	std::shared_ptr<const PropField> PropFieldOf(std::span<const PropPlacement> placements, double tileSize)
 	{
 		if (!(tileSize > 0.0))

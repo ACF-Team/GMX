@@ -1,6 +1,7 @@
 #pragma once
 
 #include "gmx/math/angle.h"
+#include "gmx/math/matrix.h"
 #include "gmx/math/vector.h"
 #include "gmx/vphysics/vphysics_binary.h"
 
@@ -38,6 +39,8 @@ namespace gmx::vphysics
 
 		/// GetPosition: entity origin, interpolated to the environment's current time
 		PoseD GetPosition(GamePhysicsObject* object) const;
+		/// GetPositionMatrix, all of it in double
+		math::Matrix3x4d GetMatrix(GamePhysicsObject* object) const;
 		/// The float GetPosition, as the game gets it
 		math::Vector3f GameGetPosition(GamePhysicsObject* object) const;
 
@@ -46,8 +49,9 @@ namespace gmx::vphysics
 		void SetPosition(GamePhysicsObject* object, const math::Vector3d& position, const math::Angle& angles, bool teleport) const;
 
 		/// SetPosition for an object that's still being made: one without a step yet keeps its speed, and stays without one.
-		/// Vphysics drops the speed of any other when it wakes
-		void PlaceNew(GamePhysicsObject* object, const math::Vector3d& position, const math::Angle& angles) const;
+		/// Vphysics drops the speed of any other when it wakes.
+		/// NOTE: its rotation isn't touched. Through angles and back it's off by a float, enough to set off a stiff slider
+		void PlaceNew(GamePhysicsObject* object, const math::Vector3d& position) const;
 
 		/// SetPositionMatrix with the origin in double. The rotation goes the way stock's does.
 		/// NOTE: not for shadow-controlled objects
@@ -62,6 +66,8 @@ namespace gmx::vphysics
 
 	private:
 		void* IvpObject(GamePhysicsObject* object) const;
+		void Move(GamePhysicsObject* object, const math::Vector3d& position, const IvpQuaternion& rotation, const math::Angle& angles,
+			bool teleport) const;
 
 		VPhysicsBinary binary_;
 	};

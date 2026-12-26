@@ -81,7 +81,7 @@ namespace gmx::vphysics
 
 		/// Made at the float nearest the place, then put on it exactly
 		template <class Make>
-		GamePhysicsObject* MakeAt(const std::optional<math::Vector3d>& place, const float* position, const float* angles, Make make)
+		GamePhysicsObject* MakeAt(const std::optional<math::Vector3d>& place, const float* position, Make make)
 		{
 			if (!place)
 				return make(position);
@@ -90,10 +90,7 @@ namespace gmx::vphysics
 			auto* object = make(floats);
 			auto objects = DoublePhysicsObjects();
 			if (object && objects && math::Vector3d(near) != *place)
-			{
-				math::Angle turned = angles ? math::Angle{angles[0], angles[1], angles[2]} : math::Angle{};
-				objects->PlaceNew(object, *place, turned);
-			}
+				objects->PlaceNew(object, *place);
 			return object;
 		}
 
@@ -110,7 +107,7 @@ namespace gmx::vphysics
 		GamePhysicsObject* CreatePolyHook(void* environment, void* collide, int material, const float* position,
 			const float* angles, const std::byte* params, std::uint8_t isStatic)
 		{
-			auto* object = MakeAt(ClientPlace(environment, position), position, angles, [&](const float* at) {
+			auto* object = MakeAt(ClientPlace(environment, position), position, [&](const float* at) {
 				return Current().originalPoly(environment, collide, material, at, angles, params, isStatic);
 			});
 			return Created(environment, object, params);
@@ -119,7 +116,7 @@ namespace gmx::vphysics
 		GamePhysicsObject* CreateSphereHook(void* environment, float radius, int material, const float* position,
 			const float* angles, const std::byte* params, std::uint8_t isStatic)
 		{
-			auto* object = MakeAt(ClientPlace(environment, position), position, angles, [&](const float* at) {
+			auto* object = MakeAt(ClientPlace(environment, position), position, [&](const float* at) {
 				return Current().originalSphere(environment, radius, material, at, angles, params, isStatic);
 			});
 			return Created(environment, object, params);

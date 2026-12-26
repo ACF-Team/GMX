@@ -68,6 +68,13 @@ namespace gmx::vphysics
 		return pose;
 	}
 
+	math::Matrix3x4d PhysicsObjectDouble::GetMatrix(GamePhysicsObject* object) const
+	{
+		IvpMatrix matrix;
+		binary_.getObjectMatrix(IvpObject(object), &matrix);
+		return ToHlMatrix(matrix);
+	}
+
 	math::Vector3f PhysicsObjectDouble::GameGetPosition(GamePhysicsObject* object) const
 	{
 		float position[3];
@@ -80,14 +87,20 @@ namespace gmx::vphysics
 		return FieldAt<void*>(object, binary_.shadowControllerOffset) != nullptr;
 	}
 
-	void PhysicsObjectDouble::PlaceNew(GamePhysicsObject* object, const math::Vector3d& position, const math::Angle& angles) const
+	void PhysicsObjectDouble::PlaceNew(GamePhysicsObject* object, const math::Vector3d& position) const
 	{
 		auto* core = static_cast<std::byte*>(FieldAt<void*>(IvpObject(object), binary_.coreOffset));
 		auto& lastStep = *reinterpret_cast<double*>(core + binary_.coreLastStepOffset);
 		auto& speed = *reinterpret_cast<math::Vector3f*>(core + binary_.coreSpeedOffset);
 		const bool fresh = lastStep == 0.0;
 		const auto kept = speed;
-		SetPosition(object, position, angles, true);
+		IvpMatrix matrix;
+		binary_.getObjectMatrix(IvpObject(object), &matrix);
+		IvpQuaternion rotation;
+		binary_.matrixToQuaternion(&rotation, &matrix);
+		math::Angle angles;
+		binary_.matrixToAngles(&matrix, &angles.pitch);
+		Move(object, position, rotation, angles, true);
 		if (fresh)
 		{
 			lastStep = 0.0;
@@ -121,6 +134,14 @@ namespace gmx::vphysics
 	void PhysicsObjectDouble::SetPosition(GamePhysicsObject* object, const math::Vector3d& position, const math::Angle& angles,
 		bool teleport) const
 	{
+		IvpQuaternion rotation;
+		binary_.anglesToQuaternion(&angles.pitch, &rotation);
+		Move(object, position, rotation, angles, teleport);
+	}
+
+	void PhysicsObjectDouble::Move(GamePhysicsObject* object, const math::Vector3d& position, const IvpQuaternion& rotation,
+		const math::Angle& angles, bool teleport) const
+	{
 		if (FieldAt<void*>(object, binary_.shadowControllerOffset))
 		{
 			using UpdateShadowFn = void (*)(GamePhysicsObject*, const math::Vector3f*, const math::Angle*, bool, float);
@@ -130,8 +151,6 @@ namespace gmx::vphysics
 		}
 
 		IvpPoint ivpPosition = ToIvpPosition(position);
-		IvpQuaternion rotation;
-		binary_.anglesToQuaternion(&angles.pitch, &rotation);
 
 		void* ivpObject = IvpObject(object);
 		bool resetContacts = teleport && (FieldAt<std::uint32_t>(ivpObject, binary_.ivpFlagsOffset) & binary_.collisionsEnabledFlag);

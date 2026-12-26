@@ -304,7 +304,7 @@ namespace gmx::server
 			{
 				auto* game = static_cast<vphysics::GamePhysicsObject*>(object);
 				auto pose = objects->GetPosition(game);
-				objects->PlaceNew(game, pose.position - origin_, pose.angles);
+				objects->PlaceNew(game, pose.position - origin_);
 				objects_.push_back(object);
 			}
 		}
@@ -336,7 +336,7 @@ namespace gmx::server
 		{
 			auto* game = static_cast<vphysics::GamePhysicsObject*>(object);
 			auto pose = objects->GetPosition(game);
-			objects->PlaceNew(game, origin_ + pose.position, pose.angles);
+			objects->PlaceNew(game, origin_ + pose.position);
 		}
 		objects_.clear();
 	}

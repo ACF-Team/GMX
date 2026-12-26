@@ -1,5 +1,6 @@
 #pragma once
 
+#include "gmx/math/matrix.h"
 #include "gmx/math/vector.h"
 
 #include <cmath>
@@ -48,6 +49,25 @@ namespace gmx::vphysics
 	constexpr math::Vector3d ToHlPosition(const IvpPoint& ivp)
 	{
 		return {ivp.x * InchesPerMetre, ivp.z * InchesPerMetre, -ivp.y * InchesPerMetre};
+	}
+
+	/// Its axes and origin the game's way round
+	inline math::Matrix3x4d ToHlMatrix(const IvpMatrix& ivp)
+	{
+		const IvpPoint* rows = ivp.rows;
+		const auto origin = ToHlPosition(ivp.origin);
+		math::Matrix3x4d hl;
+		const double values[3][4] = {
+			{rows[0].x, rows[0].z, -rows[0].y, origin.x},
+			{rows[2].x, rows[2].z, -rows[2].y, origin.y},
+			{-rows[1].x, -rows[1].z, rows[1].y, origin.z},
+		};
+		for (int row = 0; row < 3; ++row)
+		{
+			for (int column = 0; column < 4; ++column)
+				hl.m[row][column] = values[row][column];
+		}
+		return hl;
 	}
 
 	/// Metres. The stock world ends inside it (16384 in)

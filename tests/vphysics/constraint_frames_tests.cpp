@@ -1,5 +1,6 @@
 #include "gmx/math/transform.h"
 #include "gmx/vphysics/constraint_frames.h"
+#include "gmx/vphysics/ivp.h"
 
 #include <gtest/gtest.h>
 
@@ -57,4 +58,19 @@ TEST(ConstraintFrames, CloseEnoughUsesThatSlack)
 	EXPECT_TRUE(vphysics::CloseEnough(game, Vector3d{100.001, 0, 0}, 100.0));
 	EXPECT_FALSE(vphysics::CloseEnough(game, Vector3d{101, 0, 0}, 100.0));
 	EXPECT_TRUE(vphysics::CloseEnough(game, Vector3d{101, 0, 0}, Far));
+}
+
+TEST(ConstraintFrames, IvpMatricesTakePointsTheGamesWay)
+{
+	// a quarter turn about the game's z, its place far out
+	vphysics::IvpMatrix ivp;
+	ivp.rows[0] = {0, 0, -1};
+	ivp.rows[1] = {0, 1, 0};
+	ivp.rows[2] = {1, 0, 0};
+	ivp.origin = vphysics::ToIvpPosition({Far, 20, -30});
+	const auto hl = vphysics::ToHlMatrix(ivp);
+	const auto point = math::VectorTransform(Vector3d{3, 5, 7}, hl);
+	EXPECT_NEAR(point.x, Far - 5, 1e-6);
+	EXPECT_NEAR(point.y, 20 + 3, 1e-9);
+	EXPECT_NEAR(point.z, -30 + 7, 1e-9);
 }

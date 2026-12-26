@@ -5,6 +5,7 @@
 #include "gmx/vphysics/physics_object_double.h"
 #include "gmx/vphysics/vphysics_patch.h"
 #include "gmx/vphysics/vphysics_binary.h"
+#include "gmx/vphysics/world_anchors.h"
 
 #include "gmx/hooking/detour.h"
 #include "gmx/memory/code.h"
@@ -53,6 +54,7 @@ namespace gmx::vphysics
 		{
 			auto& state = Current();
 			NoteObjectDestroyed(object);
+			ForgetWorldAnchor(object);
 			if (auto destroyed = state.destroyed.load())
 				destroyed(object);
 			return state.originalDelete(object, flags);
@@ -62,6 +64,7 @@ namespace gmx::vphysics
 		{
 			auto& state = Current();
 			NoteObjectDestroyed(object);
+			ForgetWorldAnchor(object);
 			if (auto destroyed = state.destroyed.load())
 				destroyed(object);
 			state.originalDelete(object);
@@ -99,7 +102,7 @@ namespace gmx::vphysics
 			auto& state = Current();
 			NoteObjectCreated(environment, object);
 			auto handler = state.handler.load();
-			if (object && params && handler)
+			if (object && params && handler && !InWorldPlacement())
 				handler(object, ReadAt<void*>(reinterpret_cast<std::uintptr_t>(params + state.paramsGameData)));
 			return object;
 		}

@@ -170,6 +170,7 @@ add_library(gmx STATIC
 	gmx/vphysics/constraint_patch.cpp
 	gmx/vphysics/contact_point_patch.cpp
 	gmx/vphysics/creation_patch.cpp
+	gmx/vphysics/world_anchors.cpp
 	gmx/vphysics/drag_patch.cpp
 	gmx/vphysics/fast_impact.cpp
 	gmx/vphysics/hull_patch.cpp

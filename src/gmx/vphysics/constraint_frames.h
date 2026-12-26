@@ -3,6 +3,7 @@
 #include "gmx/math/matrix.h"
 #include "gmx/math/vector.h"
 
+#include <array>
 #include <optional>
 
 // Constraint attachment frames in double. The game works them out from float world positions: the constraint
@@ -30,6 +31,8 @@ namespace gmx::vphysics
 		std::optional<math::Vector3d> position2;
 		std::optional<double> addLength;
 		std::optional<double> gearRatio;
+		/// Where its ropes are tied, relative to each object
+		std::array<std::optional<math::Vector3d>, 2> objectOffsets;
 		/// Its objects are the other way round: the attach point is on the reference object
 		std::optional<bool> swapped;
 

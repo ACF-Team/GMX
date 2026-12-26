@@ -8,6 +8,7 @@
 #include "gmx/vphysics/ivp.h"
 #include "gmx/vphysics/pulley_points.h"
 #include "gmx/vphysics/vphysics_patch.h"
+#include "gmx/vphysics/world_anchors.h"
 
 #include <array>
 #include <atomic>
@@ -152,19 +153,30 @@ namespace gmx::vphysics
 			std::memcpy(params + offset, &value, sizeof(T));
 		}
 
+		/// Only its origin: the game's rotation doesn't depend on how far out it is, and what's a bit off it isn't at rest
+		void PutOrigin(std::byte* params, std::size_t offset, const math::Matrix3x4d& ours)
+		{
+			auto game = Get<math::Matrix3x4f>(params, offset);
+			for (int row = 0; row < 3; ++row)
+				game.m[row][3] = static_cast<float>(ours.m[row][3]);
+			Put(params, offset, game);
+		}
+
 		std::optional<math::Matrix3x4d> Frame(GamePhysicsObject* object)
 		{
 			auto objects = DoublePhysicsObjects();
 			if (!objects || !object)
 				return std::nullopt;
-			auto pose = objects->GetPosition(object);
-			return math::AngleMatrix(pose.angles, pose.position);
+			return objects->GetMatrix(object);
 		}
 
 		struct Pair
 		{
 			math::Matrix3x4d reference;
 			math::Matrix3x4d attached;
+			/// What they're attached by, which isn't the world itself far out (world_anchors.h)
+			math::Matrix3x4d referenceAnchor;
+			math::Matrix3x4d attachedAnchor;
 
 			double Distance() const
 			{
@@ -180,7 +192,7 @@ namespace gmx::vphysics
 			auto a = Frame(attached);
 			if (!r || !a || (!IsFar(r->Origin()) && !IsFar(a->Origin())))
 				return std::nullopt;
-			return Pair{*r, *a};
+			return Pair{*r, *a, *r, *a};
 		}
 
 		std::optional<ConstraintSource> Source()
@@ -189,89 +201,94 @@ namespace gmx::vphysics
 			return provider ? provider() : std::nullopt;
 		}
 
-		void FixRelative(std::byte* params, std::size_t offset, const Pair& pair)
+		// Each of these is false when it left what the game says about places, which is relative to the objects themselves
+
+		bool FixRelative(std::byte* params, std::size_t offset, const Pair& pair)
 		{
-			auto ours = Relative(pair.reference, pair.attached);
-			if (CloseEnough(Get<math::Matrix3x4f>(params, offset), ours, pair.Distance()))
-				Put(params, offset, ours.ToFloat());
+			if (!CloseEnough(Get<math::Matrix3x4f>(params, offset), Relative(pair.reference, pair.attached), pair.Distance()))
+				return false;
+			PutOrigin(params, offset, Relative(pair.referenceAnchor, pair.attachedAnchor));
+			return true;
 		}
 
-		void FixFixed(const Pair& pair, std::byte* params)
+		bool FixFixed(const Pair& pair, std::byte* params)
 		{
-			FixRelative(params, Fixed::Relative, pair);
+			return FixRelative(params, Fixed::Relative, pair);
 		}
 
-		void FixSliding(const Pair& pair, std::byte* params)
+		bool FixSliding(const Pair& pair, std::byte* params)
 		{
-			FixRelative(params, Sliding::Relative, pair);
+			const bool fixed = FixRelative(params, Sliding::Relative, pair);
 
 			auto source = Source();
 			if (!source || !source->slideAxis)
-				return;
+				return fixed;
 			auto axis = SnapToAxis(UnitDirection(*source->slideAxis - source->Origin()));
 			Put(params, Sliding::Axis, math::VectorIRotate(axis, pair.reference).ToFloat());
 
 			if (!source->slideLimited)
-				return;
+				return fixed;
 			auto limits = SlideEnds(axis, source->Origin(), *source->slideAxis, pair.attached.Origin());
 			Put(params, Sliding::LimitMin, static_cast<float>(limits.min));
 			Put(params, Sliding::LimitMax, static_cast<float>(limits.max));
+			return fixed;
 		}
 
-		void FixBallsocket(const Pair& pair, std::byte* params)
+		/// Two points on the objects, a on the reference one, that the game has as it means them
+		bool FixPoints(const Pair& pair, std::byte* params, std::size_t offset, const math::Vector3d& a, const math::Vector3d& b)
+		{
+			auto game = Get<std::array<math::Vector3f, 2>>(params, offset);
+			if (!CloseEnough(game[0], math::VectorITransform(a, pair.reference), pair.Distance()) ||
+				!CloseEnough(game[1], math::VectorITransform(b, pair.attached), pair.Distance()))
+				return false;
+			Put(params, offset,
+				std::array{math::VectorITransform(a, pair.referenceAnchor).ToFloat(), math::VectorITransform(b, pair.attachedAnchor).ToFloat()});
+			return true;
+		}
+
+		bool FixBallsocket(const Pair& pair, std::byte* params)
 		{
 			auto source = Source();
-			if (!source)
-				return;
-			auto reference = math::VectorITransform(source->Origin(), pair.reference);
-			auto attached = math::VectorITransform(source->Origin(), pair.attached);
-			auto game = Get<std::array<math::Vector3f, 2>>(params, Ballsocket::Positions);
-			if (CloseEnough(game[0], reference, pair.Distance()) && CloseEnough(game[1], attached, pair.Distance()))
-				Put(params, Ballsocket::Positions, std::array{reference.ToFloat(), attached.ToFloat()});
+			return source && FixPoints(pair, params, Ballsocket::Positions, source->Origin(), source->Origin());
 		}
 
-		void FixLength(const Pair& pair, std::byte* params)
+		bool FixLength(const Pair& pair, std::byte* params)
 		{
 			auto source = Source();
 			if (!source || !source->attachPoint)
-				return;
+				return false;
 
-			auto game = Get<std::array<math::Vector3f, 2>>(params, Length::Positions);
 			auto a = source->Origin();
 			auto b = *source->attachPoint;
 			if (source->swapped.value_or(false))
 				std::swap(a, b);
 
-			auto reference = math::VectorITransform(a, pair.reference);
-			auto attached = math::VectorITransform(b, pair.attached);
-			if (!CloseEnough(game[0], reference, pair.Distance()) || !CloseEnough(game[1], attached, pair.Distance()))
-				return;
-			Put(params, Length::Positions, std::array{reference.ToFloat(), attached.ToFloat()});
+			if (!FixPoints(pair, params, Length::Positions, a, b))
+				return false;
 
 			// an explicit length wins; a measured one is the float distance plus addlength
 			if (source->length && *source->length > 0.0)
-				return;
+				return true;
 			auto total = Get<float>(params, Length::Total);
 			auto measured = math::Length(math::Vector3d(a.ToFloat()) - math::Vector3d(b.ToFloat()));
 			auto corrected = static_cast<float>(total - measured + math::Length(a - b));
 			if (Get<float>(params, Length::Minimum) == total)
 				Put(params, Length::Minimum, corrected);
 			Put(params, Length::Total, corrected);
+			return true;
 		}
 
-		void FixRagdoll(const Pair& pair, std::byte* params)
+		bool FixRagdoll(const Pair& pair, std::byte* params)
 		{
 			auto source = Source();
 			if (!source)
-				return;
-			auto reference = Relative(pair.reference, source->frame);
-			auto attached = Relative(pair.attached, source->frame);
-			if (CloseEnough(Get<math::Matrix3x4f>(params, Ragdoll::ToReference), reference, pair.Distance()) &&
-				CloseEnough(Get<math::Matrix3x4f>(params, Ragdoll::ToAttached), attached, pair.Distance()))
-			{
-				Put(params, Ragdoll::ToReference, reference.ToFloat());
-				Put(params, Ragdoll::ToAttached, attached.ToFloat());
-			}
+				return false;
+			if (!CloseEnough(Get<math::Matrix3x4f>(params, Ragdoll::ToReference), Relative(pair.reference, source->frame), pair.Distance()) ||
+				!CloseEnough(Get<math::Matrix3x4f>(params, Ragdoll::ToAttached), Relative(pair.attached, source->frame), pair.Distance()))
+				return false;
+			PutOrigin(params, Ragdoll::ToReference, Relative(pair.referenceAnchor, source->frame));
+			PutOrigin(params, Ragdoll::ToAttached, Relative(pair.attachedAnchor, source->frame));
+			return true;
 		}
 
 		/// The axis is fixed here, the anchors in AnchorHook while the original runs
@@ -285,7 +302,7 @@ namespace gmx::vphysics
 
 			auto axis = SnapToAxis(UnitDirection(*source->hingeAxis - source->Origin()));
 			Put(params, Hinge::WorldAxis, axis.ToFloat());
-			return HingeAnchors{{pair.reference, pair.attached}, source->Origin()};
+			return HingeAnchors{{pair.referenceAnchor, pair.attachedAnchor}, source->Origin()};
 		}
 
 		/// CPhysPulley's points are the entity's origin and its position2. Its length is addlength plus both sides measured
@@ -302,8 +319,16 @@ namespace gmx::vphysics
 				return std::nullopt;
 
 			auto objects = Get<std::array<math::Vector3f, 2>>(params, Pulley::ObjectPositions);
-			std::array<math::Vector3d, 2> ends = {math::VectorTransform(math::Vector3d(objects[0]), pair.reference),
-				math::VectorTransform(math::Vector3d(objects[1]), pair.attached)};
+			std::array<math::Vector3d, 2> ends;
+			for (std::size_t i = 0; i < 2; ++i)
+			{
+				// on the world it's a place far out itself
+				auto& offset = source->objectOffsets[i];
+				const bool known = offset && CloseEnough(objects[i], *offset, math::Length(*offset));
+				ends[i] = math::VectorTransform(known ? *offset : math::Vector3d(objects[i]), i == 0 ? pair.reference : pair.attached);
+			}
+			Put(params, Pulley::ObjectPositions, std::array{math::VectorITransform(ends[0], pair.referenceAnchor).ToFloat(),
+				math::VectorITransform(ends[1], pair.attachedAnchor).ToFloat()});
 			double gear = source->gearRatio.value_or(0.0);
 			double total = source->addLength.value_or(0.0) + math::Length(ends[0] - points[0]) + gear * math::Length(ends[1] - points[1]);
 			if (std::abs(Get<float>(params, Pulley::Total) - total) <= FloatSlack(pair.Distance()) * (2.0 + gear))
@@ -311,6 +336,50 @@ namespace gmx::vphysics
 
 			return PendingPulley{.points = {ToIvpPosition(points[0]), ToIvpPosition(points[1])}};
 		}
+
+		/// A far pair's constraint with what stands in for the world, when one of them is that. The game gets the world back
+		/// from it: the constraint's own pointers are put right again
+		struct Anchored
+		{
+			GamePhysicsObject* reference;
+			GamePhysicsObject* attached;
+			GamePhysicsObject* world = nullptr;
+			GamePhysicsObject* anchor = nullptr;
+
+			Anchored(GamePhysicsObject* first, GamePhysicsObject* second, std::optional<Pair>& pair) : reference(first), attached(second)
+			{
+				if (!pair)
+					return;
+				const bool firstIsWorld = IsWorldObject(first);
+				if (!firstIsWorld && !IsWorldObject(second))
+					return;
+				world = firstIsWorld ? first : second;
+				anchor = WorldAnchorNear(world, (firstIsWorld ? pair->attached : pair->reference).Origin());
+				auto frame = anchor ? Frame(anchor) : std::nullopt;
+				if (!frame)
+				{
+					anchor = nullptr;
+					return;
+				}
+				(firstIsWorld ? reference : attached) = anchor;
+				(firstIsWorld ? pair->referenceAnchor : pair->attachedAnchor) = *frame;
+			}
+
+			/// CPhysicsConstraint's m_pObjReference or m_pObjAttached: past two vtables, within the pointers it starts with
+			void* PutBack(void* constraint) const
+			{
+				constexpr std::size_t First = 2, End = 6;
+				if (!constraint || !anchor)
+					return constraint;
+				auto** fields = static_cast<GamePhysicsObject**>(constraint);
+				for (std::size_t i = First; i < End; ++i)
+				{
+					if (fields[i] == anchor)
+						fields[i] = world;
+				}
+				return constraint;
+			}
+		};
 
 		void* VTableOf(const void* object)
 		{
@@ -322,8 +391,10 @@ namespace gmx::vphysics
 			auto& state = Current();
 			auto original = state.originals[KindPulley];
 			auto pair = params ? FarPair(reference, attached) : std::nullopt;
+			Anchored anchored(reference, attached, pair);
 			pendingPulley = pair ? FixPulley(*pair, params) : std::nullopt;
-			auto constraint = original(world, reference, attached, group, params);
+			auto constraint = pendingPulley ? anchored.PutBack(original(world, anchored.reference, anchored.attached, group, params))
+											: original(world, reference, attached, group, params);
 			auto pending = std::exchange(pendingPulley, std::nullopt);
 
 			auto listed = constraint ? ReadAt<void*>(reinterpret_cast<std::uintptr_t>(constraint) + state.havanaConstraintOffset) : nullptr;
@@ -371,26 +442,40 @@ namespace gmx::vphysics
 			if (!pair)
 				return original(world, reference, attached, group, params);
 
+			Anchored anchored(reference, attached, pair);
 			if constexpr (kind == KindHinge)
 			{
 				hingeAnchors = FixHinge(*pair, params);
-				auto constraint = original(world, reference, attached, group, params);
+				// its place is in the world, whatever it's attached to
+				auto constraint = anchored.PutBack(original(world, anchored.reference, anchored.attached, group, params));
 				hingeAnchors.reset();
 				return constraint;
 			}
 			else
 			{
+				bool fixed = false;
 				if constexpr (kind == KindFixed)
-					FixFixed(*pair, params);
+					fixed = FixFixed(*pair, params);
 				else if constexpr (kind == KindBallsocket)
-					FixBallsocket(*pair, params);
+					fixed = FixBallsocket(*pair, params);
 				else if constexpr (kind == KindLength)
-					FixLength(*pair, params);
+					fixed = FixLength(*pair, params);
 				else if constexpr (kind == KindRagdoll)
-					FixRagdoll(*pair, params);
+					fixed = FixRagdoll(*pair, params);
 				else if constexpr (kind == KindSliding)
-					FixSliding(*pair, params);
-				return original(world, reference, attached, group, params);
+					fixed = FixSliding(*pair, params);
+				if (!fixed)
+					return original(world, reference, attached, group, params);
+				if constexpr (kind == KindRagdoll)
+				{
+					// which axis it twists about comes from the float places of the bodies and the joint
+					auto objects = DoublePhysicsObjects();
+					auto near = pair->attached.Origin();
+					auto first = objects->RelativeTo(anchored.reference, near);
+					auto second = objects->RelativeTo(anchored.attached, near);
+					return anchored.PutBack(original(world, anchored.reference, anchored.attached, group, params));
+				}
+				return anchored.PutBack(original(world, anchored.reference, anchored.attached, group, params));
 			}
 		}
 
@@ -439,10 +524,11 @@ namespace gmx::vphysics
 					Put(params, Spring::NaturalLength, static_cast<float>(length));
 			}
 
-			Put(params, Spring::Start, math::VectorITransform(a, pair->reference).ToFloat());
-			Put(params, Spring::End, math::VectorITransform(b, pair->attached).ToFloat());
+			Anchored anchored(start, end, pair);
+			Put(params, Spring::Start, math::VectorITransform(a, pair->referenceAnchor).ToFloat());
+			Put(params, Spring::End, math::VectorITransform(b, pair->attachedAnchor).ToFloat());
 			Put(params, Spring::UseLocal, true);
-			return state.originalSpring(world, start, end, params);
+			return state.originalSpring(world, anchored.reference, anchored.attached, params);
 		}
 
 		/// The E8 call targets in the first bytes of a function

@@ -103,6 +103,7 @@ namespace gmx::server
 				source.position2 = keyValues->Vector("position2");
 				source.addLength = keyValues->Number("addlength");
 				source.gearRatio = keyValues->Number("gearratio");
+				source.objectOffsets = {keyValues->Vector("objoffset1"), keyValues->Vector("objoffset2")};
 			}
 			std::int32_t spawnFlags;
 			std::memcpy(&spawnFlags, entity + Current().spawnFlags, sizeof(spawnFlags));

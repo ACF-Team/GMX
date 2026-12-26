@@ -344,6 +344,8 @@ HRESULT CVkDevice::Present( const RECT *pSourceRect, const RECT *pDestRect, HWND
 		bShown = !IsIconic( GetAncestor( window.hWnd, GA_ROOT ) );
 	}
 
+	KeepPipelines();
+
 	// like d3d9, don't let the cpu get more than a couple of frames ahead
 	if ( window.submissions[0] )
 		WaitSubmission( window.submissions[0] );

@@ -211,6 +211,10 @@ bool CVkDevice::InitDraw()
 	// the driver checks the header and ignores data from another gpu or driver
 	std::vector<uint8_t> cached;
 	VkCacheLoad( PipelineCacheName(), cached );
+	// old shaders' pipelines stay in it
+	constexpr size_t MostCached = 256 << 20;
+	if ( cached.size() > MostCached )
+		cached.clear();
 	VkPipelineCacheCreateInfo cci = { VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO };
 	cci.initialDataSize = cached.size();
 	cci.pInitialData = cached.empty() ? nullptr : cached.data();
@@ -284,16 +288,40 @@ std::string CVkDevice::PipelineCacheName() const
 	return name;
 }
 
+// On its own thread too, while the lock's held: it takes none
+void CVkDevice::SavePipelines( const std::string &name )
+{
+	size_t size = 0;
+	vkGetPipelineCacheData( m_Device, m_PipelineCache, &size, nullptr );
+	std::vector<uint8_t> data( size );
+	if ( size && vkGetPipelineCacheData( m_Device, m_PipelineCache, &size, data.data() ) == VK_SUCCESS )
+		VkCacheSave( name, data.data(), size );
+}
+
+// Once a frame. The game often ends without shutting this down, and making one again freezes a frame
+void CVkDevice::KeepPipelines()
+{
+	constexpr double Quiet = 2.0, Between = 10.0;
+	if ( !m_nPipelinesMade || !VkCacheEnabled() )
+		return;
+	const double flNow = Plat_FloatTime();
+	if ( flNow - m_flPipelineMade < Quiet || flNow - m_flPipelinesSaved < Between )
+		return;
+	m_nPipelinesMade = 0;
+	m_flPipelinesSaved = flNow;
+	if ( m_PipelineSaver.joinable() )
+		m_PipelineSaver.join();
+	m_PipelineSaver = std::thread( [this, name = PipelineCacheName()] { SavePipelines( name ); } );
+}
+
 void CVkDevice::ShutdownDraw()
 {
+	if ( m_PipelineSaver.joinable() )
+		m_PipelineSaver.join();
 	VK_LOCK();
 	if ( m_PipelineCache )
 	{
-		size_t size = 0;
-		vkGetPipelineCacheData( m_Device, m_PipelineCache, &size, nullptr );
-		std::vector<uint8_t> data( size );
-		if ( size && vkGetPipelineCacheData( m_Device, m_PipelineCache, &size, data.data() ) == VK_SUCCESS )
-			VkCacheSave( PipelineCacheName(), data.data(), size );
+		SavePipelines( PipelineCacheName() );
 		vkDestroyPipelineCache( m_Device, m_PipelineCache, nullptr );
 		m_PipelineCache = VK_NULL_HANDLE;
 	}
@@ -952,6 +980,8 @@ bool CVkDevice::PrepareDraw( D3DPRIMITIVETYPE type )
 		if ( vkCreateGraphicsPipelines( m_Device, m_PipelineCache, 1, &gci, nullptr, &pipeline ) != VK_SUCCESS )
 			Warning( "vk13: vkCreateGraphicsPipelines failed\n" );
 		cache.pipelines[key] = pipeline;
+		m_nPipelinesMade++;
+		m_flPipelineMade = Plat_FloatTime();
 	}
 	if ( !pipeline )
 	{

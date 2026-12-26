@@ -85,6 +85,8 @@ CVkDevice::CVkDevice()
 	m_PipelineLayout = VK_NULL_HANDLE;
 	m_pfnPushDescriptorSet = nullptr;
 	m_PipelineCache = VK_NULL_HANDLE;
+	m_nPipelinesMade = 0;
+	m_flPipelineMade = m_flPipelinesSaved = 0.0;
 	m_pResolveTemp = nullptr;
 	m_nUploadChunk = -1;
 	memset( m_pDummyTextures, 0, sizeof( m_pDummyTextures ) );

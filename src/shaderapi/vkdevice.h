@@ -14,6 +14,7 @@
 
 #include "tier1/utlvector.h"
 #include <mutex>
+#include <thread>
 #include "vkdxso.h"
 #include "gmx_shaderapi.h"
 
@@ -1221,6 +1222,8 @@ private:
 	bool InitDraw();
 	void ShutdownDraw();
 	std::string PipelineCacheName() const;
+	void SavePipelines( const std::string &name );
+	void KeepPipelines();
 	bool PrepareDraw( D3DPRIMITIVETYPE type );
 	void BindIndices( VkCommandBuffer cmd, VkBuffer buffer, VkDeviceSize offset, VkIndexType type );
 	VkSampler Sampler( int slot, bool bCompare, bool bCube );
@@ -1231,6 +1234,9 @@ private:
 	VkDescriptorSetLayout m_SetLayout;
 	VkPipelineLayout m_PipelineLayout;
 	VkPipelineCache m_PipelineCache;
+	int m_nPipelinesMade;						// since the cache was last saved
+	double m_flPipelineMade, m_flPipelinesSaved;
+	std::thread m_PipelineSaver;
 	PFN_vkCmdPushDescriptorSetKHR m_pfnPushDescriptorSet;
 	CUtlVector<UploadChunk_t> m_UploadChunks;
 	int m_nUploadChunk;

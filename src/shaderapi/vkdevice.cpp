@@ -1,5 +1,4 @@
 #include "vkdevice.h"
-#include "vkrefresh.h"
 
 #include <vulkan/vulkan_win32.h>
 
@@ -353,7 +352,6 @@ bool CVkDevice::CreateBackBuffer( D3DPRESENT_PARAMETERS *pParams )
 	if ( m_Params.BackBufferFormat == D3DFMT_UNKNOWN )
 		m_Params.BackBufferFormat = D3DFMT_X8R8G8B8;
 	*pParams = m_Params;
-	KeepRefreshRate( m_Window.hWnd, !m_Params.Windowed );
 
 	if ( FAILED( CreateRenderTarget( m_Params.BackBufferWidth, m_Params.BackBufferHeight, m_Params.BackBufferFormat, m_Params.MultiSampleType, 0, FALSE, &m_pBackBuffer, nullptr ) ) )
 		return false;
@@ -371,7 +369,6 @@ bool CVkDevice::CreateBackBuffer( D3DPRESENT_PARAMETERS *pParams )
 ULONG CVkDevice::Release()
 {
 	VK_LOCK();
-	KeepRefreshRate( m_Window.hWnd, false );
 	GmxDeviceGone( this );
 	if ( m_Device )
 	{

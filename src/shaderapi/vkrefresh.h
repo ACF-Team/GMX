@@ -1,18 +1,22 @@
 #pragma once
 
-// The engine asks Windows for a resolution when the game's come back to, and gets whatever rate Windows has for it. d3d9
-// picks the rate again after it, Vulkan leaves it as it is
+// The engine asks Windows for its resolution at 60 Hz every time the game's come back to. d3d9 picks the rate again after
+// it, Vulkan leaves it as it is
 
-// While the game's in front, the window's monitor goes at the rate it has on the desktop, or at the highest under it
-// that the resolution has. -freq, -refresh and -refreshrate go first, as they do for the engine
-void KeepRefreshRate( void *hWnd, bool bFullScreen );
+// What the engine asks for goes to Windows at the rate the monitor has on the desktop, or at the highest under it that the
+// resolution has, and not at all when the monitor's in that mode. -freq, -refresh and -refreshrate go first, as they do for
+// the engine
+// bFix: false before this module goes
+void FixRefreshRate( bool bFix );
 
 struct ScreenMode_t
 {
 	unsigned width, height, hz;
 };
 
-// The rate to go at, or 0 to stay at now's
+// The rate to go at, or 0 to stay at the one it's asked at. now.hz: that one, or AnyRate
+constexpr unsigned AnyRate = 2;
+
 inline unsigned BestRefreshRate( const ScreenMode_t *pModes, int nModes, const ScreenMode_t &now, unsigned nDesktopHz, unsigned nAsked )
 {
 	const unsigned nMost = nAsked ? nAsked : nDesktopHz;

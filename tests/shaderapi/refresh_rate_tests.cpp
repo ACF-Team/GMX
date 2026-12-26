@@ -30,6 +30,12 @@ TEST(RefreshRate, TakesTheHighestTheResolutionHas)
 	EXPECT_EQ(Best({800, 600, 60}, 165), 0u);
 }
 
+TEST(RefreshRate, PicksOneWhenNoneIsAskedFor)
+{
+	EXPECT_EQ(Best({2560, 1440, AnyRate}, 165), 165u);
+	EXPECT_EQ(Best({640, 480, AnyRate}, 165), 60u);
+}
+
 TEST(RefreshRate, LeavesAFasterOneAlone)
 {
 	EXPECT_EQ(Best({2560, 1440, 165}, 60), 0u);

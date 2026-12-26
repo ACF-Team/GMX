@@ -6,6 +6,7 @@
 //
 //===========================================================================//
 #define DISABLE_PROTECTED_THINGS
+#include "vkrefresh.h"
 #include "locald3dtypes.h"
 
 #include "shaderdevicedx8.h"
@@ -168,6 +169,8 @@ bool CShaderDeviceMgrDx8::Connect( CreateInterfaceFn factory )
 		return false;
 	}
 
+	FixRefreshRate( true );
+
 #if defined( PIX_INSTRUMENTATION ) && defined ( DX_TO_GL_ABSTRACTION ) && defined( _WIN32 )
 	// This is a little odd, but AMD PerfStudio hooks D3D9.DLL and intercepts all of the D3DPERF API's (even for OpenGL apps).
 	// So dynamically load d3d9.dll and get the address of these exported functions.
@@ -196,6 +199,7 @@ bool CShaderDeviceMgrDx8::Connect( CreateInterfaceFn factory )
 
 void CShaderDeviceMgrDx8::Disconnect()
 {
+	FixRefreshRate( false );
 	LOCK_SHADERAPI();
 
 #if defined( PIX_INSTRUMENTATION ) && defined ( DX_TO_GL_ABSTRACTION ) && defined( _WIN32 )

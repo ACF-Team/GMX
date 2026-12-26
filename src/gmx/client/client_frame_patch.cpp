@@ -491,13 +491,14 @@ namespace gmx::client
 			state.player = position;
 			vphysics::UpdateClientLevelPhysics(position);
 			UpdateGameDrawing();
-			UpdateModelLighting();
 			std::optional<std::pair<math::Vector3d, math::Vector3d>> map;
 			if (auto bounds = engine::MapBounds())
 				map = std::pair{bounds->min, bounds->max};
 			auto next = FrameFor(position, *frame, map);
 			if (next != *frame)
 				MoveFrame(state, *frame, next);
+			// the lights are placed in the frame
+			UpdateModelLighting();
 		}
 
 		/// A new level's world, physics and entities are made in world space: the frame goes back to the origin first

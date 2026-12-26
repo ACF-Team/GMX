@@ -5,6 +5,7 @@
 #include "gmx/engine/double_queries.h"
 #include "gmx/hooking/detour.h"
 #include "gmx/mirror/mirror.h"
+#include "gmx/platform/rtti.h"
 
 #include <cmath>
 #include <cstring>
@@ -90,6 +91,19 @@ namespace gmx::client
 			return std::abs(v.x) > FarFromFrame || std::abs(v.y) > FarFromFrame || std::abs(v.z) > FarFromFrame;
 		}
 
+		bool IsRagdoll(const void* entity)
+		{
+			// by vtable. Bones are set up on other threads too
+			thread_local std::unordered_map<const void*, bool> known;
+			auto [found, added] = known.try_emplace(*static_cast<const void* const*>(entity), false);
+			if (added)
+			{
+				for (const char* name : {"C_ServerRagdoll", "C_ClientRagdoll", "C_HL2MPRagdoll"})
+					found->second |= platform::DerivesFrom(entity, name);
+			}
+			return found->second;
+		}
+
 		bool SetupBonesHook(void* renderable, float* out, int maxBones, int mask, double time)
 		{
 			auto& state = Current();
@@ -102,7 +116,7 @@ namespace gmx::client
 				return state.original(renderable, out, maxBones, mask, time);
 			auto* abs = (*reinterpret_cast<GetAbsOriginFn**>(entity))[GetAbsOriginSlot](entity);
 			auto local = *abs;
-			if (!Far(local))
+			if (!Far(local) || IsRagdoll(entity))
 				return state.original(renderable, out, maxBones, mask, time);
 
 			auto handle = *(*reinterpret_cast<GetRefEHandleFn**>(entity))[GetRefEHandleSlot](entity);

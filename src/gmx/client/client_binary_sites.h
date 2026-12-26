@@ -95,6 +95,9 @@ namespace gmx::client::sites
 	/// the bones copied out at the end: the cache's count against nMaxBones, then its matrices
 	inline constexpr Site SetupBonesCopy = Site("C_BaseAnimating::SetupBones' copy")
 		.WithSignature(Windows64, "48 85 FF 74 ?? 4D 63 86 {boneCount:i32} 45 3B E0 0F 8C ?? ?? ?? ?? 49 8B 96 {boneCache:i32}");
+	/// LastBoneChangedTime() against m_flLastBoneSetupTime, a double: bones that haven't changed since aren't set up again
+	inline constexpr Site SetupBonesTime = Site("C_BaseAnimating::SetupBones' time")
+		.WithSignature(Windows64, "66 41 0F 2F 86 {boneSetupTime:i32} 72 ?? F2 41 0F 11 B6");
 	/// new CIKContext for a model with IK chains, into m_pIk
 	inline constexpr Site SetupBonesIk = Site("C_BaseAnimating::SetupBones' m_pIk")
 		.WithSignature(Windows64, "B9 ?? ?? 00 00 E8 ?? ?? ?? ?? 48 85 C0 74 ?? 48 8B C8 E8 ?? ?? ?? ?? 49 89 86 {ik:i32}");

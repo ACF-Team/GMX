@@ -30,6 +30,21 @@ namespace gmx::engine::sites
 	/// Where the prop's value is in the struct it's sent from
 	inline constexpr Value<std::ptrdiff_t> SendPropOffset = Value<std::ptrdiff_t>("SendProp: m_Offset").With(Windows64, 0x70).With(LinuxDev64, 0x70);
 
+	/// SendPropType: 1 DPT_Float, 2 DPT_Vector
+	inline constexpr Value<std::ptrdiff_t> SendPropTypeOffset = Value<std::ptrdiff_t>("SendProp: m_Type").With(Windows64, 0x10);
+
+	/// LocalTransfer_InitFastCopy(sendTable, standardSendProxies, recvTable, standardRecvProxies, slow, fast) (engine.dll 0x1801ae260
+	/// in 2026.12.03): which props of a class the local network backdoor copies from the server's memory as they are, those whose
+	/// proxies are the standard ones, and which through g_PropTypeFns' FastCopy
+	inline constexpr Site InitFastCopy = Site("LocalTransfer_InitFastCopy")
+		.WithSignature(Windows64,
+			"4C 89 4C 24 20 4C 89 44 24 18 48 89 54 24 10 53 55 56 57 41 54 41 55 41 56 41 57 48 81 EC 78 02 00 00 48 8B 71 18 33 C0 "
+			"41 BE FF FF 00 00 48 8B EA 0F B7 8E B6 01 00 00");
+	inline constexpr Value<std::ptrdiff_t> SendTablePrecalc = Value<std::ptrdiff_t>("SendTable: m_pPrecalc").With(Windows64, 0x18);
+	/// CSendTablePrecalc::m_Props, a class's props in one list
+	inline constexpr Value<std::ptrdiff_t> PrecalcProps = Value<std::ptrdiff_t>("CSendTablePrecalc: m_Props").With(Windows64, 0x48);
+	inline constexpr Value<std::ptrdiff_t> PrecalcPropCount = Value<std::ptrdiff_t>("CSendTablePrecalc: m_Props' count").With(Windows64, 0x58);
+
 	// DecodeInfo: CRecvProxyData (receive prop, value, element, object id), then struct, data, send prop, bits in
 	inline constexpr Value<std::ptrdiff_t> DecodeRecvProp = Value<std::ptrdiff_t>("DecodeInfo: m_pRecvProp").With(Windows64, 0x0).With(LinuxDev64, 0x0);
 	inline constexpr Value<std::ptrdiff_t> DecodeValue = Value<std::ptrdiff_t>("DecodeInfo: m_Value").With(Windows64, 0x8).With(LinuxDev64, 0x8);

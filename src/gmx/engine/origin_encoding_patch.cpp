@@ -4,6 +4,7 @@
 #include "gmx/engine/bit_buffer.h"
 #include "gmx/engine/double_queries.h"
 #include "gmx/engine/origin_encoding_sites.h"
+#include "gmx/hooking/detour.h"
 #include "gmx/log.h"
 #include "gmx/mirror/mirror.h"
 #include "gmx/platform/process.h"
@@ -16,8 +17,10 @@
 #include <cstring>
 #include <format>
 #include <mutex>
+#include <ranges>
 #include <string_view>
 #include <unordered_map>
+#include <vector>
 
 namespace gmx::engine
 {
@@ -551,6 +554,75 @@ namespace gmx::engine
 		}
 	}
 
+	namespace
+	{
+		struct LocalCopy
+		{
+			using InitFn = void (*)(const std::byte* sendTable, const void* sendProxies, void* recvTable, const void* recvProxies, int* slow,
+				int* fast);
+			std::optional<Detour> detour;
+			InitFn original = nullptr;
+			std::ptrdiff_t propType = 0;
+			std::ptrdiff_t precalc = 0;
+			std::ptrdiff_t props = 0;
+			std::ptrdiff_t propCount = 0;
+		};
+
+		LocalCopy& Copying()
+		{
+			static LocalCopy copying;
+			return copying;
+		}
+
+		/// Position props go through their proxies: without one while it sorts them, they aren't standard
+		void InitFastCopyHook(const std::byte* sendTable, const void* sendProxies, void* recvTable, const void* recvProxies, int* slow, int* fast)
+		{
+			auto& copying = Copying();
+			std::vector<std::pair<void**, void*>> hidden;
+			if (const auto* precalc = At<const std::byte*>(sendTable, copying.precalc))
+			{
+				auto* const* props = At<std::byte* const*>(precalc, copying.props);
+				for (int i = 0; i < At<int>(precalc, copying.propCount); ++i)
+				{
+					auto* prop = props[i];
+					const int type = prop ? At<int>(prop, copying.propType) : 0;
+					if ((type != VariantVector && type != VariantFloat) || Classify(prop, type == VariantVector ? VectorRow : FloatRow) == Kind::Stock)
+						continue;
+					auto** proxy = &At<void*>(prop, Offsets().sendPropProxy);
+					hidden.emplace_back(proxy, std::exchange(*proxy, nullptr));
+				}
+			}
+			copying.original(sendTable, sendProxies, recvTable, recvProxies, slow, fast);
+			// a prop can be in there twice
+			for (auto [proxy, original] : hidden | std::views::reverse)
+				*proxy = original;
+		}
+
+		std::expected<void, std::string> HookLocalCopy(const ModuleImage& image)
+		{
+			auto& copying = Copying();
+			for (auto [into, value] : {std::pair{&copying.propType, &sites::SendPropTypeOffset}, std::pair{&copying.precalc, &sites::SendTablePrecalc},
+					 std::pair{&copying.props, &sites::PrecalcProps}, std::pair{&copying.propCount, &sites::PrecalcPropCount}})
+			{
+				auto got = value->Get();
+				if (!got)
+					return std::unexpected(got.error());
+				*into = *got;
+			}
+			auto site = sites::InitFastCopy.Resolve(image);
+			if (!site)
+				return std::unexpected(site.error());
+			auto detour = Detour::Create(reinterpret_cast<void*>(site->Address()), reinterpret_cast<void*>(&InitFastCopyHook));
+			if (!detour)
+				return std::unexpected(detour.error());
+			copying.original = detour->Original<LocalCopy::InitFn>();
+			if (auto enabled = detour->Enable(); !enabled)
+				return enabled;
+			copying.detour = std::move(*detour);
+			return {};
+		}
+	}
+
 	void SetOriginProvider(OriginProvider provider)
 	{
 		Current().provider = provider;
@@ -617,6 +689,11 @@ namespace gmx::engine
 		if (!layout)
 			return std::unexpected(layout.error());
 		Current().layout = *layout;
+		if (!platform::IsDedicatedServer())
+		{
+			if (auto hooked = HookLocalCopy(image); !hooked)
+				return hooked;
+		}
 		// both found before either is changed
 		auto vectors = FindRow(image, RowNames[VectorRow]);
 		if (!vectors)

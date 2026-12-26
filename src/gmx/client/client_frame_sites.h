@@ -26,6 +26,15 @@ namespace gmx::client::sites
 	inline constexpr Value<std::ptrdiff_t> HistoryEntryValue =
 		Value<std::ptrdiff_t>("CInterpolatedVar: a history entry's value").With(Windows64, 0x08);
 
+	// CInterpolatedVarArray<Vector, 32>, a server ragdoll's m_iv_ragPos: laid out as the one above, but an entry is
+	// { double time, int count, Vector* values }
+	inline constexpr Value<std::ptrdiff_t> ArrayHistoryMaxCount =
+		Value<std::ptrdiff_t>("CInterpolatedVarArray: m_nMaxCount, a byte").With(Windows64, 0x31);
+	inline constexpr Value<std::ptrdiff_t> ArrayHistoryEntryCount =
+		Value<std::ptrdiff_t>("CInterpolatedVarArray: a history entry's count").With(Windows64, 0x08);
+	inline constexpr Value<std::ptrdiff_t> ArrayHistoryEntryValues =
+		Value<std::ptrdiff_t>("CInterpolatedVarArray: a history entry's values").With(Windows64, 0x10);
+
 	// C_RopeKeyframe's rope physics (CBaseRopePhysics): its nodes, how many, its springs, the first two pointing
 	// into the rope itself. A node is { position, previous position, predicted }
 	inline constexpr Value<std::ptrdiff_t> RopeNodeCount =

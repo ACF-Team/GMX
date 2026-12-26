@@ -24,6 +24,7 @@
 #include <cmath>
 #include <cstring>
 #include <format>
+#include <limits>
 #include <memory>
 #include <mutex>
 #include <string_view>
@@ -50,6 +51,9 @@ namespace gmx::client
 		constexpr std::ptrdiff_t RopeSearchTo = 0x3000;
 		constexpr int RopeMaxNodes = 64;
 
+		/// RAGDOLL_MAX_ELEMENTS
+		constexpr int MaxRagdollBones = 32;
+
 		// fieldtype_t's FIELD_VECTOR and FIELD_POSITION_VECTOR
 		constexpr int FieldVector = 3;
 		constexpr int FieldPositionVector = 15;
@@ -65,6 +69,9 @@ namespace gmx::client
 			std::ptrdiff_t historyLastNetworked = 0;
 			std::size_t historyEntrySize = 0;
 			std::ptrdiff_t historyEntryValue = 0;
+			std::ptrdiff_t arrayMaxCount = 0;
+			std::ptrdiff_t arrayEntryCount = 0;
+			std::ptrdiff_t arrayEntryValues = 0;
 			std::ptrdiff_t ropeNodeCount = 0;
 			std::ptrdiff_t ropeSprings = 0;
 			std::size_t ropeNodeSize = 0;
@@ -95,6 +102,9 @@ namespace gmx::client
 			take(sites::HistoryLastNetworked, layout.historyLastNetworked);
 			take(sites::HistoryEntrySize, layout.historyEntrySize);
 			take(sites::HistoryEntryValue, layout.historyEntryValue);
+			take(sites::ArrayHistoryMaxCount, layout.arrayMaxCount);
+			take(sites::ArrayHistoryEntryCount, layout.arrayEntryCount);
+			take(sites::ArrayHistoryEntryValues, layout.arrayEntryValues);
 			take(sites::RopeNodeCount, layout.ropeNodeCount);
 			take(sites::RopeSprings, layout.ropeSprings);
 			take(sites::RopeNodeSize, layout.ropeNodeSize);
@@ -137,6 +147,7 @@ namespace gmx::client
 			/// The GMX level played last on a remote server, which nothing in this process needs once it's left
 			std::weak_ptr<const level::Level> remoteLevel;
 			std::ptrdiff_t history = -1;
+			std::ptrdiff_t boneHistory = -1;
 			std::ptrdiff_t ropeNodes = -1;
 			/// C_SpriteTrail's ring of steps: where, how many, how far apart
 			std::ptrdiff_t trailSteps = -1;
@@ -331,6 +342,40 @@ namespace gmx::client
 			}
 		}
 
+		/// A server ragdoll's bones, which are world points and not its entity's
+		void ShiftRagdoll(State& state, void* ragdoll, const math::Vector3d& delta)
+		{
+			const auto& layout = state.layout;
+			auto& at = state.boneHistory;
+			for (std::ptrdiff_t i = 0; at < 0 && i + 8 <= HistorySearch; i += 8)
+			{
+				if (Field<const void*>(ragdoll, i) == state.binary.boneHistoryVTable)
+					at = i;
+			}
+			if (at < 0)
+				return;
+			auto* history = static_cast<std::byte*>(ragdoll) + at;
+			const int bones = Field<std::uint8_t>(history, layout.arrayMaxCount);
+			auto shift = [&](math::Vector3f* values) {
+				for (int i = 0; values && i < bones && i < MaxRagdollBones; ++i)
+					values[i] = Shifted(values[i], delta);
+			};
+			shift(Field<math::Vector3f*>(history, layout.historyValue));
+			shift(Field<math::Vector3f*>(history, layout.historyLastNetworked));
+			auto* entries = Field<std::byte*>(history, layout.historyEntries);
+			const int capacity = Field<std::uint16_t>(history, layout.historyCapacity);
+			const int first = Field<std::uint16_t>(history, layout.historyFirst);
+			const int count = Field<std::uint16_t>(history, layout.historyCount);
+			for (int i = 0; entries && i < count && i < capacity; ++i)
+			{
+				auto* entry = entries + ((first + i) % capacity) * layout.historyEntrySize;
+				if (Field<int>(entry, layout.arrayEntryCount) == bones)
+					shift(Field<math::Vector3f*>(entry, layout.arrayEntryValues));
+			}
+			// one that lies still keeps its bones from before
+			Field<double>(ragdoll, state.binary.boneSetupTime) = std::numeric_limits<double>::lowest();
+		}
+
 		bool HasParent(State& state, void* entity)
 		{
 			auto handle = Field<std::uint32_t>(entity, state.binary.moveParent);
@@ -391,6 +436,8 @@ namespace gmx::client
 					ShiftRope(state, entity, delta);
 				else if (platform::DerivesFrom(entity, "C_SpriteTrail"))
 					ShiftTrail(state, entity, delta);
+				else if (platform::DerivesFrom(entity, "C_ServerRagdoll"))
+					ShiftRagdoll(state, entity, delta);
 				++shifted;
 			}
 			engine::RenarrowReceived();

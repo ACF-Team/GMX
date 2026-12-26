@@ -50,6 +50,8 @@ namespace gmx::client
 		std::ptrdiff_t renderable = 0;
 		/// C_BaseAnimating: m_CachedBoneData's matrices and how many, m_pIk
 		std::ptrdiff_t boneCache = 0;
+		/// When its bones were last set up, a double
+		std::ptrdiff_t boneSetupTime = 0;
 		std::ptrdiff_t boneCount = 0;
 		std::ptrdiff_t ik = 0;
 
@@ -64,6 +66,8 @@ namespace gmx::client
 
 		/// CInterpolatedVar<Vector>'s vtable, as m_iv_vecOrigin has it
 		const void* vectorHistoryVTable = nullptr;
+		/// CInterpolatedVarArray<Vector, 32>'s, as a server ragdoll's m_iv_ragPos has it
+		const void* boneHistoryVTable = nullptr;
 
 		static std::expected<ClientBinary, std::string> Find(const ModuleImage& image);
 		/// Find once per process, before any patch has hooked what it checks

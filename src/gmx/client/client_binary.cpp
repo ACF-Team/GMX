@@ -178,6 +178,9 @@ namespace gmx::client
 			auto ik = Read<std::ptrdiff_t>(sites::SetupBonesIk.ResolveIn(BytesAt(function->Address(), SetupBonesLength)), "ik");
 			if (!ik)
 				return std::unexpected(ik.error());
+			auto setupTime = Read<std::ptrdiff_t>(sites::SetupBonesTime.ResolveIn(BytesAt(function->Address(), SetupBonesLength)), "boneSetupTime");
+			if (!setupTime)
+				return std::unexpected(setupTime.error());
 			auto boneCount = copy->Capture<std::ptrdiff_t>("boneCount");
 			auto boneCache = copy->Capture<std::ptrdiff_t>("boneCache");
 			if (!boneCount || !boneCache)
@@ -187,6 +190,7 @@ namespace gmx::client
 			binary.boneCount = RenderableBase + *boneCount;
 			binary.boneCache = RenderableBase + *boneCache;
 			binary.ik = RenderableBase + *ik;
+			binary.boneSetupTime = RenderableBase + *setupTime;
 			return {};
 		}
 	}
@@ -364,6 +368,10 @@ namespace gmx::client
 		if (!history)
 			return std::unexpected(history.error());
 		binary.vectorHistoryVTable = *history;
+		auto boneHistory = platform::FindVTable(image, "?$CInterpolatedVarArray@VVector@@$0CA@");
+		if (!boneHistory)
+			return std::unexpected(boneHistory.error());
+		binary.boneHistoryVTable = *boneHistory;
 
 		return binary;
 	}

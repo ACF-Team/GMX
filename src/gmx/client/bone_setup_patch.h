@@ -11,7 +11,8 @@
 // entity that far, C_BaseAnimating::SetupBones runs with it placed at the frame: the bones come out exact around its
 // origin, GMX keeps their world translations in double, and the floats go back where the engine would have put them,
 // the attachments' as well. Not for parented entities, ones with children (a child at an attachment works its position
-// out while the entity is placed), or ones with IK (it traces the world around where the entity is).
+// out while the entity is placed), ones with IK (it traces the world around where the entity is), or ragdolls, whose bones
+// are where their physics is and not around their origin.
 // Lua's bone functions on the client take the doubles (client/client_lua_patch.h)
 
 namespace gmx::client

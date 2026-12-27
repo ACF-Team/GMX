@@ -642,15 +642,13 @@ namespace gmx::engine
 		{
 			std::scoped_lock lock(state.mutex);
 			pending = state.lastOpened;
+			// the others' worlds go once nothing else holds them, before this one's is read
+			std::erase_if(state.levels, [&](const auto& entry) { return !pending || entry.first != pending->name; });
 		}
 		if (!pending)
 			return nullptr;
 		auto level = OpenLevel(pending->fileSystem, pending->name, pending->path.c_str(), pending->pathId ? pending->pathId->c_str() : nullptr);
-		std::shared_ptr<const level::Level> opened = level ? *level : nullptr;
-		// it's the map now: the others' worlds go once nothing else holds them
-		std::scoped_lock lock(state.mutex);
-		std::erase_if(state.levels, [&](const auto& entry) { return entry.first != pending->name; });
-		return opened;
+		return level ? *level : nullptr;
 	}
 
 	std::expected<void, std::string> MapFilesPatch::Apply(const ModuleImage& image)

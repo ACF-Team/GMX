@@ -4986,6 +4986,8 @@ namespace gmx::client
 		if (!state.materials)
 			return;
 		Release(state);
+		ForgetStaticPropFiles();
+		ReleaseDetailObjects();
 		state.seaSight.reset();
 		state.level = level;
 		state.live.shownChunks.clear();

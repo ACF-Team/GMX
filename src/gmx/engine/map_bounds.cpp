@@ -4,6 +4,7 @@
 #include "gmx/engine/map_files_patch.h"
 #include "gmx/level/level.h"
 #include "gmx/log.h"
+#include "gmx/vphysics/level_physics.h"
 
 #include <atomic>
 #include <mutex>
@@ -47,6 +48,12 @@ namespace gmx::engine
 		{
 			Log::Info("map {}: GMX map on", level->name);
 			GmxLevelLoaded();
+		}
+		else
+		{
+			// the server's are only updated while GMX is on. Without a level both let go of the last one's
+			vphysics::UpdateLevelPhysics(std::span<const math::Vector3d>{});
+			vphysics::LevelInstanceShapes();
 		}
 	}
 

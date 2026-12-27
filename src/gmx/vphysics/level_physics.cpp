@@ -1779,6 +1779,7 @@ namespace gmx::vphysics
 					if (retired.owned && retired.collide)
 						destroy(retired.collide);
 				}
+				state.shapes.reset();
 			}
 			state.placements.clear();
 			state.placed = false;

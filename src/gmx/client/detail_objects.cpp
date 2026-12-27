@@ -195,6 +195,17 @@ namespace gmx::client
 			retired.push_back(object);
 		}
 
+		void ReleaseRetired()
+		{
+			std::vector<IUnknown*> letGo;
+			{
+				std::scoped_lock lock(retiredMutex);
+				letGo.swap(retired);
+			}
+			for (auto* object : letGo)
+				object->Release();
+		}
+
 		/// Its buffer goes back on the render thread, whichever thread lets the cell go last
 		Cell::~Cell()
 		{
@@ -1045,7 +1056,15 @@ float4 Ps(VsOut i, float2 pixel : VPOS) : COLOR
 
 	void ReleaseDetailObjects()
 	{
-		Setup(Current(), nullptr);
+		auto& state = Current();
+		if (!state.held)
+			return;
+		Setup(state, nullptr);
+		// the sheet is the map's too
+		OnRenderThread([](IDirect3DDevice9&) {
+			ReleaseRetired();
+			ReleaseShared(GpuNow());
+		});
 	}
 
 	void DrawDetailObjects(const math::Vector3d& frame, const math::Vector3d& eye, const std::function<bool(const partition::Bounds&)>& visible)
@@ -1110,15 +1129,7 @@ float4 Ps(VsOut i, float2 pixel : VPOS) : COLOR
 		// baked light is in the sprites' colours, live light isn't
 		std::array<float, 4> live{groundLight.x, groundLight.y, groundLight.z, level->light.Baked() ? 1.0f : 0.0f};
 		OnRenderThread([drawn = std::move(drawn), live, viewProjection = *viewProjection, fog, eyeInFrame, frame, reach, fadeStart, high, now = std::chrono::steady_clock::now(), sheet = state.sheet](IDirect3DDevice9& device) {
-			{
-				std::vector<IUnknown*> letGo;
-				{
-					std::scoped_lock lock(retiredMutex);
-					letGo.swap(retired);
-				}
-				for (auto* object : letGo)
-					object->Release();
-			}
+			ReleaseRetired();
 			auto& gpu = GpuNow();
 			if (!MakeShared(gpu, device, *sheet))
 				return;

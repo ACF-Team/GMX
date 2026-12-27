@@ -61,6 +61,17 @@ namespace gmx::client
 			retired.push_back(object);
 		}
 
+		void ReleaseRetired()
+		{
+			std::vector<IUnknown*> letGo;
+			{
+				std::scoped_lock lock(retiredMutex);
+				letGo.swap(retired);
+			}
+			for (auto* object : letGo)
+				object->Release();
+		}
+
 		struct Texture
 		{
 			world::Texture image;
@@ -2724,15 +2735,7 @@ CaptureTargets CapturePs(CaptureOut i)
 		auto eye = CurrentEye().value_or(std::array<float, 3>{});
 		OnRenderThread([field, viewProjection = *viewProjection, frame, fog, eye, mirrored, waterView, side, clip, reach, from,
 						   depthOnly](IDirect3DDevice9& device) {
-			{
-				std::vector<IUnknown*> letGo;
-				{
-					std::scoped_lock lock(retiredMutex);
-					letGo.swap(retired);
-				}
-				for (auto* object : letGo)
-					object->Release();
-			}
+			ReleaseRetired();
 			auto& gpu = GpuNow();
 			if (!MakeShared(gpu, device))
 				return;
@@ -2938,6 +2941,8 @@ CaptureTargets CapturePs(CaptureOut i)
 		files.materials.clear();
 		files.textures.clear();
 		files.failed.clear();
+		// a map without props doesn't draw any
+		OnRenderThread([](IDirect3DDevice9&) { ReleaseRetired(); });
 	}
 
 	std::array<float, 12> ViewFogConstants()

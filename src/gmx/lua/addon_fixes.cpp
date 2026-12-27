@@ -39,8 +39,8 @@ namespace gmx::lua
 		};
 
 		// Starfall: SF.clampPos, behind setPos, prop.create, hologram.create and the rest.
-		// Vectors in net.writeTable and bit.tableToString go as doubles under a type of their own (200), so strings
-		// saved with float vectors still read back
+		// Vectors and matrices in net.writeTable and bit.tableToString go as doubles under types of their own (200 and
+		// 201), so strings saved with floats still read back
 		constexpr std::array StarfallLib{
 			SourceEdit{"math_Clamp(pos[1], -16384, 16384)", "math_Clamp(pos[1], -8589934592, 8589934592)"},
 			SourceEdit{"math_Clamp(pos[2], -16384, 16384)", "math_Clamp(pos[2], -8589934592, 8589934592)"},
@@ -50,6 +50,22 @@ namespace gmx::lua
 			SourceEdit{"stringtotypefuncs[TYPE_VECTOR] = function() return Vector(ss:readFloat(), ss:readFloat(), ss:readFloat()) end",
 				"stringtotypefuncs[TYPE_VECTOR] = function() return Vector(ss:readFloat(), ss:readFloat(), ss:readFloat()) end "
 				"stringtotypefuncs[200] = function() return Vector(ss:readDouble(), ss:readDouble(), ss:readDouble()) end"},
+			SourceEdit{"ss:writeInt8(TYPE_MATRIX) for k, v in ipairs{x:Unpack()} do ss:writeFloat(v) end end",
+				"ss:writeInt8(201) for k, v in ipairs{x:Unpack()} do ss:writeDouble(v) end end"},
+			SourceEdit{"stringtotypefuncs[TYPE_MATRIX] = function()",
+				"stringtotypefuncs[201] = function() local t = {} for i=1, 16 do t[i] = ss:readDouble() end "
+				"local m = Matrix() m:SetUnpacked(unpack(t)) return m end stringtotypefuncs[TYPE_MATRIX] = function()"},
+		};
+
+		// A clip plane without an entity is in world space. Sent by one file, read by the other
+		constexpr std::array StarfallClipsSent{
+			SourceEdit{"clipdata:writeFloat(v.origin[1])", "clipdata:writeDouble(v.origin[1])"},
+			SourceEdit{"clipdata:writeFloat(v.origin[2])", "clipdata:writeDouble(v.origin[2])"},
+			SourceEdit{"clipdata:writeFloat(v.origin[3])", "clipdata:writeDouble(v.origin[3])"},
+		};
+		constexpr std::array StarfallClipsRead{
+			SourceEdit{"origin = Vector(clipdata:readFloat(), clipdata:readFloat(), clipdata:readFloat())",
+				"origin = Vector(clipdata:readDouble(), clipdata:readDouble(), clipdata:readDouble())"},
 		};
 
 		// the clip plane's point is in world space
@@ -77,6 +93,8 @@ namespace gmx::lua
 			AddonFix{"Wiremod", "lua/entities/gmod_wire_cameracontroller.lua", WireCameraController},
 			AddonFix{"Wiremod", "lua/entities/gmod_wire_egp/lib/objects/3dtracker.lua", EgpTracker},
 			AddonFix{"StarfallEx", "lua/starfall/sflib.lua", StarfallLib},
+			AddonFix{"StarfallEx", "lua/entities/starfall_hologram/init.lua", StarfallClipsSent},
+			AddonFix{"StarfallEx", "lua/entities/starfall_hologram/cl_init.lua", StarfallClipsRead},
 			AddonFix{"Improved Clipping", "lua/weapons/gmod_tool/stools/improved_clipping.lua", ImprovedClipping, "ImprovedClipping.WriteVector("},
 			AddonFix{"Precision Alignment", "lua/weapons/gmod_tool/stools/precision_align.lua", PrecisionAlignTool},
 			AddonFix{"Precision Alignment", "lua/weapons/gmod_tool/stools/precision_align/ui.lua", PrecisionAlignPanel},

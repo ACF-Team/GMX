@@ -70,6 +70,12 @@ namespace gmx::client::sites
 	// A function factory's CreateInstance: new T, then pOp->m_pDef = this (Remap Control Point to Scalar's, 0x1804526e0)
 	inline constexpr Value<std::string_view> CreateInstanceLayout = Value<std::string_view>("CParticleOperatorDefinition::CreateInstance")
 		.With(Windows64, "48 8B D8 48 85 C0 74 0C 48 8D 05 ?? ?? ?? ?? 48 89 03 EB 02 33 DB 48 8D 53 50 48 89 73 48");
+	// An operator's Operate gets m_pOperatorContextData + m_pDef->m_nOperatorsCtxOffsets[i] (0x18043f296)
+	inline constexpr Value<std::string_view> OperatorContextLayout = Value<std::string_view>("CParticleCollection::Simulate")
+		.With(Windows64, "48 8B 90 40 03 00 00 4C 8B 0C FA 48 8B D3 4C 03 8B 80 1C 00 00 41 FF 50 48");
+	// Movement Lock to Control Point's context: m_vPrevPosition = vec3_origin, then m_matPrevTransform (0x180452760)
+	inline constexpr Value<std::string_view> PositionLockLayout = Value<std::string_view>("C_OP_PositionLock::InitializeContextData")
+		.With(Windows64, "F3 0F 10 05 ?? ?? ?? ?? 4D 8D 48 0C F3 41 0F 11 00 48 8B C2");
 
 	// CParticleMgr: m_Effects (CUtlLinkedList<CParticleEffectBinding*, unsigned short>), then m_NewEffects
 	inline constexpr Value<std::ptrdiff_t> ParticleMgrEffectsElements =
@@ -154,6 +160,8 @@ namespace gmx::client::sites
 		Value<std::ptrdiff_t>("CParticleCollection: m_nParticleFloatStrides").With(Windows64, 0x1f20);
 	inline constexpr Value<std::ptrdiff_t> CollectionInitialStrides =
 		Value<std::ptrdiff_t>("CParticleCollection: m_nParticleInitialFloatStrides").With(Windows64, 0x2020);
+	inline constexpr Value<std::ptrdiff_t> CollectionContextData =
+		Value<std::ptrdiff_t>("CParticleCollection: m_pOperatorContextData").With(Windows64, 0x1c80);
 	/// The definition's flag RecomputeBounds skips bounds for. Taken as particles not in world space
 	inline constexpr Value<std::ptrdiff_t> DefinitionScreenSpace =
 		Value<std::ptrdiff_t>("CParticleSystemDefinition: screen space flag").With(Windows64, 0x229);
@@ -162,6 +170,15 @@ namespace gmx::client::sites
 	inline constexpr Value<std::array<std::ptrdiff_t, 6>> DefinitionFunctionLists =
 		Value<std::array<std::ptrdiff_t, 6>>("CParticleSystemDefinition: function lists")
 			.With(Windows64, {0x260, 0x280, 0x2a0, 0x2c0, 0x2e0, 0x300});
+	/// CUtlVector<size_t>, where each of m_Operators keeps its context
+	inline constexpr Value<std::ptrdiff_t> DefinitionOperatorContexts =
+		Value<std::ptrdiff_t>("CParticleSystemDefinition: m_nOperatorsCtxOffsets").With(Windows64, 0x340);
+	/// C_OP_PositionLockContext_t: m_vPrevPosition, 0 0 0 before its first run, and m_matPrevTransform's translation
+	inline constexpr Value<std::ptrdiff_t> PositionLockPosition =
+		Value<std::ptrdiff_t>("C_OP_PositionLockContext_t: m_vPrevPosition").With(Windows64, 0x0);
+	inline constexpr Value<std::array<std::ptrdiff_t, 3>> PositionLockTranslation =
+		Value<std::array<std::ptrdiff_t, 3>>("C_OP_PositionLockContext_t: m_matPrevTransform's translation")
+			.With(Windows64, {0x18, 0x28, 0x38});
 	inline constexpr Value<std::ptrdiff_t> UtlVectorSize = Value<std::ptrdiff_t>("CUtlVector: m_Size").With(Windows64, 0x10);
 	inline constexpr Value<std::ptrdiff_t> FunctionFactory =
 		Value<std::ptrdiff_t>("CParticleOperatorInstance: m_pDef").With(Windows64, 0x48);

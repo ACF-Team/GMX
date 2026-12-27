@@ -40,6 +40,9 @@ namespace gmx::client
 		/// DmAttributeType_t's AT_INT
 		constexpr int AttributeInt = 2;
 
+		/// The one operator that remembers where its control point was, and moves its particles by the change
+		constexpr std::string_view PositionLock = "Movement Lock to Control Point";
+
 		/// A function's attribute naming a control point
 		struct FunctionAttribute
 		{
@@ -124,6 +127,10 @@ namespace gmx::client
 			std::ptrdiff_t initialAttributes = 0;
 			std::ptrdiff_t strides = 0;
 			std::ptrdiff_t initialStrides = 0;
+			std::ptrdiff_t contextData = 0;
+			std::ptrdiff_t operatorContexts = 0;
+			std::ptrdiff_t lockPosition = 0;
+			std::array<std::ptrdiff_t, 3> lockTranslation{};
 			std::ptrdiff_t definitionScreenSpace = 0;
 			std::array<std::ptrdiff_t, 6> functionLists{};
 			std::ptrdiff_t vectorSize = 0;
@@ -220,6 +227,10 @@ namespace gmx::client
 			take(sites::CollectionInitialAttributes, layout.initialAttributes);
 			take(sites::CollectionStrides, layout.strides);
 			take(sites::CollectionInitialStrides, layout.initialStrides);
+			take(sites::CollectionContextData, layout.contextData);
+			take(sites::DefinitionOperatorContexts, layout.operatorContexts);
+			take(sites::PositionLockPosition, layout.lockPosition);
+			take(sites::PositionLockTranslation, layout.lockTranslation);
 			take(sites::DefinitionScreenSpace, layout.definitionScreenSpace);
 			take(sites::DefinitionFunctionLists, layout.functionLists);
 			take(sites::UtlVectorSize, layout.vectorSize);
@@ -272,6 +283,8 @@ namespace gmx::client
 		{
 			std::array<std::pair<const void*, int>, 6> lists{};
 			ControlPointRoles roles;
+			/// Which of its operators are position locks
+			std::vector<int> locks;
 		};
 
 		struct ClientState
@@ -360,6 +373,16 @@ namespace gmx::client
 			return std::nullopt;
 		}
 
+		std::string_view FunctionName(const std::byte* function)
+		{
+			const auto& layout = Client().layout;
+			const auto* factory = Field<const std::byte*>(function, layout.functionFactory);
+			if (!factory)
+				return {};
+			const auto* vtable = Field<const std::uintptr_t*>(factory, 0);
+			return reinterpret_cast<FactoryGetNameFn>(vtable[layout.factoryGetNameSlot])(factory);
+		}
+
 		void AddFunctionRoles(const std::byte* function, ControlPointRoles& roles)
 		{
 			const auto& layout = Client().layout;
@@ -367,7 +390,7 @@ namespace gmx::client
 			if (!factory)
 				return;
 			const auto* vtable = Field<const std::uintptr_t*>(factory, 0);
-			std::string_view name = reinterpret_cast<FactoryGetNameFn>(vtable[layout.factoryGetNameSlot])(factory);
+			auto name = FunctionName(function);
 			const auto* table = reinterpret_cast<FactoryGetUnpackFn>(vtable[layout.factoryGetUnpackSlot])(factory);
 			for (const auto* entry = table; entry && Field<const char*>(entry, 0); entry += layout.unpackEntrySize)
 			{
@@ -388,7 +411,7 @@ namespace gmx::client
 			}
 		}
 
-		ControlPointRoles DefinitionRoles(const std::byte* definition)
+		const KnownRoles& DefinitionRoles(const std::byte* definition)
 		{
 			auto& state = Client();
 			const auto& layout = state.layout;
@@ -401,7 +424,7 @@ namespace gmx::client
 			// a reloaded definition has new lists
 			auto known = state.roles.find(definition);
 			if (known != state.roles.end() && known->second.lists == now.lists)
-				return known->second.roles;
+				return known->second;
 			for (const auto& [functions, count] : now.lists)
 			{
 				for (int i = 0; functions && i < count; ++i)
@@ -410,8 +433,15 @@ namespace gmx::client
 						AddFunctionRoles(function, now.roles);
 				}
 			}
-			state.roles[definition] = now;
-			return now.roles;
+			// the first list is m_Operators
+			const auto& [operators, operatorCount] = now.lists[0];
+			for (int i = 0; operators && i < operatorCount; ++i)
+			{
+				const auto* function = static_cast<const std::byte* const*>(operators)[i];
+				if (function && FunctionName(function) == PositionLock)
+					now.locks.push_back(i);
+			}
+			return state.roles[definition] = std::move(now);
 		}
 
 		void AddCollectionRoles(const std::byte* collection, ControlPointRoles& roles)
@@ -419,7 +449,7 @@ namespace gmx::client
 			const auto& layout = Client().layout;
 			if (const auto* definition = Field<const std::byte*>(collection, layout.definition))
 			{
-				auto own = DefinitionRoles(definition);
+				const auto& own = DefinitionRoles(definition).roles;
 				roles.values |= own.values;
 				roles.positions |= own.positions;
 			}
@@ -526,6 +556,29 @@ namespace gmx::client
 			}
 		}
 
+		/// Where its position locks last saw their control points. Left behind, they'd carry every particle off by the step
+		void ShiftLocks(std::byte* collection, const std::byte* definition, const math::Vector3d& delta)
+		{
+			const auto& layout = Client().layout;
+			auto* contexts = Field<std::byte*>(collection, layout.contextData);
+			const auto* offsets = Field<const std::size_t*>(definition, layout.operatorContexts);
+			int count = Field<int>(definition, layout.operatorContexts + layout.vectorSize);
+			if (!contexts || !offsets)
+				return;
+			for (int lock : DefinitionRoles(definition).locks)
+			{
+				if (lock >= count)
+					continue;
+				auto* context = contexts + offsets[lock];
+				// it hasn't run yet
+				if (Field<math::Vector3f>(context, layout.lockPosition) == math::Vector3f{})
+					continue;
+				Shift(context, layout.lockPosition, delta);
+				for (std::size_t axis = 0; axis < 3; ++axis)
+					ShiftFloat(Field<float>(context, layout.lockTranslation[axis]), delta[axis]);
+			}
+		}
+
 		/// false for a collection that isn't in world space. values: control points that aren't positions
 		bool ShiftCollection(std::byte* collection, const math::Vector3d& delta, std::uint64_t values)
 		{
@@ -539,6 +592,8 @@ namespace gmx::client
 				ShiftAttribute(collection, layout.attributes, layout.strides, attribute, count, delta);
 				ShiftAttribute(collection, layout.initialAttributes, layout.initialStrides, attribute, count, delta);
 			}
+			if (definition)
+				ShiftLocks(collection, definition, delta);
 			int highest = std::min(Field<int>(collection, layout.highestControlPoint), MaxControlPoint);
 			for (int point = 0; point <= highest; ++point)
 			{
@@ -718,7 +773,8 @@ namespace gmx::client
 		for (const auto* pattern : {&sites::UpdateAllEffectsLayout, &sites::UpdateAllEffectsBindingLayout,
 				 &sites::RecalculateBoundingBoxLayout, &sites::RemoveEffectLayout, &sites::RecomputeBoundsLayout,
 				 &sites::RecomputeBoundsAttributesLayout, &sites::SetControlPointLayout, &sites::UpdateTempEntBeamsLayout,
-				 &sites::ReadFunctionListsLayout, &sites::CreateInstanceLayout})
+				 &sites::ReadFunctionListsLayout, &sites::CreateInstanceLayout, &sites::OperatorContextLayout,
+				 &sites::PositionLockLayout})
 		{
 			auto found = FindEvery(image.code, *pattern);
 			if (!found)

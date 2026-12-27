@@ -10,12 +10,14 @@ namespace gmx::lua
 {
 	namespace
 	{
+		// The limits are WorldLimit as a number: an addon can set MIN_COORD_FLOAT and MAX_COORD_FLOAT back to the stock ones
+
 		// Wiremod: WireLib.clampPos, behind E2's setPos, propSpawn, holoCreate, holoPos and the rest
 		constexpr std::array WireShared{
 			SourceEdit{"local minx, miny, minz = -16384, -16384, -16384",
-				"local minx, miny, minz = MIN_COORD_FLOAT or -16384, MIN_COORD_FLOAT or -16384, MIN_COORD_FLOAT or -16384"},
+				"local minx, miny, minz = -8589934592, -8589934592, -8589934592"},
 			SourceEdit{"local maxx, maxy, maxz = 16384, 16384, 16384",
-				"local maxx, maxy, maxz = MAX_COORD_FLOAT or 16384, MAX_COORD_FLOAT or 16384, MAX_COORD_FLOAT or 16384"},
+				"local maxx, maxy, maxz = 8589934592, 8589934592, 8589934592"},
 		};
 
 		constexpr std::array WireCameraController{
@@ -40,9 +42,9 @@ namespace gmx::lua
 		// Vectors in net.writeTable and bit.tableToString go as doubles under a type of their own (200), so strings
 		// saved with float vectors still read back
 		constexpr std::array StarfallLib{
-			SourceEdit{"math_Clamp(pos[1], -16384, 16384)", "math_Clamp(pos[1], MIN_COORD_FLOAT or -16384, MAX_COORD_FLOAT or 16384)"},
-			SourceEdit{"math_Clamp(pos[2], -16384, 16384)", "math_Clamp(pos[2], MIN_COORD_FLOAT or -16384, MAX_COORD_FLOAT or 16384)"},
-			SourceEdit{"math_Clamp(pos[3], -16384, 16384)", "math_Clamp(pos[3], MIN_COORD_FLOAT or -16384, MAX_COORD_FLOAT or 16384)"},
+			SourceEdit{"math_Clamp(pos[1], -16384, 16384)", "math_Clamp(pos[1], -8589934592, 8589934592)"},
+			SourceEdit{"math_Clamp(pos[2], -16384, 16384)", "math_Clamp(pos[2], -8589934592, 8589934592)"},
+			SourceEdit{"math_Clamp(pos[3], -16384, 16384)", "math_Clamp(pos[3], -8589934592, 8589934592)"},
 			SourceEdit{"ss:writeInt8(TYPE_VECTOR) for i=1, 3 do ss:writeFloat(x[i]) end end",
 				"ss:writeInt8(200) for i=1, 3 do ss:writeDouble(x[i]) end end"},
 			SourceEdit{"stringtotypefuncs[TYPE_VECTOR] = function() return Vector(ss:readFloat(), ss:readFloat(), ss:readFloat()) end",

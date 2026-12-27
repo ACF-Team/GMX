@@ -77,6 +77,7 @@ if(WIN32)
 		lua/userdata_binary_tests.cpp
 		lua/vector_library_tests.cpp
 		server/server_binary_tests.cpp
+		vphysics/level_physics_tests.cpp
 		vphysics/vphysics_binary_tests.cpp
 	)
 endif()

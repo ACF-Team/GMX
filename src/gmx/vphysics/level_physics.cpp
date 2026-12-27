@@ -1690,6 +1690,86 @@ namespace gmx::vphysics
 					return true;
 			}
 		}
+
+		/// Lets go of what was made in the state's environment. gone: vphysics destroyed it
+		void ForgetEnvironment(State& state, bool gone)
+		{
+			ForgetActivity(state);
+			// it took its objects with it, not the collides they were made from
+			if (gone)
+			{
+				auto* collision = PhysicsInterfaces().collision;
+				auto destroy = [&](void* collide) { Virtual<void (*)(void*, void*)>(collision, PhysicsSlots().destroyCollide)(collision, collide); };
+				for (const auto& placement : state.placements)
+				{
+					if (placement.fluid)
+						RemoveClientFluid(placement.fluid);
+					if (placement.owned && placement.collide)
+						destroy(placement.collide);
+				}
+				for (const auto& retired : state.retired)
+				{
+					if (retired.owned && retired.collide)
+						destroy(retired.collide);
+				}
+				state.shapes.reset();
+			}
+			state.placements.clear();
+			state.placed = false;
+			state.pending.clear();
+			state.retired.clear();
+			state.level.reset();
+			state.worldEntity = nullptr;
+			state.environment = nullptr;
+		}
+
+		using DestroyEnvironmentFn = void (*)(void* physics, void* environment);
+
+		struct DestroyEnvironmentHook
+		{
+			std::optional<Detour> detour;
+			DestroyEnvironmentFn original = nullptr;
+			bool tried = false;
+		};
+
+		DestroyEnvironmentHook& DestroyingEnvironments()
+		{
+			static DestroyEnvironmentHook hook;
+			return hook;
+		}
+
+		/// IPhysics::DestroyEnvironment. The next environment can be made at the same address
+		void DestroyEnvironmentDetour(void* physics, void* environment)
+		{
+			DestroyingEnvironments().original(physics, environment);
+			for (bool client : {false, true})
+			{
+				auto& state = Current(client);
+				if (!environment || environment != state.environment)
+					continue;
+				ForgetEnvironment(state, true);
+				if (client)
+					TrackClientEnvironment(nullptr);
+			}
+		}
+
+		void HookDestroyEnvironment(void* physics)
+		{
+			auto& hook = DestroyingEnvironments();
+			if (hook.tried)
+				return;
+			hook.tried = true;
+			auto* function = (*static_cast<void* const* const*>(physics))[PhysicsSlots().destroyEnvironment];
+			// out of GMX's switch: a level's environment can go after GMX is off
+			Detour::SwitchRole role(false);
+			auto detour = Detour::Create(function, reinterpret_cast<void*>(&DestroyEnvironmentDetour));
+			if (!detour)
+				return Log::Warning("level physics: {}", detour.error());
+			hook.original = detour->Original<DestroyEnvironmentFn>();
+			if (auto enabled = detour->Enable(); !enabled)
+				return Log::Warning("level physics: {}", enabled.error());
+			hook.detour.emplace(std::move(*detour));
+		}
 	}
 
 	void SetClientEnvironment(void* const* global)
@@ -1744,6 +1824,7 @@ namespace gmx::vphysics
 		if (!interfaces.physics || !known)
 			return;
 		const auto& slots = *known;
+		HookDestroyEnvironment(interfaces.physics);
 		auto* global = clientEnvironmentGlobal.load();
 		auto* clientEnvironment = global ? *global : nullptr;
 		void* environment = nullptr;
@@ -1764,29 +1845,7 @@ namespace gmx::vphysics
 		}
 		if (environment != state.environment)
 		{
-			ForgetActivity(state);
-			// a gone environment took its objects with it, not the collides they were made from
-			if (state.environment && !Active(interfaces.physics, state.environment))
-			{
-				auto destroy = [&](void* collide) { Virtual<void (*)(void*, void*)>(interfaces.collision, PhysicsSlots().destroyCollide)(interfaces.collision, collide); };
-				for (const auto& placement : state.placements)
-				{
-					if (placement.owned && placement.collide)
-						destroy(placement.collide);
-				}
-				for (const auto& retired : state.retired)
-				{
-					if (retired.owned && retired.collide)
-						destroy(retired.collide);
-				}
-				state.shapes.reset();
-			}
-			state.placements.clear();
-			state.placed = false;
-			state.pending.clear();
-			state.retired.clear();
-			state.level.reset();
-			state.worldEntity = nullptr;
+			ForgetEnvironment(state, state.environment && !Active(interfaces.physics, state.environment));
 			state.environment = environment;
 			if (client)
 				TrackClientEnvironment(environment);

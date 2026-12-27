@@ -23,6 +23,7 @@ namespace gmx::vphysics
 					Fatal(got.error());
 				into = *got;
 			};
+			take(sites::DestroyEnvironmentSlot, taken.destroyEnvironment);
 			take(sites::GetActiveEnvironmentByIndexSlot, taken.getActiveEnvironmentByIndex);
 			take(sites::CreatePolyObjectStaticSlot, taken.createPolyObjectStatic);
 			take(sites::DestroyObjectSlot, taken.destroyObject);

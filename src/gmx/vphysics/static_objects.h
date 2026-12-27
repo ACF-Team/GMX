@@ -10,6 +10,7 @@ namespace gmx::vphysics
 	/// IPhysicsSurfaceProps, IPhysicsObject
 	struct InterfaceSlots
 	{
+		int destroyEnvironment = 0;
 		int getActiveEnvironmentByIndex = 0;
 		int createPolyObjectStatic = 0;
 		int destroyObject = 0;

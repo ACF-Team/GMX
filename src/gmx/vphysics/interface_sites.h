@@ -7,6 +7,7 @@
 
 namespace gmx::vphysics::sites
 {
+	inline constexpr Value<int> DestroyEnvironmentSlot = Value<int>("IPhysics::DestroyEnvironment slot").With(Windows64, 6).With(LinuxDev64, 6);
 	inline constexpr Value<int> GetActiveEnvironmentByIndexSlot = Value<int>("IPhysics::GetActiveEnvironmentByIndex slot").With(Windows64, 7).With(LinuxDev64, 7);
 	inline constexpr Value<int> CreatePolyObjectStaticSlot = Value<int>("IPhysicsEnvironment::CreatePolyObjectStatic slot").With(Windows64, 8).With(LinuxDev64, 9);
 	inline constexpr Value<int> DestroyObjectSlot = Value<int>("IPhysicsEnvironment::DestroyObject slot").With(Windows64, 10).With(LinuxDev64, 11);

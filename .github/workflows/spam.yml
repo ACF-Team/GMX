@@ -1,0 +1,26 @@
+name: Spam
+
+# Hides comments and issues from outside the project that tell people to run a command or a download (.github/spam)
+on:
+  issue_comment:
+    types: [created, edited]
+  issues:
+    types: [opened, edited]
+
+permissions:
+  contents: read
+  issues: write
+  pull-requests: write
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: .github/spam
+          persist-credentials: false
+      - run: python3 .github/spam/check.py
+        env:
+          GITHUB_TOKEN: ${{ github.token }}

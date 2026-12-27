@@ -10,6 +10,8 @@ on:
     # nothing of these is in a release
     paths-ignore:
       - "**.md"
+      - ".github/spam/**"
+      - ".github/workflows/**"
     tags:
       - "[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]"
 

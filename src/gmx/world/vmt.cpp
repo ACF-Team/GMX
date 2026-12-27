@@ -82,6 +82,25 @@ namespace gmx::world
 			}
 			return at + 1;
 		}
+
+		/// Whether a block is one the game takes the keys of on DirectX 9.5, as ">=dx90" or ">dx80"
+		bool IsForThisDirectX(std::string_view name)
+		{
+			constexpr int Level = 95;
+			if (!name.starts_with('>'))
+				return false;
+			name.remove_prefix(1);
+			const bool same = name.starts_with('=');
+			if (same)
+				name.remove_prefix(1);
+			if (!name.starts_with("dx"))
+				return false;
+			name.remove_prefix(2);
+			int level = 0;
+			if (std::from_chars(name.data(), name.data() + name.size(), level).ec != std::errc{})
+				return false;
+			return same ? Level >= level : Level > level;
+		}
 	}
 
 	std::optional<std::string_view> Vmt::Get(std::string_view key) const
@@ -121,6 +140,13 @@ namespace gmx::world
 		out.shader = Lower(tokens[0]);
 		std::map<std::string, std::map<std::string, std::string, std::less<>>, std::less<>> blocks;
 		ReadBlock(tokens, 2, out.parameters, &blocks);
+		for (const auto& [name, block] : blocks)
+		{
+			if (!IsForThisDirectX(name))
+				continue;
+			for (const auto& [key, value] : block)
+				out.parameters[key] = value;
+		}
 		if (out.shader == "patch")
 		{
 			if (auto include = out.parameters.find("include"); include != out.parameters.end())

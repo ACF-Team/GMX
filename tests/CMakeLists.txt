@@ -57,6 +57,7 @@ add_executable(gmx_tests
 	world/sun_path_tests.cpp
 	world/triangle_mesh_tests.cpp
 	world/sky_cube_tests.cpp
+	world/vmt_tests.cpp
 	world/vtf_tests.cpp
 )
 

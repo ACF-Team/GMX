@@ -6,8 +6,9 @@
 #include <string>
 #include <string_view>
 
-// A VMT material: its shader and parameters. Keys are lower case, blocks inside it (proxies) are left out. A patch
-// material names the material it includes, and its insert and replace blocks are its parameters
+// A VMT material: its shader and parameters. Keys are lower case. Blocks inside it (proxies) are left out, except those
+// for a DirectX the game runs as (">=dx90"). A patch material names the material it includes, and its insert and replace
+// blocks are its parameters
 
 namespace gmx::world
 {

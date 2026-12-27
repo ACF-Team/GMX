@@ -423,4 +423,8 @@ public:
 
 	// Major and minor version of the installed Vulkan and of the card's. False without a device
 	virtual bool VulkanVersions( int installed[2], int card[2] ) = 0;
+
+	// Whether water reflections only have to have what the map's water shows of them (gmx_narrow_reflections): not while
+	// anything else is drawn with one. Main thread
+	virtual bool NarrowsReflections() = 0;
 };

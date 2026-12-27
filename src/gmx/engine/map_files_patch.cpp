@@ -119,6 +119,8 @@ namespace gmx::engine
 			std::mutex reading;
 			/// The GMX map of either kind the engine opened last, and where its stock lumps are
 			std::optional<PendingLevel> stockMap;
+			/// The stock map it opened last
+			std::string lastStock;
 			std::atomic<DefaultCubemapMaker> makeCubemap = nullptr;
 		};
 
@@ -439,6 +441,7 @@ namespace gmx::engine
 				std::scoped_lock lock(state.mutex);
 				state.stockMap = map;
 				state.lastOpened = std::move(map);
+				state.lastStock.clear();
 				return std::nullopt;
 			}
 			auto data = ReadIfGmx(fileSystem, path, pathId);
@@ -449,6 +452,7 @@ namespace gmx::engine
 				{
 					state.lastOpened.reset();
 					state.stockMap.reset();
+					state.lastStock = "maps/" + *name + ".bsp";
 				}
 				return std::nullopt;
 			}
@@ -465,6 +469,7 @@ namespace gmx::engine
 			}
 			state.lastOpened.reset();
 			state.stockMap = PendingLevel{fileSystem, *name, known->second.stockPath, std::nullopt, false};
+			state.lastStock.clear();
 			return known->second.stockPath;
 		}
 
@@ -565,6 +570,13 @@ namespace gmx::engine
 		auto& state = Current();
 		std::scoped_lock lock(state.mutex);
 		return state.stockMap ? state.stockMap->name : std::string{};
+	}
+
+	std::string LastOpenedStockMap()
+	{
+		auto& state = Current();
+		std::scoped_lock lock(state.mutex);
+		return state.lastStock;
 	}
 
 	std::filesystem::path CacheFolder(void* fileSystem)

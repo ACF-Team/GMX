@@ -1597,6 +1597,7 @@ private:
 
 	// Interface for the D3DXMatrixStack
 	ID3DXMatrixStack*	m_pMatrixStack[NUM_MATRIX_MODES];
+	ShaderAPITextureHandle_t m_hWaterReflection = INVALID_SHADERAPI_TEXTURE_HANDLE;
 	matrix3x4_t			m_boneMatrix[NUM_MODEL_TRANSFORMS];
 	int					m_maxBoneLoaded;
 
@@ -6902,6 +6903,14 @@ void CShaderAPIDx8::SetTextureState( Sampler_t sampler, ShaderAPITextureHandle_t
 void CShaderAPIDx8::BindTexture( Sampler_t sampler, ShaderAPITextureHandle_t textureHandle )
 {
 	LOCK_SHADERAPI();
+	if ( textureHandle == m_hWaterReflection && textureHandle != INVALID_SHADERAPI_TEXTURE_HANDLE )
+	{
+		D3DXMATRIX identity;
+		D3DXMatrixIdentity( &identity );
+		// the map's water is in place already and in perspective
+		if ( g_bOwnMesh || GetTransform( MATERIAL_PROJECTION )._34 == 0.0f || memcmp( &GetTransform( MATERIAL_MODEL ), &identity, sizeof( identity ) ) != 0 )
+			GmxReflectionUsed();
+	}
 	SetTextureState( sampler, textureHandle );
 }
 
@@ -7248,6 +7257,8 @@ void CShaderAPIDx8::CreateTextures(
 
 	// Create a set of texture handles
 	CreateTextureHandles( pHandles, count );
+	if ( pDebugName && !V_stricmp( pDebugName, "_rt_waterreflection" ) )
+		m_hWaterReflection = pHandles[0];
 	Texture_t **arrTxp = ( Texture_t ** ) stackalloc( count * sizeof( Texture_t * ) );
 
 	unsigned short usSetFlags = 0;

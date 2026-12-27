@@ -6,6 +6,7 @@
 #include "gmx/client/game_drawing.h"
 #include "gmx/client/model_lighting_patch.h"
 #include "gmx/client/sea_water.h"
+#include "gmx/client/water_reflections.h"
 #include "gmx/client/sky_cubemap.h"
 #include "gmx/vphysics/level_physics.h"
 #include "gmx/engine/double_queries.h"
@@ -536,6 +537,7 @@ namespace gmx::client
 			engine::ForgetReceived();
 			state.player.reset();
 			state.levelInit(self, map);
+			ReadReflectingWater();
 		}
 
 		/// A remote server's level goes with the client's. A local server's stays until the next map: the server uses it
@@ -645,6 +647,7 @@ namespace gmx::client
 			return renderer;
 		if (auto water = InstallSeaWater(); !water)
 			return water;
+		InstallWaterReflections();
 		state.image = image;
 		Log::Info("client frame: m_vecOrigin +{:#x}, m_vecAbsOrigin +{:#x}, move parent +{:#x}", binary->localOrigin,
 			binary->absOrigin, binary->moveParent);

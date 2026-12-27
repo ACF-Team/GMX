@@ -1292,6 +1292,11 @@ void GmxDeviceMade( CVkDevice *pDevice );
 void GmxDeviceGone( CVkDevice *pDevice );
 void GmxBeforePresent( CVkDevice *pDevice );
 void GmxDeviceReset();
+
+// A mesh of its own is being drawn, a model or one of Lua's. The map's surfaces never are
+extern bool g_bOwnMesh;
+// Something else is drawn with the water's reflection
+void GmxReflectionUsed();
 void GmxCommitViewport();
 void GmxTextureMade( CVkTexture *pTexture );
 

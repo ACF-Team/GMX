@@ -58,6 +58,20 @@ namespace gmx::engine
 	};
 	void SetWaterQueries(const WaterQueries& queries);
 
+	/// The view a water's reflection is drawn from, or the 3D skybox in it
+	struct ReflectedView
+	{
+		/// The main view's eye and the leaf it's in
+		math::Vector3d mainEye;
+		int mainLeaf = -1;
+		/// The reflection's own, or the skybox's
+		math::Vector3d eye;
+		math::Frustum frustum;
+	};
+	/// Before what's in a reflection is looked up: gives a frustum to look it up in, or false for the view's own. Main
+	/// thread
+	void SetReflectionNarrower(bool (*narrow)(const ReflectedView& view, math::Frustum& narrowed));
+
 	struct ClientViewSites
 	{
 		/// CM_PointLeafnum
@@ -69,6 +83,8 @@ namespace gmx::engine
 		/// CRender::BuildWorldLists, DrawWorldLists
 		std::uintptr_t buildWorldLists = 0;
 		std::uintptr_t drawWorldLists = 0;
+		/// CRender::OverrideViewFrustum. 0 when it isn't found
+		std::uintptr_t overrideFrustum = 0;
 		/// CEngineClient::IsSkyboxVisibleFromPoint
 		std::uintptr_t skyboxVisible = 0;
 		/// R_DrawSkyBox

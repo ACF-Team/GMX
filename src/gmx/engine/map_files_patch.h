@@ -34,6 +34,8 @@ namespace gmx::engine
 
 	/// The GMX map of either kind the engine opened last, empty when that was another map
 	std::string LastOpenedGmxMap();
+	/// The stock map the engine opened last, as "maps/x.bsp". Empty when that was a GMX map
+	std::string LastOpenedStockMap();
 
 	/// The game's IFileSystem and its IBaseFileSystem: through CreateInterface where it's registered, else the one the
 	/// patch's hooks have seen (64-bit Linux's dedicated server keeps it to itself). Null before either

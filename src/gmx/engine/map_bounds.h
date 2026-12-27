@@ -4,6 +4,7 @@
 
 #include <cstdint>
 #include <optional>
+#include <string>
 
 namespace gmx::engine
 {
@@ -15,6 +16,9 @@ namespace gmx::engine
 
 	/// How many maps have loaded, to tell one load from the next
 	std::uint64_t MapLoads();
+
+	/// The stock map that loaded last, as "maps/x.bsp". Empty for a GMX map
+	std::string StockMapFile();
 
 	/// Outside the map's bounds, where there's no world
 	bool OutsideMap(const partition::Bounds& box);

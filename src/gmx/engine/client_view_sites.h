@@ -39,6 +39,15 @@ namespace gmx::engine::sites
 		.WithSlot(Windows64, 8)
 		.WithSignature(Windows64, "4C 8B 4C 24 28 48 8B CA 41 8B D0 0F 28 D3 E9");
 	inline constexpr Value<int> RenderViewOriginSlot = Value<int>("CRender::ViewOrigin slot").With(Windows64, 9);
+	/// OverrideViewFrustum(planes): g_Frustum until the view's popped (0x1800edc40 in 2026.09.17 as Steam updated it on
+	/// 2026-12-03)
+	inline constexpr Site OverrideViewFrustum = Site("CRender::OverrideViewFrustum")
+		.InVTable("CRender")
+		.WithSlot(Windows64, 29)
+		.WithSignature(Windows64, "48 89 5C 24 08 48 89 6C 24 10 48 89 74 24 18 48 89 7C 24 20 41 56 48 83 EC 30 0F 29 74 24 20 48 8D 35 ?? ?? ?? ?? F3 0F 10 35 ?? ?? ?? ?? 48 8D 5A 08 48 8D 2D ?? ?? ?? ?? 41 BE 06 00 00 00");
+	/// IMatRenderContext::GetRenderTarget, and ITexture::GetName
+	inline constexpr Value<int> GetRenderTargetSlot = Value<int>("IMatRenderContext::GetRenderTarget slot").With(Windows64, 5);
+	inline constexpr Value<int> TextureNameSlot = Value<int>("ITexture::GetName slot").With(Windows64, 0);
 
 	/// R_RecursiveWorldNode (0x1800f7210 in 2026.09.17) culling a node: R_CullNode(&g_Frustum, node, &clipFlags)
 	inline constexpr Site Frustum = Site("R_RecursiveWorldNode's frustum")

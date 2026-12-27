@@ -3320,7 +3320,9 @@ void CMeshDX8::DrawInternal( CPrimList *pLists, int nLists )
 	s_FirstVertex = 0;
 	s_NumVertices = m_pVertexBuffer->VertexCount();
 
+	g_bOwnMesh = true;
 	DrawMesh();
+	g_bOwnMesh = false;
 }
 
 

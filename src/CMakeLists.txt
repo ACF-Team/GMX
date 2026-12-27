@@ -35,6 +35,7 @@ add_library(gmx_level STATIC
 	gmx/world/pakfile.cpp
 	gmx/world/studio_model.cpp
 	gmx/world/triangle_mesh.cpp
+	gmx/world/map_water.cpp
 	gmx/world/vmt.cpp
 	gmx/world/vtf.cpp
 )
@@ -213,6 +214,7 @@ if(WIN32)
 		gmx/client/shader_detail_patch.cpp
 		gmx/engine/client_view_patch.cpp
 		gmx/client/sea_water.cpp
+		gmx/client/water_reflections.cpp
 		gmx/client/sun_shadows_patch.cpp
 		gmx/engine/steam_packets_patch.cpp
 	)

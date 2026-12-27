@@ -60,6 +60,7 @@ namespace gmx::engine
 		using LeavesAlongRayFn = bool (*)(void* self, const std::byte* ray, void* enumerator, std::intptr_t context);
 		using BuildWorldListsFn = void (*)(void* self, void* list, std::byte* info, int forceViewLeaf, const void* visData,
 			bool shadowDepth, float* waterHeight);
+		using OverrideFrustumFn = void (*)(void* self, const math::FrustumPlane* planes);
 		using DrawWorldListsFn = void (*)(void* self, void* list, unsigned long flags, float waterZAdjust, std::uintptr_t extra);
 		using SkyboxVisibleFn = int (*)(void* self, const float* point);
 		using SetFogVolumeStateFn = void (*)(int fogVolume, bool useHeightFog);
@@ -79,6 +80,8 @@ namespace gmx::engine
 		struct Layout
 		{
 			int viewOriginSlot = 0;
+			int getRenderTargetSlot = 0;
+			int textureNameSlot = 0;
 			std::ptrdiff_t planeSize = 0;
 			std::ptrdiff_t planeDistance = 0;
 			int getRenderContextSlot = 0;
@@ -113,6 +116,8 @@ namespace gmx::engine
 					missing = got.error();
 			};
 			take(sites::RenderViewOriginSlot, layout.viewOriginSlot);
+			take(sites::GetRenderTargetSlot, layout.getRenderTargetSlot);
+			take(sites::TextureNameSlot, layout.textureNameSlot);
 			take(sites::FrustumPlaneSize, layout.planeSize);
 			take(sites::FrustumPlaneDistance, layout.planeDistance);
 			take(sites::GetRenderContextSlot, layout.getRenderContextSlot);
@@ -149,6 +154,7 @@ namespace gmx::engine
 			LeavesAlongRayFn leavesAlongRay = nullptr;
 			BuildWorldListsFn buildWorldLists = nullptr;
 			DrawWorldListsFn drawWorldLists = nullptr;
+			OverrideFrustumFn overrideFrustum = nullptr;
 			SkyboxVisibleFn skyboxVisible = nullptr;
 			DrawSkyBoxFn drawSkyBox = nullptr;
 			PointContentsFn pointContents = nullptr;
@@ -162,6 +168,9 @@ namespace gmx::engine
 			SetFogVolumeStateFn setFogVolumeState = nullptr;
 			BoxInWaterFn boxInWater = nullptr;
 			WaterQueries water;
+			bool (*narrowReflection)(const ReflectedView& view, math::Frustum& narrowed) = nullptr;
+			/// The view that asked for its water last, when it's over some
+			std::optional<math::Vector3d> overWater;
 			/// CWorldRenderList: whether sky is in view
 			std::ptrdiff_t skyVisible = 0;
 			/// The open leaf, -1 until found for this map
@@ -207,6 +216,11 @@ namespace gmx::engine
 	void SetWaterQueries(const WaterQueries& queries)
 	{
 		Current().water = queries;
+	}
+
+	void SetReflectionNarrower(bool (*narrow)(const ReflectedView& view, math::Frustum& narrowed))
+	{
+		Current().narrowReflection = narrow;
 	}
 
 	std::optional<math::Frustum> ViewFrustum()
@@ -478,11 +492,62 @@ namespace gmx::engine
 			std::array<float, FrustumPlanes> savedDistances_{};
 		};
 
+		void* RenderContext();
+
+		/// Whether what's drawn goes into the water's reflection
+		bool DrawsReflection()
+		{
+			const auto& layout = Current().layout;
+			auto* context = RenderContext();
+			if (!context)
+				return false;
+			using GetRenderTargetFn = void* (*)(void* self);
+			auto* target = (*reinterpret_cast<GetRenderTargetFn**>(context))[layout.getRenderTargetSlot](context);
+			using ReleaseFn = int (*)(void* self);
+			(*reinterpret_cast<ReleaseFn**>(context))[layout.releaseSlot](context);
+			if (!target)
+				return false;
+			using GetNameFn = const char* (*)(void* self);
+			const char* name = (*reinterpret_cast<GetNameFn**>(target))[layout.textureNameSlot](target);
+			return name && _stricmp(name, "_rt_waterreflection") == 0;
+		}
+
+		/// The reflection's lists, and its entities after them, are looked up in the part of it that's seen. The 3D skybox in
+		/// it comes first, drawn into the reflection already. waterHeight is only the reflection's
+		void NarrowReflection(void* self, const float* waterHeight)
+		{
+			auto& state = Current();
+			if (!state.narrowReflection || !state.overrideFrustum || !state.overWater || (!waterHeight && !DrawsReflection()))
+				return;
+			const auto eye = DoubleAt(ViewOriginOf(self));
+			const auto& over = *state.overWater;
+			if (waterHeight)
+			{
+				const math::Vector3d mirrored{over.x, over.y, 2.0 * *waterHeight - over.z};
+				const auto off = eye - mirrored;
+				if (math::Dot(off, off) > 1.0)
+					return;
+			}
+			auto frustum = ViewFrustum();
+			if (!frustum)
+				return;
+			auto at = mirror::Narrow(over);
+			const float point[3] = {at.x, at.y, at.z};
+			math::Frustum narrowed;
+			if (!state.narrowReflection({over, state.pointLeaf(point), eye, *frustum}, narrowed))
+				return;
+			// VPlane is a FrustumPlane
+			state.overrideFrustum(self, narrowed.data());
+		}
+
 		void BuildWorldListsHook(void* self, void* list, std::byte* info, int forceViewLeaf, const void* visData, bool shadowDepth,
 			float* waterHeight)
 		{
 			auto& state = Current();
 			auto frame = ClientFrame();
+			// the map's water is in world space
+			if (!shadowDepth && (!frame || IsZero(*frame)))
+				NarrowReflection(self, waterHeight);
 			if (!frame)
 				return state.buildWorldLists(self, list, info, forceViewLeaf, visData, shadowDepth, waterHeight);
 			auto* view = ViewOriginOf(self);
@@ -634,6 +699,8 @@ namespace gmx::engine
 			stockLeaves = false;
 			auto* out = static_cast<std::byte*>(info);
 			const auto& layout = state.layout;
+			const bool over = Get<int>(out, layout.fogInfoVolume) != -1 && !Get<bool>(out, layout.fogInfoEyeIn);
+			state.overWater = over ? std::optional(DoubleAt(eye)) : std::nullopt;
 			ViewWater water;
 			if (Get<int>(out, layout.fogInfoVolume) != -1 || !state.water.seen || !state.water.seen(DoubleAt(eye), water))
 				return;
@@ -718,6 +785,10 @@ namespace gmx::engine
 			return std::unexpected(draw.error());
 		found.buildWorldLists = build->Address();
 		found.drawWorldLists = draw->Address();
+		if (auto override = sites::OverrideViewFrustum.Resolve(image))
+			found.overrideFrustum = override->Address();
+		else
+			Log::Warning("client view: reflections are drawn whole: {}", override.error());
 
 		auto visSetup = sites::VisSetup.Resolve(image);
 		if (!visSetup)
@@ -810,6 +881,7 @@ namespace gmx::engine
 		auto& state = Current();
 		state.layout = *layout;
 		state.skyVisible = sites->skyVisible;
+		state.overrideFrustum = reinterpret_cast<OverrideFrustumFn>(sites->overrideFrustum);
 		state.frustum = reinterpret_cast<std::byte*>(sites->frustum);
 		// through the trace patch's hook, which leaves a thread frame at the origin alone
 		state.pointContents = reinterpret_cast<PointContentsFn>(sites->pointContents);

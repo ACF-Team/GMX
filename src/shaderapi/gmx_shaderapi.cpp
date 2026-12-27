@@ -755,6 +755,19 @@ static ConVar gmx_detail_distance( "gmx_detail_distance", "1", FCVAR_ARCHIVE,
 
 static ConVar gmx_sky_quality( "gmx_sky_quality", "2", FCVAR_ARCHIVE, "Atmospheres on GMX maps: 0 none, 1 low, 2 medium, 3 high", true, 0.0f, true, 3.0f );
 
+static ConVar gmx_narrow_reflections( "gmx_narrow_reflections", "1", 0, "Only draw the part of a reflection the water shows" );
+
+// How long after something else was drawn with a reflection it can come back in, in seconds
+static const double REFLECTION_KEEP = 1.0;
+
+bool g_bOwnMesh = false;
+static std::atomic<double> s_flReflectionUsed = -REFLECTION_KEEP;
+
+void GmxReflectionUsed()
+{
+	s_flReflectionUsed = Plat_FloatTime();
+}
+
 class CGmxShaderApi : public IGmxShaderApi
 {
 public:
@@ -1007,6 +1020,11 @@ public:
 		card[0] = VK_API_VERSION_MAJOR( nCard );
 		card[1] = VK_API_VERSION_MINOR( nCard );
 		return true;
+	}
+
+	bool NarrowsReflections() override
+	{
+		return gmx_narrow_reflections.GetBool() && Plat_FloatTime() - s_flReflectionUsed > REFLECTION_KEEP;
 	}
 
 	void SetHazeByVertex( bool byVertex ) override

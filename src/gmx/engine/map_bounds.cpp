@@ -17,6 +17,7 @@ namespace gmx::engine
 		{
 			std::mutex mutex;
 			std::optional<partition::Bounds> map;
+			std::string stockFile;
 			std::atomic<std::uint64_t> loads = 0;
 		};
 
@@ -40,6 +41,7 @@ namespace gmx::engine
 		{
 			std::scoped_lock lock(state.mutex);
 			state.map = bounds;
+			state.stockFile = LastOpenedStockMap();
 		}
 		++state.loads;
 		auto level = LastOpenedLevel();
@@ -68,6 +70,13 @@ namespace gmx::engine
 	std::uint64_t MapLoads()
 	{
 		return Current().loads.load();
+	}
+
+	std::string StockMapFile()
+	{
+		auto& state = Current();
+		std::scoped_lock lock(state.mutex);
+		return state.stockFile;
 	}
 
 	bool OutsideMap(const partition::Bounds& box)

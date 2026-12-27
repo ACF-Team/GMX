@@ -638,7 +638,10 @@ namespace gmx::client
 			auto file = WorldspawnKey(*level, "detailvbsp").value_or("detail.vbsp");
 			auto bytes = ReadGameFile(file);
 			if (!bytes)
+			{
+				Log::Warning("map {}: its detailvbsp {} isn't there, no grass", level->name, file);
 				return;
+			}
 			auto root = world::ParseKeyValueTree(std::string_view(reinterpret_cast<const char*>(bytes->data()), bytes->size()));
 			const Node* details = root.children.empty() ? nullptr : &root.children.front();
 			if (!details)

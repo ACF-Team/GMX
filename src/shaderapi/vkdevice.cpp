@@ -651,6 +651,20 @@ void CVkDevice::Retire( bool bNow )
 	RetireWorld( false );
 }
 
+// For when there's no memory left. A map change lets go of the last map's textures as it makes the next one's
+bool CVkDevice::FreeGarbage()
+{
+	VK_LOCK();
+	if ( m_pActiveOcclusion || !( m_Garbage.Count() + m_Spares.Count() ) )
+		return false;
+	for ( const Spare_t &s : m_Spares )
+		DestroyLater( s.buffer, s.alloc );
+	m_Spares.RemoveAll();
+	WaitSubmission( Submit() );
+	Retire( true );
+	return true;
+}
+
 void CVkDevice::WaitSubmission( uint64_t n )
 {
 	VK_LOCK();
@@ -800,7 +814,10 @@ HRESULT CVkDevice::CreateTextureInternal( D3DRESOURCETYPE type, UINT w, UINT h, 
 	ai.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
 	if ( usage & ( D3DUSAGE_RENDERTARGET | D3DUSAGE_DEPTHSTENCIL ) )
 		ai.flags |= VMA_ALLOCATION_CREATE_DEDICATED_MEMORY_BIT;
-	if ( vmaCreateImage( m_Allocator, &ci, &ai, &pTex->m_Image, &pTex->m_Allocation, nullptr ) != VK_SUCCESS )
+	VkResult res = vmaCreateImage( m_Allocator, &ci, &ai, &pTex->m_Image, &pTex->m_Allocation, nullptr );
+	if ( res != VK_SUCCESS && FreeGarbage() )
+		res = vmaCreateImage( m_Allocator, &ci, &ai, &pTex->m_Image, &pTex->m_Allocation, nullptr );
+	if ( res != VK_SUCCESS )
 	{
 		pTex->m_Image = VK_NULL_HANDLE;
 		delete pTex;
@@ -1291,6 +1308,26 @@ void CVkDevice::FreeOldShadows()
 			pBuf->FreeShadow();
 		else
 			m_nShadowNext++;
+	}
+}
+
+// The same for textures. One that's locked again and again (a lightmap) keeps its copy, reading it back waits for the gpu
+void CVkDevice::FreeOldHosts()
+{
+	VK_LOCK();
+	const double flOld = Plat_FloatTime() - 3.0;
+	for ( int i = 0; i < 64 && m_Hosts.Count(); i++ )
+	{
+		if ( m_nHostNext >= m_Hosts.Count() )
+			m_nHostNext = 0;
+		CVkTexture *pTex = m_Hosts[m_nHostNext];
+		bool bKeep = pTex->m_flHostUse > flOld || pTex->m_nHostLocks > (int)( pTex->Layers() * pTex->m_nLevels ) || ( pTex->m_Usage & D3DUSAGE_DYNAMIC );
+		for ( UINT layer = 0; layer < pTex->Layers(); layer++ )
+			bKeep = bKeep || pTex->m_LockedMask[layer];
+		if ( bKeep )
+			m_nHostNext++;
+		else
+			pTex->FreeHost();
 	}
 }
 

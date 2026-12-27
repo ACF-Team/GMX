@@ -8903,7 +8903,9 @@ void CShaderAPIDx8::CopyRenderTargetToTextureEx( ShaderAPITextureHandle_t textur
 	Texture_t *pTexture = &GetTexture( textureHandle );
 	Assert( pTexture );
 	CVkTexture *pD3DTexture = (CVkTexture *)pTexture->GetTexture();
-	Assert( pD3DTexture );
+	// there was no memory for it
+	if ( !pD3DTexture )
+		return;
 
 #if !defined( _X360 )
 	CVkSurface* pRenderTargetSurface;
@@ -9127,7 +9129,9 @@ void CShaderAPIDx8::CopyTextureToRenderTargetEx( int nRenderTargetID, ShaderAPIT
 	Texture_t *pTexture = &GetTexture( textureHandle );
 	Assert( pTexture );
 	CVkTexture *pD3DTexture = (CVkTexture *)pTexture->GetTexture();
-	Assert( pD3DTexture );
+	// there was no memory for it
+	if ( !pD3DTexture )
+		return;
 
 #if !defined( _X360 )
 	CVkSurface* pRenderTargetSurface;
@@ -11823,6 +11827,8 @@ CVkSurface* CShaderAPIDx8::GetBackBufferImageHDR( Rect_t *pSrcRect, Rect_t *pDst
 				SMALL_BACK_BUFFER_SURFACE_WIDTH, SMALL_BACK_BUFFER_SURFACE_HEIGHT, 
 				desc.Format, D3DMULTISAMPLE_NONE, 0, TRUE, &m_pSmallBackBufferFP16TempSurface,
 				NULL );
+			if ( FAILED(hr) )
+				goto CleanUp;
 		}
 		pTmpSurface = m_pSmallBackBufferFP16TempSurface;
 #if POSIX
@@ -11916,7 +11922,10 @@ CVkSurface* CShaderAPIDx8::GetBackBufferImage( Rect_t *pSrcRect, Rect_t *pDstRec
 	hr = pRenderTarget->GetDesc( &desc );
 
 	if ( desc.Format == D3DFMT_A16B16G16R16F || desc.Format == D3DFMT_A32B32G32R32F )
+	{
+		pRenderTarget->Release();
 		return GetBackBufferImageHDR( pSrcRect, pDstRect, format );
+	}
 
 	CVkSurface *pSurfaceBits = NULL;
 	CVkSurface *pTmpSurface = NULL;
@@ -12021,6 +12030,7 @@ CleanUp:
 	{
 		pTmpSurface->Release();
 	}
+	pRenderTarget->Release();
 #else
 	Assert( 0 );
 #endif
@@ -12041,6 +12051,12 @@ void CShaderAPIDx8::CopyBitsFromHostSurface( CVkSurface* pSurfaceBits,
 	rect.right  = dstRect.x + dstRect.width; 
 	rect.top    = dstRect.y; 
 	rect.bottom = dstRect.y + dstRect.height;
+
+	// without memory for a render target the one before it is read, which can be smaller
+	D3DSURFACE_DESC desc;
+	pSurfaceBits->GetDesc( &desc );
+	if ( rect.left < 0 || rect.top < 0 || rect.right > (LONG)desc.Width || rect.bottom > (LONG)desc.Height )
+		return;
 
 	D3DLOCKED_RECT lockedRect;
 	HRESULT hr;

@@ -206,6 +206,7 @@ public:
 
 	// host copy for systemmem surfaces, also what Lock writes into before upload
 	unsigned char *HostLevel( UINT layer, UINT level, UINT *pPitch, UINT *pSlicePitch );
+	void FreeHost();
 
 private:
 	friend class CVkDevice;
@@ -238,6 +239,10 @@ private:
 	CUtlVector<unsigned char> m_Host;
 	unsigned char *m_pExternalHost;			// d3d9ex systemmem textures can wrap the caller's memory
 	CUtlVector<size_t> m_HostOffsets;			// per layer * level
+	unsigned int m_HostStale[6];				// levels per layer the image has something newer of
+	int m_nHost;								// in the device's m_Hosts, or -1
+	int m_nHostLocks;
+	double m_flHostUse;
 	unsigned int m_LockedMask[6];				// levels locked per layer
 	DWORD m_LockFlags[6][16];
 	D3DBOX m_LockRegion[6][16];
@@ -660,6 +665,8 @@ public:
 	// all of a static buffer to the CPU, waits for it
 	void ReadBuffer( CVkBuffer *pBuf, void *pOut );
 	void FreeOldShadows();
+	void FreeOldHosts();
+	bool FreeGarbage();
 
 	// GMX's world meshes (vkworld.cpp)
 	bool MakeWorldMesh( const void *pVertices, int nVertices, bool bBump, const unsigned int *pIndices, int nIndices, const GmxWorldPiece *pPieces, int nPieces, GmxWorldMesh &mesh );
@@ -975,8 +982,12 @@ private:
 	// the vertex streams a world draw has
 	static const uint32_t WORLD_OFFSET_STREAM = 13, WORLD_STREAM = 14;
 	friend class CVkBuffer;
+	friend class CVkTexture;
 	// buffers with an m_pShadow, and where FreeOldShadows goes on from
 	CUtlVector<CVkBuffer *> m_Shadows;
+	// the same for textures with an m_Host the image has too
+	CUtlVector<CVkTexture *> m_Hosts;
+	int m_nHostNext = 0;
 	// memory dynamic buffers discarded while the gpu had it, for the next discard once it doesn't: allocating it and
 	// giving it back takes the driver milliseconds
 	struct Spare_t

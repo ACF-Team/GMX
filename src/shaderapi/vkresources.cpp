@@ -44,6 +44,10 @@ CVkTexture::CVkTexture( CVkDevice *pDevice ) : m_pDevice( pDevice )
 	m_MultiSample = D3DMULTISAMPLE_NONE;
 	m_bAutoGen = false;
 	m_pExternalHost = nullptr;
+	memset( m_HostStale, 0, sizeof( m_HostStale ) );
+	m_nHost = -1;
+	m_nHostLocks = 0;
+	m_flHostUse = 0.0;
 	m_Image = VK_NULL_HANDLE;
 	m_Allocation = nullptr;
 	m_View[0] = m_View[1] = VK_NULL_HANDLE;
@@ -54,6 +58,7 @@ CVkTexture::CVkTexture( CVkDevice *pDevice ) : m_pDevice( pDevice )
 
 CVkTexture::~CVkTexture()
 {
+	FreeHost();
 	for ( CVkSurface *p : m_Surfaces )
 		delete p;
 	for ( VkImageView v : m_View )
@@ -118,8 +123,11 @@ unsigned char *CVkTexture::HostLevel( UINT layer, UINT level, UINT *pPitch, UINT
 		LevelSize( level, pPitch, pSlicePitch );
 		return m_pExternalHost;
 	}
+	m_flHostUse = Plat_FloatTime();
 	if ( !m_Host.Count() )
 	{
+		if ( !IsHostOnly() )
+			m_nHost = m_pDevice->m_Hosts.AddToTail( this );
 		size_t total = 0;
 		m_HostOffsets.SetCount( Layers() * m_nLevels );
 		for ( UINT l = 0; l < Layers(); l++ )
@@ -135,6 +143,18 @@ unsigned char *CVkTexture::HostLevel( UINT layer, UINT level, UINT *pPitch, UINT
 	}
 	LevelSize( level, pPitch, pSlicePitch );
 	return m_Host.Base() + m_HostOffsets[layer * m_nLevels + level];
+}
+
+void CVkTexture::FreeHost()
+{
+	m_Host.Purge();
+	memset( m_HostStale, 0xff, sizeof( m_HostStale ) );
+	if ( m_nHost < 0 )
+		return;
+	CUtlVector<CVkTexture *> &hosts = m_pDevice->m_Hosts;
+	hosts.Tail()->m_nHost = m_nHost;
+	hosts.FastRemove( m_nHost );
+	m_nHost = -1;
 }
 
 HRESULT CVkTexture::GetLevelDesc( UINT level, D3DSURFACE_DESC *pDesc )
@@ -218,6 +238,14 @@ HRESULT CVkTexture::Lock( UINT layer, UINT level, const RECT *pRect, const D3DBO
 	if ( m_LockedMask[layer] & ( 1u << level ) )
 		return D3DERR_INVALIDCALL;
 
+	// some lock only a part, or read what's there
+	m_nHostLocks++;
+	if ( !IsHostOnly() && ( m_HostStale[layer] & ( 1u << level ) ) )
+	{
+		m_HostStale[layer] &= ~( 1u << level );
+		if ( !( flags & D3DLOCK_DISCARD ) )
+			m_pDevice->ReadBack( this, layer, level, this, layer, level );
+	}
 	UINT pitch, slice;
 	unsigned char *p = HostLevel( layer, level, &pitch, &slice );
 
@@ -446,7 +474,10 @@ bool CVkBuffer::Allocate()
 	{
 		// the small heap the CPU can map would fill and spill to system memory, read across PCIe by every draw
 		ai.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
-		if ( vmaCreateBuffer( m_pDevice->Allocator(), &bi, &ai, &m_Buffer, &m_Allocation, &info ) != VK_SUCCESS )
+		VkResult res = vmaCreateBuffer( m_pDevice->Allocator(), &bi, &ai, &m_Buffer, &m_Allocation, &info );
+		if ( res != VK_SUCCESS && m_pDevice->FreeGarbage() )
+			res = vmaCreateBuffer( m_pDevice->Allocator(), &bi, &ai, &m_Buffer, &m_Allocation, &info );
+		if ( res != VK_SUCCESS )
 			return false;
 		return MakeShadow( false );
 	}

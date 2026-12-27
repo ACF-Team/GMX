@@ -337,6 +337,7 @@ HRESULT CVkDevice::Present( const RECT *pSourceRect, const RECT *pDestRect, HWND
 	VK_LOCK();
 	GmxBeforePresent( this );
 	FreeOldShadows();
+	FreeOldHosts();
 	FreeOldSwapchains();
 
 	Window_t &window = FindWindowFor( hDestWindowOverride );

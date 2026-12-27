@@ -190,6 +190,12 @@ bool CVkDevice::CreateSwapchain( Window_t &window )
 	pChain->mode = mode;
 	pChain->extent = extent;
 	pChain->nAcquire = 0;
+	// programs with several windows draw one only when it changes, and every one of those has to show
+	pChain->bSkips = !m_bVSync && !m_Windows.Count();
+	pChain->bAcquired = false;
+	pChain->image = 0;
+	VkFenceCreateInfo fci = { VK_STRUCTURE_TYPE_FENCE_CREATE_INFO };
+	vkCreateFence( m_Device, &fci, nullptr, &pChain->ready );
 	pChain->lastUse = 0;
 
 	uint32_t nImages = 0;
@@ -212,6 +218,9 @@ bool CVkDevice::CreateSwapchain( Window_t &window )
 
 void CVkDevice::FreeSwapchain( Swapchain_t *pChain )
 {
+	if ( pChain->bAcquired )
+		vkWaitForFences( m_Device, 1, &pChain->ready, VK_TRUE, 100000000 );
+	vkDestroyFence( m_Device, pChain->ready, nullptr );
 	for ( VkSemaphore s : pChain->renderDone )
 		vkDestroySemaphore( m_Device, s, nullptr );
 	for ( VkSemaphore s : pChain->acquired )
@@ -385,10 +394,22 @@ HRESULT CVkDevice::Present( const RECT *pSourceRect, const RECT *pDestRect, HWND
 	}
 	pChain = window.pChain;
 
-	VkSemaphore acquired = pChain->acquired[pChain->nAcquire];
-	pChain->nAcquire = ( pChain->nAcquire + 1 ) % pChain->acquired.Count();
-	uint32_t index;
-	VkResult res = vkAcquireNextImageKHR( m_Device, pChain->swapchain, UINT64_MAX, acquired, VK_NULL_HANDLE, &index );
+	// Some drivers hold the frames to the monitor without vsync too, when they can't take the screen
+	VkSemaphore acquired = VK_NULL_HANDLE;
+	uint32_t index = pChain->image;
+	VkResult res = VK_SUCCESS;
+	if ( !pChain->bSkips )
+	{
+		acquired = pChain->acquired[pChain->nAcquire];
+		pChain->nAcquire = ( pChain->nAcquire + 1 ) % pChain->acquired.Count();
+		res = vkAcquireNextImageKHR( m_Device, pChain->swapchain, UINT64_MAX, acquired, VK_NULL_HANDLE, &index );
+	}
+	else if ( !pChain->bAcquired )
+	{
+		res = vkAcquireNextImageKHR( m_Device, pChain->swapchain, 0, VK_NULL_HANDLE, pChain->ready, &index );
+		pChain->bAcquired = res == VK_SUCCESS || res == VK_SUBOPTIMAL_KHR;
+		pChain->image = index;
+	}
 	if ( res == VK_ERROR_OUT_OF_DATE_KHR || res == VK_ERROR_SURFACE_LOST_KHR || res == VK_ERROR_FULL_SCREEN_EXCLUSIVE_MODE_LOST_EXT )
 	{
 		window.bOutdated = true;
@@ -399,10 +420,22 @@ HRESULT CVkDevice::Present( const RECT *pSourceRect, const RECT *pDestRect, HWND
 		window.submissions[1] = Submit();
 		return D3D_OK;
 	}
+	if ( pChain->bSkips && ( res == VK_NOT_READY || res == VK_TIMEOUT || ( pChain->bAcquired && vkGetFenceStatus( m_Device, pChain->ready ) == VK_NOT_READY ) ) )
+	{
+		GpuFrameEnd();
+		window.submissions[1] = Submit();
+		GpuFrameStart();
+		return D3D_OK;
+	}
 	if ( res != VK_SUCCESS && res != VK_SUBOPTIMAL_KHR )
 	{
 		window.submissions[1] = Submit();
 		return D3DERR_DEVICELOST;
+	}
+	if ( pChain->bSkips )
+	{
+		vkResetFences( m_Device, 1, &pChain->ready );
+		pChain->bAcquired = false;
 	}
 
 	EndRendering();

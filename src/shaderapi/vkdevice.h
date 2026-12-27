@@ -1140,6 +1140,10 @@ private:
 		CUtlVector<VkSemaphore> renderDone;		// one per image
 		CUtlVector<VkSemaphore> acquired;		// a ring, one more than the images
 		int nAcquire;
+		bool bSkips;							// without vsync a frame that would have to wait isn't shown
+		bool bAcquired;							// image is ours once the fence says so
+		uint32_t image;
+		VkFence ready;
 		uint64_t lastUse;
 	};
 	struct Window_t

@@ -161,10 +161,13 @@ jobs:
       - name: Test
         run: ctest --preset windows-release -R EditorWindow
 
+      - name: Package
+        run: Compress-Archive -Path build/windows/editor/* -DestinationPath gmx-editor-win64.zip
+
       - uses: actions/upload-artifact@v4
         with:
           name: win64-editor
-          path: build/windows/editor
+          path: gmx-editor-win64.zip
 
       # when something failed too
       - uses: ./.github/actions/compile-cache/keep
@@ -218,13 +221,14 @@ jobs:
           name: linux64
 
   publish:
-    needs: [number, win64, tests, linux64]
+    needs: [number, win64, tests, linux64, editor]
+    # a release goes out without the editor when that one fails
+    if: ${{ !cancelled() && needs.win64.result == 'success' && needs.tests.result == 'success' && needs.linux64.result == 'success' }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/download-artifact@v4
         with:
-          # not the editor's
-          pattern: "{win64,linux64}"
+          pattern: "{win64,win64-editor,linux64}"
           path: assets
           merge-multiple: true
 

@@ -188,6 +188,7 @@ if(WIN32)
 		COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_BINARY_DIR}/editor
 		COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_FILE:gmx_editor_qt> ${CMAKE_BINARY_DIR}/editor
 		COMMAND ${CMAKE_COMMAND} -E copy_if_different ${inter_license_SOURCE_DIR}/LICENSE.txt ${CMAKE_BINARY_DIR}/editor/Inter-LICENSE.txt
+		COMMAND ${CMAKE_COMMAND} -E copy_directory_if_different ${CMAKE_CURRENT_SOURCE_DIR}/licenses ${CMAKE_BINARY_DIR}/editor/licenses
 		COMMAND Qt6::windeployqt --no-translations --no-compiler-runtime --no-system-d3d-compiler --no-system-dxc-compiler --no-opengl-sw ${noSvg} --no-network
 			--skip-plugin-types imageformats,iconengines,generic,networkinformation,tls,styles ${CMAKE_BINARY_DIR}/editor/gmx_editor.exe
 		# Windows has its own

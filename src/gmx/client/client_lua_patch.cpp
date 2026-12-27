@@ -26,6 +26,7 @@
 #include "gmx/memory/code.h"
 #include "gmx/mirror/mirror.h"
 #include "gmx/platform/rtti.h"
+#include "gmx/server/lua_json.h"
 #include "gmx/server/lua_wrapping.h"
 
 #include <algorithm>
@@ -1108,6 +1109,11 @@ namespace gmx::client
 			if (auto far = InstallFarEntityFunctions(*api, L); !far)
 			{
 				Log::Warning("client lua: not wrapped: {}", far.error());
+				++missing;
+			}
+			if (auto json = server::InstallJsonFunctions(*api, L); !json)
+			{
+				Log::Warning("client lua: not wrapped: {}", json.error());
 				++missing;
 			}
 			if (auto net = lua::InstallWideNetVectors(*api, L); !net)

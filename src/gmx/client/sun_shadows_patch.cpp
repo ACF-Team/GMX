@@ -1,6 +1,7 @@
 #include "gmx/client/sun_shadows_patch.h"
 
 #include "gmx/client/air.h"
+#include "gmx/client/draw_host.h"
 #include "gmx/client/render_thread.h"
 #include "gmx/client/sun_shadow_sites.h"
 #include "gmx/client/sun_shadows.h"
@@ -669,6 +670,8 @@ namespace gmx::client
 
 	std::expected<void, std::string> SunShadowsPatch::Apply(const ModuleImage& image)
 	{
+		if (!HasDrawHost())
+			return std::unexpected("the client frame patch didn't apply");
 		auto& state = Current();
 		auto call = sites::UpdateShadowDepthCall.Resolve(image);
 		if (!call)

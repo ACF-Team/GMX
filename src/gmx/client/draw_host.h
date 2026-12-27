@@ -74,4 +74,5 @@ namespace gmx::client
 	/// Before anything's drawn or a level's loaded. It stays the caller's
 	void SetDrawHost(DrawHost& host);
 	DrawHost& HostNow();
+	bool HasDrawHost();
 }

@@ -24,6 +24,11 @@ namespace gmx::client
 		return *host_;
 	}
 
+	bool HasDrawHost()
+	{
+		return host_ != nullptr;
+	}
+
 	IDirect3DDevice9* DrawHost::Device()
 	{
 		auto* api = ShaderApi();

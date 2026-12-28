@@ -81,3 +81,14 @@ BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, LPVOID)
 
 	return TRUE;
 }
+
+/// The C runtime's entry point
+extern "C" BOOL WINAPI _DllMainCRTStartup(HINSTANCE instance, DWORD reason, LPVOID reserved);
+
+/// What the loader calls (/ENTRY). GMX's statics aren't destroyed when the process ends: they hold things of vphysics
+/// and the engine, which are unloaded by then, and wait on threads that are gone
+extern "C" BOOL WINAPI GmxEntry(HINSTANCE instance, DWORD reason, LPVOID reserved)
+{
+	const bool processEnds = reason == DLL_PROCESS_DETACH && reserved;
+	return processEnds ? TRUE : _DllMainCRTStartup(instance, reason, reserved);
+}

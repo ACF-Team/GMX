@@ -320,10 +320,11 @@ namespace gmx::vphysics
 			std::vector<void*> active;
 		};
 
-		/// One per environment: the game's own server has its own beside its client's
+		/// One per environment: the game's own server has its own beside its client's. Never destroyed: vphysics may be
+		/// unloaded by then
 		State& Current(bool client)
 		{
-			static State states[2] = {State{.client = false}, State{.client = true}};
+			static auto* states = new State[2]{State{.client = false}, State{.client = true}};
 			return states[client ? 1 : 0];
 		}
 
@@ -2094,7 +2095,8 @@ namespace gmx::vphysics
 	std::shared_ptr<const InstanceShapes> LevelInstanceShapes()
 	{
 		static std::mutex mutex;
-		static std::atomic<std::shared_ptr<const InstanceShapes>> loaded;
+		// never destroyed, as the states
+		static auto& loaded = *new std::atomic<std::shared_ptr<const InstanceShapes>>;
 		auto level = level::CurrentLevel();
 		auto current = [&] {
 			auto shapes = loaded.load();

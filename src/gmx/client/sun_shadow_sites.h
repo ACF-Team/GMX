@@ -29,6 +29,7 @@ namespace gmx::client::sites
 	/// CClientRenderablesList::CEntry: the renderable is first
 	inline constexpr Value<std::size_t> RenderableEntrySize = Value<std::size_t>("CClientRenderablesList::CEntry size").With(Windows64, 0x10);
 	inline constexpr Value<int> ShadowCastTypeSlot = Value<int>("IClientRenderable::ShadowCastType slot").With(Windows64, 31);
+	inline constexpr Value<int> RenderBoundsSlot = Value<int>("IClientRenderable::GetRenderBoundsWorldspace slot").With(Windows64, 21);
 
 	/// util.GetSunInfo (client.dll 0x1800f0170 in 2026.09.17): the function giving the map's env_sun (C_Sun*, null
 	/// without one, 0x1801fd550) and where C_Sun keeps m_vDirection, the way to the sun

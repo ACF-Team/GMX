@@ -37,11 +37,6 @@ namespace gmx::client
 		/// emit_skyambient
 		constexpr int SkyAmbient = 5;
 
-		/// Where each cascade's slice of the view ends, along its forward axis
-		constexpr std::array<double, SunCascades> SliceEnds = {2048.0, 12288.0, 73728.0, 524288.0};
-		/// Frames the last cascade is kept for at least while the ground it has is loading
-		constexpr std::uint64_t FarFrames = 30;
-
 		/// What RenderSunShadows last had
 		SunShadows* last = nullptr;
 
@@ -248,54 +243,6 @@ namespace gmx::client
 			return true;
 		}
 
-		std::array<SunCascade, SunCascades> FitCascades(const SunView& view, const math::Vector3d& sun, int resolution)
-		{
-			std::array<SunCascade, SunCascades> cascades;
-			math::Vector3d eye = view.origin + view.frame;
-			math::Vector3d forward = ViewForward(view.angles);
-			double tanAcross = view.tanAcross, tanUp = view.tanUp;
-			float angles[3];
-			math::Vector3d right, up;
-			SunBasis(sun, angles, right, up);
-			double sliceNear = 0.0;
-			for (int c = 0; c < SunCascades; ++c)
-			{
-				double sliceFar = SliceEnds[c];
-				// the sphere round the slice: centred on the axis where the near and far corners are equally far
-				double nearCorner2 = sliceNear * sliceNear * (tanAcross * tanAcross + tanUp * tanUp);
-				double farCorner2 = sliceFar * sliceFar * (tanAcross * tanAcross + tanUp * tanUp);
-				double centre = std::clamp((sliceFar * sliceFar + farCorner2 - sliceNear * sliceNear - nearCorner2) / (2.0 * (sliceFar - sliceNear)), sliceNear,
-					sliceFar);
-				double radius = std::sqrt(std::max((sliceFar - centre) * (sliceFar - centre) + farCorner2, (centre - sliceNear) * (centre - sliceNear) + nearCorner2));
-				// the last one round the eye, all ways, so turning doesn't move it
-				if (c == SunCascades - 1)
-				{
-					centre = 0.0;
-					radius = sliceFar;
-				}
-				// whole units, so the texel stays the same size
-				radius = std::ceil(radius);
-				auto middle = eye + forward * centre;
-				double texel = 2.0 * radius / resolution;
-				double across = math::Dot(middle, right), along = math::Dot(middle, up);
-				middle += right * (std::floor(across / texel) * texel - across) + up * (std::floor(along / texel) * texel - along);
-				auto& cascade = cascades[static_cast<std::size_t>(c)];
-				cascade.forward = sun;
-				cascade.right = right;
-				cascade.up = up;
-				cascade.extent = radius;
-				cascade.zNear = 1.0;
-				cascade.zFar = SunCasterReach + 2.0 * radius;
-				cascade.origin = middle - sun * (SunCasterReach + radius);
-				cascade.sliceNear = sliceNear;
-				cascade.sliceFar = sliceFar;
-				cascade.resolution = resolution;
-				cascade.texel = texel;
-				sliceNear = sliceFar;
-			}
-			return cascades;
-		}
-
 		/// The shaders' constants for cascades seen from the frame
 		GmxSunConstants Constants(const SunShadows& state, const std::array<SunCascade, SunCascades>& cascades, const math::Vector3d& frame,
 			const math::Vector3d& sun, const level::Level& level)
@@ -414,28 +361,15 @@ namespace gmx::client
 				state.bound = true;
 				return;
 			}
-			auto cascades = FitCascades(*view, *sun, quality.resolution);
-			// the further ones are drawn every few frames, and between times kept as they were drawn: the second every other
-			// frame, the third every fourth, the last when the eye moves a sixteenth of its reach or there's
-			// finer ground than it had. Any of them when the sun turns a tenth of a degree
-			auto eye = view->origin + view->frame;
-			int resets = api->DeviceResets();
-			const auto ground = GroundMeshesMade() + LiveMeshChanges();
-			const auto drawnFrame = static_cast<std::uint64_t>(state.frames);
-			constexpr std::array<int, SunCascades> Every = {1, 2, 4, 0};
-			std::array<bool, SunCascades> draw{};
-			for (int c = 0; c < SunCascades; ++c)
-			{
-				auto& cascade = cascades[static_cast<std::size_t>(c)];
-				const auto& kept = state.kept[static_cast<std::size_t>(c)];
-				bool fresh = !kept || resets != state.keptResets || math::Dot(kept->forward, cascade.forward) < std::cos(0.1 * std::numbers::pi / 180.0);
-				bool& now = draw[static_cast<std::size_t>(c)];
-				now = Every[static_cast<std::size_t>(c)] > 0 ? fresh || (state.frames + c) % Every[static_cast<std::size_t>(c)] == 0
-															: fresh || math::Distance(eye, state.farEye) > cascade.extent / 16.0 ||
-																 (ground != state.farGround && drawnFrame - state.farFrame >= FarFrames);
-				if (!now)
-					cascade = *kept;
-			}
+			auto cascades = FitSunCascades(*view, *sun, quality.resolution, state.leavesOut);
+			SunMoment now;
+			now.eye = view->origin + view->frame;
+			now.frame = state.frames;
+			now.ground = GroundMeshesMade() + LiveMeshChanges();
+			now.resets = api->DeviceResets();
+			now.count = quality.cascades;
+			now.leavesOut = state.leavesOut;
+			const auto draw = state.kept.Choose(cascades, now);
 			// nothing reads the cascades while they're drawn
 			auto constants = Constants(state, cascades, view->frame, *sun, *level);
 			constants.quality[0] = static_cast<float>(1.0 / quality.resolution);
@@ -458,21 +392,7 @@ namespace gmx::client
 				state.kept = {};
 				return;
 			}
-			for (int c = 0; c < SunCascades; ++c)
-			{
-				auto& kept = state.kept[static_cast<std::size_t>(c)];
-				if (c >= quality.cascades)
-					kept.reset();
-				else if (draw[static_cast<std::size_t>(c)])
-					kept = cascades[static_cast<std::size_t>(c)];
-			}
-			if (draw[SunCascades - 1])
-			{
-				state.farEye = eye;
-				state.farGround = ground;
-				state.farFrame = drawnFrame;
-			}
-			state.keptResets = resets;
+			state.kept.Keep(cascades, draw, now);
 			ProfileTimer timer(ProfilePart::SunCascades, std::count(draw.begin(), draw.begin() + quality.cascades, true));
 			ProfileGpuTimer gpu(ProfilePart::GpuCascades);
 			for (int c = 0; c < quality.cascades; ++c)
@@ -481,8 +401,10 @@ namespace gmx::client
 					continue;
 				const auto& cascade = cascades[static_cast<std::size_t>(c)];
 				state.passEye = view->origin;
+				state.leftOut = &state.kept.leftOut[static_cast<std::size_t>(c)];
 				pass(cascade, state.dummy, state.depth[static_cast<std::size_t>(c)]);
 				state.passEye.reset();
+				state.leftOut = nullptr;
 			}
 			state.cascades = cascades;
 			if (textures[0])
@@ -491,24 +413,6 @@ namespace gmx::client
 				state.bound = true;
 			}
 		}
-	}
-
-	void SunBasis(const math::Vector3d& forward, float angles[3], math::Vector3d& right, math::Vector3d& up)
-	{
-		double pitch = std::atan2(-forward.z, std::hypot(forward.x, forward.y));
-		double yaw = std::atan2(forward.y, forward.x);
-		angles[0] = static_cast<float>(pitch * 180.0 / std::numbers::pi);
-		angles[1] = static_cast<float>(yaw * 180.0 / std::numbers::pi);
-		angles[2] = 0.0f;
-		double sp = std::sin(pitch), cp = std::cos(pitch), sy = std::sin(yaw), cy = std::cos(yaw);
-		right = {sy, -cy, 0.0};
-		up = {sp * cy, sp * sy, cp};
-	}
-
-	math::Vector3d ViewForward(const float angles[3])
-	{
-		double pitch = angles[0] * std::numbers::pi / 180.0, yaw = angles[1] * std::numbers::pi / 180.0;
-		return {std::cos(pitch) * std::cos(yaw), std::cos(pitch) * std::sin(yaw), -std::sin(pitch)};
 	}
 
 	void RenderSunShadows(SunShadows& state, const SunView* view, const SunPass& pass)

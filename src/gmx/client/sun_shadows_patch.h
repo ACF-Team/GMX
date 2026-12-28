@@ -7,7 +7,7 @@
 
 // The sun's shadow maps (client/sun_shadows.h) in the game, before each main view. Each cascade is rendered by the
 // engine's own shadow depth view (IViewRender::UpdateShadowDepthTexture), as a flashlight's are: the engine draws the
-// opaque renderables into them, and GMX's world after the engine's world lists.
+// opaque renderables a cascade needs into them (sun_cascades.h), and GMX's world after the engine's world lists.
 // gmx_sunshadow.request beside gmx.dll checks the next frame's maps against traces of the level: each cascade is read
 // back and a grid of its texels is traced from the cascade's near plane along the sun, and the depths are compared in
 // gmx.log. gmx_sundebug.request holds a debug view for the world's shaders: 1 the sun's visibility only, 2 that tinted

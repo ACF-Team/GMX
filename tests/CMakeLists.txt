@@ -201,7 +201,7 @@ endif()
 
 # With gmx_draw alone, which has to link without the game's half of GMX
 if(WIN32)
-	add_executable(gmx_draw_tests client/level_view_tests.cpp)
+	add_executable(gmx_draw_tests client/level_view_tests.cpp client/sun_cascades_tests.cpp)
 	target_link_libraries(gmx_draw_tests PRIVATE gmx_draw GTest::gtest_main)
 	gmx_configure_target(gmx_draw_tests)
 	gtest_discover_tests(gmx_draw_tests)

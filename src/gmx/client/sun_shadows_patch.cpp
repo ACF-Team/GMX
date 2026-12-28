@@ -79,6 +79,7 @@ namespace gmx::client
 			DrawOpaqueRangeFn drawOpaqueRange = nullptr;
 			std::size_t entrySize = 0;
 			int castTypeSlot = 0;
+			int boundsSlot = 0;
 			/// A cascade is being drawn
 			bool casting = false;
 			void* view = nullptr;
@@ -565,16 +566,29 @@ namespace gmx::client
 				std::thread([level, readback, sun = *sun, cascades = *state.cascades] { CheckView(level, *readback, sun, cascades); }).detach();
 		}
 
+		/// Whether the cascade that's drawn doesn't need an entity
+		bool LeavesOut(const State& patch, const SunLeftOut& leftOut, void* renderable, const math::Vector3d& frame)
+		{
+			math::Vector3f low, high;
+			Virtual<void (*)(void*, math::Vector3f&, math::Vector3f&)>(renderable, patch.boundsSlot)(renderable, low, high);
+			const auto half = (math::Vector3d(high) - math::Vector3d(low)) * 0.5;
+			return leftOut.LeavesOut(math::Vector3d(low) + half + frame, half);
+		}
+
 		/// Entities without a shadow (Entity:DrawShadow(false), EF_NOSHADOW) are left out of the sun's
 		void DrawOpaqueRangeHook(std::byte* begin, std::byte* end, int depthMode)
 		{
 			auto& patch = Current();
 			if (patch.casting)
 			{
+				const auto* leftOut = patch.sun.leftOut;
+				const auto frame = engine::ClientFrame().value_or(math::Vector3d{});
 				for (auto* entry = begin; entry < end; entry += patch.entrySize)
 				{
 					auto*& renderable = *reinterpret_cast<void**>(entry);
-					if (renderable && Virtual<int (*)(void*)>(renderable, patch.castTypeSlot)(renderable) == 0)
+					if (!renderable)
+						continue;
+					if (Virtual<int (*)(void*)>(renderable, patch.castTypeSlot)(renderable) == 0 || (leftOut && LeavesOut(patch, *leftOut, renderable, frame)))
 						renderable = nullptr;
 				}
 			}
@@ -592,15 +606,20 @@ namespace gmx::client
 			auto slot = sites::ShadowCastTypeSlot.Get();
 			if (!slot)
 				return std::unexpected(slot.error());
+			auto bounds = sites::RenderBoundsSlot.Get();
+			if (!bounds)
+				return std::unexpected(bounds.error());
 			auto detour = Detour::Create(reinterpret_cast<void*>(function->Address()), reinterpret_cast<void*>(&DrawOpaqueRangeHook));
 			if (!detour)
 				return std::unexpected(detour.error());
 			state.entrySize = *size;
 			state.castTypeSlot = *slot;
+			state.boundsSlot = *bounds;
 			state.drawOpaqueRange = detour->Original<DrawOpaqueRangeFn>();
 			if (auto enabled = detour->Enable(); !enabled)
 				return enabled;
 			state.rangeDetour = std::move(*detour);
+			state.sun.leavesOut = true;
 			return {};
 		}
 

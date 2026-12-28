@@ -84,6 +84,7 @@ if(WIN32)
 		gmx/client/render_space.cpp
 		gmx/client/render_thread.cpp
 		gmx/client/static_props.cpp
+		gmx/client/sun_cascades.cpp
 		gmx/client/sun_shadows.cpp
 		gmx/client/world_overlays.cpp
 		gmx/platform/windows/device_memory.cpp

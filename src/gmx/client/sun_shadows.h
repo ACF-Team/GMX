@@ -1,5 +1,6 @@
 #pragma once
 
+#include "gmx/client/sun_cascades.h"
 #include "gmx/math/vector.h"
 #include "gmx/world/sky_light.h"
 
@@ -26,42 +27,6 @@ namespace gmx::level
 
 namespace gmx::client
 {
-	inline constexpr int SunCascades = 4;
-	/// How far up the sun a cascade reaches past its sphere, for what casts into it from above
-	inline constexpr double SunCasterReach = 65536.0;
-
-	struct SunCascade
-	{
-		/// The shadow view's eye, in the world, and its axes: forward along the sun
-		math::Vector3d origin;
-		math::Vector3d forward;
-		math::Vector3d right;
-		math::Vector3d up;
-		/// Half the square's side, in units
-		double extent = 0.0;
-		double zNear = 0.0;
-		double zFar = 0.0;
-		/// The slice of the main view it covers, along its forward axis
-		double sliceNear = 0.0;
-		double sliceFar = 0.0;
-		/// Its texels a side, and one's size in units
-		int resolution = 0;
-		double texel = 0.0;
-	};
-
-	/// The view the cascades are fitted to
-	struct SunView
-	{
-		/// Its eye, in the frame
-		math::Vector3d origin;
-		math::Vector3d frame;
-		/// Pitch, yaw and roll in degrees
-		float angles[3] = {};
-		/// Its half angles' tangents, across and up
-		double tanAcross = 1.0;
-		double tanUp = 1.0;
-	};
-
 	/// Draws what casts shadows in a cascade's own view into its depth texture. target is a colour target without memory
 	using SunPass = std::function<void(const SunCascade& cascade, void* target, void* depth)>;
 
@@ -127,23 +92,16 @@ namespace gmx::client
 		/// The day cycle's hour, while there's one
 		std::optional<double> sunHour;
 		/// The cascades as last drawn, which the textures hold
-		std::array<std::optional<SunCascade>, SunCascades> kept;
-		/// The eye the last cascade was fitted to
-		math::Vector3d farEye;
-		/// GroundMeshesMade and frames when it was drawn
-		std::uint64_t farGround = 0, farFrame = 0;
-		/// The device resets when they were drawn: a reset loses what the textures held
-		int keptResets = 0;
+		SunKept kept;
+		/// What casts in this host's pass is left out of a cascade that doesn't need it (SunKept)
+		bool leavesOut = false;
+		/// While a cascade is rendering, what it goes without
+		const SunLeftOut* leftOut = nullptr;
 	};
 
 	/// Before a main view: the sun's light and its cascades for the draws after it. Without a view nothing reads any, and
 	/// without a pass there's the light and no shadows. Main thread
 	void RenderSunShadows(SunShadows& shadows, const SunView* view, const SunPass& pass);
-
-	/// Source's AngleVectors with no roll, from a forward axis
-	void SunBasis(const math::Vector3d& forward, float angles[3], math::Vector3d& right, math::Vector3d& up);
-	/// A view's forward axis from its angles, as AngleVectors gives it
-	math::Vector3d ViewForward(const float angles[3]);
 
 	/// While a cascade is rendering, the main view's eye in the frame: the world chooses its detail by it. Main thread
 	std::optional<math::Vector3d> SunShadowPassEye();

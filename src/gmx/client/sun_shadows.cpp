@@ -442,7 +442,14 @@ namespace gmx::client
 			constants.quality[1] = static_cast<float>(quality.taps);
 			constants.quality[2] = static_cast<float>(quality.cascades);
 			state.drawn = quality.cascades;
-			QueueOnRenderThread([api, constants] { api->SetSun(constants, nullptr); });
+			std::array<void*, SunCascades> textures;
+			for (int c = 0; c < SunCascades; ++c)
+				textures[static_cast<std::size_t>(c)] = state.deviceDepth[static_cast<std::size_t>(c)];
+			QueueOnRenderThread([api, constants, textures] {
+				// the device leaves the engine's shadow bias out of the last cascades it had. Without this the first ones get it
+				api->SetSun(constants, textures[0] ? textures.data() : nullptr);
+				api->SetSun(constants, nullptr);
+			});
 			// under the horizon there's no light to shadow. Debug view -1 draws the sun without shadows
 			if (state.sunScale <= 0.0 || state.debugMode < 0.0f || quality.cascades == 0)
 			{
@@ -478,9 +485,6 @@ namespace gmx::client
 				state.passEye.reset();
 			}
 			state.cascades = cascades;
-			std::array<void*, SunCascades> textures;
-			for (int c = 0; c < SunCascades; ++c)
-				textures[static_cast<std::size_t>(c)] = state.deviceDepth[static_cast<std::size_t>(c)];
 			if (textures[0])
 			{
 				QueueOnRenderThread([api, constants, textures] { api->SetSun(constants, textures.data()); });

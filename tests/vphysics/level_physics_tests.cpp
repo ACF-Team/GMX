@@ -1,16 +1,14 @@
 #include "gmx/vphysics/level_physics.h"
 
-#include "gmx/hooking/detour.h"
 #include "gmx/level/level.h"
 #include "gmx/vphysics/static_objects.h"
+#include "vphysics/game_vphysics.h"
 
 #include <gtest/gtest.h>
 
 #include <algorithm>
-#include <filesystem>
 #include <memory>
 #include <vector>
-#include <windows.h>
 
 // The world's physics objects in environments of the game's own vphysics.dll, run in the test process
 
@@ -32,7 +30,6 @@ namespace
 {
 	constexpr int CreateEnvironmentSlot = 5;
 	constexpr int DestroyEnvironmentSlot = 6;
-	constexpr int ParseSurfaceDataSlot = 1;
 
 	/// Of the client's, else the server's
 	class LevelPhysics : public testing::TestWithParam<bool>
@@ -40,19 +37,9 @@ namespace
 	protected:
 		void SetUp() override
 		{
-			auto bin = std::filesystem::absolute(GMX_GAME_BIN_DIR);
-			if (!std::filesystem::exists(bin / "vphysics.dll"))
-				GTEST_SKIP() << bin << " has no vphysics.dll";
-			// as GMX does at startup, before any detour
-			Detour::FollowSwitch(true);
-			SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
-			AddDllDirectory(bin.c_str());
-			ASSERT_TRUE(LoadLibraryExW((bin / "vphysics.dll").c_str(), nullptr, LOAD_LIBRARY_SEARCH_DEFAULT_DIRS | LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR));
-			const auto& interfaces = vphysics::PhysicsInterfaces();
-			ASSERT_TRUE(interfaces.physics);
+			if (!vphysics::test::LoadGameVphysics())
+				GTEST_SKIP() << "no vphysics.dll";
 			vphysics::SetClientEnvironment(&clientEnvironment_);
-			vphysics::Virtual<int (*)(void*, const char*, const char*)>(interfaces.surfaceProps, ParseSurfaceDataSlot)(interfaces.surfaceProps, "test",
-				"\"default\" { \"density\" \"2000\" \"elasticity\" \"0.25\" \"friction\" \"0.8\" }");
 		}
 
 		void TearDown() override

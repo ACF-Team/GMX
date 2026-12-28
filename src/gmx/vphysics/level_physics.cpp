@@ -15,6 +15,7 @@
 #include "gmx/vphysics/shadow_sites.h"
 #include "gmx/vphysics/physics_object_double.h"
 #include "gmx/vphysics/placement_cells.h"
+#include "gmx/vphysics/polysoup.h"
 #include "gmx/vphysics/static_objects.h"
 #include "gmx/vphysics/vphysics_patch.h"
 #include "gmx/world/vmt.h"
@@ -48,8 +49,6 @@ namespace gmx::vphysics
 {
 	namespace
 	{
-		/// vphysics drops a triangle smaller than 7.75e-4 square inches with a warning
-		constexpr double SmallestTriangle = 1e-3;
 		/// How far under a sea a heightmap chunk's top is when its physics is coarse
 		constexpr double DeepSeaFloor = 512.0;
 		/// fluid_t: index, surfaceprop[512], then fluidparams_t from its surface plane on, 8-byte aligned
@@ -59,10 +58,6 @@ namespace gmx::vphysics
 		struct Slots
 		{
 			int convexFromVerts = 0;
-			int polysoupCreate = 0;
-			int polysoupDestroy = 0;
-			int polysoupAddTriangle = 0;
-			int convertPolysoupToCollide = 0;
 			int convertConvexToCollide = 0;
 			int traceBox = 0;
 			int vcollideLoad = 0;
@@ -93,10 +88,6 @@ namespace gmx::vphysics
 				};
 				Slots slots{
 					.convexFromVerts = get(sites::ConvexFromVertsSlot),
-					.polysoupCreate = get(sites::PolysoupCreateSlot),
-					.polysoupDestroy = get(sites::PolysoupDestroySlot),
-					.polysoupAddTriangle = get(sites::PolysoupAddTriangleSlot),
-					.convertPolysoupToCollide = get(sites::ConvertPolysoupToCollideSlot),
 					.convertConvexToCollide = get(sites::ConvertConvexToCollideSlot),
 					.traceBox = get(sites::TraceBoxSlot),
 					.vcollideLoad = get(sites::VCollideLoadSlot),
@@ -459,15 +450,11 @@ namespace gmx::vphysics
 		void* ChunkCollide(void* collision, const level::Level& level, const level::Chunk& chunk, const math::Vector3d& corner,
 			std::size_t& cost)
 		{
-			const auto& slots = *KnownSlots();
-			auto* soup = Virtual<void* (*)(void*)>(collision, slots.polysoupCreate)(collision);
-			if (!soup)
-				return nullptr;
+			Polysoup soup(collision);
 			auto last = level.ChunkSide(chunk) - 1;
 			const bool holes = (level.HeightmapOf(chunk).record.flags & gmxmap::HeightmapHolesCollide) != 0;
 			// deep under a sea, every few points: a soup costs vphysics about 150 bytes a triangle
 			std::uint32_t step = level::Submerged(level, chunk, DeepSeaFloor) ? std::max(last / 2, 1u) : 1u;
-			int triangles = 0;
 			auto local = [&](std::uint32_t i, std::uint32_t j) {
 				auto p = level.PointWorld(chunk, i, j) - corner;
 				return Vector3f{static_cast<float>(p.x), static_cast<float>(p.y), static_cast<float>(p.z)};
@@ -482,29 +469,17 @@ namespace gmx::vphysics
 					auto p00 = local(i, j), p10 = local(i1, j), p11 = local(i1, j1), p01 = local(i, j1);
 					// clockwise from above, as vphysics wants its triangles' fronts
 					for (const auto& triangle : {std::array{p00, p11, p10}, std::array{p00, p01, p11}})
-					{
-						Virtual<void (*)(void*, void*, const Vector3f&, const Vector3f&, const Vector3f&, int)>(collision,
-							slots.polysoupAddTriangle)(collision, soup, triangle[0], triangle[1], triangle[2], 0);
-						++triangles;
-					}
+						soup.Add(triangle[0], triangle[1], triangle[2]);
 				}
 			}
-			void* collide = nullptr;
-			if (triangles)
-				collide = Virtual<void* (*)(void*, void*, bool)>(collision, slots.convertPolysoupToCollide)(collision, soup, false);
-			Virtual<void (*)(void*, void*)>(collision, slots.polysoupDestroy)(collision, soup);
-			cost = static_cast<std::size_t>(triangles);
-			return collide;
+			cost = soup.Triangles();
+			return soup.Collide();
 		}
 
 		/// Colliding meshes' triangles, relative to their tile's corner
 		void* MeshesCollide(void* collision, const level::Level& level, const std::vector<std::uint32_t>& meshes, std::size_t& cost)
 		{
-			const auto& slots = *KnownSlots();
-			auto* soup = Virtual<void* (*)(void*)>(collision, slots.polysoupCreate)(collision);
-			if (!soup)
-				return nullptr;
-			int triangles = 0;
+			Polysoup soup(collision);
 			for (auto index : meshes)
 			{
 				const auto& mesh = level.meshes[index];
@@ -514,30 +489,19 @@ namespace gmx::vphysics
 				};
 				for (std::uint32_t t = 0; t + 2 < mesh.indexCount; t += 3)
 				{
-					if (Sliver(point(t), point(t + 1), point(t + 2)))
-						continue;
-					Virtual<void (*)(void*, void*, const Vector3f&, const Vector3f&, const Vector3f&, int)>(collision, slots.polysoupAddTriangle)(
-						collision, soup, point(t), point(t + 1), point(t + 2), 0);
-					++triangles;
+					if (!Sliver(point(t), point(t + 1), point(t + 2)))
+						soup.Add(point(t), point(t + 1), point(t + 2));
 				}
 			}
-			void* collide = nullptr;
-			if (triangles)
-				collide = Virtual<void* (*)(void*, void*, bool)>(collision, slots.convertPolysoupToCollide)(collision, soup, false);
-			Virtual<void (*)(void*, void*)>(collision, slots.polysoupDestroy)(collision, soup);
-			cost = static_cast<std::size_t>(triangles);
-			return collide;
+			cost = soup.Triangles();
+			return soup.Collide();
 		}
 
 		/// A sweep cell's colliding triangles of one surface, relative to its corner. piece: only its own
 		void* SweepsCollide(void* collision, const level::Level& level, std::uint32_t cell, int surface, const SweepPiece* piece, std::size_t& cost)
 		{
-			const auto& slots = *KnownSlots();
-			auto* soup = Virtual<void* (*)(void*)>(collision, slots.polysoupCreate)(collision);
-			if (!soup)
-				return nullptr;
+			Polysoup soup(collision);
 			auto built = level.sweeps.Built(cell);
-			int triangles = 0;
 			for (const auto& part : built->parts)
 			{
 				if (!part.collides || SurfaceOf(level, part.material) != surface)
@@ -549,19 +513,12 @@ namespace gmx::vphysics
 				for (std::size_t t = 0; t + 2 < part.indices.size(); t += 3)
 				{
 					auto a = point(t), b = point(t + 1), c = point(t + 2);
-					if (Sliver(a, b, c) || (piece && !piece->Has(a, b, c)))
-						continue;
-					Virtual<void (*)(void*, void*, const Vector3f&, const Vector3f&, const Vector3f&, int)>(collision, slots.polysoupAddTriangle)(
-						collision, soup, a, b, c, 0);
-					++triangles;
+					if (!Sliver(a, b, c) && (!piece || piece->Has(a, b, c)))
+						soup.Add(a, b, c);
 				}
 			}
-			void* collide = nullptr;
-			if (triangles)
-				collide = Virtual<void* (*)(void*, void*, bool)>(collision, slots.convertPolysoupToCollide)(collision, soup, false);
-			Virtual<void (*)(void*, void*)>(collision, slots.polysoupDestroy)(collision, soup);
-			cost = static_cast<std::size_t>(triangles);
-			return collide;
+			cost = soup.Triangles();
+			return soup.Collide();
 		}
 
 		/// A sweep cell's colliding triangles in squares. Any thread

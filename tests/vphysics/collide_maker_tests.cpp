@@ -5,14 +5,20 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <chrono>
+#include <cstdint>
 #include <cstring>
 #include <future>
 #include <latch>
 #include <map>
+#include <memory>
+#include <mutex>
 #include <optional>
 #include <random>
 #include <set>
+#include <thread>
 #include <tuple>
+#include <vector>
 
 #if defined(_WIN32)
 #include "gmx/platform/windows/pe_image.h"
@@ -70,6 +76,14 @@ namespace
 	CollideMaker::Handle Counted(CollideMaker& maker, Pretend& pretend)
 	{
 		return maker.Get([&](std::size_t& cost) { cost = 3; return pretend.New(); });
+	}
+
+	/// Keeps a thread busy for a moment
+	void Spin(std::uint64_t times)
+	{
+		static std::atomic<std::uint64_t> spun = 0;
+		for (std::uint64_t i = 0; i < times; ++i)
+			spun.fetch_add(1, std::memory_order_relaxed);
 	}
 
 	/// Up to a while, for a worker to get there
@@ -265,8 +279,7 @@ TEST(CollideMaker, AtRandom)
 					auto& handle = mine[which];
 					if (!handle)
 						handle = maker.Get({level, CollideKey::Kind::Ground, {which}}, [&, which, level, spin = random() % 400](std::size_t& cost) {
-							for (volatile unsigned i = 0; i < spin; i = i + 1)
-								;
+							Spin(spin);
 							cost = static_cast<std::size_t>(which);
 							return which % 17 ? pretend.New() : nullptr;
 						});
@@ -341,8 +354,7 @@ TEST(CollideMaker, StopsWithWorkLeft)
 			for (int i = 0; i < 200; ++i)
 				order.push_back(Counted(maker, pretend));
 			maker.Want(turn % 2, std::move(order));
-			for (volatile unsigned i = 0; i < random() % 20000; i = i + 1)
-				;
+			Spin(random() % 20000);
 		}
 		ASSERT_TRUE(pretend.alive.empty());
 		ASSERT_EQ(pretend.wrong, 0);

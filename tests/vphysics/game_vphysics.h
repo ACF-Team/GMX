@@ -1,10 +1,14 @@
 #pragma once
 
 #include "gmx/hooking/detour.h"
+#include "gmx/platform/process.h"
 #include "gmx/platform/windows/pe_image.h"
 #include "gmx/vphysics/polysoup_patch.h"
 #include "gmx/vphysics/static_objects.h"
 
+#include <array>
+#include <cstddef>
+#include <cstring>
 #include <filesystem>
 #include <vector>
 #include <windows.h>
@@ -13,7 +17,7 @@
 
 namespace gmx::vphysics::test
 {
-	/// Loads it once, with a surface and GMX's polysoup patch. False when the game isn't there
+	/// Loads it once, with a surface. False when the game isn't there
 	inline bool LoadGameVphysics()
 	{
 		static const bool loaded = [] {
@@ -38,10 +42,40 @@ namespace gmx::vphysics::test
 			auto* props = PhysicsInterfaces().surfaceProps;
 			Virtual<int (*)(void*, const char*, const char*)>(props, ParseSurfaceDataSlot)(props, "test",
 				"\"default\" { \"density\" \"2000\" \"elasticity\" \"0.25\" \"friction\" \"0.8\" }");
-			return PolysoupPatch().Apply(platform::windows::ImageFromBase(module, "vphysics.dll")).has_value();
+			return true;
 		}();
 		return loaded;
 	}
+
+	/// GMX's polysoup patch while it's there. Other tests read the DLL as it ships
+	class PatchedPolysoups
+	{
+	public:
+		PatchedPolysoups()
+		{
+			auto image = platform::windows::ImageFromBase(GetModuleHandleW(L"vphysics.dll"), "vphysics.dll");
+			if (auto sites = PolysoupSites::Locate(image))
+			{
+				search_ = reinterpret_cast<std::byte*>(sites->search);
+				std::memcpy(shipped_.data(), search_, shipped_.size());
+			}
+			patched_ = search_ && PolysoupPatch().Apply(image).has_value();
+		}
+		~PatchedPolysoups()
+		{
+			if (search_)
+				platform::WriteCode(search_, shipped_);
+		}
+		PatchedPolysoups(const PatchedPolysoups&) = delete;
+		PatchedPolysoups& operator=(const PatchedPolysoups&) = delete;
+
+		explicit operator bool() const { return patched_; }
+
+	private:
+		std::byte* search_ = nullptr;
+		std::array<std::byte, 64> shipped_{};
+		bool patched_ = false;
+	};
 
 	/// A collide as vphysics writes it to a file
 	inline std::vector<char> BytesOf(void* collide)

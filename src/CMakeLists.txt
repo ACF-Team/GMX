@@ -167,6 +167,7 @@ add_library(gmx STATIC
 	gmx/vphysics/broadphase_patch.cpp
 	gmx/vphysics/buoyancy_patch.cpp
 	gmx/vphysics/client_world.cpp
+	gmx/vphysics/collide_maker.cpp
 	gmx/vphysics/constraint_frames.cpp
 	gmx/vphysics/constraint_patch.cpp
 	gmx/vphysics/contact_point_patch.cpp

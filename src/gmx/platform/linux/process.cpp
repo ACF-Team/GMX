@@ -43,6 +43,10 @@ namespace gmx::platform
 		return name.starts_with("srcds");
 	}
 
+	void SetThreadBackground(std::jthread&, bool)
+	{
+	}
+
 	bool WriteCode(void* address, std::span<const std::byte> bytes)
 	{
 		auto page = static_cast<std::uintptr_t>(sysconf(_SC_PAGESIZE));

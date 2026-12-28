@@ -111,6 +111,12 @@ namespace gmx::platform
 			narrow.push_back(static_cast<char>(c));
 		return narrow;
 	}
+
+	void SetThreadBackground(std::jthread& thread, bool background)
+	{
+		SetThreadPriority(static_cast<HANDLE>(thread.native_handle()), background ? THREAD_PRIORITY_BELOW_NORMAL : THREAD_PRIORITY_NORMAL);
+	}
+
 	std::uint64_t CurrentProcessId()
 	{
 		return GetCurrentProcessId();

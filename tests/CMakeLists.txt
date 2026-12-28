@@ -39,6 +39,7 @@ add_executable(gmx_tests
 	update/update_tests.cpp
 	server/lua_json_tests.cpp
 	vphysics/broadphase_tests.cpp
+	vphysics/collide_maker_tests.cpp
 	vphysics/constraint_frames_tests.cpp
 	vphysics/fast_impact_tests.cpp
 	vphysics/placement_cells_tests.cpp

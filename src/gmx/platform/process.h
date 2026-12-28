@@ -8,6 +8,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <thread>
 
 namespace gmx::platform
 {
@@ -37,4 +38,7 @@ namespace gmx::platform
 
 	/// Overwrites a loaded module's code. False if its pages can't be made writable
 	bool WriteCode(void* address, std::span<const std::byte> bytes);
+
+	/// Whether a thread gives way to the others. Does nothing on Linux
+	void SetThreadBackground(std::jthread& thread, bool background);
 }

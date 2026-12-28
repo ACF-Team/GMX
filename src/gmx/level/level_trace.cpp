@@ -44,18 +44,18 @@ namespace gmx::level
 			BrushClip(const Sweep& sweep, TraceResult& trace) : sweep_(sweep), trace_(trace) {}
 
 			/// False when it doesn't hit the brush, whatever its other planes
-			bool Add(const Plane& plane)
+			bool Add(const math::Vector3d& normal, double distance)
 			{
-				double distance = plane.distance;
+				const auto plane = count_++;
 				if (!sweep_.ray)
 				{
 					// pushed out for the box
-					math::Vector3d offset{plane.normal.x < 0.0 ? sweep_.extents.x : -sweep_.extents.x,
-						plane.normal.y < 0.0 ? sweep_.extents.y : -sweep_.extents.y, plane.normal.z < 0.0 ? sweep_.extents.z : -sweep_.extents.z};
-					distance -= math::Dot(offset, plane.normal);
+					math::Vector3d offset{normal.x < 0.0 ? sweep_.extents.x : -sweep_.extents.x,
+						normal.y < 0.0 ? sweep_.extents.y : -sweep_.extents.y, normal.z < 0.0 ? sweep_.extents.z : -sweep_.extents.z};
+					distance -= math::Dot(offset, normal);
 				}
-				double d1 = math::Dot(sweep_.start, plane.normal) - distance;
-				double d2 = math::Dot(sweep_.end, plane.normal) - distance;
+				double d1 = math::Dot(sweep_.start, normal) - distance;
+				double d2 = math::Dot(sweep_.end, normal) - distance;
 				if (d2 > 0.0)
 					getOut_ = true;
 				if (d1 > 0.0)
@@ -71,7 +71,7 @@ namespace gmx::level
 					if (fraction > enter_)
 					{
 						enter_ = fraction;
-						clip_ = plane;
+						entered_ = plane;
 					}
 				}
 				else
@@ -82,8 +82,9 @@ namespace gmx::level
 				return !startOut_ || (enter_ < leave_ && enter_ < trace_.fraction);
 			}
 
-			/// After the last plane. True when it's the nearest hit
-			bool Finish(std::uint32_t contents)
+			/// After the last plane. True when it's the nearest hit. planeAt(i) is the i-th plane added
+			template <class PlaneAt>
+			bool Finish(std::uint32_t contents, PlaneAt&& planeAt)
 			{
 				if (!startOut_)
 				{
@@ -109,10 +110,11 @@ namespace gmx::level
 				if (!(enter_ < leave_ && enter_ > NeverUpdated && enter_ < trace_.fraction))
 					return false;
 				trace_.fraction = std::max(enter_, 0.0);
-				trace_.normal = clip_.normal;
-				trace_.distance = clip_.distance;
+				const Plane plane = planeAt(entered_);
+				trace_.normal = plane.normal;
+				trace_.distance = plane.distance;
 				trace_.contents = contents;
-				trace_.material = clip_.material;
+				trace_.material = plane.material;
 				return true;
 			}
 
@@ -121,7 +123,8 @@ namespace gmx::level
 			TraceResult& trace_;
 			double enter_ = NeverUpdated;
 			double leave_ = 1.0;
-			Plane clip_;
+			std::uint32_t count_ = 0;
+			std::uint32_t entered_ = 0;
 			bool getOut_ = false;
 			bool startOut_ = false;
 		};
@@ -135,23 +138,29 @@ namespace gmx::level
 			/// False when the brush isn't hit
 			bool Add(const math::Vector3d& normal, double distance)
 			{
-				normals_[count_++] = normal;
-				return clip_.Add({normal, distance});
+				planes_[count_++] = {normal.x, normal.y, normal.z, distance};
+				return clip_.Add(normal, distance);
 			}
 			bool Has(const math::Vector3d& normal) const
 			{
 				for (std::size_t i = 0; i < count_; ++i)
 				{
-					if (math::Dot(normals_[i], normal) > 0.9999)
+					if (math::Dot(Normal(i), normal) > 0.9999)
 						return true;
 				}
 				return false;
 			}
-			bool Full() const { return count_ == normals_.size(); }
-			bool Finish(std::uint32_t contents) { return clip_.Finish(contents); }
+			bool Full() const { return count_ == planes_.size(); }
+			bool Finish(std::uint32_t contents)
+			{
+				return clip_.Finish(contents, [&](std::uint32_t i) { return Plane{Normal(i), planes_[i][3]}; });
+			}
 
 		private:
-			std::array<math::Vector3d, 20> normals_;
+			math::Vector3d Normal(std::size_t i) const { return {planes_[i][0], planes_[i][1], planes_[i][2]}; }
+
+			// left as they are until they're added: most brushes are done with after a plane or two
+			std::array<std::array<double, 4>, 20> planes_;
 			std::size_t count_ = 0;
 			BrushClip clip_;
 		};
@@ -177,16 +186,20 @@ namespace gmx::level
 					const auto& local = level.hullBounds[hullIndex];
 					if (!Overlap({local.min + corner, local.max + corner}, region))
 						continue;
+					auto planeAt = [&](std::uint32_t k) {
+						const auto& in = level.hullData.planes[hull.planeFirst + k];
+						math::Vector3d normal{in.normal[0], in.normal[1], in.normal[2]};
+						return Plane{normal, in.distance + math::Dot(normal, corner), in.material};
+					};
 					BrushClip clip(sweep, trace);
 					bool reached = true;
 					for (std::uint32_t k = 0; k < hull.planeCount && reached; ++k)
 					{
-						const auto& in = level.hullData.planes[hull.planeFirst + k];
-						math::Vector3d normal{in.normal[0], in.normal[1], in.normal[2]};
-						reached = clip.Add({normal, in.distance + math::Dot(normal, corner), in.material});
+						const auto plane = planeAt(k);
+						reached = clip.Add(plane.normal, plane.distance);
 					}
 					if (reached)
-						clip.Finish(hull.contents);
+						clip.Finish(hull.contents, planeAt);
 				}
 			});
 		}
@@ -283,11 +296,81 @@ namespace gmx::level
 			return planes.Finish(gmxmap::ContentsSolid);
 		}
 
+		double Reach(const math::Vector3d& v)
+		{
+			return std::abs(v.x) + std::abs(v.y) + std::abs(v.z);
+		}
+
+		/// Whether ClipToSlab comes to nothing: the sweep misses the slab grown by far more than its planes round, or gets there
+		/// past the nearest hit. Without the planes' square roots, for the many triangles a trace passes by. normal is front's,
+		/// any length
+		bool PassesBy(const Sweep& sweep, const std::array<math::Vector3d, 3>& front, const math::Vector3d& normal, const math::Vector3d& facing,
+			double depth, double nearest)
+		{
+			const auto from = sweep.start - front[0], to = sweep.end - front[0];
+			const double far = Reach(from) + Reach(to) + Reach(front[0]) + Reach(sweep.extents);
+			if (!(far < 1e12))
+				return false;
+			const double spare = 0.1 + far * 1e-9;
+			const math::Vector3d grown{std::abs(sweep.extents.x) + spare, std::abs(sweep.extents.y) + spare, std::abs(sweep.extents.z) + spare};
+			double enter = -1.0, leave = 2.0;
+			// a and b are the ends' distances to a plane times its normal's length, limit how far out it's pushed
+			auto past = [&](double a, double b, double limit) {
+				a -= limit;
+				b -= limit;
+				if (a > 0.0)
+				{
+					if (b > 0.0)
+						return true;
+					enter = std::max(enter, a / (a - b));
+				}
+				else if (b > 0.0)
+					leave = std::min(leave, a / (a - b));
+				return enter > leave || enter > nearest;
+			};
+			auto pushed = [&](const math::Vector3d& n) { return std::abs(n.x) * grown.x + std::abs(n.y) * grown.y + std::abs(n.z) * grown.z; };
+
+			const double a = math::Dot(normal, from), b = math::Dot(normal, to), limit = pushed(normal), behind = limit + Reach(normal) * depth;
+			// the slab is behind the front, or on either side when it's too close to tell
+			const double faces = math::Dot(normal, facing), sure = 1e-9 * Reach(normal) * Reach(facing);
+			if (past(a, b, faces > sure ? limit : behind) || past(-a, -b, faces < -sure ? limit : behind))
+				return true;
+
+			const std::array edges{front[1] - front[0], front[2] - front[1], front[0] - front[2]};
+			const double longest = std::max({math::Dot(edges[0], edges[0]), math::Dot(edges[1], edges[1]), math::Dot(edges[2], edges[2])});
+			// a sliver's sides can face anywhere
+			if (!(math::Dot(normal, normal) > 1e-10 * longest * longest))
+				return false;
+			std::array<math::Vector3d, 3> sides;
+			std::array<double, 3> squares;
+			for (std::size_t e = 0; e < 3; ++e)
+			{
+				auto side = math::Cross(edges[e], normal);
+				if (math::Dot(side, edges[(e + 2) % 3]) < 0.0)
+					side = -side;
+				sides[e] = side;
+				squares[e] = math::Dot(side, side);
+				// ClipToSlab leaves out a side facing nearly the way another does
+				bool alike = false;
+				for (std::size_t k = 0; k < e; ++k)
+				{
+					const double same = math::Dot(side, sides[k]);
+					alike = alike || (same > 0.0 && same * same > 0.999 * squares[e] * squares[k]);
+				}
+				const auto corner = front[e] - front[0];
+				if (!alike && past(math::Dot(side, from - corner), math::Dot(side, to - corner), pushed(side)))
+					return true;
+			}
+			return false;
+		}
+
 		/// A colliding mesh's triangle as a slab depth thick behind its front (the way facing faces), with the bevels a box needs.
 		/// None for a ray. True when it's the nearest hit
 		bool ClipToSlab(const Sweep& sweep, const std::array<math::Vector3d, 3>& front, const math::Vector3d& facing, double depth, TraceResult& trace)
 		{
 			auto normal = math::Cross(front[1] - front[0], front[2] - front[0]);
+			if (PassesBy(sweep, front, normal, facing, depth, trace.fraction))
+				return false;
 			double length = math::Length(normal);
 			if (!(length > 0.0))
 				return false;
@@ -323,10 +406,10 @@ namespace gmx::level
 		}
 
 		/// A triangle soup's triangles from a corner, each a slab MeshSlab thick. vertex(i) is the i-th index's, with its position
-		/// and packed normal, run(k) the box of the k-th run of runSize triangles, or null without runs
-		template <class VertexAt, class RunAt>
+		/// and packed normal. runs and parts are its boxes (triangle_boxes.h)
+		template <class VertexAt>
 		void TraceTriangles(const Sweep& sweep, const partition::Bounds& region, const math::Vector3d& corner, std::uint32_t material,
-			std::uint32_t indexCount, std::uint32_t runSize, VertexAt&& vertex, RunAt&& run, TraceResult& trace)
+			std::uint32_t indexCount, const TriangleBox* runs, const TriangleBox* parts, VertexAt&& vertex, TraceResult& trace)
 		{
 			// the region from the corner in floats, a little bigger: a triangle's box is tested there before anything is made of it
 			alignas(16) float low[4]{}, high[4]{};
@@ -340,21 +423,26 @@ namespace gmx::level
 			auto outside = [&](__m128 min, __m128 max) {
 				return (_mm_movemask_ps(_mm_or_ps(_mm_cmplt_ps(max, lo), _mm_cmpgt_ps(min, hi))) & 7) != 0;
 			};
+			auto boxOutside = [&](const TriangleBox& box) {
+				static_assert(sizeof(box) == 6 * sizeof(float) && offsetof(TriangleBox, max) == 3 * sizeof(float));
+				auto max = _mm_loadu_ps(box.min + 2);
+				return outside(_mm_loadu_ps(box.min), _mm_shuffle_ps(max, max, _MM_SHUFFLE(0, 3, 2, 1)));
+			};
 			for (std::uint32_t t = 0; t + 2 < indexCount && !trace.allSolid; t += 3)
 			{
-				// a whole run of triangles at a time where it's away from the region
+				// a whole run of triangles at a time where it's away from the region, or a part of one
 				auto triangle = t / 3;
-				if (triangle % runSize == 0)
+				if (triangle % TrianglesPerPart == 0)
 				{
-					if (const auto* box = run(triangle / runSize))
+					if (triangle % TrianglesPerRun == 0 && boxOutside(runs[triangle / TrianglesPerRun]))
 					{
-						static_assert(sizeof(*box) == 6 * sizeof(float) && offsetof(std::remove_cvref_t<decltype(*box)>, max) == 3 * sizeof(float));
-						auto max = _mm_loadu_ps(box->min + 2);
-						if (outside(_mm_loadu_ps(box->min), _mm_shuffle_ps(max, max, _MM_SHUFFLE(0, 3, 2, 1))))
-						{
-							t += (runSize - 1) * 3;
-							continue;
-						}
+						t += (TrianglesPerRun - 1) * 3;
+						continue;
+					}
+					if (boxOutside(parts[triangle / TrianglesPerPart]))
+					{
+						t += (TrianglesPerPart - 1) * 3;
+						continue;
 					}
 				}
 				const std::array shapes{&vertex(t), &vertex(t + 1), &vertex(t + 2)};
@@ -401,11 +489,11 @@ namespace gmx::level
 					const auto& local = level.meshBounds[meshIndex];
 					if (!Overlap({local.min + corner - slab, local.max + corner + slab}, region))
 						continue;
+					const auto run = level.meshRuns[meshIndex];
 					TraceTriangles(
-						sweep, region, corner, mesh.material, mesh.indexCount, Level::TrianglesPerRun,
-						[&](std::uint32_t i) -> const auto& { return level.shapeVertices[mesh.vertexFirst + level.indices[mesh.indexFirst + i]]; },
-						[&](std::uint32_t k) { return meshIndex < level.meshRuns.size() ? &level.triangleRuns[level.meshRuns[meshIndex] + k] : nullptr; },
-						trace);
+						sweep, region, corner, mesh.material, mesh.indexCount, level.triangleRuns.data() + run,
+						level.triangleParts.data() + std::size_t{run} * PartsPerRun,
+						[&](std::uint32_t i) -> const auto& { return level.shapeVertices[mesh.vertexFirst + level.indices[mesh.indexFirst + i]]; }, trace);
 				}
 			});
 			// the sweeps' cells, made for the trace when they aren't held
@@ -418,11 +506,10 @@ namespace gmx::level
 					const auto& part = built->parts[p];
 					if (!part.collides)
 						continue;
-					const auto& runs = built->runs[p];
+					const auto& boxes = built->boxes[p];
 					TraceTriangles(
-						sweep, region, built->corner, part.material, static_cast<std::uint32_t>(part.indices.size()), BuiltSweeps::TrianglesPerRun,
-						[&](std::uint32_t i) -> const auto& { return built->vertices[part.indices[i]]; },
-						[&](std::uint32_t k) { return &runs[k]; }, trace);
+						sweep, region, built->corner, part.material, static_cast<std::uint32_t>(part.indices.size()), boxes.runs.data(), boxes.parts.data(),
+						[&](std::uint32_t i) -> const auto& { return built->vertices[part.indices[i]]; }, trace);
 				}
 			});
 		}
@@ -547,8 +634,8 @@ namespace gmx::level
 					Plane{{0, -1, 0}, -sea.areaMin[1], sea.surfaceMaterial},
 				};
 				BrushClip clip(sweep, trace);
-				if (std::ranges::all_of(planes, [&](const Plane& plane) { return clip.Add(plane); }))
-					clip.Finish(sea.contents);
+				if (std::ranges::all_of(planes, [&](const Plane& plane) { return clip.Add(plane.normal, plane.distance); }))
+					clip.Finish(sea.contents, [&](std::uint32_t i) { return planes[i]; });
 			}
 		}
 

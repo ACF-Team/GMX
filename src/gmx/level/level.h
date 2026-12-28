@@ -1,6 +1,7 @@
 #pragma once
 
 #include "gmx/level/sweeps.h"
+#include "gmx/level/triangle_boxes.h"
 #include "gmx/math/vector.h"
 #include "gmx/partition/spatial_grid.h"
 
@@ -178,16 +179,11 @@ namespace gmx::level
 		std::vector<partition::Bounds> meshBounds;
 		/// By LOD_MESHES record, the same
 		std::vector<partition::Bounds> lodMeshBounds;
-		/// A colliding mesh's triangles in runs of TrianglesPerRun, each run's box in its tile
-		struct TriangleRun
-		{
-			float min[3];
-			float max[3];
-		};
-		static constexpr std::uint32_t TrianglesPerRun = 32;
 		/// By MESHES record, its first run in triangleRuns. Only colliding meshes have any
 		std::vector<std::uint32_t> meshRuns;
-		std::vector<TriangleRun> triangleRuns;
+		/// In their tiles
+		std::vector<TriangleBox> triangleRuns;
+		std::vector<TriangleBox> triangleParts;
 		/// What its tiles, its heightmap chunks and its sweeps reach, in the world. Min past max for none.
 		/// Seas aren't in it: a map's sea can reach far past its land
 		partition::Bounds extent{{1e300, 1e300, 1e300}, {-1e300, -1e300, -1e300}};

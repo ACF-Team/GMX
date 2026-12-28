@@ -12,8 +12,8 @@ namespace gmx::level
 		auto bytes = sizeof(*this) + vertices.capacity() * sizeof(gmxsweep::Vertex);
 		for (const auto& part : parts)
 			bytes += sizeof(part) + part.indices.capacity() * sizeof(std::uint32_t);
-		for (const auto& list : runs)
-			bytes += list.capacity() * sizeof(Run);
+		for (const auto& list : boxes)
+			bytes += sizeof(list) + (list.runs.capacity() + list.parts.capacity()) * sizeof(TriangleBox);
 		return bytes;
 	}
 
@@ -72,26 +72,13 @@ namespace gmx::level
 		built->corner = CornerOf(cell);
 		built->vertices = std::move(made.vertices);
 		built->parts = std::move(made.parts);
-		built->runs.resize(built->parts.size());
+		built->boxes.resize(built->parts.size());
 		for (std::size_t p = 0; p < built->parts.size(); ++p)
 		{
 			const auto& indices = built->parts[p].indices;
-			auto& runs = built->runs[p];
-			for (std::size_t first = 0; first < indices.size(); first += static_cast<std::size_t>(BuiltSweeps::TrianglesPerRun) * 3)
-			{
-				BuiltSweeps::Run run{{1e30f, 1e30f, 1e30f}, {-1e30f, -1e30f, -1e30f}};
-				auto last = std::min(indices.size(), first + static_cast<std::size_t>(BuiltSweeps::TrianglesPerRun) * 3);
-				for (auto i = first; i < last; ++i)
-				{
-					const auto& position = built->vertices[indices[i]].position;
-					for (int axis = 0; axis < 3; ++axis)
-					{
-						run.min[axis] = std::min(run.min[axis], position[axis]);
-						run.max[axis] = std::max(run.max[axis], position[axis]);
-					}
-				}
-				runs.push_back(run);
-			}
+			AddTriangleBoxes(
+				static_cast<std::uint32_t>(indices.size() / 3), [&](std::uint32_t i) -> const auto& { return built->vertices[indices[i]].position; },
+				built->boxes[p].runs, built->boxes[p].parts);
 		}
 		auto bytes = built->Bytes();
 

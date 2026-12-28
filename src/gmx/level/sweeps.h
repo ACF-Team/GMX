@@ -1,6 +1,7 @@
 #pragma once
 
 #include "gmx/level/recipes.h"
+#include "gmx/level/triangle_boxes.h"
 #include "gmx/math/vector.h"
 #include "gmx/partition/spatial_grid.h"
 
@@ -25,15 +26,14 @@ namespace gmx::level
 		math::Vector3d corner;
 		std::vector<gmxsweep::Vertex> vertices;
 		std::vector<gmxsweep::Part> parts;
-		/// A part's triangles in runs of TrianglesPerRun, each run's box from the corner
-		struct Run
+		/// A part's triangles' boxes, from the corner
+		struct Boxes
 		{
-			float min[3];
-			float max[3];
+			std::vector<TriangleBox> runs;
+			std::vector<TriangleBox> parts;
 		};
-		static constexpr std::uint32_t TrianglesPerRun = 32;
 		/// By part
-		std::vector<std::vector<Run>> runs;
+		std::vector<Boxes> boxes;
 
 		std::size_t Bytes() const;
 	};

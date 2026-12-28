@@ -592,26 +592,13 @@ namespace gmx::level
 			level->meshRuns[m] = static_cast<std::uint32_t>(level->triangleRuns.size());
 			if (!(mesh.flags & gmxmap::MeshCollides))
 				continue;
-			std::uint32_t triangles = mesh.indexCount / 3;
-			for (std::uint32_t first = 0; first < triangles; first += Level::TrianglesPerRun)
-			{
-				Level::TriangleRun run{{1e30f, 1e30f, 1e30f}, {-1e30f, -1e30f, -1e30f}};
-				for (std::uint32_t t = first; t < std::min(triangles, first + Level::TrianglesPerRun); ++t)
-				{
-					for (std::uint32_t k = 0; k < 3; ++k)
-					{
-						const auto shape = level->Shape(mesh.vertexFirst + level->indices[mesh.indexFirst + t * 3 + k]);
-						for (std::size_t axis = 0; axis < 3; ++axis)
-						{
-							run.min[axis] = std::min(run.min[axis], shape.position[axis]);
-							run.max[axis] = std::max(run.max[axis], shape.position[axis]);
-						}
-					}
-				}
-				level->triangleRuns.push_back(run);
-			}
+			AddTriangleBoxes(
+				mesh.indexCount / 3,
+				[&](std::uint32_t i) -> const auto& { return level->shapeVertices[mesh.vertexFirst + level->indices[mesh.indexFirst + i]].position; },
+				level->triangleRuns, level->triangleParts);
 		}
 		level->triangleRuns.shrink_to_fit();
+		level->triangleParts.shrink_to_fit();
 
 		for (std::uint32_t i = 0; i < level->tiles.size(); ++i)
 		{
@@ -1103,7 +1090,7 @@ namespace gmx::level
 		for (const auto& colours : light.instances)
 			instanceLight += capacity(colours);
 		std::size_t lookups = capacity(ambientCells_) + capacity(ambientSlots_) + capacity(surfaceIndices) + capacity(tileBounds_) +
-			capacity(tileCells_) + capacity(tileCellTiles_) + capacity(meshRuns) + capacity(triangleRuns);
+			capacity(tileCells_) + capacity(tileCellTiles_) + capacity(meshRuns) + capacity(triangleRuns) + capacity(triangleParts);
 		lookups += tileIndex_.size() * (sizeof(Key) + sizeof(std::uint32_t) + 2 * sizeof(void*)) + tileIndex_.bucket_count() * sizeof(void*);
 		lookups += chunkIndex_.size() * (sizeof(Key) + 8 + 2 * sizeof(void*)) + chunkIndex_.bucket_count() * sizeof(void*) +
 			capacity(chunksAt_);

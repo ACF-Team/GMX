@@ -249,7 +249,10 @@ namespace gmx::partition
 	{
 		std::unique_lock lock(mutex_);
 		if (handle < elements_.size())
+		{
 			elements_[handle].lists |= lists;
+			NoteLists(elements_[handle]);
+		}
 	}
 
 	void SpatialGrid::RemoveLists(Handle handle, ListMask lists)
@@ -263,7 +266,10 @@ namespace gmx::partition
 	{
 		std::unique_lock lock(mutex_);
 		if (handle < elements_.size())
+		{
 			elements_[handle].lists = lists;
+			NoteLists(elements_[handle]);
+		}
 	}
 
 	void SpatialGrid::Move(Handle handle, const Bounds& bounds)
@@ -382,6 +388,22 @@ namespace gmx::partition
 		};
 	}
 
+	void SpatialGrid::NoteLists(Element& element)
+	{
+		if (element.level < 0 || (element.lists & ~element.noted) == 0)
+			return;
+		element.noted |= element.lists;
+		auto range = RangeAt(element.level, element.bounds);
+		auto& cells = cells_[element.level];
+		for (auto x = range.min.x; x <= range.max.x; ++x)
+			for (auto y = range.min.y; y <= range.max.y; ++y)
+				for (auto z = range.min.z; z <= range.max.z; ++z)
+				{
+					if (auto cell = cells.find({x, y, z}); cell != cells.end())
+						cell->second.lists |= element.lists;
+				}
+	}
+
 	void SpatialGrid::Link(Handle handle)
 	{
 		auto& element = elements_[handle];
@@ -397,7 +419,12 @@ namespace gmx::partition
 		for (auto x = range.min.x; x <= range.max.x; ++x)
 			for (auto y = range.min.y; y <= range.max.y; ++y)
 				for (auto z = range.min.z; z <= range.max.z; ++z)
-					cells[{x, y, z}].push_back(handle);
+				{
+					auto& cell = cells[{x, y, z}];
+					cell.handles.push_back(handle);
+					cell.lists |= element.lists;
+				}
+		element.noted = element.lists;
 	}
 
 	void SpatialGrid::Unlink(Handle handle)
@@ -427,12 +454,35 @@ namespace gmx::partition
 						auto cell = cells.find({x, y, z});
 						if (cell == cells.end())
 							continue;
-						unlinkFrom(cell->second);
-						if (cell->second.empty())
+						unlinkFrom(cell->second.handles);
+						if (cell->second.handles.empty())
 							cells.erase(cell);
 					}
 		}
 		element.level = Nowhere;
+	}
+
+	bool SpatialGrid::MoveWithin(Handle handle, const Bounds& padded)
+	{
+		auto& element = elements_[handle];
+		if (element.level < 0 || LevelFor(padded) != element.level)
+			return false;
+		auto range = RangeAt(element.level, padded);
+		if (range.min != range.max || RangeAt(element.level, element.bounds) != range)
+			return false;
+		auto cell = cells_[element.level].find(range.min);
+		// alone, its cell goes and comes back
+		if (cell == cells_[element.level].end() || cell->second.handles.size() < 2)
+			return false;
+		auto& handles = cell->second.handles;
+		auto found = std::ranges::find(handles, handle);
+		if (found == handles.end())
+			return false;
+		// the order Unlink and Link leave it in
+		*found = handles.back();
+		handles.back() = handle;
+		element.bounds = padded;
+		return true;
 	}
 
 	void SpatialGrid::SetBounds(Handle handle, const Bounds& padded, std::uint8_t trees)
@@ -444,6 +494,8 @@ namespace gmx::partition
 		if (same)
 			return;
 
+		if (MoveWithin(handle, padded))
+			return;
 		Unlink(handle);
 		element.bounds = padded;
 		Link(handle);
@@ -479,9 +531,9 @@ namespace gmx::partition
 					for (auto z = range.min.z; z <= range.max.z; ++z)
 					{
 						auto cell = cells.find({x, y, z});
-						if (cell == cells.end())
+						if (cell == cells.end() || !(cell->second.lists & lists))
 							continue;
-						for (auto handle : cell->second)
+						for (auto handle : cell->second.handles)
 							consider(handle);
 					}
 		};
@@ -531,15 +583,17 @@ namespace gmx::partition
 			}
 			else
 			{
-				for (const auto& [cell, handles] : cells)
+				for (const auto& [cell, held] : cells)
 				{
+					if (!(held.lists & lists))
+						continue;
 					Bounds box{
 						{static_cast<double>(cell.x) * size, static_cast<double>(cell.y) * size, static_cast<double>(cell.z) * size},
 						{static_cast<double>(cell.x + 1) * size, static_cast<double>(cell.y + 1) * size, static_cast<double>(cell.z + 1) * size},
 					};
 					if (!Overlaps(box, reach) || !test(box))
 						continue;
-					for (auto handle : handles)
+					for (auto handle : held.handles)
 						consider(handle);
 				}
 			}

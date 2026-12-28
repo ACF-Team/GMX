@@ -310,3 +310,70 @@ TEST_F(Grid, MatchesBruteForce)
 		ASSERT_EQ(Sweep(sweep), expected([&](const partition::Bounds& b) { return partition::Touches(sweep, b); })) << "sweep " << i;
 	}
 }
+
+TEST_F(Grid, MovesKeepTheirOrder)
+{
+	// props smaller than a cell, each in one, next to a plain list per cell that takes them out and puts them back
+	constexpr int Side = 5;
+	constexpr double Cell = 256.0;
+	std::mt19937 random(5);
+	auto number = [&](int below) { return static_cast<int>(random() % static_cast<unsigned>(below)); };
+	struct Known
+	{
+		partition::Handle handle;
+		partition::ListMask lists;
+		partition::Bounds bounds;
+		int cell;
+	};
+	std::vector<Known> known;
+	std::vector<std::vector<int>> cells(Side * Side * Side);
+	std::vector<int> ids(400);
+	auto place = [&](int cell) {
+		const Vector3d corner{Cell * (cell / Side / Side), Cell * (cell / Side % Side), Cell * (cell % Side)};
+		return Cube(corner + Vector3d{30.0 + number(196), 30.0 + number(196), 30.0 + number(196)}, 1.0 + number(28));
+	};
+	for (int i = 0; i < 400; ++i)
+	{
+		Known element{grid_.Create(&ids[i]), i % 9 == 0 ? Trigger : Solid, {}, number(Side * Side * Side)};
+		element.bounds = place(element.cell);
+		grid_.AddLists(element.handle, element.lists);
+		grid_.Place(element.handle, element.bounds);
+		cells[element.cell].push_back(i);
+		known.push_back(element);
+	}
+	for (int step = 0; step < 20000; ++step)
+	{
+		const int i = number(400);
+		auto& element = known[i];
+		if (step % 7 == 0)
+		{
+			const auto lists = static_cast<partition::ListMask>(1 + number(3));
+			if (step % 2)
+				grid_.SetLists(element.handle, element.lists = lists);
+			else
+				grid_.AddLists(element.handle, lists), element.lists |= lists;
+			continue;
+		}
+		const int to = number(3) ? element.cell : number(Side * Side * Side);
+		element.bounds = place(to);
+		grid_.Move(element.handle, element.bounds);
+		auto& from = cells[element.cell];
+		*std::ranges::find(from, i) = from.back();
+		from.pop_back();
+		cells[element.cell = to].push_back(i);
+
+		const auto lists = number(2) ? Trigger : Solid;
+		const auto box = Cube({number(1280) + 0.5, number(1280) + 0.5, number(1280) + 0.5}, 1.0 + number(250));
+		std::vector<partition::Match> found;
+		grid_.QueryBox(lists, box, found);
+		std::vector<void*> got, expected;
+		for (const auto& match : found)
+			got.push_back(match.entity);
+		const Vector3d pad{partition::Padding, partition::Padding, partition::Padding};
+		for (int cell = 0; cell < Side * Side * Side; ++cell)
+			for (int each : cells[cell])
+				if ((known[each].lists & lists) && partition::Overlaps({known[each].bounds.min - pad, known[each].bounds.max + pad}, box))
+					expected.push_back(&ids[each]);
+		ASSERT_EQ(got, expected) << "step " << step;
+	}
+}

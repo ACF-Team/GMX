@@ -122,6 +122,8 @@ namespace gmx::partition
 			Cell max;
 
 			std::uint64_t Count() const;
+
+			bool operator==(const CellRange&) const = default;
 		};
 
 		static constexpr int Oversized = -1;
@@ -136,10 +138,19 @@ namespace gmx::partition
 			bool hidden = false;
 			bool alive = false;
 			int level = Nowhere;
+			/// The lists its cells know of
+			ListMask noted = 0;
 			Bounds bounds;
 		};
 
-		using CellMap = std::unordered_map<Cell, std::vector<Handle>, CellHash>;
+		struct CellElements
+		{
+			std::vector<Handle> handles;
+			/// Every list anything in here has been on since the cell was empty
+			ListMask lists = 0;
+		};
+
+		using CellMap = std::unordered_map<Cell, CellElements, CellHash>;
 
 		std::uint8_t TreesFor(ListMask lists) const;
 		std::uint8_t TreeOfQuery(ListMask lists) const;
@@ -147,8 +158,12 @@ namespace gmx::partition
 		static int LevelFor(const Bounds& bounds);
 		static CellRange RangeAt(int level, const Bounds& bounds);
 
+		/// Its cells hear of new lists
+		void NoteLists(Element& element);
 		void Link(Handle handle);
 		void Unlink(Handle handle);
+		/// Most moves stay in one cell. False when this isn't one
+		bool MoveWithin(Handle handle, const Bounds& padded);
 		void SetBounds(Handle handle, const Bounds& padded, std::uint8_t trees);
 
 		/// sweep is set for sweeps, which can walk their path instead of their whole reach

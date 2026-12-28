@@ -49,6 +49,16 @@ namespace gmx::vphysics::sites
 		.WithSignature(LinuxDev64,
 			"55 48 8D 05 ?? ?? ?? ?? 48 89 E5 53 48 89 FB 48 83 EC 08 48 89 07 48 8B 7F 18 48 85 FF 74 ?? 8B 73 08 48 83 C7 20 E8");
 
+	/// In sub_180098880, with each partner found: if neither object has a movement state of the simulation, on to the next.
+	/// First thing it does with one, and nothing else reads the partners. Only checked
+	inline constexpr Site PairNotSimulated = Site("recheck_ov_element's movement states")
+		.WithSignature(Windows64, "4C 8B A5 F0 0F 00 00 F6 43 78 07 48 8B 85 78 03 00 00 4A 8B 0C F0 48 8B 79 38 48 8D 4F 78 75 09 F6 01 07 0F 84")
+		.WithSignature(LinuxDev64,
+			"48 8B 85 B8 EF FF FF 48 8B B5 90 EF FF FF 41 F6 47 78 07 48 8B 04 30 4C 8B 60 38 75 08 41 F6 44 24 78 07 74 BF");
+	/// The same in sub_180096EB0. GCC's calls the other one
+	inline constexpr Site NewPairNotSimulated = Site("enable_collision_detection_for_object's movement states")
+		.WithSignature(Windows64, "4C 8B A5 F8 0F 00 00 F6 43 78 07 48 8B 85 78 03 00 00 4A 8B 0C F0 48 8B 79 38 48 8D 4F 78 75 09 F6 01 07 0F 84");
+
 	// IVP_OV_Element
 	inline constexpr Value<std::ptrdiff_t> OvElementCenter = Value<std::ptrdiff_t>("IVP_OV_Element::center").With(Windows64, 0x20).With(LinuxDev64, 0x20);
 	inline constexpr Value<std::ptrdiff_t> OvElementRadius = Value<std::ptrdiff_t>("IVP_OV_Element::radius").With(Windows64, 0x30).With(LinuxDev64, 0x30);
@@ -59,6 +69,8 @@ namespace gmx::vphysics::sites
 	inline constexpr Value<std::ptrdiff_t> OvNodeSizeLevel = Value<std::ptrdiff_t>("IVP_OV_Node sizelevel").With(Windows64, 0x10).With(LinuxDev64, 0x10);
 	inline constexpr Value<std::ptrdiff_t> OvNodeChildren = Value<std::ptrdiff_t>("IVP_OV_Node::children").With(Windows64, 0x20).With(LinuxDev64, 0x20);
 	inline constexpr Value<std::ptrdiff_t> OvNodeElements = Value<std::ptrdiff_t>("IVP_OV_Node::elements").With(Windows64, 0x30).With(LinuxDev64, 0x30);
+	inline constexpr Value<std::ptrdiff_t> ObjectMovementState =
+		Value<std::ptrdiff_t>("IVP_Real_Object's movement state").With(Windows64, 0x78).With(LinuxDev64, 0x78);
 	/// IVP_OV_Tree_Manager::collision_partners
 	inline constexpr Value<std::ptrdiff_t> OvManagerPartners =
 		Value<std::ptrdiff_t>("IVP_OV_Tree_Manager::collision_partners").With(Windows64, 0x40).With(LinuxDev64, 0x40);

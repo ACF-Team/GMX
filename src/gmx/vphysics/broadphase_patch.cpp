@@ -37,6 +37,7 @@ namespace gmx::vphysics
 			std::ptrdiff_t nodeChildren = 0;
 			std::ptrdiff_t nodeElements = 0;
 			std::ptrdiff_t managerPartners = 0;
+			std::ptrdiff_t objectMovement = 0;
 		};
 
 		std::expected<Layout, std::string> LoadLayout()
@@ -57,6 +58,7 @@ namespace gmx::vphysics
 				.nodeChildren = get(sites::OvNodeChildren),
 				.nodeElements = get(sites::OvNodeElements),
 				.managerPartners = get(sites::OvManagerPartners),
+				.objectMovement = get(sites::ObjectMovementState),
 			};
 			if (error)
 				return std::unexpected(*error);
@@ -65,6 +67,8 @@ namespace gmx::vphysics
 
 		// stock's power table and its range
 		constexpr int MinLevel = -40;
+		/// IVP_Movement_Type's bits for moving, slow and calm. One that's static or not in the simulation has none
+		constexpr std::uint8_t SimulatedMask = 7;
 		// grid coordinates past this make the cells bigger instead
 		constexpr double MaxCoordinate = 1073741824.0;
 
@@ -140,11 +144,40 @@ namespace gmx::vphysics
 			return At<IvpVector>(base, offset);
 		}
 
-		bool Overlap(const State& state, const std::byte* a, const math::Vector3d& center, const std::byte* b)
+		/// What the partners of an element are looked for with
+		struct Search
+		{
+			const std::byte* element;
+			/// Null near the origin
+			const math::Vector3d* center;
+			/// Its object moves by itself
+			bool simulated;
+		};
+
+		bool IsSimulated(const State& state, const std::byte* element)
+		{
+			auto* object = At<const std::byte*>(element, state.layout.elementObject);
+			return !object || (At<std::uint8_t>(object, state.layout.objectMovement) & SimulatedMask) != 0;
+		}
+
+		bool Overlap(const State& state, const std::byte* a, const Search& search)
 		{
 			const auto& layout = state.layout;
-			auto distance = CenterOf(state, a) - center;
+			auto* b = search.element;
+			const auto floats = FloatCenter(state, a);
+			if (!search.center)
+			{
+				// stock's
+				const auto own = FloatCenter(state, b);
+				const math::Vector3d distance(math::Vector3f{floats.x - own.x, floats.y - own.y, floats.z - own.z});
+				const double reach = At<float>(a, layout.elementRadius) + At<float>(b, layout.elementRadius);
+				return !(math::LengthSqr(distance) > reach * reach);
+			}
 			double reach = static_cast<double>(At<float>(a, layout.elementRadius)) + static_cast<double>(At<float>(b, layout.elementRadius));
+			// finding a double centre takes much longer
+			if (auto sure = SurelyOverlap(*search.center, floats, reach))
+				return *sure;
+			auto distance = CenterOf(state, a) - *search.center;
 			return math::LengthSqr(distance) <= reach * reach;
 		}
 
@@ -156,23 +189,26 @@ namespace gmx::vphysics
 			partners->elements[partners->count++] = element;
 		}
 
-		void AddOverlapping(State& state, std::byte* manager, const std::byte* element, const math::Vector3d& center, const std::byte* node)
+		void AddOverlapping(State& state, std::byte* manager, const Search& search, const std::byte* node)
 		{
 			const auto& elements = VectorAt(node, state.layout.nodeElements);
 			for (int i = elements.count - 1; i >= 0; --i)
 			{
 				auto* other = static_cast<const std::byte*>(elements.elements[i]);
-				if (Overlap(state, other, center, element))
+				// who asked drops a pair neither of which is simulated, first thing (PairNotSimulated)
+				if (!search.simulated && !IsSimulated(state, other))
+					continue;
+				if (Overlap(state, other, search))
 					AddPartner(state, manager, elements.elements[i]);
 			}
 		}
 
-		void FarSubbox(State& state, std::byte* manager, const std::byte* element, const math::Vector3d& center, const std::byte* node)
+		void Subbox(State& state, std::byte* manager, const Search& search, const std::byte* node)
 		{
-			AddOverlapping(state, manager, element, center, node);
+			AddOverlapping(state, manager, search, node);
 			const auto& children = VectorAt(node, state.layout.nodeChildren);
 			for (int i = children.count - 1; i >= 0; --i)
-				FarSubbox(state, manager, element, center, static_cast<const std::byte*>(children.elements[i]));
+				Subbox(state, manager, search, static_cast<const std::byte*>(children.elements[i]));
 		}
 
 		/// box_overlaps_with_box: a against b scaled up by shift
@@ -186,11 +222,10 @@ namespace gmx::vphysics
 			return true;
 		}
 
-		void FarCollect(State& state, std::byte* manager, const std::byte* element, const math::Vector3d& center, const std::byte* master,
-			const std::byte* cell)
+		void Collect(State& state, std::byte* manager, const Search& search, const std::byte* master, const std::byte* cell)
 		{
 			const auto& layout = state.layout;
-			AddOverlapping(state, manager, element, center, master);
+			AddOverlapping(state, manager, search, master);
 
 			auto* ourCell = reinterpret_cast<const int*>(cell);
 			bool masterBigger = At<int>(master, layout.nodeSizeLevel) - 1 > At<int>(cell, layout.nodeSizeLevel);
@@ -201,10 +236,10 @@ namespace gmx::vphysics
 			{
 				auto* child = static_cast<const std::byte*>(children.elements[i]);
 				if (child == cell)
-					FarSubbox(state, manager, element, center, child);
+					Subbox(state, manager, search, child);
 				else if (masterBigger ? CellsOverlap(ourCell, reinterpret_cast<const int*>(child), shift)
 									  : CellsOverlap(reinterpret_cast<const int*>(child), ourCell, shift))
-					FarCollect(state, manager, element, center, child, cell);
+					Collect(state, manager, search, child, cell);
 			}
 		}
 
@@ -272,19 +307,19 @@ namespace gmx::vphysics
 		void CollectHook(std::byte* manager, const std::byte* element, const std::byte* master, const std::byte* cell)
 		{
 			auto& state = Current();
-			auto* center = FarCenter(state, element);
-			if (!center)
+			const Search search{element, FarCenter(state, element), IsSimulated(state, element)};
+			if (!search.center && search.simulated)
 				return state.collect(manager, element, master, cell);
-			FarCollect(state, manager, element, *center, master, cell);
+			Collect(state, manager, search, master, cell);
 		}
 
 		void SubboxHook(std::byte* manager, const std::byte* element, const std::byte* node)
 		{
 			auto& state = Current();
-			auto* center = FarCenter(state, element);
-			if (!center)
+			const Search search{element, FarCenter(state, element), IsSimulated(state, element)};
+			if (!search.center && search.simulated)
 				return state.subbox(manager, element, node);
-			FarSubbox(state, manager, element, *center, node);
+			Subbox(state, manager, search, node);
 		}
 
 		void DestructorHook(std::byte* element)
@@ -330,6 +365,20 @@ namespace gmx::vphysics
 		return maxRadius;
 	}
 
+	std::optional<bool> SurelyOverlap(const math::Vector3d& center, const math::Vector3f& otherCenter, double reach)
+	{
+		const math::Vector3d other(otherCenter);
+		// rounding moved each axis by half a float's last bit at most. This is twice that, and more than the sums here round
+		constexpr double Rounding = 0x1p-23;
+		const double off = (std::abs(other.x) + std::abs(other.y) + std::abs(other.z)) * Rounding;
+		const double distance = math::LengthSqr(other - center), most = reach + off, least = reach - off;
+		if (distance > most * most)
+			return false;
+		if (least > 0.0 && distance < least * least)
+			return true;
+		return std::nullopt;
+	}
+
 	std::expected<BroadphaseSites, std::string> BroadphaseSites::Locate(const ModuleImage& image)
 	{
 		auto insert = sites::InsertOvElement.Resolve(image);
@@ -358,6 +407,16 @@ namespace gmx::vphysics
 		auto destructor = sites::OvElementDestructor.Resolve(image);
 		if (!destructor)
 			return std::unexpected(destructor.error());
+
+		for (const auto* drop : {&sites::PairNotSimulated,
+#if defined(_WIN32)
+				 &sites::NewPairNotSimulated,
+#endif
+			 })
+		{
+			if (auto drops = drop->Resolve(image); !drops)
+				return std::unexpected(drops.error());
+		}
 
 		return BroadphaseSites{
 			.insert = insert->Address(),
@@ -423,5 +482,12 @@ namespace gmx::vphysics
 			}
 		}
 		return {};
+	}
+
+	void BroadphasePatch::Remove()
+	{
+		auto& state = Current();
+		state.detours.clear();
+		state.centers.clear();
 	}
 }

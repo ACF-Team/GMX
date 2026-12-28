@@ -10,7 +10,9 @@
 // cell with floorf/ceilf: 8 m steps at 2^32 in. Two bodies a few metres apart can round to different floats and never
 // become a pair, so they go through each other.
 // Far out, a sphere's centre is kept in double on the side, and its cell and its overlap tests use that. Near the
-// origin the tree runs as stock
+// origin the tree runs as stock.
+// Anywhere, the partners of an object that isn't simulated are only those that are: IVP drops the others right after. On a
+// client none are, and every part of every vehicle found hundreds each frame
 
 namespace gmx::vphysics
 {
@@ -45,11 +47,17 @@ namespace gmx::vphysics
 	/// Returns the radius it used
 	double OptimalCell(const math::Vector3d& center, double minRadius, double maxRadius, BroadphaseCell& cell);
 
+	/// Whether two spheres reach each other, by one's centre in double and the other's as a float, which is its double one
+	/// rounded. Nothing when the rounding could decide it
+	std::optional<bool> SurelyOverlap(const math::Vector3d& center, const math::Vector3f& otherCenter, double reach);
+
 	class BroadphasePatch final : public Patch
 	{
 	public:
 		std::string_view Name() const override { return "vphysics far broadphase"; }
 		std::string_view Module() const override { return "vphysics.dll"; }
 		std::expected<void, std::string> Apply(const ModuleImage& image) override;
+		/// Back to the DLL's own, for the tests. No environment made while it was there may be left
+		static void Remove();
 	};
 }

@@ -146,8 +146,8 @@ namespace gmx::engine
 			bool gmxMap = format == MapFormat::Gmx || (state.testMap && *state.testMap == map);
 
 			bool on = state.option || gmxMap;
-			std::string why = state.option ? std::string(GmxOption) : gmxMap ? "a GMX map" : "a stock map";
-			Log::Info("level {}: GMX {} ({})", map, on ? "on" : "off", why);
+			Log::Info("level {}: {}{}", map, gmxMap ? "Server is on a GMX map!" : "Server is on a stock map.",
+				state.option ? std::format(" ({})", GmxOption) : "");
 #if defined(_WIN32)
 			// the game's own server: its client draws the level
 			if (on && !platform::IsDedicatedServer() && !platform::VulkanRenderer() && !platform::HasLaunchOption(platform::TestD3D9MapsOption))

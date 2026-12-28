@@ -19,6 +19,7 @@ add_executable(gmx_tests
 	site_tests.cpp
 	level/level_light_tests.cpp
 	level/cell_grid_tests.cpp
+	engine/ear_checks_tests.cpp
 	level/level_trace_tests.cpp
 	level/surface_patches_tests.cpp
 	lua/addon_fixes_tests.cpp

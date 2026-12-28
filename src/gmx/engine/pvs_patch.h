@@ -28,6 +28,16 @@ namespace gmx::engine
 		static std::expected<PvsSites, std::string> Locate(const ModuleImage& image);
 	};
 
+	/// Around the game's GameFrame (ear_checks.h)
+	class ServerFrame
+	{
+	public:
+		ServerFrame();
+		~ServerFrame();
+		ServerFrame(const ServerFrame&) = delete;
+		ServerFrame& operator=(const ServerFrame&) = delete;
+	};
+
 	class PvsPatch final : public Patch
 	{
 	public:

@@ -2,6 +2,7 @@
 
 #include "gmx/air/heavens_now.h"
 #include "gmx/engine/origin_encoding_patch.h"
+#include "gmx/engine/pvs_patch.h"
 
 #include "gmx/hooking/detour.h"
 #include "gmx/log.h"
@@ -473,7 +474,10 @@ namespace gmx::server
 			auto& state = Current();
 			air::BeginServerFrame();
 			state.updatedRagdolls.clear();
-			state.originalGameFrame(gameDll, simulating);
+			{
+				engine::ServerFrame frame;
+				state.originalGameFrame(gameDll, simulating);
+			}
 			std::vector<math::Vector3d> players;
 			if (state.entities)
 			{

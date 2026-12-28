@@ -1,6 +1,7 @@
 #include "gmx/engine/pvs_patch.h"
 
 #include "gmx/engine/double_queries.h"
+#include "gmx/engine/ear_checks.h"
 #include "gmx/engine/map_bounds.h"
 #include "gmx/engine/partition_patch.h"
 #include "gmx/engine/pvs_sites.h"
@@ -43,6 +44,8 @@ namespace gmx::engine
 
 		// the last cluster asked for was for a point outside the map
 		thread_local bool askedOutside = false;
+
+		thread_local EarChecks earChecks;
 
 		/// In a query frame a point is relative to it. Only the server asks, so never the client's frame
 		math::Vector3d World(const float* point)
@@ -121,13 +124,27 @@ namespace gmx::engine
 			auto& state = Current();
 			if (!origin)
 				return state.recipients(usePas, origin, players);
-			WithWorld(origin, [&](const float* point) {
-				state.recipients(usePas, point, players);
-				return 0;
-			});
-			if (players && Outside(origin))
-				std::memset(players, 0xFF, state.playerWords * sizeof(std::uint32_t));
+			auto search = [&] {
+				WithWorld(origin, [&](const float* point) {
+					state.recipients(usePas, point, players);
+					return 0;
+				});
+			};
+			if (Outside(origin))
+				earChecks.Everyone(players, state.playerWords, search);
+			else
+				search();
 		}
+	}
+
+	ServerFrame::ServerFrame()
+	{
+		earChecks.BeginFrame();
+	}
+
+	ServerFrame::~ServerFrame()
+	{
+		earChecks.EndFrame();
 	}
 
 	std::expected<PvsSites, std::string> PvsSites::Locate(const ModuleImage& image)

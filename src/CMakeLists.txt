@@ -198,6 +198,8 @@ add_library(gmx STATIC
 	gmx/vphysics/vehicle_patch.cpp
 	gmx/vphysics/vphysics_binary.cpp
 	gmx/vphysics/vphysics_patch.cpp
+	gmx/vphysics/weld_math.cpp
+	gmx/vphysics/weld_patch.cpp
 )
 
 # The game client is Windows only: its half of GMX and the platform layer it needs

@@ -8,6 +8,7 @@
 #include "gmx/vphysics/event_list_patch.h"
 #include "gmx/vphysics/hit_solver_patch.h"
 #include "gmx/vphysics/step_memory_patch.h"
+#include "gmx/vphysics/weld_patch.h"
 #if defined(_WIN32)
 #include "vphysics/game_vphysics.h"
 #else
@@ -141,10 +142,15 @@ TEST(PhysicsSpeedups, FindsTheirFunctions)
 #else
 	EXPECT_EQ(solver->solve - image.base, 0xEB070u);
 #endif
+	auto welds = WeldSites::Locate(image);
+	ASSERT_TRUE(welds) << welds.error();
 #if defined(_WIN32)
 	auto memory = StepMemorySites::Locate(image);
 	ASSERT_TRUE(memory) << memory.error();
 	EXPECT_EQ(memory->newBlock - image.base, 0x72AE0u);
+	EXPECT_EQ(welds->step - image.base, 0x33340u);
+#else
+	EXPECT_EQ(welds->step - image.base, 0x770C0u);
 #endif
 	auto lists = EventListSites::Locate(image);
 	ASSERT_TRUE(lists) << lists.error();
@@ -455,6 +461,137 @@ TEST(PhysicsSpeedups, KeepStepMemoryLikeTheDll)
 	StepMemoryPatch::Remove();
 }
 #endif
+
+namespace
+{
+	/// Numbers as Numbers', in float
+	float OneFloat(Numbers& numbers)
+	{
+		if (numbers.kind == 2)
+			return static_cast<float>(std::ldexp(std::uniform_real_distribution<double>(-1.0, 1.0)(numbers.random), static_cast<int>(numbers.random() % 60) - 30));
+		if (numbers.kind == 4)
+			return static_cast<float>(numbers.One() * 1e130);
+		return static_cast<float>(numbers.One());
+	}
+
+	/// Welds between made up objects, through every function of theirs. The bits of all they change
+	std::vector<std::uint32_t> PlayWelds(const WeldSites& sites, int rounds)
+	{
+		constexpr int WorkFloats = 0x460 / 4, CoreFloats = 0x1F0 / 4;
+		std::vector<std::uint32_t> seen;
+		auto see = [&](const float* values, std::size_t count) {
+			for (std::size_t i = 0; i < count; ++i)
+				seen.push_back(std::isnan(values[i]) ? 0x7FC00000u : std::bit_cast<std::uint32_t>(values[i]));
+		};
+		for (int round = 0; round < rounds; ++round)
+		{
+			Numbers numbers{std::mt19937_64(static_cast<std::uint64_t>(round) + 5), round % 5};
+			auto fill = [&](auto& values) {
+				for (auto& value : values)
+					value = OneFloat(numbers);
+			};
+			alignas(32) std::array<std::array<float, CoreFloats>, 2> cores;
+			std::array<std::array<std::byte, 0x100>, 2> objects{};
+			std::array<std::byte, 0x80> constraint{};
+			for (std::size_t i = 0; i < 2; ++i)
+			{
+				fill(cores[i]);
+				// can't be moved, two ways
+				const auto roll = numbers.random() % 16;
+				At<std::uint32_t>(cores[i].data(), 0) = roll == 0 ? 0x2u : roll == 1 ? 0x10u : 0x8u;
+				At<void*>(objects[i].data(), 0xE8) = cores[i].data();
+				At<void*>(constraint.data(), 8 + i * 8) = objects[i].data();
+			}
+			At<float>(constraint.data(), 0x70) = OneFloat(numbers);
+
+			// 12 floats a row, and which one it is
+			std::array<std::array<float, 72>, 2> rows;
+			std::array<std::array<float, 24>, 2> turned;
+			alignas(32) std::array<float, WorkFloats> work;
+			alignas(32) std::array<float, 8 + 64> matrix;
+			fill(work);
+			fill(matrix);
+			// not all of them are welds
+			const int count = round % 11 == 10 ? 1 + static_cast<int>(numbers.random() % 6) : 6;
+			std::array<int, 6> which{0, 1, 2, 3, 4, 5};
+			if (round % 13 == 12)
+				std::ranges::shuffle(which, numbers.random);
+			for (std::size_t i = 0; i < 2; ++i)
+			{
+				fill(rows[i]);
+				fill(turned[i]);
+				for (std::size_t row = 0; row < 6; ++row)
+					At<int>(rows[i].data(), row * 48 + 32) = which[row];
+				auto* input = reinterpret_cast<std::byte*>(work.data()) + 0x430 + i * 0x18;
+				At<int>(input, 0) = count;
+				At<void*>(input, 8) = rows[i].data();
+				At<void*>(input, 16) = turned[i].data();
+			}
+			auto* values = matrix.data() + 8;
+			auto* header = reinterpret_cast<std::byte*>(work.data()) + 0x350;
+			for (void* to : {static_cast<void*>(header), static_cast<void*>(matrix.data())})
+			{
+				At<void*>(to, 0) = values;
+				At<int>(to, 8) = 6;
+				At<int>(to, 12) = 6;
+				At<int>(to, 16) = 8;
+			}
+
+			std::array<float, 8> speeds;
+			fill(speeds);
+			using MassMatrixFn = void (*)(void*, void*, void*, float*);
+			for (std::size_t i = 0; i < 2; ++i)
+				reinterpret_cast<MassMatrixFn>(sites.massMatrix)(cores[i].data(), reinterpret_cast<std::byte*>(work.data()) + 0x430 + i * 0x18, header, speeds.data());
+			see(speeds.data(), speeds.size());
+			see(values, 64);
+			for (const auto& one : turned)
+				see(one.data(), one.size());
+
+			using StepFn = void (*)(void*, void*, void*, float, float);
+			for (int turn = 0; turn < 3; ++turn)
+			{
+				const float strength = OneFloat(numbers), damping = OneFloat(numbers);
+				reinterpret_cast<StepFn>(sites.step)(constraint.data(), nullptr, work.data(), strength, damping);
+				see(work.data(), 0x350 / 4);
+				see(cores[0].data(), CoreFloats);
+				see(cores[1].data(), CoreFloats);
+			}
+
+			// the matrix as it came out, or something with zeros on its diagonal
+			if (round % 3 == 0)
+				values[(numbers.random() % 6) * 9] = 0.0f;
+#if defined(_WIN32)
+			std::array<float, 64> inverse{};
+			const int size = 5 + round % 2;
+			reinterpret_cast<void (*)(float*, int, int, float*)>(sites.invert)(values, 8, size, inverse.data());
+			see(inverse.data(), inverse.size());
+#else
+			reinterpret_cast<int (*)(void*, float)>(sites.invert)(matrix.data(), 0.0f);
+#endif
+			see(values, 64);
+		}
+		return seen;
+	}
+}
+
+TEST(PhysicsSpeedups, WeldLikeTheDll)
+{
+	if (!LoadPhysics())
+		GTEST_SKIP() << "no vphysics";
+	auto sites = WeldSites::Locate(Image());
+	ASSERT_TRUE(sites) << sites.error();
+	constexpr int Rounds = 20000;
+	const auto stock = PlayWelds(*sites, Rounds);
+	auto applied = WeldPatch().Apply(Image());
+	ASSERT_TRUE(applied) << applied.error();
+	const auto ours = PlayWelds(*sites, Rounds);
+	WeldPatch::Remove();
+	ASSERT_EQ(stock.size(), ours.size());
+	const auto at = std::ranges::mismatch(stock, ours).in1 - stock.begin();
+	EXPECT_EQ(at, std::ssize(stock)) << std::hex << stock[at] << " " << ours[at] << std::dec << " round " << at / (std::ssize(stock) / Rounds) << ", value " << at % (std::ssize(stock) / Rounds);
+	// most of it are numbers
+	EXPECT_GT(std::ranges::count_if(stock, [](std::uint32_t value) { return value != 0 && value != 0x7FC00000u; }), std::ssize(stock) / 2);
+}
 
 namespace
 {
@@ -909,6 +1046,14 @@ TEST(PhysicsSpeedups, PileUpLikeTheDll)
 	StepMemoryPatch::Remove();
 }
 #endif
+
+TEST(PhysicsSpeedups, HoldTogetherLikeTheDll)
+{
+	if (!LoadPhysics())
+		GTEST_SKIP() << "no vphysics";
+	ExpectSameCrates<WeldPatch>(true);
+	WeldPatch::Remove();
+}
 
 TEST(PhysicsSpeedups, PredictHitsLikeTheDll)
 {

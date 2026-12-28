@@ -1,6 +1,7 @@
 #pragma once
 
 #include "gmx/math/vector.h"
+#include "gmx/mirror/pointer_map.h"
 
 #include <cstddef>
 #include <functional>
@@ -57,7 +58,7 @@ namespace gmx::mirror
 		/// Resolves every shadow, so writes are seen even when nothing converted reads them. Returns how many diverged
 		std::size_t Sweep();
 
-		std::size_t Size() const { return entries_.size(); }
+		std::size_t Size() const { return entries_.Size(); }
 
 	private:
 		struct Entry
@@ -71,7 +72,7 @@ namespace gmx::mirror
 
 		void Resolve(math::Vector3f* mirror, Entry& entry, std::size_t& diverged);
 
-		std::unordered_map<math::Vector3f*, Entry> entries_;
+		PointerMap<Entry> entries_;
 		std::unordered_multimap<const void*, math::Vector3f*> byOwner_;
 		DivergenceHandler onDivergence_;
 	};

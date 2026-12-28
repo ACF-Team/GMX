@@ -6,6 +6,7 @@
 
 #include <cmath>
 #include <algorithm>
+#include <bit>
 #include <cctype>
 #include <cstring>
 
@@ -16,9 +17,9 @@ namespace gmx::server
 		// CBaseHandle: the entity index in the low bits, a serial number above
 		constexpr std::uint32_t IndexBits = 14;
 
-		int IndexOf(std::uint32_t handle)
+		std::size_t IndexOf(std::uint32_t handle)
 		{
-			return static_cast<int>(handle & ((1u << IndexBits) - 1));
+			return handle & ((1u << IndexBits) - 1);
 		}
 	}
 
@@ -32,11 +33,17 @@ namespace gmx::server
 		constexpr std::uint8_t MoveTypeVPhysics = 6;
 		constexpr std::int32_t DirtyAbsTransform = 1 << 11;
 
+		/// From a float of 0 and up to the next one
+		double StepAbove(float value)
+		{
+			return std::bit_cast<float>(std::bit_cast<std::uint32_t>(value) + 1) - value;
+		}
+
 		bool SameWithinFloat(float game, double value)
 		{
 			if (!std::isfinite(game) || !std::isfinite(value))
 				return false;
-			double step = std::max(static_cast<double>(std::nextafter(std::abs(game), INFINITY) - std::abs(game)), MinimumStep);
+			double step = std::max(StepAbove(std::abs(game)), MinimumStep);
 			return std::abs(static_cast<double>(game) - value) <= FloatSteps * step;
 		}
 	}
@@ -49,9 +56,11 @@ namespace gmx::server
 	bool SameWithinCoarsest(const math::Vector3f& game, const math::Vector3d& value)
 	{
 		auto largest = static_cast<float>(std::max({std::abs(value.x), std::abs(value.y), std::abs(value.z)}));
-		double step = std::max(static_cast<double>(std::nextafter(largest, INFINITY) - largest), MinimumStep);
+		if (!std::isfinite(largest))
+			return false;
+		double step = std::max(StepAbove(largest), MinimumStep);
 		auto apart = math::Vector3d(game) - value;
-		return std::isfinite(largest) && std::abs(apart.x) <= FloatSteps * step && std::abs(apart.y) <= FloatSteps * step &&
+		return std::abs(apart.x) <= FloatSteps * step && std::abs(apart.y) <= FloatSteps * step &&
 			std::abs(apart.z) <= FloatSteps * step;
 	}
 
@@ -98,29 +107,35 @@ namespace gmx::server
 	{
 		origins_.Track(AbsOrigin(entity), AbsOriginField, entity);
 		byHandle_[handle] = entity;
-		byIndex_[IndexOf(handle)] = entity;
+		byIndex_.resize(std::size_t{1} << IndexBits);
+		byIndex_[IndexOf(handle)] = {handle, entity};
 	}
 
 	void Entities::Removed(std::byte* entity, std::uint32_t handle)
 	{
 		origins_.ForgetOwner(entity);
 		byHandle_.erase(handle);
-		if (auto found = byIndex_.find(IndexOf(handle)); found != byIndex_.end() && found->second == entity)
-			byIndex_.erase(found);
+		if (!byIndex_.empty() && byIndex_[IndexOf(handle)].second == entity)
+			byIndex_[IndexOf(handle)] = {};
 		keyValues_.erase(entity);
-		surrounding_.erase(entity);
+		surrounding_.Erase(entity);
 		standIns_.erase(entity);
 		players_.erase(entity);
 	}
 
 	std::byte* Entities::FromIndex(int index) const
 	{
-		auto found = byIndex_.find(index);
-		return found == byIndex_.end() ? nullptr : found->second;
+		return index < 0 || static_cast<std::size_t>(index) >= byIndex_.size() ? nullptr : byIndex_[static_cast<std::size_t>(index)].second;
 	}
 
 	std::byte* Entities::FromHandle(std::uint32_t handle) const
 	{
+		if (!byIndex_.empty())
+		{
+			const auto& [last, entity] = byIndex_[IndexOf(handle)];
+			if (entity && last == handle)
+				return entity;
+		}
 		auto found = byHandle_.find(handle);
 		return found == byHandle_.end() ? nullptr : found->second;
 	}
@@ -177,8 +192,7 @@ namespace gmx::server
 
 	const SurroundingBounds* Entities::SurroundingBoundsOf(std::byte* entity) const
 	{
-		auto found = surrounding_.find(entity);
-		return found == surrounding_.end() ? nullptr : &found->second;
+		return surrounding_.Find(entity);
 	}
 
 	math::Vector3d Entities::Origin(std::byte* entity)

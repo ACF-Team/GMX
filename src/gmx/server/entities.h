@@ -2,6 +2,7 @@
 
 #include "gmx/math/matrix.h"
 #include "gmx/math/vector.h"
+#include "gmx/mirror/pointer_map.h"
 #include "gmx/mirror/shadow_table.h"
 #include "gmx/server/server_binary.h"
 
@@ -13,6 +14,7 @@
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
+#include <vector>
 
 // Every server entity from CGlobalEntityList::OnAddEntity to OnRemoveEntity, with a double for its m_vecAbsOrigin.
 // This is NOT thread safe: entities are made, moved and removed on the game thread
@@ -107,7 +109,7 @@ namespace gmx::server
 		std::optional<math::Vector3d> TakeStandIn(std::byte* entity, const math::Vector3f& floats);
 
 		void SetSurroundingBounds(std::byte* entity, const SurroundingBounds& bounds) { surrounding_[entity] = bounds; }
-		void ForgetSurroundingBounds(std::byte* entity) { surrounding_.erase(entity); }
+		void ForgetSurroundingBounds(std::byte* entity) { surrounding_.Erase(entity); }
 		const SurroundingBounds* SurroundingBoundsOf(std::byte* entity) const;
 
 		/// A player, seen moving
@@ -118,9 +120,10 @@ namespace gmx::server
 		ServerBinary binary_;
 		mirror::ShadowTable origins_;
 		std::unordered_map<std::uint32_t, std::byte*> byHandle_;
-		std::unordered_map<int, std::byte*> byIndex_;
+		/// The last one added for each index, with its handle
+		std::vector<std::pair<std::uint32_t, std::byte*>> byIndex_;
 		std::unordered_map<std::byte*, KeyValues> keyValues_;
-		std::unordered_map<std::byte*, SurroundingBounds> surrounding_;
+		mirror::PointerMap<SurroundingBounds> surrounding_;
 		std::unordered_map<std::byte*, std::pair<math::Vector3f, math::Vector3d>> standIns_;
 		std::unordered_set<std::byte*> players_;
 	};

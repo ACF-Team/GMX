@@ -1,12 +1,16 @@
 #include "gmx/mirror/mirror.h"
+#include "gmx/mirror/pointer_map.h"
 #include "gmx/mirror/shadow_table.h"
 #include "gmx/mirror/tally.h"
 
 #include <gtest/gtest.h>
 
+#include <array>
 #include <cmath>
 #include <limits>
+#include <random>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 using gmx::math::Vector3d;
@@ -239,4 +243,41 @@ TEST(ShadowTable, ExpectingTheFloatAlreadyThereTakesItNow)
 	Vector3d moved{Far + 2.5, 0.0, 0.0};
 	table.Expect(&origin, mirror::Narrow(moved), moved);
 	EXPECT_EQ(table.Read(&origin), moved);
+}
+
+TEST(PointerMap, HoldsWhatAMapHolds)
+{
+	std::mt19937_64 random(3);
+	// close together, as entities are in memory
+	std::vector<std::array<char, 48>> places(5000);
+	mirror::PointerMap<std::string> ours;
+	std::unordered_map<const void*, std::string> plain;
+	EXPECT_EQ(ours.Find(&places[0]), nullptr);
+	EXPECT_EQ(ours.Find(nullptr), nullptr);
+	EXPECT_FALSE(ours.Erase(&places[0]));
+	for (int step = 0; step < 200000; ++step)
+	{
+		// fills up, then empties out
+		const void* key = &places[random() % places.size()];
+		if (random() % 100 < (step < 100000 ? 70u : 25u))
+			ours[key] = plain[key] = std::to_string(step);
+		else
+			ASSERT_EQ(ours.Erase(key), plain.erase(key) == 1);
+		ASSERT_EQ(ours.Size(), plain.size());
+		const void* other = &places[random() % places.size()];
+		const auto known = plain.find(other);
+		const auto* found = ours.Find(other);
+		ASSERT_EQ(found != nullptr, known != plain.end());
+		if (found)
+			ASSERT_EQ(*found, known->second);
+	}
+	std::size_t seen = 0;
+	for (const auto& [key, value] : ours)
+	{
+		++seen;
+		EXPECT_EQ(plain.at(key), value);
+	}
+	EXPECT_EQ(seen, plain.size());
+	ours.Clear();
+	EXPECT_EQ(ours.Find(plain.begin()->first), nullptr);
 }

@@ -69,6 +69,7 @@
 #include "gmx/vphysics/mindist_patch.h"
 #include "gmx/vphysics/polysoup_patch.h"
 #include "gmx/vphysics/sleep_patch.h"
+#include "gmx/vphysics/step_memory_patch.h"
 #include "gmx/vphysics/vehicle_patch.h"
 #include "gmx/vphysics/vphysics_patch.h"
 
@@ -150,6 +151,9 @@ namespace gmx
 		if (!platform::HasLaunchOption(NoPhysicsSpeedupsOption))
 		{
 			add(std::make_unique<vphysics::ContactSolverPatch>(), false);
+#if defined(_WIN32)
+			add(std::make_unique<vphysics::StepMemoryPatch>(), false);
+#endif
 			add(std::make_unique<vphysics::EventListPatch>(), false);
 			add(std::make_unique<vphysics::HitSolverPatch>(), false);
 			add(std::make_unique<vphysics::CollideBoundsPatch>(), false);

@@ -226,6 +226,7 @@ if(WIN32)
 		gmx/client/water_reflections.cpp
 		gmx/client/sun_shadows_patch.cpp
 		gmx/engine/steam_packets_patch.cpp
+		gmx/vphysics/step_memory_patch.cpp
 	)
 	target_sources(gmx PRIVATE
 		gmx/platform/windows/module_watcher.cpp

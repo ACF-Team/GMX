@@ -7,6 +7,7 @@
 #include "gmx/vphysics/event_list_index.h"
 #include "gmx/vphysics/event_list_patch.h"
 #include "gmx/vphysics/hit_solver_patch.h"
+#include "gmx/vphysics/step_memory_patch.h"
 #if defined(_WIN32)
 #include "vphysics/game_vphysics.h"
 #else
@@ -139,6 +140,11 @@ TEST(PhysicsSpeedups, FindsTheirFunctions)
 	EXPECT_EQ(solver->addRow - image.base, 0xA5150u);
 #else
 	EXPECT_EQ(solver->solve - image.base, 0xEB070u);
+#endif
+#if defined(_WIN32)
+	auto memory = StepMemorySites::Locate(image);
+	ASSERT_TRUE(memory) << memory.error();
+	EXPECT_EQ(memory->newBlock - image.base, 0x72AE0u);
 #endif
 	auto lists = EventListSites::Locate(image);
 	ASSERT_TRUE(lists) << lists.error();
@@ -358,6 +364,97 @@ TEST(PhysicsSpeedups, SolveContactsLikeTheDll)
 	EXPECT_GT(std::ranges::count(stockAnswers, 1), 100);
 	ExpectSame(stock, ours, "init_and_solve_lc", 0, 0);
 }
+
+#if defined(_WIN32)
+namespace
+{
+	/// Groups of touching objects, one after another: where each of their blocks starts and ends, by its own start
+	std::vector<std::uint64_t> PlayStepMemory(const StepMemorySites& sites, unsigned seed)
+	{
+		using NewBlockFn = std::byte* (*)(void*, std::uint32_t);
+		using GiveBackFn = void (*)(void*);
+		const auto newBlock = reinterpret_cast<NewBlockFn>(sites.newBlock);
+		const auto giveBack = reinterpret_cast<GiveBackFn>(sites.giveBack);
+		std::vector<std::uint64_t> seen;
+		std::mt19937 random(seed);
+		alignas(16) std::byte memories[2][0x28]{};
+		for (auto& memory : memories)
+		{
+			newBlock(memory, 0);
+			At<void*>(memory, 0) = At<void*>(memory, 8);
+		}
+		for (int group = 0; group < 400; ++group)
+		{
+			auto& memory = memories[random() % 2];
+			auto* first = At<std::byte*>(memory, 0);
+			struct Block
+			{
+				std::byte* begin;
+				std::size_t size;
+				std::byte with;
+			};
+			std::vector<Block> blocks;
+			const int count = static_cast<int>(random() % 12);
+			for (int i = 0; i < count; ++i)
+			{
+				std::uint32_t size = random() % 4 == 0 ? random() % 40000 : 32000 + random() % (1u << (8 + random() % 14));
+				if (random() % 9 == 0)
+					size = 0x7FC0 + random() % 0x40;
+				auto* before = At<std::byte*>(memory, 8);
+				auto* data = newBlock(memory, size);
+				auto* block = At<std::byte*>(memory, 8);
+				EXPECT_EQ(At<std::byte*>(block, 0), before);
+				EXPECT_EQ(reinterpret_cast<std::uintptr_t>(data) % 32, 0u);
+				EXPECT_GE(data, block + 8);
+				seen.push_back(static_cast<std::uint64_t>(At<std::byte*>(memory, 0x10) - data));
+				seen.push_back(static_cast<std::uint64_t>(At<std::byte*>(memory, 0x18) - data));
+				blocks.push_back({data, static_cast<std::size_t>(seen.back()), static_cast<std::byte>(random())});
+				std::memset(data, static_cast<int>(blocks.back().with), blocks.back().size);
+			}
+			// nobody else's
+			for (const auto& block : blocks)
+				EXPECT_TRUE(std::all_of(block.begin, block.begin + block.size, [&](std::byte value) { return value == block.with; }));
+			giveBack(memory);
+			EXPECT_EQ(At<std::byte*>(memory, 8), first);
+			seen.push_back(static_cast<std::uint64_t>(At<std::byte*>(memory, 0x18) - At<std::byte*>(memory, 0x10)));
+			seen.push_back(static_cast<std::uint64_t>(At<std::byte*>(memory, 0x10) - first) <= 32);
+		}
+		// their first blocks go too
+		for (auto& memory : memories)
+		{
+			At<void*>(memory, 0) = nullptr;
+			giveBack(memory);
+		}
+		return seen;
+	}
+}
+
+TEST(PhysicsSpeedups, KeepStepMemoryLikeTheDll)
+{
+	if (!LoadPhysics())
+		GTEST_SKIP() << "no vphysics";
+	auto sites = StepMemorySites::Locate(Image());
+	ASSERT_TRUE(sites) << sites.error();
+	std::vector<std::vector<std::uint64_t>> stock;
+	for (unsigned seed = 0; seed < 6; ++seed)
+		stock.push_back(PlayStepMemory(*sites, seed));
+	auto applied = StepMemoryPatch().Apply(Image());
+	ASSERT_TRUE(applied) << applied.error();
+	for (unsigned seed = 0; seed < 6; ++seed)
+		EXPECT_TRUE(PlayStepMemory(*sites, seed) == stock[seed]) << "seed " << seed;
+	const auto counts = StepMemoryPatch::Counts();
+	EXPECT_GT(counts.kept, counts.made * 5);
+	EXPECT_GT(counts.waiting, 0u);
+	// no more than a few of every size
+	EXPECT_LT(counts.waiting, 100u);
+	StepMemoryPatch::DropAfter(1000.0);
+	EXPECT_EQ(StepMemoryPatch::Counts().waiting, counts.waiting);
+	StepMemoryPatch::DropAfter(0.0);
+	EXPECT_EQ(StepMemoryPatch::Counts().waiting, 0u);
+	EXPECT_TRUE(PlayStepMemory(*sites, 0) == stock[0]);
+	StepMemoryPatch::Remove();
+}
+#endif
 
 namespace
 {
@@ -666,6 +763,152 @@ namespace
 		return seen;
 	}
 }
+
+namespace
+{
+	/// IPhysicsCollisionSolver. Big heaps ask it whether to freeze
+	class SolveEverything
+	{
+	public:
+		virtual int ShouldCollide(void*, void*, void*, void*) { return 1; }
+		virtual int ShouldSolvePenetration(void*, void*, void*, void*, float) { return 1; }
+		virtual bool ShouldFreezeObject(void*) { return false; }
+		virtual int AdditionalCollisionChecksThisTick(int) { return 1000; }
+		virtual bool ShouldFreezeContacts(void**, int) { return false; }
+	};
+
+	/// Crates packed together, some of them welded, and pushed around. Everything about them after every step
+	std::vector<std::uint32_t> PlayCrates(unsigned seed, int across, int high, bool welds, int steps)
+	{
+		constexpr int SetGravitySlot = 3 + Later, CreatePolyObjectSlot = 7 + Later, CreateFixedConstraintSlot = 17 + Later,
+			SetCollisionSolverSlot = 33 + Later, WakeSlot = 24 + Later, GetPositionSlot = 47 + Later, SetVelocitySlot = 49 + Later, GetVelocitySlot = 51 + Later;
+		constexpr float Size = 24.0f;
+		if (auto* number = vphysics::test::RandomSeed())
+			*number = 1;
+		std::mt19937 random(seed);
+		auto unit = [&] { return std::uniform_real_distribution<float>(-1.0f, 1.0f)(random); };
+		auto* collision = PhysicsInterfaces().collision;
+		auto box = [&](const Vector3f& half) {
+			const Vector3f mins{-half.x, -half.y, -half.z};
+			return Virtual<void* (*)(void*, const Vector3f*, const Vector3f*)>(collision, PhysicsSlots().bBoxToCollide)(collision, &mins, &half);
+		};
+		static void* floor = box({4000.0f, 4000.0f, 64.0f});
+		static void* crate = box({Size * 0.5f, Size * 0.5f, Size * 0.5f});
+		void* environment = vphysics::test::CreateEnvironment();
+		const Vector3f gravity{0.0f, 0.0f, -600.0f}, below{0.0f, 0.0f, -64.0f}, zero{};
+		Virtual<void (*)(void*, const Vector3f&)>(environment, SetGravitySlot)(environment, gravity);
+		SolveEverything solver;
+		Virtual<void (*)(void*, SolveEverything*)>(environment, SetCollisionSolverSlot)(environment, &solver);
+		ObjectParams params;
+		Virtual<CreatePolyObjectFn>(environment, PhysicsSlots().createPolyObjectStatic)(environment, floor, 0, &below, &zero, &params);
+		params.inertia = 1.0f;
+		params.volume = 5000.0f;
+		std::vector<void*> crates;
+		for (int z = 0; z < high; ++z)
+			for (int y = 0; y < across; ++y)
+				for (int x = 0; x < across; ++x)
+				{
+					params.mass = 20.0f + 200.0f * std::abs(unit());
+					const float gap = welds ? 0.0f : 0.2f;
+					const Vector3f place{static_cast<float>(x) * (Size + gap), static_cast<float>(y) * (Size + gap), Size * 0.5f + 0.3f + static_cast<float>(z) * (Size + gap)};
+					auto* one = Virtual<CreatePolyObjectFn>(environment, CreatePolyObjectSlot)(environment, crate, 0, &place, &zero, &params);
+					Virtual<void (*)(void*)>(one, WakeSlot)(one);
+					crates.push_back(one);
+				}
+		if (welds)
+		{
+			/// constraint_fixedparams_t
+			struct FixedParams
+			{
+				float attached[3][4];
+				float strength = 1.0f;
+				float forceLimit = 0.0f;
+				float torqueLimit = 0.0f;
+				float massScale[2] = {1.0f, 1.0f};
+				bool active = true;
+			};
+			for (int i = 0; i + 1 < static_cast<int>(crates.size()); ++i)
+				for (int step : {1, across, across * across})
+				{
+					const int x = i % across, y = i / across % across;
+					const auto other = static_cast<std::size_t>(i + step);
+					if (other >= crates.size() || random() % 5 == 0 || (step == 1 && x + 1 == across) || (step == across && y + 1 == across))
+						continue;
+					const float away[3] = {step == 1 ? Size : 0.0f, step == across ? Size : 0.0f, step > across ? Size : 0.0f};
+					FixedParams fixed{};
+					for (int row = 0; row < 3; ++row)
+					{
+						fixed.attached[row][row] = 1.0f;
+						fixed.attached[row][3] = away[row];
+					}
+					if (random() % 8 == 0)
+						fixed.forceLimit = 5000.0f;
+					Virtual<void* (*)(void*, void*, void*, void*, const FixedParams&)>(environment, CreateFixedConstraintSlot)(environment,
+						crates[static_cast<std::size_t>(i)], crates[other], nullptr, fixed);
+				}
+		}
+		std::vector<std::uint32_t> seen;
+		for (int step = 0; step < steps; ++step)
+		{
+			if (step % 20 == 5)
+				for (auto* one : crates)
+				{
+					if (random() % 3 != 0)
+						continue;
+					const Vector3f velocity{150.0f * unit(), 150.0f * unit(), 200.0f * unit()}, turning{90.0f * unit(), 90.0f * unit(), 90.0f * unit()};
+					Virtual<void (*)(void*, const Vector3f*, const Vector3f*)>(one, SetVelocitySlot)(one, &velocity, &turning);
+				}
+			Virtual<void (*)(void*, float)>(environment, PhysicsSlots().simulate)(environment, 0.015f);
+			for (auto* one : crates)
+			{
+				std::array<Vector3f, 4> now{};
+				Virtual<void (*)(void*, Vector3f*, Vector3f*)>(one, GetPositionSlot)(one, &now[0], &now[1]);
+				Virtual<void (*)(void*, Vector3f*, Vector3f*)>(one, GetVelocitySlot)(one, &now[2], &now[3]);
+				for (const auto& vector : now)
+					for (float value : {vector.x, vector.y, vector.z})
+						seen.push_back(std::bit_cast<std::uint32_t>(value));
+			}
+		}
+		vphysics::test::DestroyEnvironment(environment);
+		return seen;
+	}
+
+	/// The same crates with a patch and without
+	template <class OurPatch>
+	void ExpectSameCrates(bool welds)
+	{
+		struct Heap
+		{
+			unsigned seed;
+			int across, high, steps;
+		};
+		// welds are slower
+		const auto heaps = welds ? std::array<Heap, 3>{{{1, 4, 2, 40}, {2, 3, 3, 40}, {3, 5, 1, 60}}} : std::array<Heap, 3>{{{1, 6, 2, 60}, {2, 3, 4, 90}, {3, 8, 1, 60}}};
+		std::vector<std::vector<std::uint32_t>> stock;
+		for (const auto& heap : heaps)
+			stock.push_back(PlayCrates(heap.seed, heap.across, heap.high, welds, heap.steps));
+		ASSERT_TRUE(PlayCrates(heaps[0].seed, heaps[0].across, heaps[0].high, welds, heaps[0].steps) == stock[0]) << "the DLL's own again";
+		auto applied = OurPatch().Apply(Image());
+		ASSERT_TRUE(applied) << applied.error();
+		for (std::size_t i = 0; i < heaps.size(); ++i)
+		{
+			const auto ours = PlayCrates(heaps[i].seed, heaps[i].across, heaps[i].high, welds, heaps[i].steps);
+			ASSERT_EQ(ours.size(), stock[i].size());
+			EXPECT_TRUE(ours == stock[i]) << "heap " << i << " from value " << (std::ranges::mismatch(ours, stock[i]).in1 - ours.begin());
+		}
+	}
+}
+
+#if defined(_WIN32)
+TEST(PhysicsSpeedups, PileUpLikeTheDll)
+{
+	if (!LoadPhysics())
+		GTEST_SKIP() << "no vphysics";
+	ExpectSameCrates<StepMemoryPatch>(false);
+	EXPECT_GT(StepMemoryPatch::Counts().kept, 100);
+	StepMemoryPatch::Remove();
+}
+#endif
 
 TEST(PhysicsSpeedups, PredictHitsLikeTheDll)
 {

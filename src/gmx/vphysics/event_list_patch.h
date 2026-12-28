@@ -29,6 +29,8 @@ namespace gmx::vphysics
 		std::string_view Name() const override { return "vphysics fast event lists"; }
 		std::string_view Module() const override { return "vphysics.dll"; }
 		std::expected<void, std::string> Apply(const ModuleImage& image) override;
+		/// Where its functions are, null while it isn't there
+		static const EventListSites* Applied();
 		/// Back to the DLL's own, for the tests. No list made while it was there may be left
 		static void Remove();
 	};

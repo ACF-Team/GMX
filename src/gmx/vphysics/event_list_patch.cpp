@@ -4,6 +4,7 @@
 #if !defined(_WIN32)
 #include "gmx/hooking/linux/keep_registers.h"
 #endif
+#include "gmx/vphysics/event_list.h"
 #include "gmx/vphysics/event_list_index.h"
 #include "gmx/vphysics/event_list_sites.h"
 
@@ -26,33 +27,8 @@ namespace gmx::vphysics
 		constexpr std::uint32_t IndexFrom = 256;
 		constexpr std::uint32_t IndexUntil = 64;
 
-		struct Entry
-		{
-			std::uint16_t shortcutNext;
-			std::uint16_t shortcutPrevious;
-			/// While it's free, the next free one
-			std::uint16_t next;
-			std::uint16_t previous;
-			float value;
-			std::uint32_t unusedC;
-			void* element;
-		};
-		static_assert(sizeof(Entry) == 24 && offsetof(Entry, value) == 8 && offsetof(Entry, element) == 16);
-
-		/// IVP_U_Min_List
-		struct List
-		{
-			std::uint16_t capacity;
-			std::uint16_t free;
-			/// Padding in IVP's. Which index it has, from 1
-			std::uint32_t index;
-			Entry* entries;
-			float smallest;
-			std::uint32_t firstShortcut;
-			std::uint32_t first;
-			std::uint32_t count;
-		};
-		static_assert(sizeof(List) == 32 && offsetof(List, entries) == 8 && offsetof(List, smallest) == 16 && offsetof(List, first) == 24);
+		using event_list::Entry;
+		using event_list::List;
 
 		using ConstructFn = List* (*)(List* list, int capacity);
 		using AddFn = std::uint32_t (*)(List* list, void* element, float value);
@@ -66,6 +42,7 @@ namespace gmx::vphysics
 
 		struct State
 		{
+			EventListSites sites;
 			std::vector<Detour> detours;
 			ConstructFn construct = nullptr;
 			AddFn add = nullptr;
@@ -82,6 +59,9 @@ namespace gmx::vphysics
 
 		/// What's in Installed. The hooks run too often to go through its static
 		State* active = nullptr;
+		event_list::Watcher watcher;
+		/// Goes into Entry::order
+		std::uint32_t entriesEver = 0;
 
 		void Drop(State& state, List* list)
 		{
@@ -134,10 +114,13 @@ namespace gmx::vphysics
 		List* ConstructHook(List* list, int capacity)
 		{
 			list->index = 0;
-			return active->construct(list, capacity);
+			auto* constructed = active->construct(list, capacity);
+			if (watcher.constructed)
+				watcher.constructed(list);
+			return constructed;
 		}
 
-		std::uint32_t AddHook(List* list, void* element, float value)
+		std::uint32_t Add(List* list, void* element, float value)
 		{
 			auto& state = *active;
 			auto* index = list->index ? IndexOf(state, list) : nullptr;
@@ -183,8 +166,17 @@ namespace gmx::vphysics
 			return at;
 		}
 
+		std::uint32_t AddHook(List* list, void* element, float value)
+		{
+			auto entry = Add(list, element, value);
+			list->entries[entry].order = ++entriesEver;
+			return entry;
+		}
+
 		void RemoveHook(List* list, std::uint32_t entry)
 		{
+			if (watcher.removed)
+				watcher.removed(list, entry);
 			auto& state = *active;
 			if (list->index)
 			{
@@ -205,6 +197,16 @@ namespace gmx::vphysics
 			return reinterpret_cast<void*>(&KeepRegisters<Hook>);
 #endif
 		}
+	}
+
+	void event_list::Watch(const Watcher& told)
+	{
+		watcher = told;
+	}
+
+	const EventListSites* EventListPatch::Applied()
+	{
+		return active ? &active->sites : nullptr;
 	}
 
 	std::expected<EventListSites, std::string> EventListSites::Locate(const ModuleImage& image)
@@ -231,6 +233,7 @@ namespace gmx::vphysics
 			return std::unexpected(found.error());
 		auto& state = Installed();
 		state.emplace();
+		state->sites = *found;
 		active = &*state;
 		auto hook = [&](std::uintptr_t target, void* replacement, auto& original) -> std::expected<void, std::string> {
 			auto detour = Detour::Create(reinterpret_cast<void*>(target), replacement);

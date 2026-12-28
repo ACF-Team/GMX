@@ -60,6 +60,9 @@
 #include "gmx/vphysics/creation_patch.h"
 #include "gmx/vphysics/drag_patch.h"
 #include "gmx/vphysics/event_list_patch.h"
+#if defined(_WIN32)
+#include "gmx/vphysics/hit_solver_patch.h"
+#endif
 #include "gmx/vphysics/position_patch.h"
 #include "gmx/vphysics/shadow_patch.h"
 #include "gmx/vphysics/hull_patch.h"
@@ -149,6 +152,9 @@ namespace gmx
 		{
 			add(std::make_unique<vphysics::ContactSolverPatch>(), false);
 			add(std::make_unique<vphysics::EventListPatch>(), false);
+#if defined(_WIN32)
+			add(std::make_unique<vphysics::HitSolverPatch>(), false);
+#endif
 		}
 		server(std::make_unique<engine::PartitionPatch>());
 		both(std::make_unique<engine::TracePatch>(game ? engine::TraceRole::Both : engine::TraceRole::Server));

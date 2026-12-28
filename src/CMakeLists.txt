@@ -197,6 +197,14 @@ add_library(gmx STATIC
 	gmx/vphysics/vphysics_patch.cpp
 )
 
+# vphysics.dll's hit prediction. vphysics_srv.so is compiled differently
+if(WIN32)
+	target_sources(gmx PRIVATE
+		gmx/vphysics/hit_solver_math.cpp
+		gmx/vphysics/hit_solver_patch.cpp
+	)
+endif()
+
 # The game client is Windows only: its half of GMX and the platform layer it needs
 if(WIN32)
 	target_sources(gmx PRIVATE

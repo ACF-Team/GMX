@@ -3,6 +3,7 @@
 #include "gmx/vphysics/event_list_index.h"
 #include "gmx/vphysics/event_list_patch.h"
 #if defined(_WIN32)
+#include "gmx/vphysics/hit_solver_patch.h"
 #include "vphysics/game_vphysics.h"
 #else
 #include "gmx/hooking/detour.h"
@@ -134,6 +135,10 @@ TEST(PhysicsSpeedups, FindsTheirFunctions)
 	ASSERT_TRUE(lists) << lists.error();
 #if defined(_WIN32)
 	EXPECT_EQ(lists->add - image.base, 0xAAED0u);
+	auto hits = HitSolverSites::Locate(image);
+	ASSERT_TRUE(hits) << hits.error();
+	EXPECT_EQ(hits->solve - image.base, 0xB6590u);
+	EXPECT_EQ(hits->sine - image.base, 0xC8020u);
 #else
 	EXPECT_EQ(lists->add - image.base, 0x10FF60u);
 #endif
@@ -471,3 +476,156 @@ TEST(PhysicsSpeedups, IndexKeepsTheOrder)
 	for (std::size_t at = 1; at < order.size(); ++at)
 		ASSERT_EQ(index.Before(order[at]), order[at - 1]);
 }
+
+#if defined(_WIN32)
+namespace
+{
+	/// Bowls of many pieces jammed into each other, with everything about them after every step
+	class Bowls
+	{
+	public:
+		Bowls(unsigned seed, int count, float speed) : random_(seed), environment_(vphysics::test::CreateEnvironment())
+		{
+			constexpr int SetGravitySlot = 3, CreatePolyObjectSlot = 7, WakeSlot = 24, SetVelocitySlot = 49;
+			const Vector3f gravity{0.0f, 0.0f, -600.0f};
+			Virtual<void (*)(void*, const Vector3f&)>(environment_, SetGravitySlot)(environment_, gravity);
+			const Vector3f below{0.0f, 0.0f, -64.0f}, zero{};
+			ObjectParams params;
+			Virtual<CreatePolyObjectFn>(environment_, PhysicsSlots().createPolyObjectStatic)(environment_, Floor(), 0, &below, &zero, &params);
+			for (int i = 0; i < count; ++i)
+			{
+				params.mass = 200.0f;
+				params.inertia = 1.0f;
+				params.volume = 5000.0f;
+				const Vector3f place{Unit(), Unit(), 30.0f + 7.0f * static_cast<float>(i)}, angles{Unit(), 30.0f * Unit(), Unit()};
+				auto* bowl = Virtual<CreatePolyObjectFn>(environment_, CreatePolyObjectSlot)(environment_, Bowl(), 0, &place, &angles, &params);
+				bowls_.push_back(bowl);
+				Virtual<void (*)(void*)>(bowl, WakeSlot)(bowl);
+				const Vector3f velocity{speed * Unit(), speed * Unit(), speed * Unit()}, turning{speed * Unit(), speed * Unit(), speed * Unit()};
+				Virtual<void (*)(void*, const Vector3f*, const Vector3f*)>(bowl, SetVelocitySlot)(bowl, &velocity, &turning);
+			}
+		}
+		~Bowls()
+		{
+			if (environment_)
+				vphysics::test::DestroyEnvironment(environment_);
+		}
+		Bowls(const Bowls&) = delete;
+		Bowls& operator=(const Bowls&) = delete;
+
+		void Step(int step)
+		{
+			constexpr int SetPositionSlot = 45, GetPositionSlot = 47, GetVelocitySlot = 51;
+			// taken away and moved while hits of theirs wait
+			if (step % 25 == 24 && bowls_.size() > 3)
+			{
+				Virtual<DestroyObjectFn>(environment_, PhysicsSlots().destroyObject)(environment_, bowls_[1]);
+				bowls_.erase(bowls_.begin() + 1);
+			}
+			if (step % 10 == 9)
+			{
+				const Vector3f place{4.0f * Unit(), 4.0f * Unit(), 60.0f}, angles{};
+				Virtual<void (*)(void*, const Vector3f&, const Vector3f&, bool)>(bowls_[0], SetPositionSlot)(bowls_[0], place, angles, true);
+			}
+			Virtual<void (*)(void*, float)>(environment_, PhysicsSlots().simulate)(environment_, 0.015f);
+			for (auto* bowl : bowls_)
+			{
+				std::array<Vector3f, 4> now{};
+				Virtual<void (*)(void*, Vector3f*, Vector3f*)>(bowl, GetPositionSlot)(bowl, &now[0], &now[1]);
+				Virtual<void (*)(void*, Vector3f*, Vector3f*)>(bowl, GetVelocitySlot)(bowl, &now[2], &now[3]);
+				for (const auto& one : now)
+					for (float value : {one.x, one.y, one.z})
+						seen_.push_back(std::bit_cast<std::uint32_t>(value));
+			}
+		}
+
+		const std::vector<std::uint32_t>& Seen() const { return seen_; }
+
+	private:
+		static constexpr int BoxToConvexSlot = 7, ConvexesToCollideSlot = 14;
+
+		float Unit() { return std::uniform_real_distribution<float>(-1.0f, 1.0f)(random_); }
+
+		static void* Floor()
+		{
+			const Vector3f mins{-2000.0f, -2000.0f, -64.0f}, maxs{2000.0f, 2000.0f, 64.0f};
+			static void* floor = [&] {
+				auto* collision = PhysicsInterfaces().collision;
+				return Virtual<void* (*)(void*, const Vector3f*, const Vector3f*)>(collision, PhysicsSlots().bBoxToCollide)(collision, &mins, &maxs);
+			}();
+			return floor;
+		}
+		/// Two rings of boxes and a bottom
+		static void* Bowl()
+		{
+			static void* bowl = [] {
+				auto* collision = PhysicsInterfaces().collision;
+				std::vector<void*> pieces;
+				auto add = [&](float x, float y, float z) {
+					const Vector3f mins{x - 5.0f, y - 5.0f, z - 4.0f}, maxs{x + 5.0f, y + 5.0f, z + 4.0f};
+					pieces.push_back(Virtual<void* (*)(void*, const Vector3f&, const Vector3f&)>(collision, BoxToConvexSlot)(collision, mins, maxs));
+				};
+				add(0.0f, 0.0f, 0.0f);
+				for (int ring = 0; ring < 2; ++ring)
+					for (int i = 0; i < 10; ++i)
+					{
+						const float angle = 0.6283185f * static_cast<float>(i), radius = 14.0f + 7.0f * static_cast<float>(ring);
+						add(radius * std::cos(angle), radius * std::sin(angle), 6.0f + 9.0f * static_cast<float>(ring));
+					}
+				return Virtual<void* (*)(void*, void**, int)>(collision, ConvexesToCollideSlot)(collision, pieces.data(), static_cast<int>(pieces.size()));
+			}();
+			return bowl;
+		}
+
+		std::mt19937 random_;
+		void* environment_;
+		std::vector<void*> bowls_;
+		std::vector<std::uint32_t> seen_;
+	};
+
+	/// Two environments side by side, as a listen server's and its client's
+	std::vector<std::vector<std::uint32_t>> PlayBowls()
+	{
+		std::vector<std::vector<std::uint32_t>> seen;
+		for (unsigned seed = 0; seed < 3; ++seed)
+		{
+			// IVP's random numbers go on from one environment to the next
+			if (auto* number = vphysics::test::RandomSeed())
+				*number = 1;
+			const float speed = seed == 0 ? 20.0f : 900.0f * static_cast<float>(seed);
+			Bowls server(seed, 5, speed), client(seed + 50, 3, speed);
+			for (int step = 0; step < 45; ++step)
+			{
+				server.Step(step);
+				client.Step(step + 5);
+			}
+			seen.push_back(server.Seen());
+			seen.push_back(client.Seen());
+		}
+		return seen;
+	}
+}
+
+TEST(PhysicsSpeedups, PredictHitsLikeTheDll)
+{
+	if (!LoadPhysics())
+		GTEST_SKIP() << "no vphysics";
+	auto stock = PlayBowls();
+	ASSERT_EQ(stock, PlayBowls()) << "the DLL's own again";
+	auto lists = EventListPatch().Apply(Image());
+	ASSERT_TRUE(lists) << lists.error();
+	auto applied = HitSolverPatch().Apply(Image());
+	ASSERT_TRUE(applied) << applied.error();
+	auto ours = PlayBowls();
+	const auto counts = HitSolverPatch::Counts();
+	HitSolverPatch::Remove();
+	EventListPatch::Remove();
+	ASSERT_EQ(stock.size(), ours.size());
+	for (std::size_t i = 0; i < stock.size(); ++i)
+		EXPECT_TRUE(stock[i] == ours[i]) << "environment " << i << " from value " << (std::ranges::mismatch(stock[i], ours[i]).in1 - stock[i].begin()) << " of " << stock[i].size();
+	EXPECT_GT(counts.waited, 10000);
+	EXPECT_GT(counts.workedOut, 0);
+	// they go with their environment
+	EXPECT_EQ(counts.waiting, 0);
+}
+#endif

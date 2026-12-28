@@ -3,6 +3,7 @@
 #include "gmx/engine/double_queries.h"
 #include "gmx/engine/map_bounds.h"
 #include "gmx/engine/partition_patch.h"
+#include "gmx/engine/trace_memo.h"
 #include "gmx/engine/trace_sites.h"
 #include "gmx/hooking/detour.h"
 #include "gmx/level/level_trace.h"
@@ -35,6 +36,9 @@ namespace gmx::engine
 		/// SkyOnMiss scopes alive on this thread
 		thread_local int skyOnMiss = 0;
 
+		/// The client's traces through a GMX map
+		thread_local TraceMemo<TraceSize> remembered;
+
 		// MAX_COORD_INTEGER: anything inside is a trace vanilla can make, and keeps its stock result
 		constexpr double StockWorldExtent = 16384.0;
 		constexpr partition::Bounds StockWorld{{-StockWorldExtent, -StockWorldExtent, -StockWorldExtent},
@@ -54,6 +58,7 @@ namespace gmx::engine
 			std::ptrdiff_t rayDelta = 0;
 			std::ptrdiff_t rayStartOffset = 0;
 			std::ptrdiff_t rayExtents = 0;
+			std::ptrdiff_t rayIsRay = 0;
 			std::ptrdiff_t rayIsSwept = 0;
 			std::ptrdiff_t traceStart = 0;
 			std::ptrdiff_t traceEnd = 0;
@@ -85,6 +90,7 @@ namespace gmx::engine
 			take(sites::RayDelta, layout.rayDelta);
 			take(sites::RayStartOffset, layout.rayStartOffset);
 			take(sites::RayExtents, layout.rayExtents);
+			take(sites::RayIsRay, layout.rayIsRay);
 			take(sites::RayIsSwept, layout.rayIsSwept);
 			take(sites::TraceStart, layout.traceStart);
 			take(sites::TraceEnd, layout.traceEnd);
@@ -383,6 +389,20 @@ namespace gmx::engine
 			}
 		}
 
+		WorldRay WorldRayOf(const std::byte* ray, int mask, const math::Vector3d& start, const math::Vector3d& delta)
+		{
+			WorldRay out;
+			out.start = start;
+			out.delta = delta;
+			out.frame = FrameOrigin().value_or(math::Vector3d{});
+			out.startOffset = Get<std::array<float, 3>>(ray, Offsets().rayStartOffset);
+			out.extents = Get<std::array<float, 3>>(ray, Offsets().rayExtents);
+			out.mask = static_cast<std::uint32_t>(mask);
+			out.isRay = Get<std::uint8_t>(ray, Offsets().rayIsRay);
+			out.sky = skyOnMiss > 0;
+			return out;
+		}
+
 		void BoxTraceHook(const std::byte* ray, int headNode, int mask, bool computeEndpoint, std::byte* trace)
 		{
 			auto& state = Current();
@@ -392,12 +412,26 @@ namespace gmx::engine
 				// the stub's own brush is out of the way: the world is the GMX map's
 				math::Vector3d start, delta;
 				auto swept = SweptBox(ray, start, delta);
+				WorldRay key;
+				const bool remember = ClientSide();
+				if (remember)
+				{
+					key = WorldRayOf(ray, mask, start, delta);
+					if (const auto* known = remembered.Find(level, key))
+					{
+						std::memcpy(trace, known->data(), TraceSize);
+						return;
+					}
+				}
 				state.clearTrace(trace);
 				PutTrace(trace, start + DoubleAt(ray, Offsets().rayStartOffset), delta, 0.0);
 				TraceLevel(*level, ray, mask, trace, start, delta);
 				TraceInstances(*level, ray, mask, trace, start, delta, swept);
 				if (skyOnMiss > 0 && Get<float>(trace, Offsets().traceFraction) >= 1.0f && !Get<bool>(trace, Offsets().traceStartSolid))
 					Put(trace, Offsets().traceSurfaceFlags, SurfSky);
+				// until vphysics is there the instances are missing
+				if (remember && vphysics::LevelInstanceShapes())
+					remembered.Keep(level, key, trace);
 				return;
 			}
 			if (ClientSide() && !FrameOrigin())

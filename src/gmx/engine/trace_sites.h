@@ -62,6 +62,7 @@ namespace gmx::engine::sites
 	inline constexpr Value<std::ptrdiff_t> RayDelta = Value<std::ptrdiff_t>("Ray_t: m_Delta").With(Windows64, 0x10).With(LinuxDev64, 0x10);
 	inline constexpr Value<std::ptrdiff_t> RayStartOffset = Value<std::ptrdiff_t>("Ray_t: m_StartOffset").With(Windows64, 0x20).With(LinuxDev64, 0x20);
 	inline constexpr Value<std::ptrdiff_t> RayExtents = Value<std::ptrdiff_t>("Ray_t: m_Extents").With(Windows64, 0x30).With(LinuxDev64, 0x30);
+	inline constexpr Value<std::ptrdiff_t> RayIsRay = Value<std::ptrdiff_t>("Ray_t: m_IsRay").With(Windows64, 0x40).With(LinuxDev64, 0x40);
 	inline constexpr Value<std::ptrdiff_t> RayIsSwept = Value<std::ptrdiff_t>("Ray_t: m_IsSwept").With(Windows64, 0x41).With(LinuxDev64, 0x41);
 
 	// trace_t (what CM_BoxTrace fills is trace_patch.cpp's TraceSize: a buffer's)

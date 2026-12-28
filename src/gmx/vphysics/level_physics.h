@@ -1,5 +1,6 @@
 #pragma once
 
+#include "gmx/level/cell_grid.h"
 #include "gmx/math/vector.h"
 #include "gmx/partition/spatial_grid.h"
 
@@ -115,9 +116,7 @@ namespace gmx::vphysics
 			for (auto y = y0; y <= y1; ++y)
 				for (auto x = x0; x <= x1; ++x)
 				{
-					auto key = CellKey(x, y);
-					auto cell = std::lower_bound(cells_.begin(), cells_.end(), key, [](const Cell& c, std::uint64_t k) { return c.key < k; });
-					if (cell != cells_.end() && cell->key == key)
+					if (const auto* cell = cellGrid_.Find(cells_, x, y))
 						visit(x, y, *cell);
 				}
 		}
@@ -165,6 +164,7 @@ namespace gmx::vphysics
 			std::uint32_t count;
 		};
 		std::vector<Cell> cells_;
+		level::CellGrid cellGrid_;
 		std::vector<std::uint32_t> cellSolids_;
 		/// What it was loaded for, to tell without locking
 		const level::Level* level_ = nullptr;

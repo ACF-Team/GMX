@@ -18,6 +18,7 @@ add_executable(gmx_tests
 	signature_tests.cpp
 	site_tests.cpp
 	level/level_light_tests.cpp
+	level/cell_grid_tests.cpp
 	level/level_trace_tests.cpp
 	level/surface_patches_tests.cpp
 	lua/addon_fixes_tests.cpp

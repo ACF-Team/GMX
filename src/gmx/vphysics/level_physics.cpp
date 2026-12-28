@@ -2053,6 +2053,7 @@ namespace gmx::vphysics
 			cellSolids_[i] = s;
 		}
 		cells_.shrink_to_fit();
+		cellGrid_.Index(cells_);
 	}
 
 	InstanceShapes::Solid InstanceShapes::SolidOf(const Kept& kept) const
@@ -2187,7 +2188,7 @@ namespace gmx::vphysics
 		shapes->IndexSolids(*level);
 		shapes->loadedFor_ = level;
 		auto indexBytes = shapes->solids_.capacity() * sizeof(InstanceShapes::Kept) + shapes->cells_.capacity() * sizeof(InstanceShapes::Cell) +
-			shapes->cellSolids_.capacity() * sizeof(std::uint32_t);
+			shapes->cellGrid_.Bytes() + shapes->cellSolids_.capacity() * sizeof(std::uint32_t);
 		Log::Info("map {}: {} instance models' collision loaded, {} solid instances in {} cells ({:.1f} MB), in {:.0f} ms", level->name,
 			loadedCount, shapes->solids_.size(), shapes->cells_.size(), indexBytes / 1048576.0,
 			std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count());

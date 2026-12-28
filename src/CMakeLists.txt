@@ -197,9 +197,10 @@ add_library(gmx STATIC
 	gmx/vphysics/vphysics_patch.cpp
 )
 
-# vphysics.dll's hit prediction. vphysics_srv.so is compiled differently
+# vphysics.dll's hit prediction and collide bounds. vphysics_srv.so is compiled differently
 if(WIN32)
 	target_sources(gmx PRIVATE
+		gmx/vphysics/collide_bounds_patch.cpp
 		gmx/vphysics/hit_solver_math.cpp
 		gmx/vphysics/hit_solver_patch.cpp
 	)

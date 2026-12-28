@@ -1,8 +1,12 @@
+#if !defined(_CRT_SECURE_NO_WARNINGS)
+#define _CRT_SECURE_NO_WARNINGS
+#endif
 #include "gmx/vphysics/contact_solver_math.h"
 #include "gmx/vphysics/contact_solver_patch.h"
 #include "gmx/vphysics/event_list_index.h"
 #include "gmx/vphysics/event_list_patch.h"
 #if defined(_WIN32)
+#include "gmx/vphysics/collide_bounds_patch.h"
 #include "gmx/vphysics/hit_solver_patch.h"
 #include "vphysics/game_vphysics.h"
 #else
@@ -10,7 +14,6 @@
 #include "gmx/platform/module.h"
 
 #include <dlfcn.h>
-#include <filesystem>
 #endif
 
 #include <gtest/gtest.h>
@@ -18,7 +21,11 @@
 #include <algorithm>
 #include <bit>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <limits>
 #include <random>
 
@@ -627,5 +634,183 @@ TEST(PhysicsSpeedups, PredictHitsLikeTheDll)
 	EXPECT_GT(counts.workedOut, 0);
 	// they go with their environment
 	EXPECT_EQ(counts.waiting, 0);
+}
+
+namespace
+{
+	/// Boxes, lumps of points and models of many pieces
+	std::vector<void*> Collides(std::mt19937& random)
+	{
+		constexpr int ConvexFromVertsSlot = 1, BoxToConvexSlot = 7, ConvexesToCollideSlot = 14;
+		auto* collision = PhysicsInterfaces().collision;
+		auto unit = [&] { return std::uniform_real_distribution<float>(-1.0f, 1.0f)(random); };
+		auto lump = [&](int points, float size, const Vector3f& middle) {
+			std::vector<Vector3f> places(static_cast<std::size_t>(points));
+			std::vector<Vector3f*> pointers;
+			for (auto& place : places)
+			{
+				const float x = unit(), y = unit(), z = unit(), out = size / std::max(std::sqrt(x * x + y * y + z * z), 0.01f);
+				place = {middle.x + x * out, middle.y + y * out, middle.z + z * out};
+				pointers.push_back(&place);
+			}
+			return Virtual<void* (*)(void*, Vector3f**, int)>(collision, ConvexFromVertsSlot)(collision, pointers.data(), points);
+		};
+		auto box = [&](const Vector3f& middle, const Vector3f& half) {
+			const Vector3f mins{middle.x - half.x, middle.y - half.y, middle.z - half.z}, maxs{middle.x + half.x, middle.y + half.y, middle.z + half.z};
+			return Virtual<void* (*)(void*, const Vector3f&, const Vector3f&)>(collision, BoxToConvexSlot)(collision, mins, maxs);
+		};
+		std::vector<void*> collides;
+		auto add = [&](std::vector<void*> pieces) {
+			std::erase(pieces, nullptr);
+			if (!pieces.empty())
+				collides.push_back(Virtual<void* (*)(void*, void**, int)>(collision, ConvexesToCollideSlot)(collision, pieces.data(), static_cast<int>(pieces.size())));
+		};
+		for (int i = 0; i < 40; ++i)
+			add({box({}, {4.0f + 8.0f * static_cast<float>(i % 7), 24.0f, 2.0f})});
+		// one with its bottom at 0
+		add({box({0.0f, 0.0f, 8.0f}, {16.0f, 16.0f, 8.0f})});
+		for (int points : {4, 5, 7, 8, 13, 20, 33, 60, 100, 127, 160, 260})
+			for (int i = 0; i < 4; ++i)
+				add({lump(points, 10.0f + 90.0f * std::abs(unit()), {40.0f * unit(), 40.0f * unit(), 40.0f * unit()})});
+		for (int i = 0; i < 40; ++i)
+		{
+			std::vector<void*> pieces;
+			for (int piece = 0; piece < 2 + i; ++piece)
+			{
+				const Vector3f middle{200.0f * unit(), 200.0f * unit(), 60.0f * unit()};
+				pieces.push_back(piece % 3 == 0 ? box(middle, {6.0f, 6.0f, 6.0f}) : lump(6 + piece % 40, 12.0f, middle));
+			}
+			add(std::move(pieces));
+		}
+		// close together, as a crew member's
+		for (int i = 0; i < 20; ++i)
+		{
+			std::vector<void*> pieces;
+			for (int piece = 0; piece < 15; ++piece)
+				pieces.push_back(lump(20, 5.0f + 4.0f * std::abs(unit()), {12.0f * unit(), 12.0f * unit(), 30.0f * unit()}));
+			add(std::move(pieces));
+		}
+		return collides;
+	}
+}
+
+namespace
+{
+	/// Boxes around the collides, moved and not, from the DLL and then from GMX
+	CollideBoundsCounts CompareBoxes(const std::vector<void*>& collides, int each, std::mt19937& random)
+	{
+		constexpr int CollideBoundsSlot = 23;
+		auto* collision = PhysicsInterfaces().collision;
+		auto unit = [&] { return std::uniform_real_distribution<float>(-1.0f, 1.0f)(random); };
+		struct Case
+		{
+			void* collide;
+			Vector3f origin, angles;
+			std::array<Vector3f, 2> stock{}, ours{};
+		};
+		std::vector<Case> cases;
+		for (auto* collide : collides)
+		{
+			for (int i = 0; i < each; ++i)
+			{
+				Case one{.collide = collide, .origin = {}, .angles = {180.0f * unit(), 180.0f * unit(), 180.0f * unit()}};
+				if (i % 5 == 0)
+					one.angles = {90.0f * static_cast<float>(i % 4), 90.0f * static_cast<float>(i / 5 % 4), 45.0f * static_cast<float>(i / 20)};
+				if (i % 2 == 1)
+					one.origin = i % 3 == 0 ? Vector3f{15000.0f * unit(), 15000.0f * unit(), 15000.0f * unit()} : Vector3f{0.0f, unit(), -0.0f};
+				if (i == 50)
+					one.angles.x = std::numeric_limits<float>::quiet_NaN();
+				if (i == 51)
+					one.origin.y = std::numeric_limits<float>::infinity();
+				cases.push_back(one);
+			}
+		}
+		auto ask = [&](std::array<Vector3f, 2> Case::*into) {
+			for (auto& one : cases)
+				Virtual<void (*)(void*, Vector3f*, Vector3f*, void*, const Vector3f*, const Vector3f*)>(collision, CollideBoundsSlot)(collision, &(one.*into)[0],
+					&(one.*into)[1], one.collide, &one.origin, &one.angles);
+		};
+		ask(&Case::stock);
+		auto applied = CollideBoundsPatch().Apply(Image());
+		EXPECT_TRUE(applied) << applied.error();
+		ask(&Case::ours);
+		const auto counts = CollideBoundsPatch::Counts();
+		CollideBoundsPatch::Remove();
+		int wrong = 0;
+		for (std::size_t i = 0; i < cases.size(); ++i)
+		{
+			const auto& [collide, origin, angles, stock, ours] = cases[i];
+			if (std::memcmp(&stock, &ours, sizeof(stock)) == 0 || ++wrong > 10)
+				continue;
+			ADD_FAILURE() << "case " << i << ": " << stock[0].x << " " << stock[0].y << " " << stock[0].z << " to " << stock[1].x << " " << stock[1].y << " " << stock[1].z
+				<< " and " << ours[0].x << " " << ours[0].y << " " << ours[0].z << " to " << ours[1].x << " " << ours[1].y << " " << ours[1].z;
+		}
+		EXPECT_EQ(wrong, 0) << "of " << cases.size();
+		return counts;
+	}
+}
+
+TEST(PhysicsSpeedups, BoxCollidesLikeTheDll)
+{
+	if (!LoadPhysics())
+		GTEST_SKIP() << "no vphysics";
+	std::mt19937 random(7);
+	const auto collides = Collides(random);
+	const auto counts = CompareBoxes(collides, 60, random);
+	EXPECT_GT(counts.ours, 6000);
+	// pieces of too many points, and broken places
+	EXPECT_GT(counts.theirs, 0);
+	for (auto* collide : collides)
+		vphysics::test::DestroyCollide(collide);
+}
+
+/// GMX_TEST_PHY_DIR: a folder of .phy files
+TEST(PhysicsSpeedups, BoxModelsLikeTheDll)
+{
+	const char* folder = std::getenv("GMX_TEST_PHY_DIR");
+	if (!folder || !LoadPhysics())
+		GTEST_SKIP() << "no models";
+	constexpr int UnserializeCollideSlot = 19;
+	auto* collision = PhysicsInterfaces().collision;
+	std::mt19937 random(11);
+	int files = 0, solids = 0, ours = 0, theirs = 0;
+	std::vector<void*> collides;
+	// many at once: putting the patch in searches the whole DLL
+	auto compare = [&] {
+		solids += static_cast<int>(collides.size());
+		const auto counts = CompareBoxes(collides, 24, random);
+		ours += counts.ours;
+		theirs += counts.theirs;
+		for (auto* collide : collides)
+			vphysics::test::DestroyCollide(collide);
+		collides.clear();
+	};
+	for (const auto& entry : std::filesystem::directory_iterator(folder))
+	{
+		std::ifstream file(entry.path(), std::ios::binary);
+		std::vector<char> bytes((std::istreambuf_iterator<char>(file)), {});
+		std::int32_t header[4];
+		if (bytes.size() < sizeof(header))
+			continue;
+		std::memcpy(header, bytes.data(), sizeof(header));
+		++files;
+		std::size_t at = static_cast<std::size_t>(header[0]);
+		for (int i = 0; i < header[2] && at + 4 <= bytes.size(); ++i)
+		{
+			std::int32_t size;
+			std::memcpy(&size, bytes.data() + at, sizeof(size));
+			at += 4;
+			if (size <= 0 || at + static_cast<std::size_t>(size) > bytes.size())
+				break;
+			if (auto* collide = Virtual<void* (*)(void*, char*, int, int)>(collision, UnserializeCollideSlot)(collision, bytes.data() + at, size, i))
+				collides.push_back(collide);
+			at += static_cast<std::size_t>(size);
+		}
+		if (collides.size() >= 2000)
+			compare();
+	}
+	compare();
+	std::printf("%d files, %d solids, %d boxes from GMX, %d from the DLL\n", files, solids, ours, theirs);
+	EXPECT_GT(ours, 0);
 }
 #endif

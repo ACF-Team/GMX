@@ -61,6 +61,7 @@
 #include "gmx/vphysics/drag_patch.h"
 #include "gmx/vphysics/event_list_patch.h"
 #if defined(_WIN32)
+#include "gmx/vphysics/collide_bounds_patch.h"
 #include "gmx/vphysics/hit_solver_patch.h"
 #endif
 #include "gmx/vphysics/position_patch.h"
@@ -154,6 +155,7 @@ namespace gmx
 			add(std::make_unique<vphysics::EventListPatch>(), false);
 #if defined(_WIN32)
 			add(std::make_unique<vphysics::HitSolverPatch>(), false);
+			add(std::make_unique<vphysics::CollideBoundsPatch>(), false);
 #endif
 		}
 		server(std::make_unique<engine::PartitionPatch>());

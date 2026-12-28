@@ -24,6 +24,7 @@
 #include <mutex>
 #include <numbers>
 #include <thread>
+#include <utility>
 #include <vector>
 #include <windows.h>
 #include <d3d9.h>
@@ -83,6 +84,8 @@ namespace gmx::client
 			/// A cascade is being drawn
 			bool casting = false;
 			void* view = nullptr;
+			/// The view being drawn. Lua can open another inside of it
+			const void* drawing = nullptr;
 			int updateSlot = 0;
 			SunShadows sun;
 			std::mutex mutex;
@@ -681,8 +684,13 @@ namespace gmx::client
 			Render(patch, view);
 			RequestCheck(state);
 			TakeViewCheck(patch);
+			const auto* around = std::exchange(patch.drawing, view);
 			patch.original(self, view, clearFlags, whatToDraw);
+			patch.drawing = around;
 			EndAir();
+			// what's left of the view around this one needs its own again
+			if (around)
+				Render(patch, around);
 			RequestViewCheck(state, view);
 		}
 	}

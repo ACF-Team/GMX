@@ -200,3 +200,34 @@ TEST(SunCascades, NearerOnesReachFurther)
 	}
 	EXPECT_NEAR(apart.back().zFar, shared.back().zFar, 1e-6);
 }
+
+TEST(SunCascades, KeepsNoneFromAnotherView)
+{
+	// two views in turns, as with a camera of Lua's, and one that turns round
+	const auto sun = math::Normalized(Vector3d{0.4, 0.2, -0.6});
+	for (const bool turns : {false, true})
+	{
+		SunKept kept;
+		for (int frame = 0; frame < 40; ++frame)
+		{
+			SunView view;
+			if (turns)
+				view.angles[1] = frame % 3 == 0 ? 0.0f : 170.0f;
+			else
+				view.origin = frame % 2 == 0 ? Vector3d{} : Vector3d{30000.0, 9000.0, 500.0};
+			SunMoment now;
+			now.eye = view.origin;
+			now.frame = frame;
+			const auto fitted = FitSunCascades(view, sun, 2048, false);
+			auto cascades = fitted;
+			const auto draw = kept.Choose(cascades, now);
+			kept.Keep(cascades, draw, now);
+			for (std::size_t c = 0; c < SunCascades; ++c)
+			{
+				const auto off = cascades[c].origin - fitted[c].origin;
+				EXPECT_LE(std::abs(math::Dot(off, fitted[c].right)), SunSlack * fitted[c].extent) << "frame " << frame << ", cascade " << c;
+				EXPECT_LE(std::abs(math::Dot(off, fitted[c].up)), SunSlack * fitted[c].extent) << "frame " << frame << ", cascade " << c;
+			}
+		}
+	}
+}

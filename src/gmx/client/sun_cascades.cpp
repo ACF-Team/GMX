@@ -25,6 +25,14 @@ namespace gmx::client
 			return a.x == b.x && a.y == b.y && a.z == b.z;
 		}
 
+		/// Whether a kept cascade is still about where it would be now. A turn or another view's can take it elsewhere
+		bool StillThere(const SunCascade& kept, const SunCascade& fitted)
+		{
+			const auto moved = fitted.origin - kept.origin;
+			const double room = kept.extent - fitted.extent * (1.0 - SunSlack);
+			return std::abs(math::Dot(moved, kept.right)) <= room && std::abs(math::Dot(moved, kept.up)) <= room;
+		}
+
 		double RangeEnd(const SunCascade& cascade)
 		{
 			return math::Dot(cascade.origin, cascade.forward) + cascade.zFar;
@@ -162,7 +170,7 @@ namespace gmx::client
 			auto& cascade = fitted[at];
 			const auto& last = cascades[at];
 			bool fresh = !last || now.resets != resets || math::Dot(last->forward, cascade.forward) < std::cos(0.1 * std::numbers::pi / 180.0) ||
-				!leftOut[at].Fits(fitted);
+				!StillThere(*last, cascade) || !leftOut[at].Fits(fitted);
 			draw[at] = Every[at] > 0 ? fresh || (now.frame + c) % Every[at] == 0
 									 : fresh || math::Distance(now.eye, farEye) > cascade.extent / 16.0 ||
 										 (now.ground != farGround && static_cast<std::uint64_t>(now.frame) - farFrame >= FarFrames);

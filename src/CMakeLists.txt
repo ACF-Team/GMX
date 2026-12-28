@@ -167,6 +167,7 @@ add_library(gmx STATIC
 	gmx/vphysics/broadphase_patch.cpp
 	gmx/vphysics/buoyancy_patch.cpp
 	gmx/vphysics/client_world.cpp
+	gmx/vphysics/collide_bounds_patch.cpp
 	gmx/vphysics/collide_maker.cpp
 	gmx/vphysics/constraint_frames.cpp
 	gmx/vphysics/constraint_patch.cpp
@@ -198,13 +199,6 @@ add_library(gmx STATIC
 	gmx/vphysics/vphysics_binary.cpp
 	gmx/vphysics/vphysics_patch.cpp
 )
-
-# vphysics.dll's collide bounds. vphysics_srv.so is compiled differently
-if(WIN32)
-	target_sources(gmx PRIVATE
-		gmx/vphysics/collide_bounds_patch.cpp
-	)
-endif()
 
 # The game client is Windows only: its half of GMX and the platform layer it needs
 if(WIN32)

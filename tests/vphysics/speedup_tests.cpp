@@ -1,13 +1,13 @@
 #if !defined(_CRT_SECURE_NO_WARNINGS)
 #define _CRT_SECURE_NO_WARNINGS
 #endif
+#include "gmx/vphysics/collide_bounds_patch.h"
 #include "gmx/vphysics/contact_solver_math.h"
 #include "gmx/vphysics/contact_solver_patch.h"
 #include "gmx/vphysics/event_list_index.h"
 #include "gmx/vphysics/event_list_patch.h"
 #include "gmx/vphysics/hit_solver_patch.h"
 #if defined(_WIN32)
-#include "gmx/vphysics/collide_bounds_patch.h"
 #include "vphysics/game_vphysics.h"
 #else
 #include "gmx/hooking/detour.h"
@@ -508,6 +508,12 @@ namespace gmx::vphysics::test
 		Virtual<void (*)(void*, void*)>(physics, PhysicsSlots().destroyEnvironment)(physics, environment);
 	}
 
+	void DestroyCollide(void* collide)
+	{
+		auto* collision = PhysicsInterfaces().collision;
+		Virtual<void (*)(void*, void*)>(collision, PhysicsSlots().destroyCollide)(collision, collide);
+	}
+
 	/// ivp_rand's: imul eax, [seed], 75 (vphysics_srv.so 0x110540 in 2026.09.17)
 	std::uint32_t* RandomSeed()
 	{
@@ -688,13 +694,12 @@ TEST(PhysicsSpeedups, PredictHitsLikeTheDll)
 	EXPECT_EQ(counts.waiting, 0);
 }
 
-#if defined(_WIN32)
 namespace
 {
 	/// Boxes, lumps of points and models of many pieces
 	std::vector<void*> Collides(std::mt19937& random)
 	{
-		constexpr int ConvexFromVertsSlot = 1, BoxToConvexSlot = 7, ConvexesToCollideSlot = 14;
+		constexpr int ConvexFromVertsSlot = 1 + Later, BoxToConvexSlot = 7 + Later, ConvexesToCollideSlot = 14 + Later;
 		auto* collision = PhysicsInterfaces().collision;
 		auto unit = [&] { return std::uniform_real_distribution<float>(-1.0f, 1.0f)(random); };
 		auto lump = [&](int points, float size, const Vector3f& middle) {
@@ -752,7 +757,7 @@ namespace
 	/// Boxes around the collides, moved and not, from the DLL and then from GMX
 	CollideBoundsCounts CompareBoxes(const std::vector<void*>& collides, int each, std::mt19937& random)
 	{
-		constexpr int CollideBoundsSlot = 23;
+		constexpr int CollideBoundsSlot = 23 + Later;
 		auto* collision = PhysicsInterfaces().collision;
 		auto unit = [&] { return std::uniform_real_distribution<float>(-1.0f, 1.0f)(random); };
 		struct Case
@@ -823,7 +828,7 @@ TEST(PhysicsSpeedups, BoxModelsLikeTheDll)
 	const char* folder = std::getenv("GMX_TEST_PHY_DIR");
 	if (!folder || !LoadPhysics())
 		GTEST_SKIP() << "no models";
-	constexpr int UnserializeCollideSlot = 19;
+	constexpr int UnserializeCollideSlot = 19 + Later;
 	auto* collision = PhysicsInterfaces().collision;
 	std::mt19937 random(11);
 	int files = 0, solids = 0, ours = 0, theirs = 0;
@@ -866,4 +871,3 @@ TEST(PhysicsSpeedups, BoxModelsLikeTheDll)
 	std::printf("%d files, %d solids, %d boxes from GMX, %d from the DLL\n", files, solids, ours, theirs);
 	EXPECT_GT(ours, 0);
 }
-#endif

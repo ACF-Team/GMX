@@ -4,6 +4,9 @@
 #include "gmx/math/vector.h"
 #include "gmx/vphysics/collide_bounds_sites.h"
 #include "gmx/vphysics/ivp.h"
+#if !defined(_WIN32)
+#include "gmx/hooking/linux/keep_registers.h"
+#endif
 
 #include <algorithm>
 #include <array>
@@ -93,7 +96,11 @@ namespace gmx::vphysics
 		constexpr float SpareInches = 0.01f;
 
 		constexpr std::ptrdiff_t SurfaceTree = 0x20;
+#if defined(_WIN32)
 		constexpr int GetCornerMapSlot = 14;
+#else
+		constexpr int GetCornerMapSlot = 15;
+#endif
 
 		using BoundsFn = void (*)(void* self, Vector3f* mins, Vector3f* maxs, void* collide, const Vector3f* origin, const Vector3f* angles);
 		using PlaceFn = void* (*)(Placed* placed, void* collide, const Vector3f* origin, const Vector3f* angles);
@@ -557,6 +564,9 @@ namespace gmx::vphysics
 				 {&sites::TurnSpannedCorners, &unused},
 				 {&sites::TurnFours, &unused},
 				 {&sites::PointToGame, &unused},
+#if !defined(_WIN32)
+				 {&sites::SetPiece, &unused},
+#endif
 			 })
 		{
 			auto at = site->Resolve(image);
@@ -572,7 +582,12 @@ namespace gmx::vphysics
 		auto found = CollideBoundsSites::Locate(image);
 		if (!found)
 			return std::unexpected(found.error());
-		auto detour = Detour::Create(reinterpret_cast<void*>(found->bounds), reinterpret_cast<void*>(&BoundsHook));
+#if defined(_WIN32)
+		auto* hook = reinterpret_cast<void*>(&BoundsHook);
+#else
+		auto* hook = reinterpret_cast<void*>(&KeepRegisters<&BoundsHook>);
+#endif
+		auto detour = Detour::Create(reinterpret_cast<void*>(found->bounds), hook);
 		if (!detour)
 			return std::unexpected(detour.error());
 		auto& state = Installed();

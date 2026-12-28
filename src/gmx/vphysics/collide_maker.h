@@ -41,7 +41,8 @@ namespace gmx::vphysics
 		/// Kept while the collide is
 		std::shared_ptr<const void> level;
 		Kind kind = Kind::Ground;
-		/// Which of them, as its kind counts them
+		/// Which of them: a ground chunk, a tile's first mesh with its surface and square, or a sweep cell with its surface and
+		/// its square's size and place
 		std::array<std::int64_t, 5> which{};
 
 		bool operator==(const CollideKey&) const = default;

@@ -179,8 +179,8 @@ namespace gmx::vphysics
 			CollideMaker::Handle made;
 			/// Makes one when it's placed without: the first time, and after it was let go
 			CollideMaker::Make make;
-			/// make can run on a worker
-			bool onWorkers = false;
+			/// Where make can run on a worker: what it makes one of, the same for the server and the client
+			std::optional<CollideKey> key;
 			/// There's nothing to place, or vphysics didn't make its object
 			bool nothing = false;
 			/// Its collide's, while it's idle
@@ -649,6 +649,15 @@ namespace gmx::vphysics
 			return parsed;
 		}
 
+		/// Its collide, which waits to be made unless the other side has it
+		void AskFor(Placement& placement)
+		{
+			if (placement.made || !placement.make)
+				return;
+			auto& from = Maker();
+			placement.made = placement.key && from.HasWorkers() ? from.Get(*placement.key, placement.make) : from.Get(placement.make);
+		}
+
 		/// A placement's static object, the world entity's, and a sea's fluid with its surface where the physics has it
 		void Place(State& state, Placement& placement)
 		{
@@ -656,8 +665,7 @@ namespace gmx::vphysics
 			auto* environment = state.environment;
 			if (placement.nothing)
 				return;
-			if (!placement.made && placement.make)
-				placement.made = Maker().Get(placement.make);
+			AskFor(placement);
 			if (placement.made)
 				Maker().Need(placement.made);
 			auto* collide = placement.made ? placement.made->Get() : placement.shape;
@@ -840,13 +848,13 @@ namespace gmx::vphysics
 			return placement;
 		}
 
-		/// As Add, the collide a soup make makes, on a worker where there is one
-		Placement& AddSoup(State& state, CollideMaker::Make make, int surface, const math::Vector3d& corner, double x0, double y0, double x1,
-			double y1, const char* name)
+		/// As Add, the collide a soup make makes, on a worker where there is one. which: CollideKey's
+		Placement& AddSoup(State& state, CollideKey::Kind kind, const std::array<std::int64_t, 5>& which, CollideMaker::Make make, int surface,
+			const math::Vector3d& corner, double x0, double y0, double x1, double y1, const char* name)
 		{
 			auto& placement = Add(state, surface, gmxmap::ContentsSolid, corner, x0, y0, x1, y1, name);
 			placement.make = std::move(make);
-			placement.onWorkers = true;
+			placement.key = {state.level, kind, which};
 			return placement;
 		}
 
@@ -977,7 +985,7 @@ namespace gmx::vphysics
 				auto corner = level.sweeps.CornerOf(cell);
 				for (auto surface : surfaces)
 				{
-					AddSoup(state,
+					AddSoup(state, CollideKey::Kind::Sweep, {cell, surface},
 						[level = state.level, cell, surface](std::size_t& cost) { return SweepsCollide(PhysicsInterfaces().collision, *level, cell, surface, nullptr, cost); },
 						surface, corner, bounds.min.x, bounds.min.y, bounds.max.x, bounds.max.y, "gmx sweep");
 				}
@@ -1036,9 +1044,10 @@ namespace gmx::vphysics
 				{
 					auto low = corner + group.bounds.min;
 					auto high = corner + group.bounds.max;
-					AddSoup(state,
+					auto [surface, x, y] = key;
+					AddSoup(state, CollideKey::Kind::Mesh, {tile.meshFirst, surface, x, y},
 						[level = state.level, meshes = group.meshes](std::size_t& cost) { return MeshesCollide(PhysicsInterfaces().collision, *level, meshes, cost); },
-						std::get<0>(key), corner, low.x, low.y, high.x, high.y, "gmx mesh");
+						surface, corner, low.x, low.y, high.x, high.y, "gmx mesh");
 					meshCount += static_cast<int>(group.meshes.size());
 				}
 			}
@@ -1050,7 +1059,7 @@ namespace gmx::vphysics
 				const auto& b = chunk.bounds;
 				math::Vector3d corner{b.min.x, b.min.y, 0.0};
 				const auto& heightmap = level.HeightmapOf(chunk);
-				AddSoup(state,
+				AddSoup(state, CollideKey::Kind::Ground, {&chunk - level.chunks.data()},
 					[level = state.level, &chunk, corner](std::size_t& cost) { return ChunkCollide(PhysicsInterfaces().collision, *level, chunk, corner, cost); },
 					SurfaceOf(level, heightmap.slots[chunk.view.slots[0]]), corner, b.min.x, b.min.y, b.max.x, b.max.y,
 					"gmx ground");
@@ -1228,7 +1237,7 @@ namespace gmx::vphysics
 			for (const auto& piece : pieces)
 			{
 				const auto& b = piece.bounds;
-				auto& placement = AddSoup(state,
+				auto& placement = AddSoup(state, CollideKey::Kind::Sweep, {cell, piece.surface, static_cast<std::int64_t>(piece.size), piece.x, piece.y},
 					[level = state.level, cell, piece](std::size_t& cost) { return SweepsCollide(PhysicsInterfaces().collision, *level, cell, piece.surface, &piece, cost); },
 					piece.surface, level.sweeps.CornerOf(cell), b.min.x, b.min.y, b.max.x, b.max.y, "gmx sweep");
 				placement.low = b.min.z;
@@ -1316,10 +1325,9 @@ namespace gmx::vphysics
 			for (auto index : state.pending)
 			{
 				auto& placement = state.placements[index];
-				if (!placement.onWorkers || Done(placement))
+				if (!placement.key || Done(placement))
 					continue;
-				if (!placement.made)
-					placement.made = Maker().Get(placement.make);
+				AskFor(placement);
 				if (!placement.made->Made())
 					order.push_back(placement.made);
 			}
@@ -1517,7 +1525,7 @@ namespace gmx::vphysics
 				const auto index = state.pending[i];
 				const auto& placement = state.placements[index];
 				const bool wanted = !Done(placement) && InAny(placement, state.wanted);
-				if (wanted && workers && placement.onWorkers && !(placement.made && placement.made->Made()))
+				if (wanted && workers && placement.key && !(placement.made && placement.made->Made()))
 				{
 					// what was idle can have been let go since they were asked
 					state.asked = state.asked && placement.made;

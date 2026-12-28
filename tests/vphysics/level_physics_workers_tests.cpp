@@ -12,11 +12,14 @@
 #include <array>
 #include <chrono>
 #include <cmath>
+#include <iterator>
 #include <map>
 #include <memory>
 #include <optional>
 #include <random>
+#include <set>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <tuple>
 #include <utility>
@@ -277,6 +280,19 @@ namespace
 			return statics;
 		}
 
+		/// Collides of the world's objects, each once
+		static std::set<void*> CollidesIn(void* environment)
+		{
+			std::set<void*> collides;
+			for (auto* object : ObjectsIn(environment))
+			{
+				if (Virtual<IsStaticFn>(object, PhysicsSlots().isStatic)(object) &&
+					std::string_view(Virtual<const char* (*)(void*)>(object, GetNameSlot)(object)) != "gmx world")
+					collides.insert(Virtual<void* (*)(void*)>(object, GetCollideSlot)(object));
+			}
+			return collides;
+		}
+
 		void* Drop(void* environment, const math::Vector3d& from, const Vector3f& velocity) const
 		{
 			const Vector3f at{static_cast<float>(from.x), static_cast<float>(from.y), static_cast<float>(from.z)}, zero{};
@@ -322,6 +338,34 @@ TEST_F(LevelPhysicsWorkers, TheSameWorld)
 			want = got;
 		for (std::size_t i = 0; i < got.size(); ++i)
 			EXPECT_TRUE(got[i] == want[i]) << workers << " workers, " << i << ": " << got[i].size() << " objects, not the same " << want[i].size();
+	}
+}
+
+/// A soup is made once for both sides, and outlives the side that goes first
+TEST_F(LevelPhysicsWorkers, TheSidesShare)
+{
+	const auto town = Town();
+	const math::Vector3d player{100, 100, 400};
+	for (std::size_t workers : {0, 2})
+	{
+		Start(workers, town);
+		Settle(player);
+		const auto server = CollidesIn(server_), client = CollidesIn(client_);
+		std::vector<void*> shared;
+		std::ranges::set_intersection(server, client, std::back_inserter(shared));
+		EXPECT_EQ(server.size(), client.size());
+		// vphysics gives everyone the same collide for a box: the world's own and the sea's
+		if (workers == 0)
+			EXPECT_LE(shared.size(), 2u);
+		else
+			EXPECT_EQ(shared.size(), server.size());
+		const auto before = StaticsIn(client_);
+		DropServer();
+		Update(player);
+		EXPECT_TRUE(StaticsIn(client_) == before);
+		MakeServer();
+		Settle(player);
+		EXPECT_TRUE(StaticsIn(server_) == before);
 	}
 }
 

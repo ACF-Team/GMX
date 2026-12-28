@@ -246,12 +246,17 @@ namespace
 		/// Updates until everything there is around the player is placed
 		void Settle(const math::Vector3d& player) const
 		{
+			// a worker can be kept waiting for a while on a busy computer
+			constexpr auto Quiet = std::chrono::milliseconds(200);
+			auto changed = std::chrono::steady_clock::now();
 			std::size_t before = 0;
-			for (int same = 0; same < 30;)
+			for (int same = 0; same < 30 || std::chrono::steady_clock::now() - changed < Quiet;)
 			{
 				Update(player);
 				auto now = ObjectsIn(server_).size() + ObjectsIn(client_).size();
 				same = now == before ? same + 1 : 0;
+				if (now != before)
+					changed = std::chrono::steady_clock::now();
 				before = now;
 				std::this_thread::sleep_for(std::chrono::milliseconds(1));
 			}

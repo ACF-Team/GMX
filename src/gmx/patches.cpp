@@ -56,8 +56,10 @@
 #include "gmx/vphysics/constraint_patch.h"
 #include "gmx/vphysics/constraint_solver_patch.h"
 #include "gmx/vphysics/contact_point_patch.h"
+#include "gmx/vphysics/contact_solver_patch.h"
 #include "gmx/vphysics/creation_patch.h"
 #include "gmx/vphysics/drag_patch.h"
+#include "gmx/vphysics/event_list_patch.h"
 #include "gmx/vphysics/position_patch.h"
 #include "gmx/vphysics/shadow_patch.h"
 #include "gmx/vphysics/hull_patch.h"
@@ -142,6 +144,14 @@ namespace gmx
 		both(std::make_unique<vphysics::ShadowPatch>());
 		both(std::make_unique<vphysics::DragPatch>());
 		both(std::make_unique<vphysics::BuoyancyPatch>());
+#if defined(_WIN32)
+		// the same results as stock, so stock maps get them too
+		if (!platform::HasLaunchOption(NoPhysicsSpeedupsOption))
+		{
+			add(std::make_unique<vphysics::ContactSolverPatch>(), false);
+			add(std::make_unique<vphysics::EventListPatch>(), false);
+		}
+#endif
 		server(std::make_unique<engine::PartitionPatch>());
 		both(std::make_unique<engine::TracePatch>(game ? engine::TraceRole::Both : engine::TraceRole::Server));
 		server(std::make_unique<engine::PvsPatch>());

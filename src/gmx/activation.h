@@ -4,9 +4,9 @@
 #include <string_view>
 
 // A server GMX hosts, dedicated or the game's own (singleplayer, listen), is GMX for a level when the level's map is a
-// GMX map, or always with -gmx. Off, its server half is out of the way: the detours that follow the switch are
-// unhooked and what it wrote in place is put back, so the server is stock. The switch is decided between levels
-// (engine/level_switch_patch.h).
+// GMX map, or always with -gmx. On a stock map its server half is out of the way: the detours that follow the switch are
+// unhooked and what it wrote in place is put back. Only the physics speedups stay (patches.h), which give the same
+// results as stock. The switch is decided between levels (engine/level_switch_patch.h).
 // The client half has no switch: it's always hooked, and goes by the server it's on (engine/handshake_patch.h).
 // GMX loads unless the game or server is started with -nogmx
 

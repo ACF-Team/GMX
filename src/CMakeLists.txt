@@ -219,6 +219,10 @@ if(WIN32)
 		gmx/client/water_reflections.cpp
 		gmx/client/sun_shadows_patch.cpp
 		gmx/engine/steam_packets_patch.cpp
+		gmx/vphysics/contact_solver_math.cpp
+		gmx/vphysics/contact_solver_patch.cpp
+		gmx/vphysics/event_list_index.cpp
+		gmx/vphysics/event_list_patch.cpp
 	)
 	target_sources(gmx PRIVATE
 		gmx/platform/windows/module_watcher.cpp

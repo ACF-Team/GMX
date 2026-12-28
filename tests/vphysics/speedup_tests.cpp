@@ -595,12 +595,26 @@ TEST(PhysicsSpeedups, WeldLikeTheDll)
 
 namespace
 {
+	/// IVP_Listener_Hull, told when its hull starts over
+	struct Listener
+	{
+		virtual void Unused0() {}
+		virtual void Unused1() {}
+		virtual void Unused2() {}
+		virtual void Reset(float, float) { ++resets; }
+		int turn = 0;
+		int resets = 0;
+	};
+
 	/// Turns of a list, with everything about it but its shortcuts after each
 	std::vector<std::uint64_t> PlayList(const EventListSites& sites, unsigned seed, int turns)
 	{
 		std::vector<std::uint64_t> seen;
-		alignas(16) std::byte list[32]{};
+		// IVP_Hull_Manager
+		alignas(16) std::byte manager[0x40]{};
+		std::byte* list = manager + 0x20;
 		reinterpret_cast<void* (*)(void*, int)>(sites.construct)(list, 8);
+		std::vector<Listener> listeners(static_cast<std::size_t>(turns));
 		std::mt19937 random(seed);
 		std::uniform_real_distribution<float> unit(0.0f, 100.0f);
 		std::vector<std::uint32_t> live;
@@ -608,7 +622,9 @@ namespace
 		auto entry = [&](std::uint32_t at) { return At<std::byte*>(list, 8) + std::size_t{at} * 24; };
 		for (int turn = 0; turn < turns; ++turn)
 		{
-			const int wanted = turn % 6000 < 3000 ? 7 : 3;
+			// some stay short, and get their index and lose it all the time
+			const int period = seed % 4 == 1 ? 200 : 6000;
+			const int wanted = turn % period < period / 2 ? 7 : 3;
 			const auto roll = random() % 1000;
 			if (live.empty() || static_cast<int>(random() % 10) < wanted)
 			{
@@ -618,7 +634,9 @@ namespace
 				// into an empty list it crashes the DLL
 				if (seed % 7 == 6 && roll < 20 && !live.empty())
 					value = std::numeric_limits<float>::infinity();
-				live.push_back(reinterpret_cast<std::uint32_t (*)(void*, void*, float)>(sites.add)(list, reinterpret_cast<void*>(static_cast<std::uintptr_t>(turn) + 1), value));
+				auto& listener = listeners[static_cast<std::size_t>(turn)];
+				listener.turn = turn;
+				live.push_back(reinterpret_cast<std::uint32_t (*)(void*, void*, float)>(sites.add)(list, &listener, value));
 				seen.push_back(live.back());
 			}
 			else
@@ -635,11 +653,9 @@ namespace
 			}
 			if (roll == 7)
 			{
-				// what the hull manager does every 10 s
-				const float by = unit(random);
-				for (std::uint32_t at = At<std::uint32_t>(list, 24); at != 0xFFFF; at = At<std::uint16_t>(entry(at), 4))
-					At<float>(entry(at), 8) -= by;
-				At<float>(list, 16) -= by;
+				// a lot, or so little that only the smallest values notice
+				At<float>(manager, 0x10) = turn % 3 == 0 ? unit(random) * 1e-7f : unit(random);
+				reinterpret_cast<void (*)(void*)>(sites.resetHull)(manager);
 			}
 			seen.push_back(std::uint64_t{At<std::uint32_t>(list, 16)} << 32 | At<std::uint32_t>(list, 24));
 			seen.push_back(std::uint64_t{At<std::uint32_t>(list, 28)} << 32 | At<std::uint32_t>(list, 0));
@@ -650,7 +666,8 @@ namespace
 				for (std::uint32_t at = At<std::uint32_t>(list, 24); at != 0xFFFF; before = at, at = At<std::uint16_t>(entry(at), 4))
 				{
 					seen.push_back(std::uint64_t{at} << 32 | At<std::uint32_t>(entry(at), 8));
-					seen.push_back(At<std::uint64_t>(entry(at), 16));
+					const auto* listener = At<const Listener*>(entry(at), 16);
+					seen.push_back(std::uint64_t{static_cast<std::uint32_t>(listener->turn)} << 32 | static_cast<std::uint32_t>(listener->resets));
 					EXPECT_EQ(At<std::uint16_t>(entry(at), 6), before);
 					++length;
 				}
@@ -686,38 +703,108 @@ TEST(PhysicsSpeedups, KeepListsLikeTheDll)
 		if (seed % 5 != 4)
 			EXPECT_TRUE(ours == stock[seed]) << "list " << seed;
 	}
+	const auto counts = EventListPatch::Counts();
 	EventListPatch::Remove();
+	EXPECT_GT(counts.placed, 100000);
+	EXPECT_EQ(counts.lost, 0);
 }
 
 TEST(PhysicsSpeedups, IndexKeepsTheOrder)
 {
-	EventListIndex index;
-	std::vector<std::uint16_t> order;
-	std::mt19937 random(5);
-	for (int turn = 0; turn < 60000; ++turn)
+	constexpr auto None = EventListIndex::None;
+	for (unsigned seed = 0; seed < 6; ++seed)
 	{
-		if (order.empty() || (order.size() < 5000 && random() % 5 < 3))
+		// short and long
+		const auto capacity = static_cast<std::uint16_t>(seed % 2 == 0 ? 640 : 6000);
+		std::mt19937 random(seed);
+		std::vector<event_list::Entry> entries(capacity);
+		event_list::List list{};
+		list.capacity = capacity;
+		list.entries = entries.data();
+		list.first = None;
+		std::vector<std::uint16_t> order, unused;
+		for (int i = capacity; i-- > 0;)
+			unused.push_back(static_cast<std::uint16_t>(i));
+		std::ranges::shuffle(unused, random);
+		auto value = [&](std::uint16_t entry) { return entries[entry].value; };
+
+		auto index = std::make_unique<EventListIndex>();
+		ASSERT_TRUE(index->Fill(list));
+		ASSERT_TRUE(index->HasRoom(list));
+		for (int turn = 0; turn < 30000; ++turn)
 		{
-			std::uint16_t entry = 0;
-			do
-				entry = static_cast<std::uint16_t>(random() % 20000);
-			while (std::ranges::find(order, entry) != order.end());
-			auto at = random() % (order.size() + 1);
-			ASSERT_TRUE(index.Insert(entry, at < order.size() ? order[at] : EventListIndex::None));
-			order.insert(order.begin() + static_cast<std::ptrdiff_t>(at), entry);
-			EXPECT_EQ(index.Before(entry), at ? order[at - 1] : EventListIndex::None);
+			if (order.empty() || (!unused.empty() && random() % 100 < (turn % 8000 < 5000 ? 60u : 40u)))
+			{
+				const std::uint16_t entry = unused.back();
+				unused.pop_back();
+				// many are the same
+				const float at = static_cast<float>(random() % 3000) * (seed < 4 ? 1.0f : 0.01f) - 500.0f;
+				const auto place = std::ranges::partition_point(order, [&](std::uint16_t other) { return value(other) < at; }) - order.begin();
+				const auto next = static_cast<std::size_t>(place) < order.size() ? order[static_cast<std::size_t>(place)] : None;
+				const auto previous = place > 0 ? order[static_cast<std::size_t>(place) - 1] : None;
+				if (place == 0)
+				{
+					index->InsertFirst(entry, at);
+				}
+				else
+				{
+					const auto found = index->Insert(list, entry, at);
+					ASSERT_EQ(found.next, next);
+					ASSERT_EQ(found.previous, previous);
+				}
+				entries[entry].value = at;
+				entries[entry].next = next;
+				entries[entry].previous = previous;
+				if (previous != None)
+					entries[previous].next = entry;
+				else
+					list.first = entry;
+				if (next != None)
+					entries[next].previous = entry;
+				order.insert(order.begin() + place, entry);
+			}
+			else
+			{
+				const auto at = random() % order.size();
+				const std::uint16_t entry = order[at];
+				index->Remove(list, entry);
+				const auto [next, previous] = std::pair{entries[entry].next, entries[entry].previous};
+				if (previous != None)
+					entries[previous].next = next;
+				else
+					list.first = next;
+				if (next != None)
+					entries[next].previous = previous;
+				order.erase(order.begin() + static_cast<std::ptrdiff_t>(at));
+				unused.push_back(entry);
+			}
+			if (turn % 500 == 0)
+			{
+				const float by = static_cast<float>(random() % 100) * 0.37f;
+				index->Lower(by);
+				for (auto entry : order)
+					entries[entry].value -= by;
+			}
+			if (turn % 1700 == 0)
+				ASSERT_TRUE(index->Fill(list));
+			if (!order.empty())
+				ASSERT_EQ(index->First(order[0]), value(order[0]));
 		}
-		else
-		{
-			auto at = random() % order.size();
-			ASSERT_TRUE(index.Remove(order[at]));
-			EXPECT_FALSE(index.Remove(order[at]));
-			order.erase(order.begin() + static_cast<std::ptrdiff_t>(at));
-		}
-		ASSERT_EQ(index.Size(), static_cast<int>(order.size()));
 	}
-	for (std::size_t at = 1; at < order.size(); ++at)
-		ASSERT_EQ(index.Before(order[at]), order[at - 1]);
+	// it says no to a NaN
+	std::array<event_list::Entry, 2> entries{};
+	event_list::List list{};
+	list.capacity = 2;
+	list.entries = entries.data();
+	entries[0].next = 1;
+	entries[1].next = None;
+	EventListIndex index;
+	EXPECT_TRUE(index.Fill(list));
+	entries[1].value = std::numeric_limits<float>::quiet_NaN();
+	EXPECT_FALSE(index.Fill(list));
+	// or to a list a NaN has mixed up
+	entries[1].value = -1.0f;
+	EXPECT_FALSE(index.Fill(list));
 }
 
 #if !defined(_WIN32)
@@ -1069,8 +1156,11 @@ TEST(PhysicsSpeedups, PredictHitsLikeTheDll)
 	auto ours = PlayBowls();
 	HitSolverPatch::CheckPaces(false);
 	const auto counts = HitSolverPatch::Counts();
+	const auto places = EventListPatch::Counts();
 	HitSolverPatch::Remove();
 	EventListPatch::Remove();
+	EXPECT_GT(places.placed, 10000);
+	EXPECT_EQ(places.lost, 0);
 	ASSERT_EQ(stock.size(), ours.size());
 	for (std::size_t i = 0; i < stock.size(); ++i)
 		EXPECT_TRUE(stock[i] == ours[i]) << "environment " << i << " from value " << (std::ranges::mismatch(stock[i], ours[i]).in1 - stock[i].begin()) << " of " << stock[i].size();

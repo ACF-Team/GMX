@@ -10,6 +10,7 @@
 
 #include <cmath>
 #include <cstddef>
+#include <cstring>
 #include <memory>
 #include <optional>
 #include <utility>
@@ -24,8 +25,15 @@ namespace gmx::vphysics
 		constexpr std::uint16_t NoShortcut = 0xFFFE;
 
 		/// Lists get their index at this many entries, and lose it at the other. Shorter ones are quicker without
-		constexpr std::uint32_t IndexFrom = 256;
-		constexpr std::uint32_t IndexUntil = 64;
+		constexpr std::uint32_t IndexFrom = 24;
+		constexpr std::uint32_t IndexUntil = 6;
+
+		// where their owners have them
+		constexpr std::size_t EnvironmentTimeManager = 0x8;
+		constexpr std::size_t TimeManagerList = 0x10;
+		constexpr std::size_t TimeManagerBase = 0x28;
+		constexpr std::size_t HullManagerList = 0x20;
+		constexpr std::size_t HullManagerValue = 0x10;
 
 		using event_list::Entry;
 		using event_list::List;
@@ -33,6 +41,17 @@ namespace gmx::vphysics
 		using ConstructFn = List* (*)(List* list, int capacity);
 		using AddFn = std::uint32_t (*)(List* list, void* element, float value);
 		using RemoveFn = void (*)(List* list, std::uint32_t entry);
+		using StepFn = void (*)(void* event, std::byte* environment);
+		using ResetHullFn = void (*)(std::byte* manager);
+		using ResetTimeFn = void (*)(std::byte* manager, double time);
+
+		template <class T>
+		T Read(const std::byte* base, std::size_t offset)
+		{
+			T value;
+			std::memcpy(&value, base + offset, sizeof(T));
+			return value;
+		}
 
 		struct Indexed
 		{
@@ -47,6 +66,11 @@ namespace gmx::vphysics
 			ConstructFn construct = nullptr;
 			AddFn add = nullptr;
 			RemoveFn remove = nullptr;
+			StepFn step = nullptr;
+			ResetHullFn resetHull = nullptr;
+			ResetTimeFn resetTime = nullptr;
+			std::size_t stepTime = 0;
+			EventListCounts counts;
 			std::vector<std::unique_ptr<Indexed>> indexes;
 			std::vector<std::uint32_t> unused;
 		};
@@ -83,16 +107,8 @@ namespace gmx::vphysics
 			state.unused.pop_back();
 			auto& indexed = *state.indexes[list->index - 1];
 			indexed.list = list;
-			for (std::uint32_t at = list->first; at != None; at = list->entries[at].next)
-			{
-				// nothing is before or after a NaN
-				if (std::isnan(list->entries[at].value))
-				{
-					Drop(state, list);
-					return;
-				}
-				indexed.index.Insert(static_cast<std::uint16_t>(at), None);
-			}
+			if (!indexed.index.Fill(*list))
+				Drop(state, list);
 		}
 
 		/// Its index, if it has one that fits
@@ -105,8 +121,9 @@ namespace gmx::vphysics
 				return nullptr;
 			}
 			auto& index = state.indexes[list->index - 1]->index;
-			if (static_cast<std::uint32_t>(index.Size()) == list->count)
+			if (index.First(static_cast<std::uint16_t>(list->first)) == list->smallest)
 				return &index;
+			++state.counts.lost;
 			Drop(state, list);
 			return nullptr;
 		}
@@ -132,37 +149,38 @@ namespace gmx::vphysics
 				return added;
 			}
 
-			// a new first one, a NaN, or no room: IVP's own is quick at the first, and has to do the rest
-			if (!(value > list->smallest) || list->free == None)
+			// a new first one, one it doesn't take, or no room: IVP's own is quick at the first, and has to do the rest
+			const bool first = !(value > list->smallest);
+			if (first || list->free == None || !EventListIndex::Takes(value))
 			{
 				auto added = state.add(list, element, value);
-				if (std::isnan(value) || std::isnan(list->smallest) || !index->Insert(static_cast<std::uint16_t>(added), list->entries[added].next))
+				if (!EventListIndex::Takes(value))
 					Drop(state, list);
+				else if (!index->HasRoom(*list))
+					index->Fill(*list);
+				else if (first)
+					index->InsertFirst(static_cast<std::uint16_t>(added), value);
+				else
+					index->Insert(*list, static_cast<std::uint16_t>(added), value);
 				return added;
 			}
 
 			auto* entries = list->entries;
-			std::uint16_t next = index->Find([&](std::uint16_t entry) { return value > entries[entry].value; });
-			// the first one is before it, so there's always one in front
 			std::uint16_t at = list->free;
 			auto& entry = entries[at];
-			index->Insert(at, next);
+			// the first one is before it, so there's always one in front
+			const auto [next, previous] = index->Insert(*list, at, value);
+			++state.counts.placed;
 			++list->count;
 			list->free = entry.next;
 			entry.shortcutNext = NoShortcut;
 			entry.value = value;
 			entry.element = element;
 			entry.next = next;
+			entry.previous = previous;
 			if (next != None)
-			{
-				entry.previous = entries[next].previous;
 				entries[next].previous = at;
-			}
-			else
-			{
-				entry.previous = index->Before(at);
-			}
-			entries[entry.previous].next = at;
+			entries[previous].next = at;
 			return at;
 		}
 
@@ -180,12 +198,49 @@ namespace gmx::vphysics
 			auto& state = *active;
 			if (list->index)
 			{
-				auto* index = IndexOf(state, list);
-				if (index && (!index->Remove(static_cast<std::uint16_t>(entry)) || list->count <= IndexUntil))
-					Drop(state, list);
+				if (auto* index = IndexOf(state, list))
+				{
+					index->Remove(*list, static_cast<std::uint16_t>(entry));
+					if (list->count <= IndexUntil)
+						Drop(state, list);
+				}
 			}
 			state.remove(list, entry);
 		}
+
+		/// Before the DLL takes it off the list's own values
+		void Lower(List* list, float by)
+		{
+			auto& state = *active;
+			auto* index = list->index ? IndexOf(state, list) : nullptr;
+			if (!index)
+				return;
+			if (std::isfinite(by))
+				index->Lower(by);
+			else
+				Drop(state, list);
+		}
+
+		void StepHook(void* event, std::byte* environment)
+		{
+			auto* manager = Read<std::byte*>(environment, EnvironmentTimeManager);
+			Lower(Read<List*>(manager, TimeManagerList), static_cast<float>(Read<double>(environment, active->stepTime)));
+			active->step(event, environment);
+		}
+
+		void ResetHullHook(std::byte* manager)
+		{
+			Lower(reinterpret_cast<List*>(manager + HullManagerList), Read<float>(manager, HullManagerValue));
+			active->resetHull(manager);
+		}
+
+#if !defined(_WIN32)
+		void ResetTimeHook(std::byte* manager, double time)
+		{
+			Lower(Read<List*>(manager, TimeManagerList), static_cast<float>(time - Read<double>(manager, TimeManagerBase)));
+			active->resetTime(manager, time);
+		}
+#endif
 
 		/// What goes in place of the DLL's function
 		template <auto Hook>
@@ -209,6 +264,11 @@ namespace gmx::vphysics
 		return active ? &active->sites : nullptr;
 	}
 
+	EventListCounts EventListPatch::Counts()
+	{
+		return active ? active->counts : EventListCounts{};
+	}
+
 	std::expected<EventListSites, std::string> EventListSites::Locate(const ModuleImage& image)
 	{
 		EventListSites found;
@@ -216,6 +276,11 @@ namespace gmx::vphysics
 				 std::pair{&sites::EventListConstruct, &found.construct},
 				 {&sites::EventListAdd, &found.add},
 				 {&sites::EventListRemove, &found.remove},
+				 {&sites::EventListStep, &found.step},
+				 {&sites::EventListResetHull, &found.resetHull},
+#if !defined(_WIN32)
+				 {&sites::EventListResetTime, &found.resetTime},
+#endif
 			 })
 		{
 			auto at = site->Resolve(image);
@@ -231,8 +296,12 @@ namespace gmx::vphysics
 		auto found = EventListSites::Locate(image);
 		if (!found)
 			return std::unexpected(found.error());
+		auto stepTime = sites::EventListStepTime.Get();
+		if (!stepTime)
+			return std::unexpected(stepTime.error());
 		auto& state = Installed();
 		state.emplace();
+		state->stepTime = *stepTime;
 		state->sites = *found;
 		active = &*state;
 		auto hook = [&](std::uintptr_t target, void* replacement, auto& original) -> std::expected<void, std::string> {
@@ -247,6 +316,11 @@ namespace gmx::vphysics
 				 hook(found->construct, Replacement<&ConstructHook>(), state->construct),
 				 hook(found->add, Replacement<&AddHook>(), state->add),
 				 hook(found->remove, Replacement<&RemoveHook>(), state->remove),
+				 hook(found->step, Replacement<&StepHook>(), state->step),
+				 hook(found->resetHull, Replacement<&ResetHullHook>(), state->resetHull),
+#if !defined(_WIN32)
+				 hook(found->resetTime, Replacement<&ResetTimeHook>(), state->resetTime),
+#endif
 			 })
 		{
 			if (!hooked)

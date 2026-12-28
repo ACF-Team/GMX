@@ -1,78 +1,87 @@
 #pragma once
 
+#include "gmx/vphysics/event_list.h"
+
 #include <array>
 #include <cstdint>
 #include <memory>
 #include <vector>
 
-// The order of a sorted list's entries, in blocks, to find a place in it without walking it.
-// It only knows the entries by their numbers. The values stay in the list, which can move them all by the same amount
+// The values of a sorted list side by side, to find a place in it without walking it. The list keeps 24 bytes an entry,
+// anywhere in its array. Short lists have them by entry number, long ones in order, in blocks
 
 namespace gmx::vphysics
 {
 	class EventListIndex
 	{
 	public:
-		static constexpr std::uint16_t None = 0xFFFF;
+		static constexpr std::uint16_t None = event_list::None;
+		/// Nothing is before or after a NaN, and infinity stands for no entry
+		static bool Takes(float value) { return value < 1.0e30f; }
 
+		/// False, with nothing in it, when the list has a value it doesn't take or isn't in order.
+		/// Once a NaN has been in it, it may never be again
+		bool Fill(const event_list::List& list);
 		void Clear();
-		int Size() const { return size_; }
+		/// Whether it can take every entry the list has room for
+		bool HasRoom(const event_list::List& list) const { return long_ || list.capacity <= ShortSlots; }
 
-		/// The first entry that comes at or after a value, None for the end. before(entry): it comes before the value
-		template <class Before>
-		std::uint16_t Find(Before&& before) const
+		struct Place
 		{
-			// the last block that starts before it
-			std::size_t low = 0, high = order_.size();
-			while (low < high)
-			{
-				std::size_t middle = (low + high) / 2;
-				if (before(order_[middle]->entries[0]))
-					low = middle + 1;
-				else
-					high = middle;
-			}
-			if (low == 0)
-				return order_.empty() ? None : order_[0]->entries[0];
-			const Block& block = *order_[low - 1];
-			int first = 1, last = block.count;
-			while (first < last)
-			{
-				int middle = (first + last) / 2;
-				if (before(block.entries[static_cast<std::size_t>(middle)]))
-					first = middle + 1;
-				else
-					last = middle;
-			}
-			if (first < block.count)
-				return block.entries[static_cast<std::size_t>(first)];
-			return low < order_.size() ? order_[low]->entries[0] : None;
-		}
-
-		/// The entry in front of one that's in here, None at the start
-		std::uint16_t Before(std::uint16_t entry) const;
-
-		/// next: the entry it goes before, None for the end. False when next isn't in here
-		bool Insert(std::uint16_t entry, std::uint16_t next);
-		/// False when it isn't in here
-		bool Remove(std::uint16_t entry);
+			std::uint16_t next;
+			std::uint16_t previous;
+		};
+		/// Puts it in front of every entry that isn't less. The list doesn't have to have it yet
+		Place Insert(const event_list::List& list, std::uint16_t entry, float value);
+		/// In front of everything
+		void InsertFirst(std::uint16_t entry, float value);
+		/// While the list still has it
+		void Remove(const event_list::List& list, std::uint16_t entry);
+		/// Every value is this much less
+		void Lower(float by);
+		/// The value of an entry it knows to be the first
+		float First(std::uint16_t entry) const { return long_ ? sorted_->starts[0] : values_[entry]; }
 
 	private:
-		static constexpr int BlockSize = 124;
+		/// A list doubles its room when it's full. From 4 it gets to 639, from 16 to 543
+		static constexpr int ShortSlots = 640;
+		static constexpr int BlockSize = 128;
+
 		struct Block
 		{
-			int place = 0;
+			/// Eight at once are read from any of them
+			alignas(32) std::array<float, BlockSize + 8> values;
+			alignas(32) std::array<std::uint16_t, BlockSize> entries;
 			int count = 0;
-			std::array<std::uint16_t, BlockSize> entries;
+			int place = 0;
+		};
+		struct Sorted
+		{
+			std::vector<std::unique_ptr<Block>> blocks;
+			/// Each block's first value
+			std::vector<float> starts;
+			/// Each entry's block
+			std::vector<Block*> of;
+			std::vector<std::unique_ptr<Block>> spare;
+
+			std::unique_ptr<Block> NewBlock();
+			void Append(std::uint16_t entry, float value);
+			Place Insert(std::uint16_t entry, float value);
+			void Remove(std::uint16_t entry);
+			void Clear();
+			void Know(std::uint16_t entry, Block* block);
+			void Renumber(std::size_t from);
+			static int Before(const Block& block, float value);
 		};
 
-		Block* BlockOf(std::uint16_t entry) const { return entry < blocks_.size() ? blocks_[entry] : nullptr; }
-		static int Within(const Block& block, std::uint16_t entry);
-		void Renumber(std::size_t from);
+		std::uint16_t Search(const event_list::List& list, float value) const;
+		void Set(std::uint16_t entry, float value);
 
-		std::vector<std::unique_ptr<Block>> order_;
-		/// Each entry's block
-		std::vector<Block*> blocks_;
-		int size_ = 0;
+		/// NaN for entries that aren't in the list. Up to used_, 16 at a time
+		alignas(32) std::array<float, ShortSlots> values_;
+		int used_ = 0;
+		std::uint16_t last_ = None;
+		bool long_ = false;
+		std::unique_ptr<Sorted> sorted_;
 	};
 }

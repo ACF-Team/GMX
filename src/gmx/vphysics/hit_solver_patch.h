@@ -44,6 +44,9 @@ namespace gmx::vphysics
 		long long workedOut = 0;
 		/// Waiting now, in every environment
 		int waiting = 0;
+		/// Paces that came from a hit before them, while they're checked, and those the DLL worked out differently
+		long long paces = 0;
+		long long wrongPaces = 0;
 	};
 
 	class HitSolverPatch final : public Patch
@@ -55,5 +58,7 @@ namespace gmx::vphysics
 		/// Back to the DLL's own, for the tests. No environment made while it was there may be left
 		static void Remove();
 		static HitSolverCounts Counts();
+		/// For the tests. A pace is off by a bit at most, and hardly ever changes a hit
+		static void CheckPaces(bool check);
 	};
 }

@@ -5,13 +5,15 @@
 #include "gmx/vphysics/contact_solver_patch.h"
 #include "gmx/vphysics/event_list_index.h"
 #include "gmx/vphysics/event_list_patch.h"
+#include "gmx/vphysics/hit_solver_patch.h"
 #if defined(_WIN32)
 #include "gmx/vphysics/collide_bounds_patch.h"
-#include "gmx/vphysics/hit_solver_patch.h"
 #include "vphysics/game_vphysics.h"
 #else
 #include "gmx/hooking/detour.h"
 #include "gmx/platform/module.h"
+#include "gmx/vphysics/static_objects.h"
+#include "gmx/vphysics/vphysics_patch.h"
 
 #include <dlfcn.h>
 #endif
@@ -484,16 +486,62 @@ TEST(PhysicsSpeedups, IndexKeepsTheOrder)
 		ASSERT_EQ(index.Before(order[at]), order[at - 1]);
 }
 
-#if defined(_WIN32)
+#if !defined(_WIN32)
+namespace gmx::vphysics::test
+{
+	void* CreateEnvironment()
+	{
+		constexpr int CreateEnvironmentSlot = 5, ParseSurfaceDataSlot = 2;
+		static const bool surfaces = [] {
+			auto* props = PhysicsInterfaces().surfaceProps;
+			Virtual<int (*)(void*, const char*, const char*)>(props, ParseSurfaceDataSlot)(props, "test",
+				"\"default\" { \"density\" \"2000\" \"elasticity\" \"0.25\" \"friction\" \"0.8\" }");
+			return true;
+		}();
+		auto* physics = PhysicsInterfaces().physics;
+		return surfaces ? Virtual<void* (*)(void*)>(physics, CreateEnvironmentSlot)(physics) : nullptr;
+	}
+
+	void DestroyEnvironment(void* environment)
+	{
+		auto* physics = PhysicsInterfaces().physics;
+		Virtual<void (*)(void*, void*)>(physics, PhysicsSlots().destroyEnvironment)(physics, environment);
+	}
+
+	/// ivp_rand's: imul eax, [seed], 75 (vphysics_srv.so 0x110540 in 2026.09.17)
+	std::uint32_t* RandomSeed()
+	{
+		auto code = Image().code;
+		const auto* bytes = reinterpret_cast<const std::uint8_t*>(code.data());
+		for (std::size_t i = 0; i + 7 < code.size(); ++i)
+		{
+			if (bytes[i] != 0x6B || bytes[i + 1] != 0x05 || bytes[i + 6] != 75)
+				continue;
+			std::int32_t offset = 0;
+			std::memcpy(&offset, bytes + i + 2, 4);
+			return reinterpret_cast<std::uint32_t*>(const_cast<std::uint8_t*>(bytes + i + 7 + offset));
+		}
+		return nullptr;
+	}
+}
+#endif
+
 namespace
 {
+	/// GCC's vtables have two destructors at the start
+#if defined(_WIN32)
+	constexpr int Later = 0;
+#else
+	constexpr int Later = 1;
+#endif
+
 	/// Bowls of many pieces jammed into each other, with everything about them after every step
 	class Bowls
 	{
 	public:
 		Bowls(unsigned seed, int count, float speed) : random_(seed), environment_(vphysics::test::CreateEnvironment())
 		{
-			constexpr int SetGravitySlot = 3, CreatePolyObjectSlot = 7, WakeSlot = 24, SetVelocitySlot = 49;
+			constexpr int SetGravitySlot = 3 + Later, CreatePolyObjectSlot = 7 + Later, WakeSlot = 24 + Later, SetVelocitySlot = 49 + Later;
 			const Vector3f gravity{0.0f, 0.0f, -600.0f};
 			Virtual<void (*)(void*, const Vector3f&)>(environment_, SetGravitySlot)(environment_, gravity);
 			const Vector3f below{0.0f, 0.0f, -64.0f}, zero{};
@@ -522,7 +570,7 @@ namespace
 
 		void Step(int step)
 		{
-			constexpr int SetPositionSlot = 45, GetPositionSlot = 47, GetVelocitySlot = 51;
+			constexpr int SetPositionSlot = 45 + Later, GetPositionSlot = 47 + Later, GetVelocitySlot = 51 + Later;
 			// taken away and moved while hits of theirs wait
 			if (step % 25 == 24 && bowls_.size() > 3)
 			{
@@ -549,7 +597,7 @@ namespace
 		const std::vector<std::uint32_t>& Seen() const { return seen_; }
 
 	private:
-		static constexpr int BoxToConvexSlot = 7, ConvexesToCollideSlot = 14;
+		static constexpr int BoxToConvexSlot = 7 + Later, ConvexesToCollideSlot = 14 + Later;
 
 		float Unit() { return std::uniform_real_distribution<float>(-1.0f, 1.0f)(random_); }
 
@@ -623,7 +671,9 @@ TEST(PhysicsSpeedups, PredictHitsLikeTheDll)
 	ASSERT_TRUE(lists) << lists.error();
 	auto applied = HitSolverPatch().Apply(Image());
 	ASSERT_TRUE(applied) << applied.error();
+	HitSolverPatch::CheckPaces(true);
 	auto ours = PlayBowls();
+	HitSolverPatch::CheckPaces(false);
 	const auto counts = HitSolverPatch::Counts();
 	HitSolverPatch::Remove();
 	EventListPatch::Remove();
@@ -632,10 +682,13 @@ TEST(PhysicsSpeedups, PredictHitsLikeTheDll)
 		EXPECT_TRUE(stock[i] == ours[i]) << "environment " << i << " from value " << (std::ranges::mismatch(stock[i], ours[i]).in1 - stock[i].begin()) << " of " << stock[i].size();
 	EXPECT_GT(counts.waited, 10000);
 	EXPECT_GT(counts.workedOut, 0);
+	EXPECT_GT(counts.paces, 10000);
+	EXPECT_EQ(counts.wrongPaces, 0);
 	// they go with their environment
 	EXPECT_EQ(counts.waiting, 0);
 }
 
+#if defined(_WIN32)
 namespace
 {
 	/// Boxes, lumps of points and models of many pieces

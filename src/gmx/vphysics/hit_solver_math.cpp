@@ -17,7 +17,7 @@ namespace gmx::vphysics::hit_solver
 			cosine = -cosine;
 			to_ = _mm256_xor_pd(to_, _mm256_set1_pd(-0.0));
 		}
-		spinning_ = !(cosine >= 0.9989999999525025);
+		spinning_ = !(cosine >= (Gcc ? 0.9990000128746033 : 0.9989999999525025));
 		if (spinning_)
 		{
 			angle_ = dll.arcCosine(cosine);
@@ -38,7 +38,7 @@ namespace gmx::vphysics::hit_solver
 	Pose Mover::FromDll(double time) const
 	{
 		double matrix[16]{};
-		dll.matrixAt(object_, std::bit_cast<std::uint64_t>(time), matrix);
+		dll.matrixAt(object_, std::bit_cast<Time>(time), matrix);
 		return Pose::FromRows(matrix);
 	}
 

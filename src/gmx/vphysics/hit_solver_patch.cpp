@@ -5,6 +5,9 @@
 #include "gmx/vphysics/event_list_patch.h"
 #include "gmx/vphysics/hit_solver_math.h"
 #include "gmx/vphysics/hit_solver_sites.h"
+#if !defined(_WIN32)
+#include "gmx/hooking/linux/keep_registers.h"
+#endif
 
 #include <algorithm>
 #include <bit>
@@ -139,6 +142,7 @@ namespace gmx::vphysics
 		struct MomentPoses
 		{
 			const std::byte* cache = nullptr;
+			const std::byte* object = nullptr;
 			std::uint32_t pair = 0;
 			std::uint32_t has = 0;
 			Pose poses[Moments];
@@ -195,17 +199,20 @@ namespace gmx::vphysics
 
 			void Round()
 			{
-				double time = AsFloat(next_ - at_) * (limit_ - before_) / (after_ - before_) + at_;
+				const double part = AsFloat(next_ - at_) * (limit_ - before_) / (after_ - before_);
+				double time = part + at_;
 				if ((rounds_ & 3) == 3)
 				{
 					if (rounds_ > 64)
 						return End(at_);
-					time = (AsFloat(next_ - time) + AsFloat(at_ - time)) * 0.375 + time;
+					time = (AsFloat(next_ - time) + AsFloat(Gcc ? -part : at_ - time)) * 0.375 + time;
 				}
 				Pose poseA, poseB;
 				Mover::Both(*a_, *b_, time, poseA, poseB);
 				const double now = measure_(measured_, poseA, poseB);
-				if (!(std::abs(now - limit_) >= 0.00000001))
+				const double off = std::abs(now - limit_);
+				// with a NaN they go different ways, here and below
+				if (Gcc ? 0.00000001 > off : !(off >= 0.00000001))
 					return End(time);
 				++rounds_;
 				if (now >= limit_)
@@ -273,14 +280,18 @@ namespace gmx::vphysics
 		{
 			const auto* coreA = Read<const std::byte*>(Read<const std::byte*>(cacheA, 0), ObjectCore);
 			const auto* coreB = Read<const std::byte*>(Read<const std::byte*>(cacheB, 0), ObjectCore);
-			const float x = static_cast<float>(solver[5]), y = static_cast<float>(solver[6]), z = static_cast<float>(solver[7]);
+			const float x = static_cast<float>(solver[First]), y = static_cast<float>(solver[First + 1]), z = static_cast<float>(solver[First + 2]);
 			const double reach = Root(static_cast<double>((x * x + y * y) + z * z));
-			const double speedA = static_cast<double>(Read<float>(coreA, CoreSpeed)) + reach * static_cast<double>(Read<float>(coreA, CoreRadius));
+			const double straight = static_cast<double>(Read<float>(coreA, CoreSpeed)), around = reach * static_cast<double>(Read<float>(coreA, CoreRadius));
 			const float speedB = Read<float>(coreB, CoreTurning) * Read<float>(coreB, CoreRadius) + Read<float>(coreB, CoreSpeed);
 			const double apart = static_cast<double>(Read<float>(pairSolver->pair, PairLength)) - AsFloat(time - pairSolver->now) * pairSolver->speed;
 			const double turning = static_cast<double>(Read<float>(coreB, CoreRadius) + Read<float>(coreA, CoreRadius));
-			return 1.0 / ((static_cast<double>(speedB) + speedA) / (apart > 0.00000001 ? apart : 0.00000001) + turning);
+			const double speed = Gcc ? (static_cast<double>(speedB) + straight) + around : static_cast<double>(speedB) + (straight + around);
+			return 1.0 / (speed / (apart > 0.00000001 ? apart : 0.00000001) + turning);
 		}
+
+		HitSolverCounts counts;
+		bool checkPaces = false;
 
 		/// IVP_3D_Solver::find_first_t_for_value_max_dev: the first time from one to another that what's measured falls to limit.
 		/// slot is the moment it starts at, known what it measures there
@@ -308,9 +319,11 @@ namespace gmx::vphysics
 					auto* poses = momentPoses[0].cache == cache ? &momentPoses[0] : momentPoses[1].cache == cache ? &momentPoses[1] : &momentPoses[side];
 					if (poses == kept[0])
 						poses = &momentPoses[poses == &momentPoses[0]];
-					if (poses->cache != cache || poses->pair != pairNow)
+					const auto* object = side ? objectB : objectA;
+					if (poses->cache != cache || poses->object != object || poses->pair != pairNow)
 					{
 						poses->cache = cache;
+						poses->object = object;
 						poses->pair = pairNow;
 						poses->has = 0;
 					}
@@ -390,7 +403,8 @@ namespace gmx::vphysics
 
 			const bool forPair = pairNow && hit == &pairSolver->hit;
 			double before = known ? *known : measureAt(0, from);
-			if (!(before > limit))
+			const auto isIn = [&](double measured) { return Gcc ? limit >= measured : !(measured > limit); };
+			if (isIn(before))
 			{
 				if (forPair)
 					isOpen = false;
@@ -410,6 +424,15 @@ namespace gmx::vphysics
 					gateIs = end ? Gate::Open : Gate::None;
 					if (end)
 						gate = *end;
+					if constexpr (std::is_same_v<Measured, EdgeBesideCorner>)
+					{
+						// it has just gone by the pair's hit for this one
+						if (checkPaces)
+						{
+							++counts.paces;
+							counts.wrongPaces += std::bit_cast<std::uint64_t>(PaceAt(solver, cacheA, cacheB, *hit)) != std::bit_cast<std::uint64_t>(solver[2]);
+						}
+					}
 				}
 				gated = forPair && gateIs == Gate::Open;
 			}
@@ -491,7 +514,7 @@ namespace gmx::vphysics
 				slot += steps;
 				next = static_cast<double>(static_cast<float>(steps) * 0.005f) + at;
 				after = measureAt(slot, next);
-				if (!(after > limit))
+				if (isIn(after))
 					break;
 				if (slot == 20)
 					return 0;
@@ -535,7 +558,7 @@ namespace gmx::vphysics
 			return 1;
 		}
 
-		using SolveFn = int (*)(const double* solver, double limit, std::uint64_t from, std::uint64_t to, int slot, std::byte* cacheA, std::byte* cacheB,
+		using SolveFn = int (*)(const double* solver, double limit, Time from, Time to, int slot, std::byte* cacheA, std::byte* cacheB,
 			const double* known, double* hit);
 
 		template <std::size_t... Kinds>
@@ -548,7 +571,7 @@ namespace gmx::vphysics
 		constexpr auto Solves = SolvesOf(std::make_index_sequence<static_cast<std::size_t>(Kind::Count)>());
 		static_assert(static_cast<std::size_t>(Kind::Count) == std::tuple_size_v<decltype(HitSolverSites::measures)>);
 
-		int SolveHook(const double* solver, double limit, std::uint64_t from, std::uint64_t to, int slot, std::byte* cacheA, std::byte* cacheB, const double* known, double* hit)
+		int SolveHook(const double* solver, double limit, Time from, Time to, int slot, std::byte* cacheA, std::byte* cacheB, const double* known, double* hit)
 		{
 			const auto measure = *Read<const std::uintptr_t*>(solver, 0);
 			const auto& measures = active->sites.measures;
@@ -588,8 +611,6 @@ namespace gmx::vphysics
 		std::vector<std::unique_ptr<Events>> allEvents;
 		std::vector<std::unique_ptr<WaitingHit>> allHits;
 		std::vector<WaitingHit*> spareHits;
-		HitSolverCounts counts;
-
 		Events* FindEvents(const List* list)
 		{
 			for (auto& events : allEvents)
@@ -706,9 +727,9 @@ namespace gmx::vphysics
 		}
 
 		/// IVP_Event_Manager_Standard::simulate_time_events
-		void RunEventsHook(void*, std::byte* timeManager, std::byte* environment, std::uint64_t until)
+		void RunEventsHook(void*, std::byte* timeManager, std::byte* environment, Time until)
 		{
-			auto setTime = reinterpret_cast<void (*)(std::byte*, std::uint64_t)>(active->sites.setTime);
+			auto setTime = reinterpret_cast<void (*)(std::byte*, Time)>(active->sites.setTime);
 			for (;;)
 			{
 				auto* list = Read<List*>(timeManager, TimeManagerList);
@@ -728,9 +749,9 @@ namespace gmx::vphysics
 				RemoveEvent(list, Read<std::uint32_t>(event, PairEvent));
 				Write(event, PairEvent, std::uint32_t{None});
 				Write(timeManager, TimeManagerLast, static_cast<double>(time));
-				setTime(environment, std::bit_cast<std::uint64_t>(static_cast<double>(time) + base));
-				// IVP_Time_Event::simulate_time_event
-				(*reinterpret_cast<void (***)(std::byte*, std::byte*)>(event))[1](event, environment);
+				setTime(environment, std::bit_cast<Time>(static_cast<double>(time) + base));
+				// IVP_Time_Event::simulate_time_event, after its destructor. GCC has two
+				(*reinterpret_cast<void (***)(std::byte*, std::byte*)>(event))[Gcc ? 2 : 1](event, environment);
 				if (Read<int>(Read<std::byte*>(timeManager, TimeManagerManager), 8) == 1)
 					break;
 			}
@@ -800,6 +821,17 @@ namespace gmx::vphysics
 				solver->hit = hits[best].WorkOut();
 		}
 
+		/// What goes in place of the DLL's function
+		template <auto Hook>
+		void* Replacement()
+		{
+#if defined(_WIN32)
+			return reinterpret_cast<void*>(Hook);
+#else
+			return reinterpret_cast<void*>(&KeepRegisters<Hook>);
+#endif
+		}
+
 		// ---- is it the DLL's math
 
 		/// The DLL's answers against ours on made-up objects, for everything the patterns don't cover
@@ -858,7 +890,7 @@ namespace gmx::vphysics
 					Write(core, 0x1D8, 66.6667f);
 					Write(object, 0x78, round % 2 ? 0x800u : 0u);
 					Write(object, ObjectCore, core);
-					dll.matrixAt(object, std::bit_cast<std::uint64_t>(time), matrices[side]);
+					dll.matrixAt(object, std::bit_cast<Time>(time), matrices[side]);
 				}
 				Mover::Both(Mover(objects[0]), Mover(objects[1]), time, poses[0], poses[1]);
 				for (int side = 0; side < 2; ++side)
@@ -900,10 +932,10 @@ namespace gmx::vphysics
 		for (auto [site, address] : {
 				 std::pair{&sites::HitSolve, &found.solve},
 				 {&sites::HitSolvePair, &found.solvePair},
-				 {&sites::RunTimeEvents, &found.runEvents},
 				 {&sites::ObjectMatrixAt, &found.matrixAt},
 				 {&sites::QuaternionBetween, &turn},
 				 {&sites::HitSolveNear, &unused},
+				 {&sites::RunTimeEvents, &found.runEvents},
 				 {&sites::NextEventCorners, &unused},
 				 {&sites::NextEventCornerEdge, &unused},
 				 {&sites::NextEventCornerFace, &unused},
@@ -926,8 +958,10 @@ namespace gmx::vphysics
 			*address = at->Address();
 			for (auto [from, name, target] : {
 					 std::tuple{&sites::RunTimeEvents, "setTime", &found.setTime},
+#if defined(_WIN32)
 					 {&sites::QuaternionBetween, "arcCosine", &found.arcCosine},
 					 {&sites::QuaternionBetween, "sine", &found.sine},
+#endif
 				 })
 			{
 				if (from != site)
@@ -938,6 +972,11 @@ namespace gmx::vphysics
 				*target = *captured;
 			}
 		}
+#if !defined(_WIN32)
+		// libm's, as vphysics_srv.so has them
+		found.sine = reinterpret_cast<std::uintptr_t>(static_cast<double (*)(double)>(&::sin));
+		found.arcCosine = reinterpret_cast<std::uintptr_t>(static_cast<double (*)(double)>(&::acos));
+#endif
 		return found;
 	}
 
@@ -960,9 +999,9 @@ namespace gmx::vphysics
 		active = &*state;
 		// SolveHook and SolvePairHook know theirs by its place
 		for (auto [target, hook] : {
-				 std::pair{found->solve, reinterpret_cast<void*>(&SolveHook)},
-				 {found->solvePair, reinterpret_cast<void*>(&SolvePairHook)},
-				 {found->runEvents, reinterpret_cast<void*>(&RunEventsHook)},
+				 std::pair{found->solve, Replacement<&SolveHook>()},
+				 {found->solvePair, Replacement<&SolvePairHook>()},
+				 {found->runEvents, Replacement<&RunEventsHook>()},
 			 })
 		{
 			auto detour = Detour::Create(reinterpret_cast<void*>(target), hook);
@@ -994,6 +1033,11 @@ namespace gmx::vphysics
 		spareHits.clear();
 		allHits.clear();
 		counts = {};
+	}
+
+	void HitSolverPatch::CheckPaces(bool check)
+	{
+		checkPaces = check;
 	}
 
 	HitSolverCounts HitSolverPatch::Counts()

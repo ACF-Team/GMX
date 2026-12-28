@@ -9,10 +9,18 @@
 
 // Where two moving objects are at a time, and how far apart two of their pieces are then: what IVP works out over and over
 // to see when they hit. Every answer has the bits vphysics.dll's own have: the same sums in the same order, a point's x,
-// y and z side by side. Without fused multiply-adds, but in the sine, which the DLL does with them too
+// y and z side by side. Without fused multiply-adds, but in the sine, which the DLL does with them too.
+// GCC was let put some sums in another order for vphysics_srv.so, so those are in here twice
 
 namespace gmx::vphysics::hit_solver
 {
+#if defined(_WIN32)
+	inline constexpr bool Gcc = false;
+#else
+	inline constexpr bool Gcc = true;
+#define __forceinline inline __attribute__((always_inline))
+#endif
+
 	template <class T>
 	T Read(const void* base, std::ptrdiff_t offset)
 	{
@@ -21,13 +29,20 @@ namespace gmx::vphysics::hit_solver
 		return value;
 	}
 
+	/// IVP_Time, a class of one double: MSVC passes it as an integer
+#if defined(_WIN32)
+	using Time = std::uint64_t;
+#else
+	using Time = double;
+#endif
+
 	/// The DLL's own
 	struct Dll
 	{
 		double (*sine)(double) = nullptr;
 		double (*arcCosine)(double) = nullptr;
 		/// IVP_Real_Object::calc_at_matrix
-		void (*matrixAt)(const std::byte* object, std::uint64_t time, double* matrix) = nullptr;
+		void (*matrixAt)(const std::byte* object, Time time, double* matrix) = nullptr;
 		/// Sines has the bits sine has
 		bool sinesMatch = false;
 	};
@@ -94,7 +109,7 @@ namespace gmx::vphysics::hit_solver
 			if (turned_)
 				return FromDll(time);
 			const float passed = static_cast<float>(time - since_);
-			const double part = static_cast<double>(passed * scale_);
+			const double part = PartOf(passed);
 			if (spinning_)
 				return Spun(dll.sine((1.0 - part) * angle_) * over_, dll.sine(angle_ * part) * over_, passed);
 			// a small turn goes straight, then back to length 1
@@ -104,6 +119,12 @@ namespace gmx::vphysics::hit_solver
 			const auto half = _mm_set_sd(0.5);
 			const auto halfLength = _mm_mul_sd(_mm_add_sd(_mm_hadd_pd(high, high), _mm_hadd_pd(low, low)), half);
 			auto by = _mm_sub_sd(_mm_set_sd(1.5), halfLength);
+			if constexpr (Gcc)
+			{
+				const auto more = _mm_sub_sd(_mm_sub_sd(_mm_set_sd(2.0), halfLength), _mm_mul_sd(_mm_mul_sd(by, by), halfLength));
+				by = _mm_sub_sd(_mm_add_sd(more, half), _mm_mul_sd(halfLength, _mm_mul_sd(more, more)));
+				return Placed(Turned(_mm256_mul_pd(q, _mm256_broadcastsd_pd(by))), passed);
+			}
 			by = _mm_add_sd(by, _mm_sub_sd(half, _mm_mul_sd(_mm_mul_sd(by, by), halfLength)));
 			by = _mm_add_sd(by, _mm_sub_sd(half, _mm_mul_sd(_mm_mul_sd(by, by), halfLength)));
 			return Placed(Turned(_mm256_mul_pd(q, _mm256_broadcastsd_pd(by))), passed);
@@ -115,7 +136,7 @@ namespace gmx::vphysics::hit_solver
 			if (a.spinning_ && b.spinning_ && !a.turned_ && !b.turned_ && dll.sinesMatch)
 			{
 				const float passedA = static_cast<float>(time - a.since_), passedB = static_cast<float>(time - b.since_);
-				const double partA = static_cast<double>(passedA * a.scale_), partB = static_cast<double>(passedB * b.scale_);
+				const double partA = a.PartOf(passedA), partB = b.PartOf(passedB);
 				__m256d sines;
 				if (Sines(_mm256_mul_pd(_mm256_setr_pd(1.0 - partA, partA, 1.0 - partB, partB), _mm256_setr_pd(a.angle_, a.angle_, b.angle_, b.angle_)), sines))
 				{
@@ -134,6 +155,10 @@ namespace gmx::vphysics::hit_solver
 		bool NeedsObject() const { return turned_; }
 
 	private:
+		__forceinline double PartOf(float passed) const
+		{
+			return Gcc ? static_cast<double>(passed) * static_cast<double>(scale_) : static_cast<double>(passed * scale_);
+		}
 		static __forceinline Pose Turned(__m256d q)
 		{
 			const auto twice = _mm256_add_pd(q, q);
@@ -160,7 +185,8 @@ namespace gmx::vphysics::hit_solver
 			if (shifted_)
 			{
 				const auto shift = _mm256_add_pd(_mm256_mul_pd(shiftX_, pose.x), _mm256_mul_pd(shiftY_, pose.y));
-				pose.at = _mm256_add_pd(_mm256_add_pd(_mm256_mul_pd(shiftZ_, pose.z), shift), pose.at);
+				const auto along = _mm256_mul_pd(shiftZ_, pose.z);
+				pose.at = Gcc ? _mm256_add_pd(shift, _mm256_add_pd(along, pose.at)) : _mm256_add_pd(_mm256_add_pd(along, shift), pose.at);
 			}
 			return pose;
 		}
@@ -191,6 +217,8 @@ namespace gmx::vphysics::hit_solver
 	}
 	__forceinline __m256d Place(const Pose& pose, const Point& point)
 	{
+		if constexpr (Gcc)
+			return _mm256_add_pd(_mm256_add_pd(_mm256_mul_pd(pose.x, point.x), _mm256_mul_pd(pose.y, point.y)), _mm256_add_pd(_mm256_mul_pd(pose.z, point.z), pose.at));
 		return _mm256_add_pd(Turn(pose, point), pose.at);
 	}
 	/// x + y, then z
@@ -218,21 +246,29 @@ namespace gmx::vphysics::hit_solver
 		double root = std::bit_cast<double>(std::uint64_t{guess} << 32);
 		const double half = value * 0.5;
 		for (int i = 0; i < Times; ++i)
-			root = root * ((0.5 - root * root * half) + 1.0);
+			root = root * (Gcc ? 1.5 - root * root * half : (0.5 - root * root * half) + 1.0);
 		return root;
 	}
 
 	// What IVP_3D_Solver's classes measure (get_value), each from the solver's own numbers. f is the whole solver: a vtable,
-	// how fast the distance can change, 1 over that, two unused, then these
+	// how fast the distance can change, 1 over that, two unused, then these. GCC starts most of them at a multiple of 16 bytes
+
+	inline constexpr int First = Gcc ? 6 : 5;
 
 	/// IVP_3D_Solver_PF_COLL: a corner over a face
 	struct CornerFace
 	{
 		Point corner, normal, onFace;
 
-		explicit CornerFace(const double* f) : corner(f + 5), normal(f + 9), onFace(f + 13) {}
+		explicit CornerFace(const double* f) : corner(f + First), normal(f + First + 4), onFace(f + First + 8) {}
 		__forceinline double operator()(const Pose& a, const Pose& b) const
 		{
+			if constexpr (Gcc)
+			{
+				auto over = _mm256_sub_pd(_mm256_sub_pd(Place(a, corner), b.at), _mm256_add_pd(_mm256_mul_pd(b.x, onFace.x), _mm256_mul_pd(b.y, onFace.y)));
+				over = _mm256_sub_pd(over, _mm256_mul_pd(b.z, onFace.z));
+				return Sum(_mm256_mul_pd(over, Turn(b, normal)));
+			}
 			return Sum(_mm256_mul_pd(_mm256_sub_pd(Place(a, corner), Place(b, onFace)), Turn(b, normal)));
 		}
 	};
@@ -242,7 +278,7 @@ namespace gmx::vphysics::hit_solver
 	{
 		Point first, second;
 
-		explicit Directions(const double* f) : first(f + 5), second(f + 9) {}
+		explicit Directions(const double* f) : first(f + First), second(f + First + 4) {}
 		__forceinline double operator()(const Pose& a, const Pose& b) const { return Sum(_mm256_mul_pd(Turn(a, first), Turn(b, second))); }
 	};
 
@@ -252,14 +288,15 @@ namespace gmx::vphysics::hit_solver
 		Point first, second;
 		__m256d towards;
 
-		explicit Corners(const double* f) : first(f + 5), second(f + 9), towards(_mm256_loadu_pd(f + 13)) {}
+		explicit Corners(const double* f) : first(f + First), second(f + First + 4), towards(_mm256_loadu_pd(f + First + 8)) {}
 		__forceinline double operator()(const Pose& a, const Pose& b) const
 		{
 			const auto between = _mm256_sub_pd(Place(b, second), Place(a, first));
 			const double square = Sum(_mm256_mul_pd(between, between));
 			const double along = Sum(_mm256_mul_pd(between, towards)) * 1.2000000476837158;
 			const double size = std::bit_cast<double>(std::bit_cast<std::uint64_t>(along) & 0x7FFFFFFFFFFFFFFF);
-			return !(size * along >= square) ? along : Root(square);
+			// with a NaN in it they go different ways
+			return (Gcc ? square > size * along : !(size * along >= square)) ? along : Root(square);
 		}
 	};
 
@@ -268,7 +305,7 @@ namespace gmx::vphysics::hit_solver
 	{
 		Point corner, start, edge;
 
-		explicit CornerAlongEdge(const double* f) : corner(f + 5), start(f + 9), edge(f + 13) {}
+		explicit CornerAlongEdge(const double* f) : corner(f + First), start(f + First + 4), edge(f + First + 8) {}
 		__forceinline double operator()(const Pose& a, const Pose& b) const { return Rest(a, b, Shared(a, b)); }
 
 		/// Has the same bits whatever the edge is
@@ -277,8 +314,8 @@ namespace gmx::vphysics::hit_solver
 		/// What Shared goes by
 		static void Key(const double* f, double* key)
 		{
-			std::memcpy(key, f + 5, 24);
-			std::memcpy(key + 3, f + 9, 24);
+			std::memcpy(key, f + First, 24);
+			std::memcpy(key + 3, f + First + 4, 24);
 			std::memset(key + 6, 0, 24);
 		}
 	};
@@ -288,7 +325,7 @@ namespace gmx::vphysics::hit_solver
 	{
 		Point corner, side, onEdge, edge;
 
-		explicit EdgeBesideCorner(const double* f) : corner(f + 5), side(f + 9), onEdge(f + 13), edge(f + 17) {}
+		explicit EdgeBesideCorner(const double* f) : corner(f + First), side(f + First + 4), onEdge(f + First + 8), edge(f + First + 12) {}
 		__forceinline double operator()(const Pose& a, const Pose& b) const { return Rest(a, b, Shared(a, b)); }
 
 		/// Has the same bits whatever the side is
@@ -298,16 +335,16 @@ namespace gmx::vphysics::hit_solver
 			const auto across = _mm256_sub_pd(_mm256_mul_pd(Zxy(between), Yzx(along)), _mm256_mul_pd(Yzx(between), Zxy(along)));
 			auto away = _mm256_cvtps_pd(_mm256_cvtpd_ps(_mm256_sub_pd(_mm256_mul_pd(Yzx(across), Zxy(along)), _mm256_mul_pd(Zxy(across), Yzx(along)))));
 			const double square = Sum(_mm256_mul_pd(away, away));
-			if (square >= 1e-19)
+			if (Gcc ? !(1e-19 > square) : square >= 1e-19)
 				away = _mm256_mul_pd(away, _mm256_set1_pd(InverseRoot<5>(square)));
 			return away;
 		}
 		__forceinline double Rest(const Pose& a, const Pose&, __m256d shared) const { return Sum(_mm256_mul_pd(Turn(a, side), shared)); }
 		static void Key(const double* f, double* key)
 		{
-			std::memcpy(key, f + 5, 24);
-			std::memcpy(key + 3, f + 13, 24);
-			std::memcpy(key + 6, f + 17, 24);
+			std::memcpy(key, f + First, 24);
+			std::memcpy(key + 3, f + First + 8, 24);
+			std::memcpy(key + 6, f + First + 12, 24);
 		}
 	};
 
@@ -322,7 +359,14 @@ namespace gmx::vphysics::hit_solver
 		{
 			const auto across = Cross(_mm256_sub_pd(Place(b, onEdge), Place(a, corner)), Turn(b, edge));
 			const double length = Root(Sum(_mm256_mul_pd(across, across)));
-			const double along = Sum(_mm256_mul_pd(across, Turn(b, away))) + more;
+			const auto parts = _mm256_mul_pd(across, Turn(b, away));
+			if constexpr (Gcc)
+			{
+				const auto low = _mm256_castpd256_pd128(parts);
+				const double along = (_mm_cvtsd_f64(_mm256_extractf128_pd(parts, 1)) + more) + _mm_cvtsd_f64(_mm_hadd_pd(low, low));
+				return along < length ? along : length;
+			}
+			const double along = Sum(parts) + more;
 			return !(along >= length) ? along : length;
 		}
 	};
@@ -333,7 +377,7 @@ namespace gmx::vphysics::hit_solver
 		Point normal;
 		__m256d edge;
 
-		explicit EdgeFace(const double* f) : normal(f + 9), edge(_mm256_loadu_pd(f + 5)) {}
+		explicit EdgeFace(const double* f) : normal(f + First + 4), edge(_mm256_loadu_pd(f + First)) {}
 		__forceinline double operator()(const Pose& a, const Pose& b) const
 		{
 			const auto world = Turn(b, normal);
@@ -351,10 +395,18 @@ namespace gmx::vphysics::hit_solver
 		Point onFirst, first, onSecond, second;
 		double sign;
 
-		explicit Edges(const double* f) : onFirst(f + 5), first(f + 9), onSecond(f + 13), second(f + 17), sign(f[21]) {}
+		explicit Edges(const double* f) : onFirst(f + First), first(f + First + 4), onSecond(f + First + 8), second(f + First + 12), sign(f[First + 16]) {}
 		__forceinline double operator()(const Pose& a, const Pose& b) const
 		{
 			const auto across = Cross(Turn(a, first), Turn(b, second));
+			if constexpr (Gcc)
+			{
+				const auto placeA = Place(a, onFirst), placeB = Place(b, onSecond);
+				const auto partsA = _mm256_castpd256_pd128(_mm256_mul_pd(placeA, across)), partsB = _mm256_castpd256_pd128(_mm256_mul_pd(placeB, across));
+				const double level = _mm_cvtsd_f64(_mm_sub_sd(_mm_hadd_pd(partsA, partsA), _mm_hadd_pd(partsB, partsB)));
+				const double up = _mm_cvtsd_f64(_mm256_extractf128_pd(_mm256_mul_pd(_mm256_sub_pd(placeA, placeB), across), 1));
+				return ((level + up) * sign) * AsFloat(InverseRoot<4>(AsFloat(Sum(_mm256_mul_pd(across, across)))));
+			}
 			const double apart = Sum(_mm256_mul_pd(across, Place(a, onFirst))) - Sum(_mm256_mul_pd(Place(b, onSecond), across));
 			return AsFloat(InverseRoot<4>(AsFloat(Sum(_mm256_mul_pd(across, across))))) * apart * sign;
 		}
@@ -365,7 +417,7 @@ namespace gmx::vphysics::hit_solver
 	{
 		Point first, second;
 
-		explicit EdgesParallel(const double* f) : first(f + 5), second(f + 9) {}
+		explicit EdgesParallel(const double* f) : first(f + First), second(f + First + 4) {}
 		__forceinline double operator()(const Pose& a, const Pose& b) const
 		{
 			const auto across = Cross(Turn(a, first), Turn(b, second));

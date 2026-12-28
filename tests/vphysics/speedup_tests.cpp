@@ -2,7 +2,15 @@
 #include "gmx/vphysics/contact_solver_patch.h"
 #include "gmx/vphysics/event_list_index.h"
 #include "gmx/vphysics/event_list_patch.h"
+#if defined(_WIN32)
 #include "vphysics/game_vphysics.h"
+#else
+#include "gmx/hooking/detour.h"
+#include "gmx/platform/module.h"
+
+#include <dlfcn.h>
+#include <filesystem>
+#endif
 
 #include <gtest/gtest.h>
 
@@ -20,10 +28,35 @@ using namespace gmx::vphysics;
 
 namespace
 {
+#if defined(_WIN32)
+	bool LoadPhysics()
+	{
+		return test::LoadGameVphysics();
+	}
 	ModuleImage Image()
 	{
 		return platform::windows::ImageFromBase(GetModuleHandleW(L"vphysics.dll"), "vphysics.dll");
 	}
+#else
+	/// The server's vphysics_srv.so, which wants the two beside it first
+	bool LoadPhysics()
+	{
+		static const bool loaded = [] {
+			const std::filesystem::path bin = GMX_GAME_BIN_DIR;
+			if (!std::filesystem::exists(bin / "vphysics_srv.so"))
+				return false;
+			Detour::FollowSwitch(true);
+			dlopen((bin / "libtier0_srv.so").c_str(), RTLD_NOW | RTLD_GLOBAL);
+			dlopen((bin / "libvstdlib_srv.so").c_str(), RTLD_NOW | RTLD_GLOBAL);
+			return dlopen((bin / "vphysics_srv.so").c_str(), RTLD_NOW) != nullptr;
+		}();
+		return loaded;
+	}
+	ModuleImage Image()
+	{
+		return *platform::FindLoadedModule("vphysics.dll");
+	}
+#endif
 
 	/// The same bits, or both NaN
 	bool Same(double a, double b)
@@ -86,22 +119,30 @@ namespace
 
 TEST(PhysicsSpeedups, FindsTheirFunctions)
 {
-	if (!test::LoadGameVphysics())
-		GTEST_SKIP() << "no vphysics.dll";
+	if (!LoadPhysics())
+		GTEST_SKIP() << "no vphysics";
 	auto image = Image();
 	auto solver = ContactSolverSites::Locate(image);
 	ASSERT_TRUE(solver) << solver.error();
+#if defined(_WIN32)
 	EXPECT_EQ(solver->solve - image.base, 0xA5E60u);
 	EXPECT_EQ(solver->addRow - image.base, 0xA5150u);
+#else
+	EXPECT_EQ(solver->solve - image.base, 0xEB070u);
+#endif
 	auto lists = EventListSites::Locate(image);
 	ASSERT_TRUE(lists) << lists.error();
+#if defined(_WIN32)
 	EXPECT_EQ(lists->add - image.base, 0xAAED0u);
+#else
+	EXPECT_EQ(lists->add - image.base, 0x10FF60u);
+#endif
 }
 
 TEST(PhysicsSpeedups, AddUpLikeTheDll)
 {
-	if (!test::LoadGameVphysics())
-		GTEST_SKIP() << "no vphysics.dll";
+	if (!LoadPhysics())
+		GTEST_SKIP() << "no vphysics";
 	auto sites = ContactSolverSites::Locate(Image());
 	ASSERT_TRUE(sites) << sites.error();
 	namespace math = contact_solver;
@@ -117,6 +158,7 @@ TEST(PhysicsSpeedups, AddUpLikeTheDll)
 		auto x = numbers.Many(length);
 		auto other = numbers.Many(length);
 
+#if defined(_WIN32)
 		{
 			auto stock = other, ours = other;
 			double factor = numbers.One();
@@ -124,6 +166,7 @@ TEST(PhysicsSpeedups, AddUpLikeTheDll)
 			math::AddMultipleRow(ours.data(), x.data(), factor, size);
 			ExpectSame(stock, ours, "AddMultipleRow", size, kind);
 		}
+#endif
 		{
 			alignas(16) std::byte lu[0x80]{};
 			auto stock = other, ours = other;
@@ -161,10 +204,10 @@ TEST(PhysicsSpeedups, AddUpLikeTheDll)
 			At<double*>(great, 0x18) = x.data();
 			At<double*>(great, 0x20) = stock.data();
 			reinterpret_cast<void (*)(void*)>(sites->multiply)(great);
-			math::MultiplyInLanes(matrix.data(), stride, size, x.data(), ours.data());
-			ExpectSame(stock, ours, "MultiplyInLanes", size, kind);
-			if (built && zeroless.MultiplyInLanes(x.data(), ourSparse.data()))
-				ExpectSame(stock, ourSparse, "sparse MultiplyInLanes", size, kind);
+			math::MultiplyInTurns(matrix.data(), stride, size, x.data(), ours.data());
+			ExpectSame(stock, ours, "MultiplyInTurns", size, kind);
+			if (built && zeroless.MultiplyInTurns(x.data(), ourSparse.data()))
+				ExpectSame(stock, ourSparse, "sparse MultiplyInTurns", size, kind);
 		}
 		if (size > 0)
 		{
@@ -284,12 +327,15 @@ namespace
 
 TEST(PhysicsSpeedups, SolveContactsLikeTheDll)
 {
-	if (!test::LoadGameVphysics())
-		GTEST_SKIP() << "no vphysics.dll";
+	if (!LoadPhysics())
+		GTEST_SKIP() << "no vphysics";
 	auto sites = ContactSolverSites::Locate(Image());
 	ASSERT_TRUE(sites) << sites.error();
 	std::vector<int> stockAnswers, ourAnswers;
 	auto stock = SolveSystems(sites->solve, stockAnswers);
+	ExpectSame(stock, SolveSystems(sites->solve, ourAnswers), "the DLL's own again", 0, 0);
+	if (HasFatalFailure())
+		return;
 	auto applied = ContactSolverPatch().Apply(Image());
 	ASSERT_TRUE(applied) << applied.error();
 	auto ours = SolveSystems(sites->solve, ourAnswers);
@@ -375,8 +421,8 @@ namespace
 
 TEST(PhysicsSpeedups, KeepListsLikeTheDll)
 {
-	if (!test::LoadGameVphysics())
-		GTEST_SKIP() << "no vphysics.dll";
+	if (!LoadPhysics())
+		GTEST_SKIP() << "no vphysics";
 	auto sites = EventListSites::Locate(Image());
 	ASSERT_TRUE(sites) << sites.error();
 	std::vector<std::vector<std::uint64_t>> stock;

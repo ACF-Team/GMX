@@ -1,6 +1,9 @@
 #include "gmx/vphysics/contact_solver_patch.h"
 
 #include "gmx/hooking/detour.h"
+#if !defined(_WIN32)
+#include "gmx/hooking/linux/keep_registers.h"
+#endif
 #include "gmx/vphysics/contact_solver_math.h"
 #include "gmx/vphysics/contact_solver_sites.h"
 
@@ -136,8 +139,8 @@ namespace gmx::vphysics
 
 		void MultiplyHook(GreatMatrix* matrix)
 		{
-			if (!sparse.Holds(matrix->values, matrix->stride, matrix->columns) || !sparse.MultiplyInLanes(matrix->desired, matrix->result))
-				contact_solver::MultiplyInLanes(matrix->values, matrix->stride, matrix->columns, matrix->desired, matrix->result);
+			if (!sparse.Holds(matrix->values, matrix->stride, matrix->columns) || !sparse.MultiplyInTurns(matrix->desired, matrix->result))
+				contact_solver::MultiplyInTurns(matrix->values, matrix->stride, matrix->columns, matrix->desired, matrix->result);
 		}
 
 		void MultiplyLowerHook(LuMatrix* matrix)
@@ -150,10 +153,23 @@ namespace gmx::vphysics
 			contact_solver::SolveUpper(matrix->upper, matrix->stride, matrix->rows, matrix->temporary, matrix->out);
 		}
 
+#if defined(_WIN32)
 		/// The last one says both are aligned. They always are, to a double
 		void AddRowHook(double* target, const double* row, double factor, int count, int)
 		{
 			contact_solver::AddMultipleRow(target, row, factor, count);
+		}
+#endif
+
+		/// What goes in place of the DLL's function
+		template <auto Hook>
+		void* Replacement()
+		{
+#if defined(_WIN32)
+			return reinterpret_cast<void*>(Hook);
+#else
+			return reinterpret_cast<void*>(&KeepRegisters<Hook>);
+#endif
 		}
 	}
 
@@ -167,7 +183,9 @@ namespace gmx::vphysics
 				 {&sites::GreatMatrixMultiply, &found.multiply},
 				 {&sites::LuMultiplyLower, &found.multiplyLower},
 				 {&sites::LuSolveUpper, &found.solveUpper},
+#if defined(_WIN32)
 				 {&sites::AddMultipleRow, &found.addRow},
+#endif
 			 })
 		{
 			auto at = site->Resolve(image);
@@ -175,6 +193,10 @@ namespace gmx::vphysics
 				return std::unexpected(at.error());
 			*address = at->Address();
 		}
+#if !defined(_WIN32)
+		if (auto residual = sites::ContactSolveResidual.Resolve(image); !residual)
+			return std::unexpected(residual.error());
+#endif
 		return found;
 	}
 
@@ -185,21 +207,24 @@ namespace gmx::vphysics
 			return std::unexpected(found.error());
 		auto& state = Installed();
 		state.emplace();
-		auto hook = [&](std::uintptr_t target, auto* replacement) -> std::expected<void, std::string> {
-			auto detour = Detour::Create(reinterpret_cast<void*>(target), reinterpret_cast<void*>(replacement));
+		auto hook = [&](std::uintptr_t target, void* replacement) -> std::expected<void, std::string> {
+			auto detour = Detour::Create(reinterpret_cast<void*>(target), replacement);
 			if (!detour)
 				return std::unexpected(detour.error());
 			state->detours.push_back(std::move(*detour));
 			return {};
 		};
 		for (auto hooked : {
-				 hook(found->solve, &SolveHook),
-				 hook(found->stable, &StableHook),
-				 hook(found->multiplyActive, &MultiplyActiveHook),
-				 hook(found->multiply, &MultiplyHook),
-				 hook(found->multiplyLower, &MultiplyLowerHook),
-				 hook(found->solveUpper, &SolveUpperHook),
-				 hook(found->addRow, &AddRowHook),
+				 // its last argument is on the stack
+				 hook(found->solve, reinterpret_cast<void*>(&SolveHook)),
+				 hook(found->stable, Replacement<&StableHook>()),
+				 hook(found->multiplyActive, Replacement<&MultiplyActiveHook>()),
+				 hook(found->multiply, Replacement<&MultiplyHook>()),
+				 hook(found->multiplyLower, Replacement<&MultiplyLowerHook>()),
+				 hook(found->solveUpper, Replacement<&SolveUpperHook>()),
+#if defined(_WIN32)
+				 hook(found->addRow, Replacement<&AddRowHook>()),
+#endif
 			 })
 		{
 			if (!hooked)

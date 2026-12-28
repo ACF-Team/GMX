@@ -22,7 +22,7 @@ namespace gmx::vphysics
 		/// IVP_Incr_L_U_Matrix::mult_vec_with_L and solve_vec_with_U
 		std::uintptr_t multiplyLower = 0;
 		std::uintptr_t solveUpper = 0;
-		/// Adds a multiple of a row to another
+		/// Adds a multiple of a row to another. Not on Linux
 		std::uintptr_t addRow = 0;
 
 		static std::expected<ContactSolverSites, std::string> Locate(const ModuleImage& image);

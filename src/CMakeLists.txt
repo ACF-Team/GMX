@@ -171,9 +171,13 @@ add_library(gmx STATIC
 	gmx/vphysics/constraint_frames.cpp
 	gmx/vphysics/constraint_patch.cpp
 	gmx/vphysics/contact_point_patch.cpp
+	gmx/vphysics/contact_solver_math.cpp
+	gmx/vphysics/contact_solver_patch.cpp
 	gmx/vphysics/creation_patch.cpp
 	gmx/vphysics/world_anchors.cpp
 	gmx/vphysics/drag_patch.cpp
+	gmx/vphysics/event_list_index.cpp
+	gmx/vphysics/event_list_patch.cpp
 	gmx/vphysics/fast_impact.cpp
 	gmx/vphysics/hull_patch.cpp
 	gmx/vphysics/impact_patch.cpp
@@ -219,10 +223,6 @@ if(WIN32)
 		gmx/client/water_reflections.cpp
 		gmx/client/sun_shadows_patch.cpp
 		gmx/engine/steam_packets_patch.cpp
-		gmx/vphysics/contact_solver_math.cpp
-		gmx/vphysics/contact_solver_patch.cpp
-		gmx/vphysics/event_list_index.cpp
-		gmx/vphysics/event_list_patch.cpp
 	)
 	target_sources(gmx PRIVATE
 		gmx/platform/windows/module_watcher.cpp

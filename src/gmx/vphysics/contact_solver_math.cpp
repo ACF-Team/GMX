@@ -42,13 +42,25 @@ namespace gmx::vphysics::contact_solver
 			return _mm256_add_pd(sum, _mm256_mul_pd(column, _mm256_broadcast_sd(x)));
 		}
 
-		/// Groups * 4 rows times x over [begin, end), from the last column to the first
+		/// The columns the DLL adds up in turns, a sum for each turn. What's left over goes on their total one by one.
+		/// Visual C++ and GCC made different ones
+#if defined(_WIN32)
+		constexpr int TurnsFromLast = 1;
+		constexpr int TurnsFromFirst = 4;
+#else
+		constexpr int TurnsFromLast = 2;
+		constexpr int TurnsFromFirst = 2;
+#endif
+
+		/// Groups * 4 rows times x, from the last column to the first, four columns at a time. sums: each row's turns.
+		/// Returns where it stopped, less than four from begin
 		template <int Groups>
-		inline void DotFromLast(const double* const* rows, const double* x, int begin, int end, double* out)
+		inline int SumFromLast(const double* const* rows, const double* x, int begin, int end, double (*sums)[TurnsFromLast])
 		{
-			__m256d sums[Groups];
-			for (auto& sum : sums)
-				sum = _mm256_setzero_pd();
+			__m256d turns[Groups][TurnsFromLast];
+			for (auto& group : turns)
+				for (auto& turn : group)
+					turn = _mm256_setzero_pd();
 			int column = end;
 			for (; column - 4 >= begin; column -= 4)
 			{
@@ -56,24 +68,51 @@ namespace gmx::vphysics::contact_solver
 				{
 					Turned turned = Turn(rows + g * 4, column - 4);
 					for (int k = 3; k >= 0; --k)
-						sums[g] = Add(sums[g], turned.columns[k], x + column - 4 + k);
+						turns[g][(3 - k) % TurnsFromLast] = Add(turns[g][(3 - k) % TurnsFromLast], turned.columns[k], x + column - 4 + k);
 				}
 			}
-			for (--column; column >= begin; --column)
-			{
-				for (int g = 0; g < Groups; ++g)
-					sums[g] = Add(sums[g], OneColumn(rows + g * 4, column), x + column);
-			}
 			for (int g = 0; g < Groups; ++g)
-				_mm256_storeu_pd(out + g * 4, sums[g]);
+			{
+				for (int turn = 0; turn < TurnsFromLast; ++turn)
+				{
+					alignas(32) double four[4];
+					_mm256_store_pd(four, turns[g][turn]);
+					for (int k = 0; k < 4; ++k)
+						sums[g * 4 + k][turn] = four[k];
+				}
+			}
+			return column;
+		}
+
+		/// The rest of a row over [begin, end), from next down
+		inline double FinishFromLast(const double* row, const double* x, int begin, int next, int end, double (&sums)[TurnsFromLast])
+		{
+			const int leftOver = begin + (end - begin) % TurnsFromLast;
+			int column = next - 1;
+			for (; column >= leftOver; --column)
+				sums[(end - 1 - column) % TurnsFromLast] += row[column] * x[column];
+			double sum = sums[0];
+			for (int turn = 1; turn < TurnsFromLast; ++turn)
+				sum += sums[turn];
+			for (; column >= begin; --column)
+				sum += row[column] * x[column];
+			return sum;
 		}
 
 		inline double DotFromLast(const double* row, const double* x, int begin, int end)
 		{
-			double sum = 0.0;
-			for (int column = end - 1; column >= begin; --column)
-				sum += row[column] * x[column];
-			return sum;
+			double sums[TurnsFromLast]{};
+			return FinishFromLast(row, x, begin, end, end, sums);
+		}
+
+		/// The turns' total, in the DLL's order
+		inline double Total(const double* turns)
+		{
+#if defined(_WIN32)
+			return (turns[0] + turns[2]) + (turns[1] + turns[3]);
+#else
+			return turns[0] + turns[1];
+#endif
 		}
 	}
 
@@ -96,17 +135,22 @@ namespace gmx::vphysics::contact_solver
 	{
 		int row = 0;
 		const double* at[8];
+		double sums[8][TurnsFromLast];
 		for (; row + 8 <= rows; row += 8)
 		{
 			for (int k = 0; k < 8; ++k)
 				at[k] = matrix + (row + k) * stride;
-			DotFromLast<2>(at, x, 0, columns, out + row);
+			int next = SumFromLast<2>(at, x, 0, columns, sums);
+			for (int k = 0; k < 8; ++k)
+				out[row + k] = FinishFromLast(at[k], x, 0, next, columns, sums[k]);
 		}
 		for (; row + 4 <= rows; row += 4)
 		{
 			for (int k = 0; k < 4; ++k)
 				at[k] = matrix + (row + k) * stride;
-			DotFromLast<1>(at, x, 0, columns, out + row);
+			int next = SumFromLast<1>(at, x, 0, columns, sums);
+			for (int k = 0; k < 4; ++k)
+				out[row + k] = FinishFromLast(at[k], x, 0, next, columns, sums[k]);
 		}
 		for (; row < rows; ++row)
 			out[row] = DotFromLast(matrix + row * stride, x, 0, columns);
@@ -119,14 +163,11 @@ namespace gmx::vphysics::contact_solver
 		{
 			// what the four rows share, then the corner between them
 			const double* at[4] = {matrix + row * stride, matrix + (row - 1) * stride, matrix + (row - 2) * stride, matrix + (row - 3) * stride};
-			double sums[4];
-			DotFromLast<1>(at, x, row + 1, size, sums);
+			double sums[4][TurnsFromLast];
+			int next = SumFromLast<1>(at, x, row + 1, size, sums);
 			for (int k = 0; k < 4; ++k)
 			{
-				double sum = sums[k];
-				for (int column = row; column > row - k; --column)
-					sum += at[k][column] * x[column];
-				x[row - k] = x[row - k] - sum;
+				x[row - k] = x[row - k] - FinishFromLast(at[k], x, row - k + 1, next, size, sums[k]);
 				out[row - k] = x[row - k];
 			}
 		}
@@ -137,18 +178,26 @@ namespace gmx::vphysics::contact_solver
 		}
 	}
 
-	void MultiplyInLanes(const double* matrix, std::ptrdiff_t stride, int size, const double* x, double* out)
+	void MultiplyInTurns(const double* matrix, std::ptrdiff_t stride, int size, const double* x, double* out)
 	{
-		int inLanes = size & ~3;
+		const int inTurns = size - size % TurnsFromFirst;
 		for (int row = 0; row < size; ++row)
 		{
 			const double* at = matrix + row * stride;
-			__m256d lanes = _mm256_setzero_pd();
-			for (int column = 0; column < inLanes; column += 4)
-				lanes = _mm256_add_pd(lanes, _mm256_mul_pd(_mm256_loadu_pd(x + column), _mm256_loadu_pd(at + column)));
-			__m128d pair = _mm_add_pd(_mm256_castpd256_pd128(lanes), _mm256_extractf128_pd(lanes, 1));
-			double sum = _mm_cvtsd_f64(_mm_add_sd(pair, _mm_unpackhi_pd(pair, pair)));
-			for (int column = inLanes; column < size; ++column)
+			alignas(32) double turns[4]{};
+#if defined(_WIN32)
+			__m256d sums = _mm256_setzero_pd();
+			for (int column = 0; column < inTurns; column += 4)
+				sums = _mm256_add_pd(sums, _mm256_mul_pd(_mm256_loadu_pd(x + column), _mm256_loadu_pd(at + column)));
+			_mm256_store_pd(turns, sums);
+#else
+			__m128d sums = _mm_setzero_pd();
+			for (int column = 0; column < inTurns; column += 2)
+				sums = _mm_add_pd(sums, _mm_mul_pd(_mm_loadu_pd(x + column), _mm_loadu_pd(at + column)));
+			_mm_store_pd(turns, sums);
+#endif
+			double sum = Total(turns);
+			for (int column = inTurns; column < size; ++column)
 				sum += x[column] * at[column];
 			out[row] = sum;
 		}
@@ -232,50 +281,52 @@ namespace gmx::vphysics::contact_solver
 		return true;
 	}
 
-	bool SparseMatrix::MultiplyFromLast(const double* x, double* out) const
+	template <int Turns, class TurnOf, class TotalOf>
+	bool SparseMatrix::Multiply(const double* x, double* out, bool fromLast, TurnOf&& turnOf, TotalOf&& totalOf)
 	{
-		std::fill_n(out, size_, 0.0);
-		for (int column = size_ - 1; column >= 0; --column)
+		sums_.assign(static_cast<std::size_t>(size_) * Turns, 0.0);
+		double* sums = sums_.data();
+		const int inTurns = size_ - size_ % Turns;
+		for (int i = 0; i < size_; ++i)
 		{
-			double factor = x[column];
+			if (i == inTurns)
+				totalOf(sums);
+			const int column = fromLast ? size_ - 1 - i : i;
+			const double factor = x[column];
 			if (factor == 0.0)
 				continue;
 			if (!std::isfinite(factor))
 				return false;
-			for (int i = starts_[static_cast<std::size_t>(column)]; i < starts_[static_cast<std::size_t>(column) + 1]; ++i)
-				out[entries_[static_cast<std::size_t>(i)].row] += entries_[static_cast<std::size_t>(i)].value * factor;
+			const int turn = turnOf(i);
+			for (int at = starts_[static_cast<std::size_t>(column)]; at < starts_[static_cast<std::size_t>(column) + 1]; ++at)
+			{
+				const auto& entry = entries_[static_cast<std::size_t>(at)];
+				(i < inTurns ? sums[entry.row * Turns + turn] : out[entry.row]) += entry.value * factor;
+			}
 		}
+		if (inTurns == size_)
+			totalOf(sums);
 		return true;
 	}
 
-	bool SparseMatrix::MultiplyInLanes(const double* x, double* out)
+	bool SparseMatrix::MultiplyFromLast(const double* x, double* out)
 	{
-		int inLanes = size_ & ~3;
-		sums_.assign(static_cast<std::size_t>(size_) * 4, 0.0);
-		double* sums = sums_.data();
-		auto add = [&](int column, auto&& to) {
-			double factor = x[column];
-			if (factor == 0.0)
-				return true;
-			if (!std::isfinite(factor))
-				return false;
-			for (int i = starts_[static_cast<std::size_t>(column)]; i < starts_[static_cast<std::size_t>(column) + 1]; ++i)
-				to(entries_[static_cast<std::size_t>(i)].row) += entries_[static_cast<std::size_t>(i)].value * factor;
-			return true;
-		};
-		for (int column = 0; column < inLanes; ++column)
-		{
-			if (!add(column, [&](int row) -> double& { return sums[row * 4 + (column & 3)]; }))
-				return false;
-		}
-		for (int row = 0; row < size_; ++row)
-			out[row] = (sums[row * 4] + sums[row * 4 + 2]) + (sums[row * 4 + 1] + sums[row * 4 + 3]);
-		for (int column = inLanes; column < size_; ++column)
-		{
-			if (!add(column, [&](int row) -> double& { return out[row]; }))
-				return false;
-		}
-		return true;
+		return Multiply<TurnsFromLast>(x, out, true, [](int i) { return i % TurnsFromLast; }, [&](const double* sums) {
+			for (int row = 0; row < size_; ++row)
+			{
+				out[row] = sums[row * TurnsFromLast];
+				for (int turn = 1; turn < TurnsFromLast; ++turn)
+					out[row] += sums[row * TurnsFromLast + turn];
+			}
+		});
+	}
+
+	bool SparseMatrix::MultiplyInTurns(const double* x, double* out)
+	{
+		return Multiply<TurnsFromFirst>(x, out, false, [](int i) { return i % TurnsFromFirst; }, [&](const double* sums) {
+			for (int row = 0; row < size_; ++row)
+				out[row] = Total(sums + row * TurnsFromFirst);
+		});
 	}
 
 	bool SparseMatrix::MultiplyPicked(const int* rows, int rowCount, const int* columns, int columnCount, const double* x, double* out)

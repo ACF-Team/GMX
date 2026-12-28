@@ -43,6 +43,7 @@ add_executable(gmx_tests
 	vphysics/constraint_frames_tests.cpp
 	vphysics/fast_impact_tests.cpp
 	vphysics/placement_cells_tests.cpp
+	vphysics/speedup_tests.cpp
 	shaderapi/refresh_rate_tests.cpp
 	world/air_light_tests.cpp
 	world/atmosphere_tests.cpp
@@ -81,7 +82,6 @@ if(WIN32)
 		vphysics/level_physics_tests.cpp
 		vphysics/level_physics_workers_tests.cpp
 		vphysics/polysoup_tests.cpp
-		vphysics/speedup_tests.cpp
 		vphysics/vphysics_binary_tests.cpp
 	)
 endif()
@@ -90,7 +90,12 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
 endif()
 
 # Tests that read the game's binaries skip themselves when they aren't there
-set(GMX_GAME_BIN_DIR "${GMX_DEDICATED_DIR}/bin/win64" CACHE PATH "Game bin folder the binary tests read")
+if(WIN32)
+	set(GMX_GAME_BIN win64)
+else()
+	set(GMX_GAME_BIN linux64)
+endif()
+set(GMX_GAME_BIN_DIR "${GMX_DEDICATED_DIR}/bin/${GMX_GAME_BIN}" CACHE PATH "Game bin folder the binary tests read")
 target_compile_definitions(gmx_tests PRIVATE GMX_GAME_BIN_DIR="${GMX_GAME_BIN_DIR}")
 target_compile_definitions(gmx_tests PRIVATE GMX_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
 set(GMX_CLIENT_GAME_BIN_DIR "${GMX_CLIENT_DIR}/garrysmod/bin/win64" CACHE PATH "Client game bin folder the binary tests read")

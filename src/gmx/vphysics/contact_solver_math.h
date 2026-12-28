@@ -4,7 +4,7 @@
 #include <vector>
 
 // The sums IVP's contact solver spends its time on, with AVX. Every one gives the bits vphysics.dll's own loops give:
-// each row is added up in the DLL's order, several rows at a time.
+// each row is added up in its order, several rows at a time. The order differs between the Windows and Linux builds.
 // No fused multiply-adds, they round differently
 
 namespace gmx::vphysics::contact_solver
@@ -18,9 +18,9 @@ namespace gmx::vphysics::contact_solver
 	/// Solves matrix * out = x for an upper triangle with 1 on its diagonal. x ends up the same as out
 	void SolveUpper(const double* matrix, std::ptrdiff_t stride, int size, double* x, double* out);
 
-	/// out = matrix * x, each row in four sums, column % 4, that are added together before the columns left over.
+	/// out = matrix * x, each row in sums that take turns, added together before the columns left over.
 	/// The compiler made this out of a plain loop
-	void MultiplyInLanes(const double* matrix, std::ptrdiff_t stride, int size, const double* x, double* out);
+	void MultiplyInTurns(const double* matrix, std::ptrdiff_t stride, int size, const double* x, double* out);
 
 	/// out[row] = the row times x over columns, in columns' order, for each of rows
 	void MultiplyPicked(const double* matrix, std::ptrdiff_t stride, const int* rows, int rowCount, const int* columns, int columnCount,
@@ -40,11 +40,15 @@ namespace gmx::vphysics::contact_solver
 		}
 
 		/// The same as their namesakes. False, with out half written, when x isn't finite
-		bool MultiplyFromLast(const double* x, double* out) const;
-		bool MultiplyInLanes(const double* x, double* out);
+		bool MultiplyFromLast(const double* x, double* out);
+		bool MultiplyInTurns(const double* x, double* out);
 		bool MultiplyPicked(const int* rows, int rowCount, const int* columns, int columnCount, const double* x, double* out);
 
 	private:
+		/// Column by column, each onto its turn's sums
+		template <int Turns, class TurnOf, class TotalOf>
+		bool Multiply(const double* x, double* out, bool fromLast, TurnOf&& turnOf, TotalOf&& totalOf);
+
 		struct Entry
 		{
 			double value;

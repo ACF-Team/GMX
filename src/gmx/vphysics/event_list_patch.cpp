@@ -1,6 +1,9 @@
 #include "gmx/vphysics/event_list_patch.h"
 
 #include "gmx/hooking/detour.h"
+#if !defined(_WIN32)
+#include "gmx/hooking/linux/keep_registers.h"
+#endif
 #include "gmx/vphysics/event_list_index.h"
 #include "gmx/vphysics/event_list_sites.h"
 
@@ -191,6 +194,17 @@ namespace gmx::vphysics
 			}
 			state.remove(list, entry);
 		}
+
+		/// What goes in place of the DLL's function
+		template <auto Hook>
+		void* Replacement()
+		{
+#if defined(_WIN32)
+			return reinterpret_cast<void*>(Hook);
+#else
+			return reinterpret_cast<void*>(&KeepRegisters<Hook>);
+#endif
+		}
 	}
 
 	std::expected<EventListSites, std::string> EventListSites::Locate(const ModuleImage& image)
@@ -218,8 +232,8 @@ namespace gmx::vphysics
 		auto& state = Installed();
 		state.emplace();
 		active = &*state;
-		auto hook = [&](std::uintptr_t target, auto replacement, auto& original) -> std::expected<void, std::string> {
-			auto detour = Detour::Create(reinterpret_cast<void*>(target), reinterpret_cast<void*>(replacement));
+		auto hook = [&](std::uintptr_t target, void* replacement, auto& original) -> std::expected<void, std::string> {
+			auto detour = Detour::Create(reinterpret_cast<void*>(target), replacement);
 			if (!detour)
 				return std::unexpected(detour.error());
 			original = detour->Original<std::remove_reference_t<decltype(original)>>();
@@ -227,9 +241,9 @@ namespace gmx::vphysics
 			return {};
 		};
 		for (auto hooked : {
-				 hook(found->construct, &ConstructHook, state->construct),
-				 hook(found->add, &AddHook, state->add),
-				 hook(found->remove, &RemoveHook, state->remove),
+				 hook(found->construct, Replacement<&ConstructHook>(), state->construct),
+				 hook(found->add, Replacement<&AddHook>(), state->add),
+				 hook(found->remove, Replacement<&RemoveHook>(), state->remove),
 			 })
 		{
 			if (!hooked)

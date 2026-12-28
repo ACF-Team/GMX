@@ -405,11 +405,24 @@ HRESULT CVkDevice::Present( const RECT *pSourceRect, const RECT *pDestRect, HWND
 		pChain->nAcquire = ( pChain->nAcquire + 1 ) % pChain->acquired.Count();
 		res = vkAcquireNextImageKHR( m_Device, pChain->swapchain, UINT64_MAX, acquired, VK_NULL_HANDLE, &index );
 	}
-	else if ( !pChain->bAcquired )
+	auto isReady = [&]
 	{
-		res = vkAcquireNextImageKHR( m_Device, pChain->swapchain, 0, VK_NULL_HANDLE, pChain->ready, &index );
-		pChain->bAcquired = res == VK_SUCCESS || res == VK_SUBOPTIMAL_KHR;
-		pChain->image = index;
+		if ( !pChain->bAcquired )
+		{
+			res = vkAcquireNextImageKHR( m_Device, pChain->swapchain, 0, VK_NULL_HANDLE, pChain->ready, &index );
+			pChain->bAcquired = res == VK_SUCCESS || res == VK_SUBOPTIMAL_KHR;
+			pChain->image = index;
+		}
+		return pChain->bAcquired && vkGetFenceStatus( m_Device, pChain->ready ) == VK_SUCCESS;
+	};
+	bool bReady = !pChain->bSkips || isReady();
+	if ( !bReady && ( pChain->bAcquired || res == VK_NOT_READY || res == VK_TIMEOUT ) )
+	{
+		// Windows needs the gpu to give an image back. When it's always full of our frames that takes up to seconds, and the
+		// screen freezes
+		window.submissions[1] = Submit();
+		WaitSubmission( window.submissions[1] );
+		bReady = isReady();
 	}
 	if ( res == VK_ERROR_OUT_OF_DATE_KHR || res == VK_ERROR_SURFACE_LOST_KHR || res == VK_ERROR_FULL_SCREEN_EXCLUSIVE_MODE_LOST_EXT )
 	{
@@ -421,7 +434,7 @@ HRESULT CVkDevice::Present( const RECT *pSourceRect, const RECT *pDestRect, HWND
 		window.submissions[1] = Submit();
 		return D3D_OK;
 	}
-	if ( pChain->bSkips && ( res == VK_NOT_READY || res == VK_TIMEOUT || ( pChain->bAcquired && vkGetFenceStatus( m_Device, pChain->ready ) == VK_NOT_READY ) ) )
+	if ( !bReady && ( pChain->bAcquired || res == VK_NOT_READY || res == VK_TIMEOUT ) )
 	{
 		GpuFrameEnd();
 		window.submissions[1] = Submit();

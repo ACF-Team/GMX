@@ -79,6 +79,7 @@ if(WIN32)
 		lua/vector_library_tests.cpp
 		server/server_binary_tests.cpp
 		vphysics/level_physics_tests.cpp
+		vphysics/level_physics_workers_tests.cpp
 		vphysics/polysoup_tests.cpp
 		vphysics/vphysics_binary_tests.cpp
 	)

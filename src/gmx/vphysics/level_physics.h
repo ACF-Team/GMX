@@ -31,7 +31,8 @@ namespace gmx::level
 // Both sides have those around players (a client its own) and awake objects, by 4,096-unit cells: within 4 cells made a
 // few a tick or frame, past 6 let go without waking what lies on them. Before each step, what an awake object can reach in
 // it (its radius, twice what its speed carries it, and a margin) is made at once if it isn't yet, so nothing moves where
-// the map's objects aren't. Collision let go is kept, about a million triangles of it, the longest let go freed first. With
+// the map's objects aren't. The soups are made on worker threads (collide_maker.h), unless one's needed at once.
+// Collision let go is kept, about a million triangles of it, the longest let go freed first. With
 // -gmx_all_collision a server has all of them, and a client those within 65,536 units of its player on either axis, made and
 // let go a few a frame as it moves on, and its moving objects out of that reach sleep. A sea stays once it's made. Both are
 // in world space (client_world.h)
@@ -47,6 +48,8 @@ namespace gmx::vphysics
 	void UpdateLevelPhysics(bool client, const std::optional<math::Vector3d>& player, std::span<const math::Vector3d> players);
 	/// Where the client keeps its environment, which the server's isn't
 	void SetClientEnvironment(void* const* global);
+	/// How many workers make collision, whatever the launch option says. Only while neither side has a GMX map
+	void SetCollisionWorkers(std::size_t workers);
 
 	/// The current map's models' collision, loaded once per map for the whole process
 	class InstanceShapes

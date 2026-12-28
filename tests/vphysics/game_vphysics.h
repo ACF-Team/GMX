@@ -5,9 +5,11 @@
 #include "gmx/platform/windows/pe_image.h"
 #include "gmx/vphysics/polysoup_patch.h"
 #include "gmx/vphysics/static_objects.h"
+#include "gmx/vphysics/vphysics_patch.h"
 
 #include <array>
 #include <cstddef>
+#include <cstdint>
 #include <cstring>
 #include <filesystem>
 #include <vector>
@@ -15,9 +17,21 @@
 
 // The game's own vphysics.dll in the test process
 
+/// The world entities' names, as FindWorldEntity looks for them
+class CWorld
+{
+public:
+	virtual ~CWorld() = default;
+};
+class C_World
+{
+public:
+	virtual ~C_World() = default;
+};
+
 namespace gmx::vphysics::test
 {
-	/// Loads it once, with a surface. False when the game isn't there
+	/// Loads it once, with a surface and its objects' places in double. False when the game isn't there
 	inline bool LoadGameVphysics()
 	{
 		static const bool loaded = [] {
@@ -30,6 +44,8 @@ namespace gmx::vphysics::test
 			AddDllDirectory(bin.c_str());
 			auto module = LoadLibraryExW((bin / "vphysics.dll").c_str(), nullptr, LOAD_LIBRARY_SEARCH_DEFAULT_DIRS | LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR);
 			if (!module || !PhysicsInterfaces().physics)
+				return false;
+			if (!DoubleInterfacePatch().Apply(platform::windows::ImageFromBase(module, "vphysics.dll")))
 				return false;
 			// what it warns about isn't these tests'
 			if (auto tier0 = GetModuleHandleW(L"tier0.dll"))
@@ -87,9 +103,64 @@ namespace gmx::vphysics::test
 		return bytes;
 	}
 
+	/// IVP's random numbers' seed: imul eax, [seed], 75 (vphysics.dll 0x18007d5c0 in 2026.09.17)
+	inline std::uint32_t* RandomSeed()
+	{
+		auto code = platform::windows::ImageFromBase(GetModuleHandleW(L"vphysics.dll"), "vphysics.dll").code;
+		const auto* bytes = reinterpret_cast<const std::uint8_t*>(code.data());
+		for (std::size_t i = 0; i + 7 < code.size(); ++i)
+		{
+			if (bytes[i] != 0x6B || bytes[i + 1] != 0x05 || bytes[i + 6] != 75)
+				continue;
+			std::int32_t offset = 0;
+			std::memcpy(&offset, bytes + i + 2, 4);
+			return reinterpret_cast<std::uint32_t*>(const_cast<std::uint8_t*>(bytes + i + 7 + offset));
+		}
+		return nullptr;
+	}
+
 	inline void DestroyCollide(void* collide)
 	{
 		auto* collision = PhysicsInterfaces().collision;
 		Virtual<void (*)(void*, void*)>(collision, PhysicsSlots().destroyCollide)(collision, collide);
+	}
+
+	inline void* CreateEnvironment()
+	{
+		constexpr int CreateEnvironmentSlot = 5;
+		auto* physics = PhysicsInterfaces().physics;
+		return Virtual<void* (*)(void*)>(physics, CreateEnvironmentSlot)(physics);
+	}
+
+	inline void DestroyEnvironment(void* environment)
+	{
+		auto* physics = PhysicsInterfaces().physics;
+		Virtual<void (*)(void*, void*)>(physics, PhysicsSlots().destroyEnvironment)(physics, environment);
+	}
+
+	inline void* BoxCollide(float half)
+	{
+		const Vector3f mins{-half, -half, -half}, maxs{half, half, half};
+		auto* collision = PhysicsInterfaces().collision;
+		return Virtual<void* (*)(void*, const Vector3f*, const Vector3f*)>(collision, PhysicsSlots().bBoxToCollide)(collision, &mins, &maxs);
+	}
+
+	/// The world's own object, which the game makes before any other
+	inline void* AddWorld(void* environment, bool client)
+	{
+		static CWorld world;
+		static C_World clientWorld;
+		static void* box = BoxCollide(8.0f);
+		const Vector3f below{0.0f, 0.0f, -60000.0f}, zero{};
+		ObjectParams params;
+		params.gameData = client ? static_cast<void*>(&clientWorld) : &world;
+		return Virtual<CreatePolyObjectFn>(environment, PhysicsSlots().createPolyObjectStatic)(environment, box, 0, &below, &zero, &params);
+	}
+
+	inline std::vector<void*> ObjectsIn(void* environment)
+	{
+		int count = 0;
+		auto* const* objects = Virtual<GetObjectListFn>(environment, PhysicsSlots().getObjectList)(environment, &count);
+		return {objects, objects + count};
 	}
 }

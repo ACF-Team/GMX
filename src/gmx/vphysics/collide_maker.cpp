@@ -80,6 +80,14 @@ namespace gmx::vphysics
 		return Handle(new Collide(*this, std::move(make)));
 	}
 
+	CollideMaker::Handle CollideMaker::Keep(void* collide)
+	{
+		auto handle = Get({});
+		handle->collide_ = collide;
+		handle->stage_ = Collide::Stage::Made;
+		return handle;
+	}
+
 	CollideMaker::Handle CollideMaker::Get(const CollideKey& key, Make make)
 	{
 		{

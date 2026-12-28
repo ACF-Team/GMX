@@ -421,22 +421,6 @@ namespace
 		return bytes;
 	}
 
-	/// IVP's random numbers' seed: imul eax, [seed], 75 (vphysics.dll 0x18007d5c0 in 2026.09.17)
-	std::uint32_t* RandomSeed()
-	{
-		auto code = gmx::platform::windows::ImageFromBase(GetModuleHandleW(L"vphysics.dll"), "vphysics.dll").code;
-		const auto* bytes = reinterpret_cast<const std::uint8_t*>(code.data());
-		for (std::size_t i = 0; i + 7 < code.size(); ++i)
-		{
-			if (bytes[i] != 0x6B || bytes[i + 1] != 0x05 || bytes[i + 6] != 75)
-				continue;
-			std::int32_t offset = 0;
-			std::memcpy(&offset, bytes + i + 2, 4);
-			return reinterpret_cast<std::uint32_t*>(const_cast<std::uint8_t*>(bytes + i + 7 + offset));
-		}
-		return nullptr;
-	}
-
 	class SoupsOnWorkers : public testing::Test
 	{
 	protected:
@@ -518,7 +502,7 @@ TEST_F(SoupsOnWorkers, SameWhileThisThreadSimulates)
 	auto* cube = box(low, high);
 	auto* ground = box(floorLow, floorHigh);
 	// cubes dropped on each other: where they are after some steps
-	auto* seed = RandomSeed();
+	auto* seed = test::RandomSeed();
 	ASSERT_TRUE(seed);
 	auto drop = [&](auto&& each) {
 		*seed = 1;

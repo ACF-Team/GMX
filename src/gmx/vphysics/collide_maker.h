@@ -116,6 +116,8 @@ namespace gmx::vphysics
 		/// A key's collide where someone has it, else a new one. A new one waits to be wanted or needed
 		Handle Get(const CollideKey& key, Make make);
 		Handle Get(Make make);
+		/// One that's made already
+		Handle Keep(void* collide);
 		/// What a side wants made, the next at the back. What it wanted before isn't
 		void Want(std::size_t side, std::vector<Handle> order);
 		/// Has it made by the time it's back, here if no worker is at it

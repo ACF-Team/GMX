@@ -8,6 +8,7 @@
 #include "gmx/memory/code.h"
 #include "gmx/platform/process.h"
 #include "gmx/vphysics/client_world.h"
+#include "gmx/vphysics/collide_maker.h"
 #include "gmx/vphysics/constraint_frames.h"
 #include "gmx/vphysics/ivp.h"
 #include "gmx/vphysics/ivp_sites.h"
@@ -162,6 +163,8 @@ namespace gmx::vphysics
 		/// The environment's delete queue may still have an object let go this recently
 		constexpr auto IdleAtLeast = std::chrono::seconds(2);
 		constexpr int FreesPerFrame = 32;
+		/// Pending placements the workers haven't made yet that a frame looks past for ones it can place
+		constexpr std::size_t MostWaiting = 256;
 		/// How far into DestroyObject sites::SilentDelete is looked for
 		constexpr std::size_t DestroyObjectReach = 0x100;
 
@@ -170,17 +173,18 @@ namespace gmx::vphysics
 		/// A static object of the map's, made while it's in reach
 		struct Placement
 		{
-			void* collide = nullptr;
-			/// Makes collide when it's placed without one: the first time, and after it was freed. cost: about how many
-			/// triangles it holds
-			std::function<void*(std::size_t& cost)> make;
-			/// make ran
-			bool built = false;
-			/// vphysics didn't make its object
-			bool failed = false;
+			/// An instance's collide, its shapes' own
+			void* shape = nullptr;
+			/// Any other's
+			CollideMaker::Handle made;
+			/// Makes one when it's placed without: the first time, and after it was let go
+			CollideMaker::Make make;
+			/// make can run on a worker
+			bool onWorkers = false;
+			/// There's nothing to place, or vphysics didn't make its object
+			bool nothing = false;
+			/// Its collide's, while it's idle
 			std::size_t cost = 0;
-			/// Destroyed with the map. Instances' are their shapes'
-			bool owned = true;
 			int surface = 0;
 			/// Without, it keeps vphysics' own, as the engine leaves a world fluid's
 			std::optional<unsigned> contents;
@@ -212,7 +216,7 @@ namespace gmx::vphysics
 		/// Placed, or with nothing to place
 		bool Done(const Placement& placement)
 		{
-			return placement.object || placement.failed || (placement.built && !placement.collide);
+			return placement.object || placement.nothing;
 		}
 
 		std::int32_t CellIndex(double coordinate)
@@ -227,11 +231,10 @@ namespace gmx::vphysics
 			std::uint8_t bit = 0;
 		};
 
-		/// A body's collide, kept until the environment's dead objects no longer use it
+		/// An instance's collide, its shapes kept until the environment's dead objects no longer use it
 		struct Retired
 		{
 			void* collide = nullptr;
-			bool owned = true;
 			std::shared_ptr<const InstanceShapes> shapes;
 		};
 
@@ -281,6 +284,8 @@ namespace gmx::vphysics
 			bool placed = false;
 			/// Placements still to make or let go for that place, the next at the back
 			std::vector<std::size_t> pending;
+			/// The workers have pending as it is
+			bool asked = false;
 			std::chrono::steady_clock::time_point sleepChecked;
 
 			/// Unless -gmx_all_collision: placed around players (a client's own) and awake objects, by cell
@@ -323,6 +328,45 @@ namespace gmx::vphysics
 		}
 
 		std::atomic<void* const*> clientEnvironmentGlobal = nullptr;
+
+		/// Null until a GMX map needs it. Never deleted: its threads can't be joined while the game's DLLs unload
+		CollideMaker* maker = nullptr;
+
+		void StartMaker(std::size_t workers)
+		{
+			auto* collision = PhysicsInterfaces().collision;
+			// vphysics keeps a template from its first triangle (polysoup.h), before there's a worker
+			{
+				Polysoup soup(collision);
+				soup.Add({0.0f, 0.0f, 0.0f}, {0.0f, 64.0f, 0.0f}, {64.0f, 0.0f, 0.0f});
+			}
+			CollideMaker::Host host;
+			host.used = [](void* collide) {
+				auto* physics = PhysicsInterfaces().physics;
+				for (int i = 0;; ++i)
+				{
+					auto* environment = Virtual<GetEnvironmentFn>(physics, PhysicsSlots().getActiveEnvironmentByIndex)(physics, i);
+					if (!environment)
+						return false;
+					if (Virtual<IsCollisionModelUsedFn>(environment, KnownSlots()->isCollisionModelUsed)(environment, collide))
+						return true;
+				}
+			};
+			host.destroy = [collision](void* collide) { Virtual<void (*)(void*, void*)>(collision, PhysicsSlots().destroyCollide)(collision, collide); };
+			maker = new CollideMaker(std::move(host), workers);
+		}
+
+		CollideMaker& Maker()
+		{
+			if (!maker)
+				StartMaker(platform::HasLaunchOption(AllCollisionOption) ? 0 : CollisionThreads(platform::LaunchOptionValue(CollisionThreadsOption)));
+			return *maker;
+		}
+
+		std::size_t SideOf(const State& state)
+		{
+			return state.client ? 1 : 0;
+		}
 
 		/// IPhysicsFluidController::GetSurfacePlane(Vector* normal, float* dist)
 		using GetSurfacePlaneFn = void (*)(void* fluid, float* normal, float* dist);
@@ -610,14 +654,19 @@ namespace gmx::vphysics
 		{
 			const auto& slots = *KnownSlots();
 			auto* environment = state.environment;
-			if (!placement.built)
-			{
-				placement.cost = 0;
-				placement.collide = placement.make ? placement.make(placement.cost) : nullptr;
-				placement.built = true;
-			}
-			if (!placement.collide)
+			if (placement.nothing)
 				return;
+			if (!placement.made && placement.make)
+				placement.made = Maker().Get(placement.make);
+			if (placement.made)
+				Maker().Need(placement.made);
+			auto* collide = placement.made ? placement.made->Get() : placement.shape;
+			if (!collide)
+			{
+				placement.nothing = true;
+				placement.made.reset();
+				return;
+			}
 			auto origin = placement.corner;
 			Vector3f position{static_cast<float>(origin.x), static_cast<float>(origin.y), static_cast<float>(origin.z)};
 			Vector3f angles{placement.turned.x, placement.turned.y, placement.turned.z};
@@ -629,11 +678,11 @@ namespace gmx::vphysics
 			params.name = placement.name;
 			params.gameData = state.worldEntity;
 			WorldPlacement world;
-			auto* object = Virtual<CreatePolyObjectFn>(environment, PhysicsSlots().createPolyObjectStatic)(environment, placement.collide,
+			auto* object = Virtual<CreatePolyObjectFn>(environment, PhysicsSlots().createPolyObjectStatic)(environment, collide,
 				placement.surface, &position, &angles, &params);
 			if (!object)
 			{
-				placement.failed = true;
+				placement.nothing = true;
 				return;
 			}
 			auto flags = Virtual<GetCallbackFlagsFn>(object, PhysicsSlots().getCallbackFlags)(object);
@@ -776,33 +825,29 @@ namespace gmx::vphysics
 				SleepOutOfReach(state);
 		}
 
-		void Add(State& state, void* collide, int surface, std::optional<unsigned> contents, const math::Vector3d& corner, double x0, double y0,
-			double x1, double y1, const char* name, const math::Vector3f& turned = {}, bool owned = true, int sea = -1)
+		Placement& Add(State& state, int surface, std::optional<unsigned> contents, const math::Vector3d& corner, double x0, double y0,
+			double x1, double y1, const char* name)
 		{
-			Placement placement;
-			placement.collide = collide;
-			placement.owned = owned;
+			auto& placement = state.placements.emplace_back();
 			placement.surface = surface;
 			placement.contents = contents;
 			placement.corner = corner;
-			placement.turned = turned;
 			placement.name = name;
 			placement.min[0] = x0;
 			placement.min[1] = y0;
 			placement.max[0] = x1;
 			placement.max[1] = y1;
-			placement.sea = sea;
-			placement.built = true;
-			state.placements.push_back(placement);
+			return placement;
 		}
 
-		/// As Add, the collide made by make when it's placed without one
-		void AddLater(State& state, std::function<void*(std::size_t& cost)> make, int surface, unsigned contents, const math::Vector3d& corner,
-			double x0, double y0, double x1, double y1, const char* name)
+		/// As Add, the collide a soup make makes, on a worker where there is one
+		Placement& AddSoup(State& state, CollideMaker::Make make, int surface, const math::Vector3d& corner, double x0, double y0, double x1,
+			double y1, const char* name)
 		{
-			Add(state, nullptr, surface, contents, corner, x0, y0, x1, y1, name);
-			state.placements.back().make = std::move(make);
-			state.placements.back().built = false;
+			auto& placement = Add(state, surface, gmxmap::ContentsSolid, corner, x0, y0, x1, y1, name);
+			placement.make = std::move(make);
+			placement.onWorkers = true;
+			return placement;
 		}
 
 		void IndexPlacement(State& state, std::size_t index);
@@ -897,8 +942,9 @@ namespace gmx::vphysics
 						auto* collide = Virtual<void* (*)(void*, const Vector3f*, const Vector3f*)>(collision, PhysicsSlots().bBoxToCollide)(collision, &mins, &maxs);
 						if (!collide)
 							continue;
-						Add(state, collide, state.waterSurface, std::nullopt, {x0 + halfX, y0 + halfY, sea.bottom}, x0, y0, x1, y1, "gmx sea", {}, true,
-							static_cast<int>(s));
+						auto& placement = Add(state, state.waterSurface, std::nullopt, {x0 + halfX, y0 + halfY, sea.bottom}, x0, y0, x1, y1, "gmx sea");
+						placement.made = Maker().Keep(collide);
+						placement.sea = static_cast<int>(s);
 						if (state.aroundActivity)
 							IndexPlacement(state, state.placements.size() - 1);
 						++made;
@@ -931,9 +977,9 @@ namespace gmx::vphysics
 				auto corner = level.sweeps.CornerOf(cell);
 				for (auto surface : surfaces)
 				{
-					AddLater(state,
-						[&level, cell, surface](std::size_t& cost) { return SweepsCollide(PhysicsInterfaces().collision, level, cell, surface, nullptr, cost); },
-						surface, gmxmap::ContentsSolid, corner, bounds.min.x, bounds.min.y, bounds.max.x, bounds.max.y, "gmx sweep");
+					AddSoup(state,
+						[level = state.level, cell, surface](std::size_t& cost) { return SweepsCollide(PhysicsInterfaces().collision, *level, cell, surface, nullptr, cost); },
+						surface, corner, bounds.min.x, bounds.min.y, bounds.max.x, bounds.max.y, "gmx sweep");
 				}
 			}
 		}
@@ -957,8 +1003,9 @@ namespace gmx::vphysics
 				for (const auto& [key, hulls] : groups)
 				{
 					auto [contents, surface] = key;
-					AddLater(state, [&level, hulls](std::size_t& cost) { return HullsCollide(PhysicsInterfaces().collision, level, hulls, cost); },
-						surface, contents, corner, bounds.min.x, bounds.min.y, bounds.max.x, bounds.max.y, "gmx world");
+					// never on a worker: vphysics' hulls come from qhull, which isn't thread safe
+					Add(state, surface, contents, corner, bounds.min.x, bounds.min.y, bounds.max.x, bounds.max.y, "gmx world").make =
+						[level = state.level, hulls](std::size_t& cost) { return HullsCollide(PhysicsInterfaces().collision, *level, hulls, cost); };
 					hullCount += static_cast<int>(hulls.size());
 				}
 				// one object per surface and MeshPiece square of the tile its meshes' middles are in, over what they cover: a
@@ -989,9 +1036,9 @@ namespace gmx::vphysics
 				{
 					auto low = corner + group.bounds.min;
 					auto high = corner + group.bounds.max;
-					AddLater(state,
-						[&level, meshes = group.meshes](std::size_t& cost) { return MeshesCollide(PhysicsInterfaces().collision, level, meshes, cost); },
-						std::get<0>(key), gmxmap::ContentsSolid, corner, low.x, low.y, high.x, high.y, "gmx mesh");
+					AddSoup(state,
+						[level = state.level, meshes = group.meshes](std::size_t& cost) { return MeshesCollide(PhysicsInterfaces().collision, *level, meshes, cost); },
+						std::get<0>(key), corner, low.x, low.y, high.x, high.y, "gmx mesh");
 					meshCount += static_cast<int>(group.meshes.size());
 				}
 			}
@@ -1003,9 +1050,9 @@ namespace gmx::vphysics
 				const auto& b = chunk.bounds;
 				math::Vector3d corner{b.min.x, b.min.y, 0.0};
 				const auto& heightmap = level.HeightmapOf(chunk);
-				AddLater(state,
-					[&level, &chunk, corner](std::size_t& cost) { return ChunkCollide(PhysicsInterfaces().collision, level, chunk, corner, cost); },
-					SurfaceOf(level, heightmap.slots[chunk.view.slots[0]]), gmxmap::ContentsSolid, corner, b.min.x, b.min.y, b.max.x, b.max.y,
+				AddSoup(state,
+					[level = state.level, &chunk, corner](std::size_t& cost) { return ChunkCollide(PhysicsInterfaces().collision, *level, chunk, corner, cost); },
+					SurfaceOf(level, heightmap.slots[chunk.view.slots[0]]), corner, b.min.x, b.min.y, b.max.x, b.max.y,
 					"gmx ground");
 				++chunks;
 			}
@@ -1082,24 +1129,35 @@ namespace gmx::vphysics
 			Place(state, placement);
 		}
 
+		/// A collide without an object is kept for a while. One that isn't made yet isn't
+		void KeepIdle(State& state, std::size_t index)
+		{
+			auto& placement = state.placements[index];
+			if (!placement.make || !placement.made || placement.idleSince)
+				return;
+			if (!placement.made->Made())
+			{
+				placement.made.reset();
+				return;
+			}
+			placement.idleSince = Clock::now();
+			placement.cost = placement.made->Cost();
+			state.idle.push_back(index);
+			state.idleCost += placement.cost;
+		}
+
 		void UnplaceTracked(State& state, std::size_t index)
 		{
 			auto& placement = state.placements[index];
 			if (!placement.object)
 				return;
 			Unplace(state, placement);
-			if (placement.owned && placement.make && placement.collide)
-			{
-				placement.idleSince = Clock::now();
-				state.idle.push_back(index);
-				state.idleCost += placement.cost;
-			}
+			KeepIdle(state, index);
 		}
 
 		/// The collides of what was let go longest ago, while what was let go keeps more than IdleBudget
 		void FreeIdle(State& state)
 		{
-			auto* collision = PhysicsInterfaces().collision;
 			auto now = Clock::now();
 			for (int freed = 0; state.idleCost > IdleBudget && !state.idle.empty() && freed < FreesPerFrame;)
 			{
@@ -1109,12 +1167,9 @@ namespace gmx::vphysics
 					state.idle.pop_front();
 					continue;
 				}
-				if (now - *placement.idleSince < IdleAtLeast ||
-					Virtual<IsCollisionModelUsedFn>(state.environment, KnownSlots()->isCollisionModelUsed)(state.environment, placement.collide))
+				if (now - *placement.idleSince < IdleAtLeast)
 					return;
-				Virtual<void (*)(void*, void*)>(collision, PhysicsSlots().destroyCollide)(collision, placement.collide);
-				placement.collide = nullptr;
-				placement.built = false;
+				placement.made.reset();
 				placement.idleSince.reset();
 				state.idleCost -= placement.cost;
 				state.idle.pop_front();
@@ -1124,11 +1179,12 @@ namespace gmx::vphysics
 
 		void AddInstance(State& state, const InstanceShapes::Solid& solid)
 		{
-			auto* collide = const_cast<void*>(state.shapes->Collide(solid.model));
 			math::Vector3d origin{solid.origin[0], solid.origin[1], solid.origin[2]};
 			double radius = solid.radius;
-			Add(state, collide, state.shapes->Surface(solid.model), gmxmap::ContentsSolid, origin, origin.x - radius, origin.y - radius,
-				origin.x + radius, origin.y + radius, "gmx instance", solid.angles, false);
+			auto& placement = Add(state, state.shapes->Surface(solid.model), gmxmap::ContentsSolid, origin, origin.x - radius, origin.y - radius,
+				origin.x + radius, origin.y + radius, "gmx instance");
+			placement.shape = const_cast<void*>(state.shapes->Collide(solid.model));
+			placement.turned = solid.angles;
 		}
 
 		/// The solid instances of the squares a box is in, as placements
@@ -1172,15 +1228,16 @@ namespace gmx::vphysics
 			for (const auto& piece : pieces)
 			{
 				const auto& b = piece.bounds;
-				AddLater(state,
-					[&level, cell, piece](std::size_t& cost) { return SweepsCollide(PhysicsInterfaces().collision, level, cell, piece.surface, &piece, cost); },
-					piece.surface, gmxmap::ContentsSolid, level.sweeps.CornerOf(cell), b.min.x, b.min.y, b.max.x, b.max.y, "gmx sweep");
-				state.placements.back().low = b.min.z;
-				state.placements.back().high = b.max.z;
+				auto& placement = AddSoup(state,
+					[level = state.level, cell, piece](std::size_t& cost) { return SweepsCollide(PhysicsInterfaces().collision, *level, cell, piece.surface, &piece, cost); },
+					piece.surface, level.sweeps.CornerOf(cell), b.min.x, b.min.y, b.max.x, b.max.y, "gmx sweep");
+				placement.low = b.min.z;
+				placement.high = b.max.z;
 				IndexPlacement(state, state.placements.size() - 1);
-				if (InAny(state.placements.back(), state.wanted))
+				if (InAny(placement, state.wanted))
 					state.pending.push_back(state.placements.size() - 1);
 			}
+			state.asked = false;
 			if (all)
 				state.wantedOf = state.placements.size();
 		}
@@ -1230,8 +1287,13 @@ namespace gmx::vphysics
 						lowest = std::min(lowest, low->second);
 					return false;
 				});
-				if (nearest == std::numeric_limits<int>::max() || Done(placement))
+				if (Done(placement))
 					continue;
+				if (nearest == std::numeric_limits<int>::max())
+				{
+					KeepIdle(state, index);
+					continue;
+				}
 				if (lowest > placement.high + HighOver)
 					state.below.push_back(index);
 				else
@@ -1241,6 +1303,29 @@ namespace gmx::vphysics
 			state.pending.clear();
 			for (const auto& [distance, index] : queued)
 				state.pending.push_back(index);
+			state.asked = false;
+		}
+
+		/// Has the workers make what's pending, in its order. first: from the far end, this thread takes the near one
+		void AskWorkers(State& state, bool first)
+		{
+			state.asked = true;
+			if (!Maker().HasWorkers())
+				return;
+			std::vector<CollideMaker::Handle> order;
+			for (auto index : state.pending)
+			{
+				auto& placement = state.placements[index];
+				if (!placement.onWorkers || Done(placement))
+					continue;
+				if (!placement.made)
+					placement.made = Maker().Get(placement.make);
+				if (!placement.made->Made())
+					order.push_back(placement.made);
+			}
+			if (first)
+				std::ranges::reverse(order);
+			Maker().Want(SideOf(state), std::move(order));
 		}
 
 		/// The players' cells and the awake objects', each once
@@ -1421,16 +1506,36 @@ namespace gmx::vphysics
 						Virtual<void (*)(void*)>(object, PhysicsSlots().sleep)(object);
 				}
 			}
-			while (!state.pending.empty() && inTime())
+			if (!state.asked)
+				AskWorkers(state, first);
+			const bool workers = Maker().HasWorkers() && !first;
+			constexpr auto Seen = std::numeric_limits<std::size_t>::max();
+			std::size_t waiting = 0;
+			bool seen = false;
+			for (auto i = state.pending.size(); i-- > 0 && waiting < MostWaiting && inTime();)
 			{
-				auto index = state.pending.back();
-				state.pending.pop_back();
-				if (!Done(state.placements[index]) && InAny(state.placements[index], state.wanted))
+				const auto index = state.pending[i];
+				const auto& placement = state.placements[index];
+				const bool wanted = !Done(placement) && InAny(placement, state.wanted);
+				if (wanted && workers && placement.onWorkers && !(placement.made && placement.made->Made()))
+				{
+					// what was idle can have been let go since they were asked
+					state.asked = state.asked && placement.made;
+					++waiting;
+					continue;
+				}
+				if (wanted)
 				{
 					PlaceTracked(state, index);
 					++done;
 				}
+				else if (!placement.object)
+					KeepIdle(state, index);
+				state.pending[i] = Seen;
+				seen = true;
 			}
+			if (seen)
+				std::erase(state.pending, Seen);
 			FreeIdle(state);
 		}
 
@@ -1606,6 +1711,14 @@ namespace gmx::vphysics
 			state.sweepsCut.clear();
 			state.sweepsQueued.clear();
 			state.sweepsCutting.clear();
+			state.asked = false;
+			if (!maker)
+				return;
+			maker->Cancel(SideOf(state));
+			auto milliseconds = [](Clock::duration time) { return std::chrono::duration<double, std::milli>(time).count(); };
+			if (auto counts = maker->TakeCounts(); counts.byWorkers)
+				Log::Info("level physics: {} collides made by workers, {} at once in {:.0f} ms, {} waited for in {:.0f} ms", counts.byWorkers,
+					counts.here, milliseconds(counts.hereTime), counts.waits, milliseconds(counts.waitTime));
 		}
 
 		/// Places around players and awake objects unless -gmx_all_collision, or where this build's vphysics
@@ -1652,26 +1765,19 @@ namespace gmx::vphysics
 		void ForgetEnvironment(State& state, bool gone)
 		{
 			ForgetActivity(state);
-			// it took its objects with it, not the collides they were made from
 			if (gone)
 			{
-				auto* collision = PhysicsInterfaces().collision;
-				auto destroy = [&](void* collide) { Virtual<void (*)(void*, void*)>(collision, PhysicsSlots().destroyCollide)(collision, collide); };
 				for (const auto& placement : state.placements)
 				{
 					if (placement.fluid)
 						RemoveClientFluid(placement.fluid);
-					if (placement.owned && placement.collide)
-						destroy(placement.collide);
-				}
-				for (const auto& retired : state.retired)
-				{
-					if (retired.owned && retired.collide)
-						destroy(retired.collide);
 				}
 				state.shapes.reset();
 			}
 			state.placements.clear();
+			// it took its objects with it, not the collides they were made from
+			if (maker && gone)
+				maker->FreeUnused();
 			state.placed = false;
 			state.pending.clear();
 			state.retired.clear();
@@ -1727,6 +1833,12 @@ namespace gmx::vphysics
 				return Log::Warning("level physics: {}", enabled.error());
 			hook.detour.emplace(std::move(*detour));
 		}
+	}
+
+	void SetCollisionWorkers(std::size_t workers)
+	{
+		delete maker;
+		StartMaker(workers);
 	}
 
 	void SetClientEnvironment(void* const* global)
@@ -1809,15 +1921,12 @@ namespace gmx::vphysics
 		}
 		if (!environment)
 			return;
-		auto* collision = interfaces.collision;
 		// with the delete queue on (the server's), a destroyed object stays in the world until the queue is cleaned up
 		std::erase_if(state.retired, [&](const Retired& retired) {
-			if (Virtual<IsCollisionModelUsedFn>(environment, slots.isCollisionModelUsed)(environment, retired.collide))
-				return false;
-			if (retired.owned)
-				Virtual<void (*)(void*, void*)>(collision, PhysicsSlots().destroyCollide)(collision, retired.collide);
-			return true;
+			return !Virtual<IsCollisionModelUsedFn>(environment, slots.isCollisionModelUsed)(environment, retired.collide);
 		});
+		if (maker)
+			maker->FreeUnused();
 
 		auto level = level::CurrentLevel();
 		if (level == state.level)
@@ -1831,8 +1940,8 @@ namespace gmx::vphysics
 		for (auto& placement : state.placements)
 		{
 			Unplace(state, placement);
-			if (placement.collide)
-				state.retired.push_back({placement.collide, placement.owned, placement.owned ? nullptr : state.shapes});
+			if (placement.shape)
+				state.retired.push_back({placement.shape, state.shapes});
 		}
 		ForgetActivity(state);
 		state.placements.clear();

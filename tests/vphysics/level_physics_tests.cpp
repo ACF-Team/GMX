@@ -13,24 +13,10 @@
 // The world's physics objects in environments of the game's own vphysics.dll, run in the test process
 
 using namespace gmx;
-
-/// The names FindWorldEntity looks for
-class CWorld
-{
-public:
-	virtual ~CWorld() = default;
-};
-class C_World
-{
-public:
-	virtual ~C_World() = default;
-};
+using namespace gmx::vphysics::test;
 
 namespace
 {
-	constexpr int CreateEnvironmentSlot = 5;
-	constexpr int DestroyEnvironmentSlot = 6;
-
 	/// Of the client's, else the server's
 	class LevelPhysics : public testing::TestWithParam<bool>
 	{
@@ -55,43 +41,11 @@ namespace
 
 		static void Update()
 		{
+			const math::Vector3d player{100.0, 100.0, 100.0};
 			if (GetParam())
-				vphysics::UpdateClientLevelPhysics();
+				vphysics::UpdateClientLevelPhysics(player);
 			else
-				vphysics::UpdateLevelPhysics({});
-		}
-
-		void* CreateEnvironment()
-		{
-			auto* physics = vphysics::PhysicsInterfaces().physics;
-			return vphysics::Virtual<void* (*)(void*)>(physics, CreateEnvironmentSlot)(physics);
-		}
-
-		void DestroyEnvironment(void* environment)
-		{
-			auto* physics = vphysics::PhysicsInterfaces().physics;
-			vphysics::Virtual<void (*)(void*, void*)>(physics, DestroyEnvironmentSlot)(physics, environment);
-		}
-
-		/// As the game makes its world's before anything else
-		void AddWorld(void* environment)
-		{
-			const auto& interfaces = vphysics::PhysicsInterfaces();
-			const vphysics::Vector3f mins{-8.0f, -8.0f, -8.0f}, maxs{8.0f, 8.0f, 8.0f}, zero{};
-			if (!box_)
-				box_ = vphysics::Virtual<void* (*)(void*, const vphysics::Vector3f*, const vphysics::Vector3f*)>(interfaces.collision,
-					vphysics::PhysicsSlots().bBoxToCollide)(interfaces.collision, &mins, &maxs);
-			vphysics::ObjectParams params;
-			params.gameData = GetParam() ? static_cast<void*>(&clientWorld_) : &world_;
-			ASSERT_TRUE(vphysics::Virtual<vphysics::CreatePolyObjectFn>(environment, vphysics::PhysicsSlots().createPolyObjectStatic)(environment, box_, 0,
-				&zero, &zero, &params));
-		}
-
-		static int ObjectsIn(void* environment)
-		{
-			int count = 0;
-			vphysics::Virtual<vphysics::GetObjectListFn>(environment, vphysics::PhysicsSlots().getObjectList)(environment, &count);
-			return count;
+				vphysics::UpdateLevelPhysics({&player, 1});
 		}
 
 		/// A row of cubes, one a tile
@@ -121,10 +75,10 @@ namespace
 			auto* old = CreateEnvironment();
 			if (GetParam())
 				clientEnvironment_ = old;
-			AddWorld(old);
+			AddWorld(old, GetParam());
 			level::SetCurrentLevel(Cubes(3));
 			Update();
-			EXPECT_EQ(ObjectsIn(old), 1 + 3);
+			EXPECT_EQ(ObjectsIn(old).size(), 1u + 3u);
 			auto level = next ? next : level::CurrentLevel();
 			DestroyEnvironment(old);
 
@@ -142,16 +96,13 @@ namespace
 				DestroyEnvironment(environments_.front());
 				environments_.erase(environments_.begin());
 			}
-			AddWorld(fresh);
+			AddWorld(fresh, GetParam());
 			level::SetCurrentLevel(level);
 			Update();
-			EXPECT_EQ(ObjectsIn(fresh), 1 + static_cast<int>(level->tiles.size()));
+			EXPECT_EQ(ObjectsIn(fresh).size(), 1u + level->tiles.size());
 		}
 
-		CWorld world_;
-		C_World clientWorld_;
 		void* clientEnvironment_ = nullptr;
-		void* box_ = nullptr;
 		std::vector<void*> environments_;
 	};
 

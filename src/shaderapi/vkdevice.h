@@ -1151,10 +1151,12 @@ private:
 		CUtlVector<VkSemaphore> renderDone;		// one per image
 		CUtlVector<VkSemaphore> acquired;		// a ring, one more than the images
 		int nAcquire;
-		bool bSkips;							// without vsync a frame that would have to wait isn't shown
-		bool bAcquired;							// image is ours once the fence says so
+		bool bAcquired;							// image is taken, and free to draw on once the fence says so
 		uint32_t image;
 		VkFence ready;
+		bool bReadyUsed;						// the fence is or was waiting for an image
+		double flShown;							// when it last showed one
+		double flFresh;							// half a refresh of its monitor
 		uint64_t lastUse;
 	};
 	struct Window_t
@@ -1178,6 +1180,7 @@ private:
 	void FreeOldSwapchains();
 	Window_t &FindWindowFor( HWND hWnd );
 	VkPresentModeKHR PresentMode( const Window_t &window );
+	bool ShowsNewest( VkPresentModeKHR mode );
 
 	Window_t m_Window;							// the device's own
 	CUtlVector<Window_t *> m_Windows;			// the others

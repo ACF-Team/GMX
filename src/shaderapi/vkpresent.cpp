@@ -97,6 +97,25 @@ VkPresentModeKHR CVkDevice::PresentMode( const Window_t &window )
 	return modes.Find( second ) != modes.InvalidIndex() ? second : VK_PRESENT_MODE_FIFO_KHR;
 }
 
+// Seconds
+static double HalfRefresh( HWND hWnd )
+{
+	MONITORINFOEX mi = {};
+	mi.cbSize = sizeof( mi );
+	DEVMODE dm = {};
+	dm.dmSize = sizeof( dm );
+	// 0 and 1 are the monitor's default
+	if ( !GetMonitorInfo( MonitorFromWindow( hWnd, MONITOR_DEFAULTTONEAREST ), &mi ) || !EnumDisplaySettings( mi.szDevice, ENUM_CURRENT_SETTINGS, &dm ) || dm.dmDisplayFrequency < 2 )
+		return 0.5 / 60.0;
+	return 0.5 / dm.dmDisplayFrequency;
+}
+
+// The game without vsync. Programs with several windows draw one only when it changes
+bool CVkDevice::ShowsNewest( VkPresentModeKHR mode )
+{
+	return mode == VK_PRESENT_MODE_IMMEDIATE_KHR && !m_Windows.Count();
+}
+
 bool CVkDevice::CreateSwapchain( Window_t &window )
 {
 	VK_LOCK();
@@ -146,7 +165,8 @@ bool CVkDevice::CreateSwapchain( Window_t &window )
 	Swapchain_t *pOld = window.pChain;
 	VkSwapchainCreateInfoKHR ci = { VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR };
 	ci.surface = window.surface;
-	ci.minImageCount = MAX( caps.minImageCount, 3u );
+	// when something's over the window, Windows shows every frame in turn. A third image only makes them older
+	ci.minImageCount = MAX( caps.minImageCount, ShowsNewest( mode ) ? 2u : 3u );
 	if ( caps.maxImageCount )
 		ci.minImageCount = MIN( ci.minImageCount, caps.maxImageCount );
 	ci.imageFormat = fmt.format;
@@ -190,12 +210,13 @@ bool CVkDevice::CreateSwapchain( Window_t &window )
 	pChain->mode = mode;
 	pChain->extent = extent;
 	pChain->nAcquire = 0;
-	// programs with several windows draw one only when it changes, and every one of those has to show
-	pChain->bSkips = !m_bVSync && !m_Windows.Count();
 	pChain->bAcquired = false;
 	pChain->image = 0;
 	VkFenceCreateInfo fci = { VK_STRUCTURE_TYPE_FENCE_CREATE_INFO };
 	vkCreateFence( m_Device, &fci, nullptr, &pChain->ready );
+	pChain->bReadyUsed = false;
+	pChain->flShown = 0.0;
+	pChain->flFresh = HalfRefresh( window.hWnd );
 	pChain->lastUse = 0;
 
 	uint32_t nImages = 0;
@@ -218,7 +239,7 @@ bool CVkDevice::CreateSwapchain( Window_t &window )
 
 void CVkDevice::FreeSwapchain( Swapchain_t *pChain )
 {
-	if ( pChain->bAcquired )
+	if ( pChain->bReadyUsed )
 		vkWaitForFences( m_Device, 1, &pChain->ready, VK_TRUE, 100000000 );
 	vkDestroyFence( m_Device, pChain->ready, nullptr );
 	for ( VkSemaphore s : pChain->renderDone )
@@ -356,9 +377,10 @@ HRESULT CVkDevice::Present( const RECT *pSourceRect, const RECT *pDestRect, HWND
 
 	KeepPipelines();
 
-	// like d3d9, don't let the cpu get more than a couple of frames ahead
-	if ( window.submissions[0] )
-		WaitSubmission( window.submissions[0] );
+	// like d3d9, don't let the cpu get more than a couple of frames ahead. Without vsync it's one
+	const uint64_t nWait = window.submissions[window.pChain && ShowsNewest( window.pChain->mode ) ? 1 : 0];
+	if ( nWait )
+		WaitSubmission( nWait );
 	window.submissions[0] = window.submissions[1];
 
 	RECT client = {};
@@ -395,34 +417,34 @@ HRESULT CVkDevice::Present( const RECT *pSourceRect, const RECT *pDestRect, HWND
 	}
 	pChain = window.pChain;
 
-	// Some drivers hold the frames to the monitor without vsync too, when they can't take the screen
-	VkSemaphore acquired = VK_NULL_HANDLE;
-	uint32_t index = pChain->image;
+	const bool bNewest = ShowsNewest( pChain->mode );
+	VkSemaphore acquired = pChain->acquired[pChain->nAcquire];
 	VkResult res = VK_SUCCESS;
-	if ( !pChain->bSkips )
+	auto acquire = [&]( uint64_t nanoseconds )
 	{
-		acquired = pChain->acquired[pChain->nAcquire];
-		pChain->nAcquire = ( pChain->nAcquire + 1 ) % pChain->acquired.Count();
-		res = vkAcquireNextImageKHR( m_Device, pChain->swapchain, UINT64_MAX, acquired, VK_NULL_HANDLE, &index );
-	}
-	auto isReady = [&]
-	{
-		if ( !pChain->bAcquired )
+		if ( pChain->bReadyUsed )
 		{
-			res = vkAcquireNextImageKHR( m_Device, pChain->swapchain, 0, VK_NULL_HANDLE, pChain->ready, &index );
-			pChain->bAcquired = res == VK_SUCCESS || res == VK_SUBOPTIMAL_KHR;
-			pChain->image = index;
+			vkWaitForFences( m_Device, 1, &pChain->ready, VK_TRUE, UINT64_MAX );
+			vkResetFences( m_Device, 1, &pChain->ready );
 		}
-		return pChain->bAcquired && vkGetFenceStatus( m_Device, pChain->ready ) == VK_SUCCESS;
+		res = vkAcquireNextImageKHR( m_Device, pChain->swapchain, nanoseconds, acquired, bNewest ? pChain->ready : VK_NULL_HANDLE, &pChain->image );
+		pChain->bAcquired = res == VK_SUCCESS || res == VK_SUBOPTIMAL_KHR;
+		pChain->bReadyUsed = pChain->bAcquired && bNewest;
 	};
-	bool bReady = !pChain->bSkips || isReady();
-	if ( !bReady && ( pChain->bAcquired || res == VK_NOT_READY || res == VK_TIMEOUT ) )
+	if ( !pChain->bAcquired )
+		acquire( bNewest ? 0 : UINT64_MAX );
+	if ( bNewest && ( pChain->bAcquired ? vkGetFenceStatus( m_Device, pChain->ready ) == VK_NOT_READY : res == VK_NOT_READY || res == VK_TIMEOUT ) )
 	{
-		// Windows needs the gpu to give an image back. When it's always full of our frames that takes up to seconds, and the
-		// screen freezes
-		window.submissions[1] = Submit();
-		WaitSubmission( window.submissions[1] );
-		bReady = isReady();
+		// no image is free. Waiting for one makes the frames uneven, never waiting freezes the screen when the gpu's full
+		if ( Plat_FloatTime() - pChain->flShown < pChain->flFresh )
+		{
+			GpuFrameEnd();
+			window.submissions[1] = Submit();
+			GpuFrameStart();
+			return D3D_OK;
+		}
+		if ( !pChain->bAcquired )
+			acquire( UINT64_MAX );
 	}
 	if ( res == VK_ERROR_OUT_OF_DATE_KHR || res == VK_ERROR_SURFACE_LOST_KHR || res == VK_ERROR_FULL_SCREEN_EXCLUSIVE_MODE_LOST_EXT )
 	{
@@ -434,23 +456,14 @@ HRESULT CVkDevice::Present( const RECT *pSourceRect, const RECT *pDestRect, HWND
 		window.submissions[1] = Submit();
 		return D3D_OK;
 	}
-	if ( !bReady && ( pChain->bAcquired || res == VK_NOT_READY || res == VK_TIMEOUT ) )
-	{
-		GpuFrameEnd();
-		window.submissions[1] = Submit();
-		GpuFrameStart();
-		return D3D_OK;
-	}
 	if ( res != VK_SUCCESS && res != VK_SUBOPTIMAL_KHR )
 	{
 		window.submissions[1] = Submit();
 		return D3DERR_DEVICELOST;
 	}
-	if ( pChain->bSkips )
-	{
-		vkResetFences( m_Device, 1, &pChain->ready );
-		pChain->bAcquired = false;
-	}
+	const uint32_t index = pChain->image;
+	pChain->bAcquired = false;
+	pChain->nAcquire = ( pChain->nAcquire + 1 ) % pChain->acquired.Count();
 
 	EndRendering();
 	CVkSurface *pBBSurf = m_pBackBuffer;
@@ -539,6 +552,7 @@ HRESULT CVkDevice::Present( const RECT *pSourceRect, const RECT *pDestRect, HWND
 	pi.pSwapchains = &pChain->swapchain;
 	pi.pImageIndices = &index;
 	res = vkQueuePresentKHR( m_Queue, &pi );
+	pChain->flShown = Plat_FloatTime();
 	// it still shows. A new one that's no better is kept, making one every frame can leave the screen black
 	if ( res == VK_SUBOPTIMAL_KHR )
 		window.bOutdated = !window.bSuboptimal;

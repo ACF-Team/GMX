@@ -95,6 +95,9 @@ namespace gmx::client
 		SunKept kept;
 		/// What casts in this host's pass is left out of a cascade that doesn't need it (SunKept)
 		bool leavesOut = false;
+		/// and what can't throw a shadow into the view, but in the next so many frames
+		bool leavesUnseen = false;
+		int wholeFrames = 0;
 		/// While a cascade is rendering, what it goes without
 		const SunLeftOut* leftOut = nullptr;
 	};

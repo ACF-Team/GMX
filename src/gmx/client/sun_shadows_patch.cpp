@@ -10,6 +10,7 @@
 #include "gmx/level/level.h"
 #include "gmx/level/level_trace.h"
 #include "gmx/log.h"
+#include "gmx/platform/module.h"
 #include "gmx/platform/process.h"
 
 #include <algorithm>
@@ -40,8 +41,12 @@ namespace gmx::client
 		constexpr int CheckGrid = 64;
 		/// A texel's depth and the trace's agree within this, plus the texel's slope across the ground
 		constexpr double CheckTolerance = 4.0;
+		/// Frames the cascades have everything in after a view that isn't the main one looked at them
+		constexpr int WholeFrames = 120;
 
 		using RenderViewFn = void (*)(void* self, const void* view, int clearFlags, int whatToDraw);
+		using Push3DViewFn = void (*)(void* self, const void* view, int flags, void* target, void* frustum, void* depth);
+		using Push3DViewNoDepthFn = void (*)(void* self, const void* view, int flags, void* target, void* frustum);
 		using DrawOpaqueRangeFn = void (*)(std::byte* begin, std::byte* end, int depthMode);
 		using UpdateShadowDepthTextureFn = bool (*)(void* view, void* renderTarget, void* depthTexture, const void* setup);
 		/// The map's env_sun, a C_Sun, null without one
@@ -78,6 +83,9 @@ namespace gmx::client
 			RenderViewFn original = nullptr;
 			std::optional<Detour> rangeDetour;
 			DrawOpaqueRangeFn drawOpaqueRange = nullptr;
+			std::vector<Detour> pushDetours;
+			Push3DViewFn push3DView = nullptr;
+			Push3DViewNoDepthFn push3DViewNoDepth = nullptr;
 			std::size_t entrySize = 0;
 			int castTypeSlot = 0;
 			int boundsSlot = 0;
@@ -626,6 +634,12 @@ namespace gmx::client
 			return {};
 		}
 
+		SunView SunViewOf(const ViewSetupFields& fields, const math::Vector3d& frame)
+		{
+			auto [tanAcross, tanUp] = HalfTangents(fields);
+			return {{fields.origin[0], fields.origin[1], fields.origin[2]}, frame, {fields.angles[0], fields.angles[1], fields.angles[2]}, tanAcross, tanUp};
+		}
+
 		void Render(State& patch, const void* mainView)
 		{
 			auto frame = engine::ClientFrame();
@@ -633,8 +647,7 @@ namespace gmx::client
 				return RenderSunShadows(patch.sun, nullptr, {});
 			ViewSetupFields fields;
 			std::memcpy(&fields, mainView, sizeof(fields));
-			auto [tanAcross, tanUp] = HalfTangents(fields);
-			SunView view{{fields.origin[0], fields.origin[1], fields.origin[2]}, *frame, {fields.angles[0], fields.angles[1], fields.angles[2]}, tanAcross, tanUp};
+			const auto view = SunViewOf(fields, *frame);
 			alignas(16) std::byte setup[ViewSetupCopy];
 			RenderSunShadows(patch.sun, &view, [&](const SunCascade& cascade, void* target, void* depth) {
 				std::memcpy(setup, mainView, sizeof(setup));
@@ -667,6 +680,69 @@ namespace gmx::client
 				Virtual<UpdateShadowDepthTextureFn>(patch.view, patch.updateSlot)(patch.view, target, depth, setup);
 				patch.casting = false;
 			});
+		}
+
+		/// A monitor or a mirror in the view looks elsewhere, and the cascades may not have what's there
+		void BeforeView(const void* setup)
+		{
+			auto& patch = Current();
+			if (patch.casting || !patch.drawing || !patch.sun.leavesUnseen)
+				return;
+			ViewSetupFields view, main;
+			std::memcpy(&view, setup, sizeof(view));
+			std::memcpy(&main, patch.drawing, sizeof(main));
+			const bool usual = !view.ortho && !view.offCenter && !view.viewToProjectionOverride;
+			// the hands have the main view's eye and a field of view of their own
+			if (usual && std::equal(std::begin(view.origin), std::end(view.origin), main.origin) && std::equal(std::begin(view.angles), std::end(view.angles), main.angles))
+				return;
+			if (usual && patch.sun.kept.Show(SunViewOf(view, engine::ClientFrame().value_or(math::Vector3d{}))))
+				return;
+			const bool drawn = patch.sun.wholeFrames > 0;
+			patch.sun.wholeFrames = WholeFrames;
+			if (!drawn)
+				Render(patch, patch.drawing);
+		}
+
+		void Push3DViewHook(void* self, const void* view, int flags, void* target, void* frustum, void* depth)
+		{
+			// a flashlight's depth has nothing to do with the sun
+			if (!depth)
+				BeforeView(view);
+			Current().push3DView(self, view, flags, target, frustum, depth);
+		}
+
+		void Push3DViewNoDepthHook(void* self, const void* view, int flags, void* target, void* frustum)
+		{
+			BeforeView(view);
+			Current().push3DViewNoDepth(self, view, flags, target, frustum);
+		}
+
+		/// Without them the cascades have what the main view doesn't see too
+		std::expected<void, std::string> HookViews(State& state)
+		{
+			auto engine = platform::FindLoadedModule("engine.dll");
+			if (!engine)
+				return std::unexpected("no engine.dll");
+			for (auto [site, hook] : {std::pair{&sites::Push3DView, reinterpret_cast<void*>(&Push3DViewHook)},
+					 {&sites::Push3DViewNoDepth, reinterpret_cast<void*>(&Push3DViewNoDepthHook)}})
+			{
+				auto function = site->Resolve(*engine);
+				if (!function)
+					return std::unexpected(function.error());
+				auto detour = Detour::Create(reinterpret_cast<void*>(function->Address()), hook);
+				if (!detour)
+					return std::unexpected(detour.error());
+				state.pushDetours.push_back(std::move(*detour));
+			}
+			state.push3DView = state.pushDetours[0].Original<Push3DViewFn>();
+			state.push3DViewNoDepth = state.pushDetours[1].Original<Push3DViewNoDepthFn>();
+			for (auto& detour : state.pushDetours)
+			{
+				if (auto enabled = detour.Enable(); !enabled)
+					return enabled;
+			}
+			state.sun.leavesUnseen = true;
+			return {};
 		}
 
 		void RenderViewHook(void* self, const void* view, int clearFlags, int whatToDraw)
@@ -719,6 +795,11 @@ namespace gmx::client
 		state.detour = std::move(*detour);
 		if (auto hooked = HookOpaqueRange(state, image); !hooked)
 			Log::Warning("sun shadows: entities without a shadow have one: {}", hooked.error());
+		else if (auto views = HookViews(state); !views)
+		{
+			state.pushDetours.clear();
+			Log::Warning("sun shadows: drawn whole: {}", views.error());
+		}
 		// without them the sun stays where the map puts it
 		if (auto info = sites::SunInfo.Resolve(image))
 		{

@@ -31,6 +31,17 @@ namespace gmx::client::sites
 	inline constexpr Value<int> ShadowCastTypeSlot = Value<int>("IClientRenderable::ShadowCastType slot").With(Windows64, 31);
 	inline constexpr Value<int> RenderBoundsSlot = Value<int>("IClientRenderable::GetRenderBoundsWorldspace slot").With(Windows64, 21);
 
+	/// CVRenderView::Push3DView(view, flags, renderTarget, frustum, depthTexture), which starts any 3D view, and the one without the
+	/// last (engine.dll 0x180153ea0 and 0x180153d50 in 2026.09.17)
+	inline constexpr Site Push3DView = Site("CVRenderView::Push3DView")
+		.InVTable("CVRenderView")
+		.WithSlot(Windows64, 37)
+		.WithSignature(Windows64, "48 8B 0D ?? ?? ?? ?? 4C 8B 11 49 FF A2 B8 00 00 00");
+	inline constexpr Site Push3DViewNoDepth = Site("CVRenderView::Push3DView without a depth texture")
+		.InVTable("CVRenderView")
+		.WithSlot(Windows64, 38)
+		.WithSignature(Windows64, "48 83 EC 38 48 8B 0D ?? ?? ?? ?? 48 8B 44 24 60 48 C7 44 24 28 00 00 00 00 48 89 44 24 20 4C 8B 11 41 FF 92 B8 00 00 00");
+
 	/// util.GetSunInfo (client.dll 0x1800f0170 in 2026.09.17): the function giving the map's env_sun (C_Sun*, null
 	/// without one, 0x1801fd550) and where C_Sun keeps m_vDirection, the way to the sun
 	inline constexpr Site SunInfo = Site("util.GetSunInfo")

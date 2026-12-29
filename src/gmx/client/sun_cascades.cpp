@@ -114,14 +114,88 @@ namespace gmx::client
 		return cascades;
 	}
 
-	SunLeftOut::SunLeftOut(const std::array<SunCascade, SunCascades>& cascades, std::size_t index)
-		: forward_(cascades[index].forward), right_(cascades[index].right), up_(cascades[index].up), end_(RangeEnd(cascades[index]))
+	namespace
 	{
-		for (std::size_t i = 0; i < index; ++i)
+		math::Vector3d Eye(const SunView& view)
+		{
+			return view.origin + view.frame;
+		}
+
+		/// The ways to a view's corners
+		std::array<math::Vector3d, 4> Corners(const SunView& view)
+		{
+			const auto forward = ViewForward(view.angles);
+			// AngleVectors', with the roll
+			const double yaw = view.angles[1] * std::numbers::pi / 180.0, roll = view.angles[2] * std::numbers::pi / 180.0;
+			const math::Vector3d level{std::sin(yaw), -std::cos(yaw), 0.0};
+			const auto above = math::Cross(level, forward);
+			const auto right = level * std::cos(roll) - above * std::sin(roll), up = above * std::cos(roll) + level * std::sin(roll);
+			std::array<math::Vector3d, 4> corners;
+			for (int i = 0; i < 4; ++i)
+				corners[static_cast<std::size_t>(i)] = forward + right * (view.tanAcross * (i & 1 ? 1.0 : -1.0)) + up * (view.tanUp * (i & 2 ? 1.0 : -1.0));
+			return corners;
+		}
+	}
+
+	SunWedge::SunWedge(const SunView& view) : eye_(Eye(view))
+	{
+		// how far to the left and right of where it looks its corners are, from above
+		const double yaw = view.angles[1] * std::numbers::pi / 180.0;
+		const math::Vector3d ahead{std::cos(yaw), std::sin(yaw), 0.0}, left{-std::sin(yaw), std::cos(yaw), 0.0};
+		double most = 0.0, least = 0.0;
+		for (const auto& corner : Corners(view))
+		{
+			// straight up or down in it, or nearly: it's all round
+			if (!(math::Dot(corner, ahead) > 1e-3))
+				return;
+			const double angle = std::atan2(math::Dot(corner, left), math::Dot(corner, ahead));
+			most = std::max(most, angle);
+			least = std::min(least, angle);
+		}
+		const double spare = SunSpareTurn * std::numbers::pi / 180.0;
+		most += spare;
+		least -= spare;
+		// two planes don't hold more than half a turn
+		if (!(most - least < std::numbers::pi * 0.95))
+			return;
+		sides_[0] = {std::sin(yaw + most), -std::cos(yaw + most), 0.0};
+		sides_[1] = {-std::sin(yaw + least), std::cos(yaw + least), 0.0};
+		allRound_ = false;
+	}
+
+	bool SunWedge::Misses(const math::Vector3d& middle, const math::Vector3d& half, const math::Vector3d& way, double around) const
+	{
+		if (allRound_)
+			return false;
+		for (const auto& side : sides_)
+		{
+			const double from = math::Dot(middle - eye_, side), out = -SunSpareMove - around - Reach(side, half);
+			if (from < out && from + math::Dot(way, side) < out)
+				return true;
+		}
+		return false;
+	}
+
+	bool SunWedge::Holds(const SunView& view) const
+	{
+		if (allRound_)
+			return true;
+		const auto corners = Corners(view);
+		return std::ranges::all_of(sides_, [&](const math::Vector3d& side) {
+			return math::Dot(Eye(view) - eye_, side) >= SunHandsReach - SunSpareMove &&
+				std::ranges::all_of(corners, [&](const math::Vector3d& corner) { return math::Dot(corner, side) >= 0.0; });
+		});
+	}
+
+	SunLeftOut::SunLeftOut(const std::array<SunCascade, SunCascades>& cascades, std::size_t index, bool nearerOnes, const SunWedge& wedge)
+		: forward_(cascades[index].forward), right_(cascades[index].right), up_(cascades[index].up), end_(RangeEnd(cascades[index])),
+		  around_(SunLooseBounds + SunLookupTexels * cascades[index].texel), wedge_(wedge)
+	{
+		for (std::size_t i = 0; i < index && nearerOnes; ++i)
 		{
 			const auto& nearer = cascades[i];
 			if (Same(nearer.forward, forward_) && RangeEnd(nearer) >= end_)
-				squares_[i] = {nearer.origin, nearer.extent * (1.0 - SunSlack), SunLooseBounds + SunLookupTexels * cascades[index].texel};
+				squares_[i] = {nearer.origin, nearer.extent * (1.0 - SunSlack)};
 		}
 	}
 
@@ -133,15 +207,18 @@ namespace gmx::client
 				continue;
 			// a NaN isn't inside
 			const auto from = middle - square.middle;
-			if (std::abs(math::Dot(from, right_)) + Reach(right_, half) + square.around <= square.half &&
-				std::abs(math::Dot(from, up_)) + Reach(up_, half) + square.around <= square.half)
+			if (std::abs(math::Dot(from, right_)) + Reach(right_, half) + around_ <= square.half &&
+				std::abs(math::Dot(from, up_)) + Reach(up_, half) + around_ <= square.half)
 				return true;
 		}
-		return false;
+		// its shadow goes on to the cascade's end
+		return wedge_.Misses(middle, half, forward_ * (end_ - math::Dot(middle, forward_)), around_);
 	}
 
-	bool SunLeftOut::Fits(const std::array<SunCascade, SunCascades>& now) const
+	bool SunLeftOut::Fits(const std::array<SunCascade, SunCascades>& now, const SunView& view) const
 	{
+		if (!wedge_.Holds(view))
+			return false;
 		for (std::size_t i = 0; i < squares_.size(); ++i)
 		{
 			const auto& square = squares_[i];
@@ -158,6 +235,11 @@ namespace gmx::client
 		return true;
 	}
 
+	bool SunKept::Show(const SunView& view) const
+	{
+		return std::ranges::all_of(leftOut, [&](const SunLeftOut& one) { return one.Shows(view); });
+	}
+
 	std::array<bool, SunCascades> SunKept::Choose(std::array<SunCascade, SunCascades>& fitted, const SunMoment& now) const
 	{
 		// the second is drawn every other frame, the third every fourth, the last when the eye moves a sixteenth of its reach
@@ -170,9 +252,10 @@ namespace gmx::client
 			auto& cascade = fitted[at];
 			const auto& last = cascades[at];
 			bool fresh = !last || now.resets != resets || math::Dot(last->forward, cascade.forward) < std::cos(0.1 * std::numbers::pi / 180.0) ||
-				!StillThere(*last, cascade) || !leftOut[at].Fits(fitted);
+				!StillThere(*last, cascade) ||
+				!leftOut[at].Fits(fitted, now.view) || (!now.leavesUnseen && !leftOut[at].AllRound());
 			draw[at] = Every[at] > 0 ? fresh || (now.frame + c) % Every[at] == 0
-									 : fresh || math::Distance(now.eye, farEye) > cascade.extent / 16.0 ||
+									 : fresh || math::Distance(Eye(now.view), farEye) > cascade.extent / 16.0 ||
 										 (now.ground != farGround && static_cast<std::uint64_t>(now.frame) - farFrame >= FarFrames);
 			if (!draw[at])
 				cascade = *last;
@@ -194,11 +277,12 @@ namespace gmx::client
 			else
 				continue;
 			// the last one is kept for too long
-			leftOut[at] = moment.leavesOut && still && c + 1 < SunCascades && c < moment.count ? SunLeftOut(now, at) : SunLeftOut();
+			const bool some = c + 1 < SunCascades && c < moment.count;
+			leftOut[at] = some ? SunLeftOut(now, at, moment.leavesOut && still, moment.leavesUnseen ? SunWedge(moment.view) : SunWedge()) : SunLeftOut();
 		}
 		if (drawn[SunCascades - 1])
 		{
-			farEye = moment.eye;
+			farEye = Eye(moment.view);
 			farGround = moment.ground;
 			farFrame = static_cast<std::uint64_t>(moment.frame);
 		}

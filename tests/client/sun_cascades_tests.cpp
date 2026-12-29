@@ -43,15 +43,50 @@ namespace
 		return -1;
 	}
 
+	/// Whether a view shows a point, itself or in water that's that high
+	bool Sees(const SunView& view, Vector3d point, const double* water)
+	{
+		if (water)
+			point.z = 2.0 * *water - point.z;
+		const auto from = point - view.origin - view.frame, forward = ViewForward(view.angles);
+		const double yaw = view.angles[1] * std::numbers::pi / 180.0, roll = view.angles[2] * std::numbers::pi / 180.0;
+		const Vector3d level{std::sin(yaw), -std::cos(yaw), 0.0};
+		const auto above = math::Cross(level, forward);
+		const double across = math::Dot(from, level), up = math::Dot(from, above), ahead = math::Dot(from, forward);
+		return ahead > 0.0 && std::abs(across * std::cos(roll) - up * std::sin(roll)) <= ahead * view.tanAcross &&
+			std::abs(up * std::cos(roll) + across * std::sin(roll)) <= ahead * view.tanUp;
+	}
+
+	/// Whether the way from a point to the sun goes through a box, and this much around it
+	bool Shades(const Caster& caster, double around, const Vector3d& point, const Vector3d& sun)
+	{
+		double in = 0.0, out = 1e12;
+		for (std::size_t i = 0; i < 3; ++i)
+		{
+			const double from = caster.middle[i] - point[i], half = caster.half[i] + around, way = -sun[i];
+			if (std::abs(way) < 1e-12)
+			{
+				if (std::abs(from) > half)
+					return false;
+				continue;
+			}
+			const double a = (from - half) / way, c = (from + half) / way;
+			in = std::max(in, std::min(a, c));
+			out = std::min(out, std::max(a, c));
+		}
+		return in <= out;
+	}
+
 	struct Tally
 	{
 		long long lookups = 0, further = 0, wrong = 0;
 		long long casters = 0, leftOut = 0;
 		int drawn = 0, early = 0;
+		long long seen = 0;
 	};
 
 	/// A view that flies and turns past casters that move, under a sun that stands still or not
-	Tally Fly(unsigned seed, int count, bool leavesOut)
+	Tally Fly(unsigned seed, int count, bool leavesOut, bool leavesUnseen = false)
 	{
 		std::mt19937 random(seed);
 		auto unit = [&] { return std::uniform_real_distribution<double>(-1.0, 1.0)(random); };
@@ -84,6 +119,7 @@ namespace
 			}
 			view.angles[0] = static_cast<float>(std::clamp(view.angles[0] + 0.5 * turning * unit(), -89.0, 89.0));
 			view.angles[1] += static_cast<float>(turning);
+			view.angles[2] = seed % 3 == 1 ? static_cast<float>(25.0 * std::sin(frame * 0.3)) : 0.0f;
 			view.origin += ViewForward(view.angles) * speed;
 			if (random() % 40 == 0)
 				view.origin = home + Vector3d{unit(), unit(), 0.1} * 20000.0;
@@ -96,10 +132,11 @@ namespace
 
 			auto cascades = FitSunCascades(view, sun, 2048, leavesOut);
 			SunMoment now;
-			now.eye = view.origin;
+			now.view = view;
 			now.frame = frame;
 			now.count = count;
 			now.leavesOut = leavesOut;
+			now.leavesUnseen = leavesUnseen;
 			const auto draw = kept.Choose(cascades, now);
 			kept.Keep(cascades, draw, now);
 			for (int c = 0; c < count; ++c)
@@ -119,7 +156,7 @@ namespace
 			}
 
 			// points along the sun behind what's missing, and beside it
-			for (int c = 1; c < count; ++c)
+			for (int c = leavesUnseen ? 0 : 1; c < count; ++c)
 			{
 				const auto at = static_cast<std::size_t>(c);
 				const double texel = cascades[at].texel;
@@ -132,10 +169,14 @@ namespace
 						const auto normal = way();
 						const auto point = missing.middle + Vector3d{missing.half.x * unit(), missing.half.y * unit(), missing.half.z * unit()} * 1.3 +
 							cascades[at].right * (6.0 * texel * unit()) + cascades[at].up * (6.0 * texel * unit()) + sun * std::pow(10.0, 3.0 * (1.0 + std::sqrt(std::abs(unit()))) - (random() % 2) * 2.5);
+						const double water = home.z - 100.0;
+						if (leavesUnseen && !Sees(view, point, nullptr) && !Sees(view, point, &water) && math::Distance(point, view.origin) > SunHandsReach)
+							continue;
+						++tally.seen;
 						double u = 0.0, v = 0.0;
 						const int read = LookUp(cascades, count, point, normal, u, v);
 						++tally.lookups;
-						if (read <= 0)
+						if (read < (leavesUnseen ? 0 : 1))
 							continue;
 						++tally.further;
 						// everything that isn't in the one it reads
@@ -146,6 +187,11 @@ namespace
 								continue;
 							const auto from = caster.middle - cascade.origin;
 							const double near = SunLooseBounds + 2.5 * cascade.texel;
+							if (leavesUnseen)
+							{
+								tally.wrong += Shades(caster, near, point, sun);
+								continue;
+							}
 							tally.wrong += std::abs(math::Dot(from, cascade.right) - u) <= Reach(cascade.right, caster.half) + near &&
 								std::abs(math::Dot(from, cascade.up) - v) <= Reach(cascade.up, caster.half) + near;
 						}
@@ -175,6 +221,99 @@ TEST(SunCascades, NothingLooksForWhatIsLeftOut)
 		all.leftOut, all.casters, all.drawn, all.early);
 	EXPECT_GT(all.further, 10000);
 	EXPECT_GT(all.leftOut, all.casters / 20);
+}
+
+TEST(SunCascades, NothingSeenIsLeftOut)
+{
+	Tally all;
+	for (unsigned seed = 0; seed < 120; ++seed)
+	{
+		// on its own, and with the other
+		const auto one = Fly(seed, 4, seed % 2 == 0, true);
+		EXPECT_EQ(one.wrong, 0) << "seed " << seed;
+		all.seen += one.seen;
+		all.casters += one.casters;
+		all.leftOut += one.leftOut;
+		all.drawn += one.drawn;
+		all.early += one.early;
+	}
+	std::printf("%lld points of shadows left out seen, %lld of %lld casters left out, %d cascades drawn, %d of them early\n", all.seen, all.leftOut, all.casters, all.drawn,
+		all.early);
+	EXPECT_GT(all.seen, 10000);
+	EXPECT_GT(all.leftOut, all.casters / 5);
+}
+
+TEST(SunCascades, WedgeHoldsReflectionsAndHands)
+{
+	std::mt19937 random(9);
+	auto unit = [&] { return std::uniform_real_distribution<double>(-1.0, 1.0)(random); };
+	int held = 0, around = 0;
+	for (int i = 0; i < 20000; ++i)
+	{
+		SunView view;
+		view.origin = Vector3d{unit(), unit(), unit()} * 5000.0;
+		view.angles[0] = static_cast<float>(89.0 * unit());
+		view.angles[1] = static_cast<float>(180.0 * unit());
+		view.angles[2] = i % 4 == 0 ? static_cast<float>(180.0 * unit()) : 0.0f;
+		view.tanAcross = 0.1 + 0.8 * (1.0 + unit());
+		view.tanUp = view.tanAcross * 9.0 / 16.0;
+		const SunWedge wedge(view);
+		around += wedge.AllRound();
+		EXPECT_TRUE(wedge.Holds(view));
+		auto reflected = view;
+		reflected.origin.z = 2.0 * 100.0 * unit() - view.origin.z;
+		reflected.angles[0] = -view.angles[0];
+		reflected.angles[2] = -view.angles[2];
+		EXPECT_TRUE(wedge.Holds(reflected));
+		if (wedge.AllRound())
+			continue;
+		// what it sees, from the hands on out, is never missed
+		const auto corner = ViewForward(view.angles);
+		const auto point = view.origin + corner * std::pow(10.0, 3.0 * (1.0 + unit())) + math::Normalized(Vector3d{unit(), unit(), unit() + 1e-3}) * SunHandsReach;
+		EXPECT_FALSE(wedge.Misses(point, {}, Vector3d{unit(), unit(), unit()} * 1e5, 0.0));
+		// its corners too, turned by nearly all it has to spare
+		const double yaw = view.angles[1] * std::numbers::pi / 180.0, roll = view.angles[2] * std::numbers::pi / 180.0;
+		const Vector3d level{std::sin(yaw), -std::cos(yaw), 0.0};
+		const auto above = math::Cross(level, corner);
+		const double across = view.tanAcross * (random() % 2 ? 1.0 : -1.0), up = view.tanUp * (random() % 2 ? 1.0 : -1.0), turn = 0.99 * SunSpareTurn * unit() * std::numbers::pi / 180.0;
+		const auto way = corner + (level * std::cos(roll) - above * std::sin(roll)) * across + (above * std::cos(roll) + level * std::sin(roll)) * up;
+		const Vector3d turned{way.x * std::cos(turn) - way.y * std::sin(turn), way.x * std::sin(turn) + way.y * std::cos(turn), way.z};
+		EXPECT_FALSE(wedge.Misses(view.origin + turned * 1e6, {}, {}, 0.0));
+		auto away = view;
+		away.angles[1] += 180.0f;
+		held += wedge.Holds(away);
+	}
+	EXPECT_EQ(held, 0);
+	EXPECT_GT(around, 100);
+	EXPECT_LT(around, 12000);
+}
+
+TEST(SunCascades, DrawsThemWholeForOtherViews)
+{
+	SunView view, away;
+	away.angles[1] = 180.0f;
+	const auto sun = math::Normalized(Vector3d{0.4, 0.2, -0.6});
+	SunKept kept;
+	SunMoment now;
+	now.view = view;
+	now.leavesUnseen = true;
+	auto frame = [&] {
+		auto cascades = FitSunCascades(view, sun, 2048, false);
+		const auto draw = kept.Choose(cascades, now);
+		kept.Keep(cascades, draw, now);
+		++now.frame;
+		return draw;
+	};
+	for (int i = 0; i < 9; ++i)
+		frame();
+	EXPECT_TRUE(kept.Show(view));
+	EXPECT_FALSE(kept.Show(away));
+	// all of them but the last, which always is
+	now.leavesUnseen = false;
+	const auto draw = frame();
+	EXPECT_TRUE(draw[0] && draw[1] && draw[2]);
+	EXPECT_FALSE(draw[3]);
+	EXPECT_TRUE(kept.Show(away));
 }
 
 TEST(SunCascades, LeavesNothingOutUnlessAsked)
@@ -216,7 +355,7 @@ TEST(SunCascades, KeepsNoneFromAnotherView)
 			else
 				view.origin = frame % 2 == 0 ? Vector3d{} : Vector3d{30000.0, 9000.0, 500.0};
 			SunMoment now;
-			now.eye = view.origin;
+			now.view = view;
 			now.frame = frame;
 			const auto fitted = FitSunCascades(view, sun, 2048, false);
 			auto cascades = fitted;

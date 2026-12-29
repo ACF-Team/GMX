@@ -363,12 +363,14 @@ namespace gmx::client
 			}
 			auto cascades = FitSunCascades(*view, *sun, quality.resolution, state.leavesOut);
 			SunMoment now;
-			now.eye = view->origin + view->frame;
+			now.view = *view;
 			now.frame = state.frames;
 			now.ground = GroundMeshesMade() + LiveMeshChanges();
 			now.resets = api->DeviceResets();
 			now.count = quality.cascades;
 			now.leavesOut = state.leavesOut;
+			now.leavesUnseen = state.leavesUnseen && state.wholeFrames <= 0;
+			state.wholeFrames = std::max(0, state.wholeFrames - 1);
 			const auto draw = state.kept.Choose(cascades, now);
 			// nothing reads the cascades while they're drawn
 			auto constants = Constants(state, cascades, view->frame, *sun, *level);

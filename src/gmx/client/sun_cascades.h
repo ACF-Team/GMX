@@ -9,7 +9,8 @@
 
 // Where the sun's cascades (sun_shadows.h) are, which of them are drawn in a frame, and what they can go without.
 // A point is looked up in the first cascade whose square it's in, so the further ones are never asked about what's inside
-// a nearer one's. Lua draws the parts of a contraption one by one, again for every cascade
+// a nearer one's, and none of them about what can't throw a shadow into the view. Lua draws the parts of a contraption one
+// by one, again for every cascade
 
 namespace gmx::client
 {
@@ -64,19 +65,50 @@ namespace gmx::client
 	/// A lookup is this many texels off its point at most: 2.5 along the normal, 1.5 of taps, and one between texels
 	inline constexpr double SunLookupTexels = 5.0;
 
+	/// How far the view can turn, in degrees, and move before cascades that were drawn without what it doesn't see are drawn again
+	inline constexpr double SunSpareTurn = 10.0;
+	inline constexpr double SunSpareMove = 256.0;
+	/// The view's own weapon and hands are this near to its eye, and can be outside of it
+	inline constexpr double SunHandsReach = 64.0;
+
+	/// Where a view looks from above, a wedge of the ground from its eye, with some to spare. Its reflection in water looks the same
+	/// ways, so what's in that is in here too
+	class SunWedge
+	{
+	public:
+		/// All round
+		SunWedge() = default;
+		explicit SunWedge(const SunView& view);
+
+		bool AllRound() const { return allRound_; }
+		/// Whether something with these bounds stays out of it all along a way
+		bool Misses(const math::Vector3d& middle, const math::Vector3d& half, const math::Vector3d& way, double around) const;
+		/// Whether all that view and its reflections see is in it
+		bool Holds(const SunView& view) const;
+
+	private:
+		bool allRound_ = true;
+		math::Vector3d eye_;
+		/// Level, and into it from its two sides
+		std::array<math::Vector3d, 2> sides_{};
+	};
+
 	/// What a cascade is drawn without
 	class SunLeftOut
 	{
 	public:
 		/// Nothing
 		SunLeftOut() = default;
-		/// For cascades[index], with the nearer ones as they are when it's drawn
-		SunLeftOut(const std::array<SunCascade, SunCascades>& cascades, std::size_t index);
+		/// For cascades[index], with the nearer ones as they are when it's drawn. wedge: what it's going to be looked at from
+		SunLeftOut(const std::array<SunCascade, SunCascades>& cascades, std::size_t index, bool nearer, const SunWedge& wedge);
 
 		/// Whether something with these bounds, in the world, isn't needed in it
 		bool LeavesOut(const math::Vector3d& middle, const math::Vector3d& half) const;
-		/// Whether it can still be used beside these
-		bool Fits(const std::array<SunCascade, SunCascades>& now) const;
+		/// Whether it can still be used beside these, for a view
+		bool Fits(const std::array<SunCascade, SunCascades>& now, const SunView& view) const;
+		bool Shows(const SunView& view) const { return wedge_.Holds(view); }
+		/// Whether every view can look at it
+		bool AllRound() const { return wedge_.AllRound(); }
 
 	private:
 		struct Square
@@ -84,8 +116,6 @@ namespace gmx::client
 			math::Vector3d middle;
 			/// Half its side, without the slack. 0 for none
 			double half = 0.0;
-			/// How far from its bounds something still changes a lookup
-			double around = 0.0;
 		};
 
 		std::array<Square, SunCascades> squares_{};
@@ -93,12 +123,15 @@ namespace gmx::client
 		math::Vector3d right_;
 		math::Vector3d up_;
 		double end_ = 0.0;
+		/// How far from its bounds something still changes a lookup
+		double around_ = 0.0;
+		SunWedge wedge_;
 	};
 
 	/// What a frame has to do with which cascades are drawn
 	struct SunMoment
 	{
-		math::Vector3d eye;
+		SunView view;
 		/// Counts the frames
 		int frame = 0;
 		/// Changes with the ground's meshes and the device's resets
@@ -108,6 +141,8 @@ namespace gmx::client
 		int count = SunCascades;
 		/// Cascades go without what they don't need
 		bool leavesOut = false;
+		/// and without what can't throw a shadow into the view
+		bool leavesUnseen = false;
 	};
 
 	/// The cascades as last drawn. The further ones are drawn every few frames and kept in between
@@ -122,6 +157,8 @@ namespace gmx::client
 		/// The way the sun's light went in the last frame
 		std::optional<math::Vector3d> sun;
 
+		/// Whether they have everything a view shows
+		bool Show(const SunView& view) const;
 		/// Which of the cascades fitted for this frame to draw. The others become what's kept of them
 		std::array<bool, SunCascades> Choose(std::array<SunCascade, SunCascades>& cascades, const SunMoment& now) const;
 		/// They're being drawn

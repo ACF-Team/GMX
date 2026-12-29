@@ -62,7 +62,9 @@ namespace gmx::client
 			std::optional<level::Level::Cube> live;
 			/// Fallback ambient cube when baked AmbientAt has no nearby sample (e.g. far chunks)
 			std::optional<level::Level::Cube> fallback;
-			std::vector<EngineLight> lights;
+			/// Stable per-level array of EngineLight so CModelRender::TimeAverageLightingState (r_lightaverage) never sees
+			/// light pointer churn or use-after-free across chunk shifts and sun moves
+			std::shared_ptr<const std::vector<EngineLight>> lights;
 		};
 
 		/// A replaced snapshot's lights stay alive this many updates: lighting states copied out of the cache point at them
@@ -96,6 +98,8 @@ namespace gmx::client
 			std::optional<math::Vector3d> frame;
 			std::shared_ptr<const level::Level> keyLevel;
 			std::optional<world::SkyLight> keySky;
+			/// Stable light storage for keyLevel; only origins are updated in-place on frame shifts while synced
+			std::shared_ptr<std::vector<EngineLight>> levelLights;
 			std::deque<std::pair<std::shared_ptr<const Snapshot>, int>> retired;
 		};
 
@@ -188,7 +192,9 @@ namespace gmx::client
 			if (!cube)
 				return vis;
 			auto* lightingState = SetAmbient(state.layout, cache, *cube, staticProp);
-			for (const auto& light : snapshot.lights)
+			if (!snapshot.lights)
+				return vis;
+			for (const auto& light : *snapshot.lights)
 			{
 				if (light.type == world::EmitSkyAmbient)
 					continue;
@@ -339,8 +345,11 @@ namespace gmx::client
 			return;
 
 		std::shared_ptr<Snapshot> next;
+		bool shiftOriginsInPlace = false;
 		if (changed)
 		{
+			const bool sameLevel = state.keyed && level == state.keyLevel;
+			const bool frameChanged = !state.keyed || state.frame != frame;
 			next = std::make_shared<Snapshot>();
 			next->frame = frame;
 			if (level && (level->light.Baked() || sky))
@@ -350,8 +359,24 @@ namespace gmx::client
 				else if (auto fallback = DefaultSkyOf(*level))
 					next->fallback = fallback->Cube();
 				next->level = level;
-				for (const auto& light : level->light.worldLights)
-					next->lights.push_back(Placed(light, frame));
+				if (sameLevel && state.levelLights && state.levelLights->size() == level->light.worldLights.size())
+				{
+					next->lights = state.levelLights;
+					shiftOriginsInPlace = frameChanged;
+				}
+				else
+				{
+					auto lights = std::make_shared<std::vector<EngineLight>>();
+					lights->reserve(level->light.worldLights.size());
+					for (const auto& light : level->light.worldLights)
+						lights->push_back(Placed(light, frame));
+					state.levelLights = std::move(lights);
+					next->lights = state.levelLights;
+				}
+			}
+			else
+			{
+				state.levelLights.reset();
 			}
 			state.keyed = true;
 			state.frame = frame;
@@ -360,11 +385,20 @@ namespace gmx::client
 		}
 
 		// Under mat_queue_mode 2, the previous frame's DrawModelExecute can still be reading s_LightingCache on the render
-		// thread when this frame enters RenderView. Lock IMaterialSystem so that queued job finishes before we swap the
-		// snapshot and zero s_LightingCache via R_StudioInitLightingCache
+		// thread when this frame enters RenderView. Lock IMaterialSystem so that queued job finishes before we update light
+		// origins in-place, swap the snapshot, and zero s_LightingCache via R_StudioInitLightingCache
 		state.cacheDirty = false;
 		std::shared_ptr<const Snapshot> old;
 		WithRenderThreadSynced([&] {
+			if (shiftOriginsInPlace && state.levelLights && level)
+			{
+				auto& lights = *state.levelLights;
+				for (std::size_t i = 0; i < lights.size(); ++i)
+				{
+					for (std::size_t axis = 0; axis < 3; ++axis)
+						lights[i].origin[axis] = static_cast<float>(level->light.worldLights[i].origin[axis] - frame[axis]);
+				}
+			}
 			if (next)
 				old = state.snapshot.exchange(std::move(next));
 			state.initCache();

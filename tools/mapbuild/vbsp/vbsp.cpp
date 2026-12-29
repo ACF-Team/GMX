@@ -1059,6 +1059,7 @@ void PrintCommandLine( int argc, char **argv )
 #ifdef GMXC
 // gmxc.cpp: the world taken out of the loaded map, then written as GMX lumps into the stub vbsp wrote
 void GmxcCollect();
+void GmxcPackDetails();
 void GmxcWrite();
 // gmxc_source.cpp: a .gmxmap in place of a VMF
 void GmxcOpenMap( const char *pszFileName );
@@ -1683,6 +1684,9 @@ int RunVBSP( int argc, char **argv )
 		SetModelNumbers ();
 		SetLightStyles ();
 		LoadEmitDetailObjectDictionary( gamedir );
+#ifdef GMXC
+		GmxcPackDetails();
+#endif
 		ProcessModels ();
 
 		// Add embed dir if provided

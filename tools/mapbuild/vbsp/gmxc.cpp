@@ -2731,8 +2731,10 @@ static void PackFolder( const std::string &folder, int &packed )
 		PackFolder( inner, packed );
 }
 
-// The grass types worldspawn names, unless they're the game's own
-static void PackDetails()
+// The grass types worldspawn names, unless they're the game's own.
+// Of a map's own files GMod only takes the kinds on its list and skips the others (filesystem_stdio.dll 0x180017930 in
+// 2026.09.17). A .vbsp isn't on it, maps/*.txt is
+void GmxcPackDetails()
 {
 	std::string name = NormalizedPath( ValueForKey( &entities[0], "detailvbsp" ) );
 	if ( name.empty() || !V_stricmp( name.c_str(), "detail.vbsp" ) )
@@ -2743,8 +2745,12 @@ static void PackDetails()
 		Warning( "gmxbsp: worldspawn's detailvbsp %s isn't in the game's folders, the map has no grass\n", name.c_str() );
 		return;
 	}
-	AddBufferToPak( GetPakFile(), name.c_str(), buffer.Base(), buffer.TellPut(), false );
-	Msg( "gmxbsp: %s packed\n", name.c_str() );
+	char mapName[MAX_PATH];
+	V_FileBase( source, mapName, sizeof( mapName ) );
+	const std::string packed = NormalizedPath( ( std::string( "maps/" ) + mapName + "_detail.txt" ).c_str() );
+	AddBufferToPak( GetPakFile(), packed.c_str(), buffer.Base(), buffer.TellPut(), false );
+	SetKeyValue( &entities[0], "detailvbsp", packed.c_str() );
+	Msg( "gmxbsp: %s packed as %s\n", name.c_str(), packed.c_str() );
 }
 
 // What the map's own list says to pack
@@ -2786,7 +2792,6 @@ void GmxcCollect()
 		if ( packed )
 			Msg( "gmxbsp: %d files of %s%s packed\n", packed, folder, mapName );
 	}
-	PackDetails();
 	PackMarked();
 	// what's made for it goes by the name it's played by
 	V_FileBase( source, mapName, sizeof( mapName ) );

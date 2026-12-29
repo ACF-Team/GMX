@@ -719,16 +719,48 @@ void CVkDevice::DestroyLater( VkImageView view )
 	m_Garbage.AddToTail( { m_nSubmission, VK_NULL_HANDLE, VK_NULL_HANDLE, view, nullptr } );
 }
 
+// What uses an image in this layout
+static void LayoutUse( VkImageLayout layout, bool bBefore, VkPipelineStageFlags2 &stages, VkAccessFlags2 &access )
+{
+	switch ( layout )
+	{
+	case VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL:
+		stages = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
+		access = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT | ( bBefore ? 0 : VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT );
+		break;
+	case VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL:
+		stages = VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT;
+		access = VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT | ( bBefore ? 0 : VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT );
+		break;
+	case VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL:
+		stages = VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+		access = bBefore ? 0 : VK_ACCESS_2_SHADER_READ_BIT;
+		break;
+	case VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL:
+		stages = VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT;
+		access = bBefore ? 0 : VK_ACCESS_2_TRANSFER_READ_BIT;
+		break;
+	case VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL:
+		stages = VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT;
+		access = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+		break;
+	default:
+		stages = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+		access = VK_ACCESS_2_MEMORY_WRITE_BIT | ( bBefore ? 0 : VK_ACCESS_2_MEMORY_READ_BIT );
+		break;
+	}
+}
+
 void CVkDevice::Transition( CVkTexture *pTex, VkImageLayout layout )
 {
 	VK_LOCK();
-	if ( pTex->m_Layout == layout )
+	// a copy waits for the one before it even when the layout stays
+	const bool bCopiedInto = layout == VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL || layout == VK_IMAGE_LAYOUT_GENERAL;
+	if ( pTex->m_Layout == layout && !bCopiedInto )
 		return;
 	VkImageMemoryBarrier2 b = { VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2 };
-	b.srcStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
-	b.srcAccessMask = VK_ACCESS_2_MEMORY_WRITE_BIT;
-	b.dstStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
-	b.dstAccessMask = VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT;
+	LayoutUse( pTex->m_Layout, true, b.srcStageMask, b.srcAccessMask );
+	LayoutUse( layout, false, b.dstStageMask, b.dstAccessMask );
 	b.oldLayout = pTex->m_Layout;
 	b.newLayout = layout;
 	b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
@@ -1173,17 +1205,6 @@ void CVkDevice::UploadToTexture( CVkTexture *pTex, UINT layer, UINT level, const
 	vmaFlushAllocation( m_Allocator, alloc, 0, VK_WHOLE_SIZE );
 
 	EndRendering();
-	if ( pTex->m_Layout == VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL )
-	{
-		// after what was copied into it before
-		VkMemoryBarrier2 b = { VK_STRUCTURE_TYPE_MEMORY_BARRIER_2 };
-		b.srcStageMask = b.dstStageMask = VK_PIPELINE_STAGE_2_COPY_BIT;
-		b.srcAccessMask = b.dstAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
-		VkDependencyInfo dep = { VK_STRUCTURE_TYPE_DEPENDENCY_INFO };
-		dep.memoryBarrierCount = 1;
-		dep.pMemoryBarriers = &b;
-		vkCmdPipelineBarrier2( Cmd(), &dep );
-	}
 	Transition( pTex, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL );
 	VkBufferImageCopy c = {};
 	c.imageSubresource.aspectMask = pTex->Info()->depth ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT;

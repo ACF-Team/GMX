@@ -377,6 +377,7 @@ namespace gmx::client
 			constants.quality[0] = static_cast<float>(1.0 / quality.resolution);
 			constants.quality[1] = static_cast<float>(quality.taps);
 			constants.quality[2] = static_cast<float>(quality.cascades);
+			constants.quality[3] = static_cast<float>(SunBlend * 0.5);
 			state.drawn = quality.cascades;
 			std::array<void*, SunCascades> textures;
 			for (int c = 0; c < SunCascades; ++c)

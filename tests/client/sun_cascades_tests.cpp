@@ -26,21 +26,31 @@ namespace
 		return std::abs(axis.x) * half.x + std::abs(axis.y) * half.y + std::abs(axis.z) * half.z;
 	}
 
-	/// The cascade a point is looked up in, as GmxSunVisibility in gmx_sun.slang, and where: u and v from its middle
-	int LookUp(const std::array<SunCascade, SunCascades>& cascades, int count, const Vector3d& point, const Vector3d& normal, double& u, double& v)
+	/// A cascade a point is looked up in, and where: u and v from its middle
+	struct LookedUp
 	{
+		int cascade;
+		double u, v;
+	};
+
+	/// The cascades a point is looked up in, as GmxSunVisibility in gmx_sun.slang
+	std::vector<LookedUp> LookUp(const std::array<SunCascade, SunCascades>& cascades, int count, const Vector3d& point, const Vector3d& normal)
+	{
+		std::vector<LookedUp> found;
 		for (int c = 0; c < count; ++c)
 		{
 			const auto& cascade = cascades[static_cast<std::size_t>(c)];
 			const double facing = std::clamp(-math::Dot(normal, cascade.forward), 0.0, 1.0);
 			const auto from = point + normal * (cascade.texel * (1.0 + 1.5 * (1.0 - facing))) - cascade.origin;
-			u = math::Dot(from, cascade.right);
-			v = math::Dot(from, cascade.up);
-			const double edge = cascade.extent - 2.0 * cascade.texel;
-			if (std::abs(u) <= edge && std::abs(v) <= edge && math::Dot(from, cascade.forward) <= cascade.zFar)
-				return c;
+			const double u = math::Dot(from, cascade.right), v = math::Dot(from, cascade.up);
+			const double edge = cascade.extent - 2.0 * cascade.texel - std::max(std::abs(u), std::abs(v));
+			if (edge < 0.0 || math::Dot(from, cascade.forward) > cascade.zFar)
+				continue;
+			found.push_back({c, u, v});
+			if (edge >= SunBlend * cascade.extent)
+				break;
 		}
-		return -1;
+		return found;
 	}
 
 	/// Whether a view shows a point, itself or in water that's that high
@@ -79,7 +89,7 @@ namespace
 
 	struct Tally
 	{
-		long long lookups = 0, further = 0, wrong = 0;
+		long long lookups = 0, further = 0, both = 0, wrong = 0;
 		long long casters = 0, leftOut = 0;
 		int drawn = 0, early = 0;
 		long long seen = 0;
@@ -173,27 +183,30 @@ namespace
 						if (leavesUnseen && !Sees(view, point, nullptr) && !Sees(view, point, &water) && math::Distance(point, view.origin) > SunHandsReach)
 							continue;
 						++tally.seen;
-						double u = 0.0, v = 0.0;
-						const int read = LookUp(cascades, count, point, normal, u, v);
 						++tally.lookups;
-						if (read < (leavesUnseen ? 0 : 1))
-							continue;
-						++tally.further;
-						// everything that isn't in the one it reads
-						const auto& cascade = cascades[static_cast<std::size_t>(read)];
-						for (const auto& caster : maps[static_cast<std::size_t>(read)])
+						const auto looked = LookUp(cascades, count, point, normal);
+						tally.both += looked.size() > 1;
+						for (const auto& [read, u, v] : looked)
 						{
-							if (!caster.leftOut)
+							if (read < (leavesUnseen ? 0 : 1))
 								continue;
-							const auto from = caster.middle - cascade.origin;
-							const double near = SunLooseBounds + 2.5 * cascade.texel;
-							if (leavesUnseen)
+							++tally.further;
+							// everything that isn't in the one it reads
+							const auto& cascade = cascades[static_cast<std::size_t>(read)];
+							for (const auto& caster : maps[static_cast<std::size_t>(read)])
 							{
-								tally.wrong += Shades(caster, near, point, sun);
-								continue;
+								if (!caster.leftOut)
+									continue;
+								const auto from = caster.middle - cascade.origin;
+								const double near = SunLooseBounds + 2.5 * cascade.texel;
+								if (leavesUnseen)
+								{
+									tally.wrong += Shades(caster, near, point, sun);
+									continue;
+								}
+								tally.wrong += std::abs(math::Dot(from, cascade.right) - u) <= Reach(cascade.right, caster.half) + near &&
+									std::abs(math::Dot(from, cascade.up) - v) <= Reach(cascade.up, caster.half) + near;
 							}
-							tally.wrong += std::abs(math::Dot(from, cascade.right) - u) <= Reach(cascade.right, caster.half) + near &&
-								std::abs(math::Dot(from, cascade.up) - v) <= Reach(cascade.up, caster.half) + near;
 						}
 					}
 				}
@@ -212,6 +225,7 @@ TEST(SunCascades, NothingLooksForWhatIsLeftOut)
 		EXPECT_EQ(one.wrong, 0) << "seed " << seed;
 		all.lookups += one.lookups;
 		all.further += one.further;
+		all.both += one.both;
 		all.casters += one.casters;
 		all.leftOut += one.leftOut;
 		all.drawn += one.drawn;
@@ -220,6 +234,7 @@ TEST(SunCascades, NothingLooksForWhatIsLeftOut)
 	std::printf("%lld lookups, %lld of them in a further cascade, %lld of %lld casters left out, %d cascades drawn, %d of them early\n", all.lookups, all.further,
 		all.leftOut, all.casters, all.drawn, all.early);
 	EXPECT_GT(all.further, 10000);
+	EXPECT_GT(all.both, 5000);
 	EXPECT_GT(all.leftOut, all.casters / 20);
 }
 

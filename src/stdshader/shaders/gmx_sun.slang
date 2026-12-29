@@ -12,7 +12,7 @@
 	float4 gmx_sunTexel;			// each cascade's texel, in units
 	float4 gmx_sunMode;				// x: 0 lit, 1 visibility only, 2 visibility tinted by cascade, 3 N.L; y: 1 when the lightmaps leave the sun out
 	float4 gmx_sunEngineSun;		// the engine's own sun, for the shader API
-	float4 gmx_sunQuality;			// x 1 / the cascades' resolution, y the taps each lookup takes, z the cascades drawn
+	float4 gmx_sunQuality;			// x 1 / the cascades' resolution, y the taps each lookup takes, z the cascades drawn, w how much of one's side goes over into the next
 	float4 gmx_sky;					// rgb the sky's light on a surface facing up, in the lightmaps' units, w 1 where it's in place of the lightmaps
 	float4 gmx_ground;				// rgb the light on one facing down
 };
@@ -77,7 +77,7 @@ float3 GmxSunAt( float3 position, float3 eye, out float2 day )
 	return normalize( lerp( sun, float3( dot( sun, east ), dot( sun, north ), rise ), dx9_bend[0].w ) );
 }
 
-// How much of the sun reaches position, 1 lit to 0 in shadow. cascade gets the one read, -1 for none
+// How much of the sun reaches position, 1 lit to 0 in shadow. cascade gets the first one read, -1 for none
 float GmxSunVisibility( float3 position, float3 normal, out int cascade )
 {
 	cascade = -1;
@@ -85,6 +85,7 @@ float GmxSunVisibility( float3 position, float3 normal, out int cascade )
 		return 1.0;
 	float facing = saturate( dot( normal, gmx_sunDirection.xyz ) );
 	float pitch = gmx_sunQuality.x;
+	float dark = 0.0, left = 1.0;
 	for ( int c = 0; c < GMX_SUN_CASCADES; c++ )
 	{
 		if ( c >= int( gmx_sunQuality.z ) )
@@ -94,10 +95,11 @@ float GmxSunVisibility( float3 position, float3 normal, out int cascade )
 		float3 p = position + normal * texel * ( 1.0 + 1.5 * ( 1.0 - facing ) );
 		float4 row0 = gmx_sunCascades[c * 3 + 0], row1 = gmx_sunCascades[c * 3 + 1], row2 = gmx_sunCascades[c * 3 + 2];
 		float3 uvd = float3( dot( row0.xyz, p ) + row0.w, dot( row1.xyz, p ) + row1.w, dot( row2.xyz, p ) + row2.w );
-		float margin = 2.0 * pitch;
-		if ( any( uvd.xy < margin ) || any( uvd.xy > 1.0 - margin ) || uvd.z > 1.0 )
+		float2 inward = min( uvd.xy, 1.0 - uvd.xy );
+		float edge = min( inward.x, inward.y ) - 2.0 * pitch;
+		if ( edge < 0.0 || uvd.z > 1.0 )
 			continue;
-		cascade = c;
+		cascade = cascade < 0 ? c : cascade;
 		// a texel's worth of depth, for what the offset doesn't cover
 		float depth = uvd.z - texel * length( row2.xyz );
 		float2 cell = floor( uvd.xy * ( 4.0 / pitch ) );
@@ -111,11 +113,16 @@ float GmxSunVisibility( float3 position, float3 normal, out int cascade )
 			float2 offset = float2( tap.x * turn.x - tap.y * turn.y, tap.x * turn.y + tap.y * turn.x ) * ( 1.5 * pitch );
 			lit += GmxSunCompare( c, uvd.xy + offset, depth );
 			if ( t == 3 && ( lit <= 0.0 || lit >= 4.0 ) )
-				return lit * 0.25;
+				taps = 4;
 		}
-		return lit / float( taps );
+		// towards its edge the next one takes over
+		float share = smoothstep( 0.0, gmx_sunQuality.w, edge );
+		dark += left * share * ( 1.0 - lit / float( taps ) );
+		left *= 1.0 - share;
+		if ( left <= 0.0 )
+			break;
 	}
-	return 1.0;
+	return 1.0 - dark;
 }
 
 // The sky's light and the ground's on a surface with that normal, in the lightmaps' units

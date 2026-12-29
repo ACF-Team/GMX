@@ -12,7 +12,7 @@
 #define GMX_SUN_LIGHT_HLSL R"(
 // the sun: the way to it, w 1 while its shadow maps are bound; its light; each cascade's three rows, taking a point of
 // the view's frame to its u, v and depth; each cascade's texel in units; x 1 / the maps' size, y the cascades drawn,
-// z 1 when the baked light leaves the sun out
+// z 1 when the baked light leaves the sun out, w how much of a map's side goes over into the next
 float4 sunDirection : register(c16);
 float4 sunColour : register(c17);
 float4 sunCascades[12] : register(c18);
@@ -33,15 +33,18 @@ sampler2D sunCascade2 : register(s10);
 sampler2D sunCascade3 : register(s11);
 #endif
 
-// Where a point is in a cascade, off its surface by a texel or two. False outside it
-bool SunCascadeAt(int c, float3 position, float3 normal, float facing, out float3 uvd)
+// Where a point is in a cascade, off its surface by a texel or two, and how much of its light is this one's to say. False
+// outside it
+bool SunCascadeAt(int c, float3 position, float3 normal, float facing, out float3 uvd, out float share)
 {
 	float texel = sunTexel[c];
 	float3 p = position + normal * texel * (1.0 + 1.5 * (1.0 - facing));
 	float4 row0 = sunCascades[c * 3], row1 = sunCascades[c * 3 + 1], row2 = sunCascades[c * 3 + 2];
 	uvd = float3(dot(row0.xyz, p) + row0.w, dot(row1.xyz, p) + row1.w, dot(row2.xyz, p) + row2.w);
-	float margin = 2.0 * sunTerms.x;
-	bool inside = c < sunTerms.y && uvd.x >= margin && uvd.y >= margin && uvd.x <= 1.0 - margin && uvd.y <= 1.0 - margin && uvd.z <= 1.0;
+	float2 inward = min(uvd.xy, 1.0 - uvd.xy);
+	float edge = min(inward.x, inward.y) - 2.0 * sunTerms.x;
+	bool inside = c < sunTerms.y && edge >= 0 && uvd.z <= 1.0;
+	share = smoothstep(0.0, sunTerms.w, edge);
 	uvd.z -= texel * length(row2.xyz);
 	return inside;
 }
@@ -61,13 +64,28 @@ float SunTaps(sampler2D map, float3 uvd)
 #endif
 }
 
+// What a cascade has to say about a point, for what the nearer ones left
+void SunCascade(int c, sampler2D map, float3 position, float3 normal, float facing, inout float left, inout float lit)
+{
+	[branch] if (left > 0)
+	{
+		float3 uvd;
+		float share;
+		[branch] if (SunCascadeAt(c, position, normal, facing, uvd, share))
+		{
+			lit -= left * share * (1.0 - SunTaps(map, uvd));
+			left *= 1.0 - share;
+		}
+	}
+}
+
 float3 SkyLight(float3 normal)
 {
 	return lerp(groundLight.rgb, skyLight.rgb, normal.z * 0.5 + 0.5);
 }
 
-// The sun's light on a point of the view's frame, by the nearest cascade that has it. Nothing when the baked light
-// has the sun in it
+// The sun's light on a point of the view's frame, by the nearest cascade that has it, and the next near its edge. Nothing
+// when the baked light has the sun in it
 float3 SunLight(float3 position, float3 normal)
 {
 	if (sunTerms.z < 0.5)
@@ -78,15 +96,11 @@ float3 SunLight(float3 position, float3 normal)
 	float lit = 1.0;
 	if (sunDirection.w > 0.5)
 	{
-		float3 uvd;
-		[branch] if (SunCascadeAt(0, position, normal, facing, uvd))
-			lit = SunTaps(sunCascade0, uvd);
-		else [branch] if (SunCascadeAt(1, position, normal, facing, uvd))
-			lit = SunTaps(sunCascade1, uvd);
-		else [branch] if (SunCascadeAt(2, position, normal, facing, uvd))
-			lit = SunTaps(sunCascade2, uvd);
-		else [branch] if (SunCascadeAt(3, position, normal, facing, uvd))
-			lit = SunTaps(sunCascade3, uvd);
+		float left = 1.0;
+		SunCascade(0, sunCascade0, position, normal, facing, left, lit);
+		SunCascade(1, sunCascade1, position, normal, facing, left, lit);
+		SunCascade(2, sunCascade2, position, normal, facing, left, lit);
+		SunCascade(3, sunCascade3, position, normal, facing, left, lit);
 	}
 	return sunColour.rgb * (facing * lit);
 }
@@ -110,6 +124,7 @@ namespace gmx::client
 		constants[15][0] = sun.quality[0];
 		constants[15][1] = sun.quality[2];
 		constants[15][2] = sun.mode[1];
+		constants[15][3] = sun.quality[3];
 		std::memcpy(constants[16], sun.sky, sizeof(sun.sky));
 		std::memcpy(constants[17], sun.ground, sizeof(sun.ground));
 	}

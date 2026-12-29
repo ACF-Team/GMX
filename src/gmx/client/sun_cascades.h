@@ -8,9 +8,9 @@
 #include <optional>
 
 // Where the sun's cascades (sun_shadows.h) are, which of them are drawn in a frame, and what they can go without.
-// A point is looked up in the first cascade whose square it's in, so the further ones are never asked about what's inside
-// a nearer one's, and none of them about what can't throw a shadow into the view. Lua draws the parts of a contraption one
-// by one, again for every cascade
+// A point is looked up in the first cascade whose square it's in, and near the square's edge in the next one too. So the
+// further ones are never asked about what's well inside a nearer one's, and none of them about what can't throw a shadow
+// into the view. Lua draws the parts of a contraption one by one, again for every cascade
 
 namespace gmx::client
 {
@@ -60,6 +60,8 @@ namespace gmx::client
 
 	/// How much of its square a cascade can be off by before it's drawn again, and the ones that were drawn without what's in it
 	inline constexpr double SunSlack = 0.2;
+	/// How much of a cascade's half side, in from its edge, goes over into the next one. Less than SunSlack
+	inline constexpr double SunBlend = 0.1;
 	/// How far outside its bounds an entity may draw
 	inline constexpr double SunLooseBounds = 64.0;
 	/// A lookup is this many texels off its point at most: 2.5 along the normal, 1.5 of taps, and one between texels

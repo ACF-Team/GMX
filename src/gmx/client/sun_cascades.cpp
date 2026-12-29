@@ -224,10 +224,10 @@ namespace gmx::client
 			const auto& square = squares_[i];
 			if (square.half <= 0.0)
 				continue;
-			// all of the square is still in the nearer one's
+			// all of the square is still in the nearer one's, where that's the only one asked
 			const auto& nearer = now[i];
 			const auto moved = nearer.origin - square.middle;
-			const double room = nearer.extent - SunLookupTexels * nearer.texel - square.half;
+			const double room = nearer.extent * (1.0 - SunBlend) - SunLookupTexels * nearer.texel - square.half;
 			if (!Same(nearer.forward, forward_) || RangeEnd(nearer) < end_ || !(std::abs(math::Dot(moved, right_)) <= room) ||
 				!(std::abs(math::Dot(moved, up_)) <= room))
 				return false;

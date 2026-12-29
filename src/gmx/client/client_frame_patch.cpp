@@ -5,6 +5,7 @@
 #include "gmx/client/detail_objects.h"
 #include "gmx/client/game_drawing.h"
 #include "gmx/client/model_lighting_patch.h"
+#include "gmx/client/render_thread.h"
 #include "gmx/client/sea_water.h"
 #include "gmx/client/water_reflections.h"
 #include "gmx/client/sky_cubemap.h"
@@ -445,6 +446,8 @@ namespace gmx::client
 
 		void MoveFrame(State& state, const math::Vector3d& from, const math::Vector3d& to)
 		{
+			// Let any queued render-thread frame finish before the client frame and entity origins shift
+			WithRenderThreadSynced([] {});
 			auto delta = to - from;
 			engine::SetClientFrame(to);
 			auto* list = state.entityList;
@@ -521,8 +524,8 @@ namespace gmx::client
 			auto next = FrameFor(position, *frame, map);
 			if (next != *frame)
 				MoveFrame(state, *frame, next);
-			// the lights are placed in the frame
-			UpdateModelLighting();
+			// the lights are placed in the frame; defer the cache flush to main RenderView so mat_queue_mode 2 won't race
+			UpdateModelLighting(false);
 		}
 
 		/// A new level's world, physics and entities are made in world space: the frame goes back to the origin first

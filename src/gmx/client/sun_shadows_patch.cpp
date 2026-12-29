@@ -2,6 +2,7 @@
 
 #include "gmx/client/air.h"
 #include "gmx/client/draw_host.h"
+#include "gmx/client/model_lighting_patch.h"
 #include "gmx/client/render_thread.h"
 #include "gmx/client/sun_shadow_sites.h"
 #include "gmx/client/sun_shadows.h"
@@ -747,6 +748,14 @@ namespace gmx::client
 
 		void RenderViewHook(void* self, const void* view, int clearFlags, int whatToDraw)
 		{
+			static int viewDepth = 0;
+			const bool mainView = viewDepth == 0;
+			++viewDepth;
+			struct DepthGuard
+			{
+				~DepthGuard() { --viewDepth; }
+			} depthGuard;
+
 			auto& patch = Current();
 			auto& state = patch.sun;
 			patch.view = self;
@@ -758,6 +767,8 @@ namespace gmx::client
 			// for the views drawn in this one too: water's reflections, monitors and what Lua draws
 			BeginAir({fields.origin[0], fields.origin[1], fields.origin[2]}, engine::ClientFrame().value_or(math::Vector3d{}));
 			Render(patch, view);
+			if (mainView)
+				UpdateModelLighting(true);
 			RequestCheck(state);
 			TakeViewCheck(patch);
 			const auto* around = std::exchange(patch.drawing, view);
@@ -793,6 +804,7 @@ namespace gmx::client
 		if (auto enabled = detour->Enable(); !enabled)
 			return enabled;
 		state.detour = std::move(*detour);
+		SetModelLightingDeferCacheReset(true);
 		if (auto hooked = HookOpaqueRange(state, image); !hooked)
 			Log::Warning("sun shadows: entities without a shadow have one: {}", hooked.error());
 		else if (auto views = HookViews(state); !views)

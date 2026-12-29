@@ -185,4 +185,24 @@ namespace gmx::client
 	{
 		return Queue({}, std::move(work));
 	}
+
+	void WithRenderThreadSynced(const std::function<void()>& work)
+	{
+		if (!HasDrawHost())
+		{
+			work();
+			return;
+		}
+		auto* materials = HostNow().Materials();
+		auto lockSlot = sites::MaterialSystemLockSlot.Get();
+		auto unlockSlot = sites::MaterialSystemUnlockSlot.Get();
+		if (!materials || !lockSlot || !unlockSlot)
+		{
+			work();
+			return;
+		}
+		auto* lock = Virtual<void* (*)(void*)>(materials, *lockSlot)(materials);
+		work();
+		Virtual<void (*)(void*, void*)>(materials, *unlockSlot)(materials, lock);
+	}
 }

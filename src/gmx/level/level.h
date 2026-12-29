@@ -179,11 +179,27 @@ namespace gmx::level
 		std::vector<partition::Bounds> meshBounds;
 		/// By LOD_MESHES record, the same
 		std::vector<partition::Bounds> lodMeshBounds;
-		/// By MESHES record, its first run in triangleRuns. Only colliding meshes have any
-		std::vector<std::uint32_t> meshRuns;
-		/// In their tiles
-		std::vector<TriangleBox> triangleRuns;
-		std::vector<TriangleBox> triangleParts;
+		/// A node in a mesh's spatial BVH, bounds in its tile's coordinates.
+		/// Leaf when count > 0: triangles are meshBvhTriangles[first .. first + count).
+		/// Interior when count == 0: left child is nodeIndex + 1, right child is first.
+		struct MeshBvhNode
+		{
+			float min[3];
+			float max[3];
+			std::uint32_t first;
+			std::uint32_t count;
+		};
+		static constexpr std::uint32_t MeshBvhLeafTriangles = 8;
+		/// By MESHES record, root node index in meshBvhNodes for well-conditioned triangles, or gmxmap::NoIndex if none
+		std::vector<std::uint32_t> meshBvhRoots;
+		/// By MESHES record, root node index in meshBvhNodes for sliver/degenerate triangles whose slabs may extend past
+		/// their padded AABB (gmxmap::NoIndex for nearly all real-map meshes)
+		std::vector<std::uint32_t> meshSliverBvhRoots;
+		/// By TILES record, non-zero if any colliding mesh in the tile has a non-empty meshSliverBvhRoots entry
+		std::vector<std::uint8_t> tileHasSlivers;
+		std::vector<MeshBvhNode> meshBvhNodes;
+		/// Triangle indices (0 .. mesh.indexCount / 3 - 1) in BVH leaf order
+		std::vector<std::uint32_t> meshBvhTriangles;
 		/// What its tiles, its heightmap chunks and its sweeps reach, in the world. Min past max for none.
 		/// Seas aren't in it: a map's sea can reach far past its land
 		partition::Bounds extent{{1e300, 1e300, 1e300}, {-1e300, -1e300, -1e300}};

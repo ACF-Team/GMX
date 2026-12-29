@@ -1,6 +1,7 @@
 #include "gmx/level/surface_patches.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <limits>
 
@@ -58,6 +59,101 @@ namespace gmx::level
 					if (light && meshIndex < light->meshes.size())
 						place = light->meshes[meshIndex];
 					auto [width, height] = pageSize(place.page);
+					const bool needLight = light && place.page >= 0;
+					const std::uint32_t mainRoot =
+						meshIndex < level.meshBvhRoots.size() ? level.meshBvhRoots[meshIndex] : gmxmap::NoIndex;
+					const std::uint32_t sliverRoot =
+						meshIndex < level.meshSliverBvhRoots.size() ? level.meshSliverBvhRoots[meshIndex] : gmxmap::NoIndex;
+					const bool hasBvh = mainRoot != gmxmap::NoIndex || sliverRoot != gmxmap::NoIndex;
+
+					// Visit each triangle index overlapping box using the mesh BVH when available
+					auto forEachMeshTri = [&](auto&& visitTri) {
+						if (!hasBvh)
+						{
+							for (std::uint32_t i = 0; i + 2 < mesh.indexCount; i += 3)
+								visitTri(i / 3);
+							return;
+						}
+						const float bmin[3] = {static_cast<float>(box.min.x - corner.x) - 1e-2f,
+							static_cast<float>(box.min.y - corner.y) - 1e-2f, static_cast<float>(box.min.z - corner.z) - 1e-2f};
+						const float bmax[3] = {static_cast<float>(box.max.x - corner.x) + 1e-2f,
+							static_cast<float>(box.max.y - corner.y) + 1e-2f, static_cast<float>(box.max.z - corner.z) + 1e-2f};
+						auto overlapsLocal = [&](const float nmin[3], const float nmax[3]) {
+							return nmax[0] >= bmin[0] && nmin[0] <= bmax[0] && nmax[1] >= bmin[1] && nmin[1] <= bmax[1] &&
+								nmax[2] >= bmin[2] && nmin[2] <= bmax[2];
+						};
+						std::array<std::uint32_t, 96> fixedStack;
+						std::size_t sp = 0;
+						std::vector<std::uint32_t> overflow;
+						auto push = [&](std::uint32_t idx) {
+							if (sp < fixedStack.size())
+								fixedStack[sp++] = idx;
+							else
+								overflow.push_back(idx);
+						};
+						for (std::uint32_t root : {mainRoot, sliverRoot})
+						{
+							if (root == gmxmap::NoIndex || !overlapsLocal(level.meshBvhNodes[root].min, level.meshBvhNodes[root].max))
+								continue;
+							push(root);
+							while (sp > 0 || !overflow.empty())
+							{
+								std::uint32_t at = !overflow.empty() ? (overflow.back()) : fixedStack[--sp];
+								if (!overflow.empty())
+									overflow.pop_back();
+								const auto& node = level.meshBvhNodes[at];
+								if (node.count == 0)
+								{
+									std::uint32_t leftIdx = at + 1;
+									std::uint32_t rightIdx = node.first;
+									if (overlapsLocal(level.meshBvhNodes[rightIdx].min, level.meshBvhNodes[rightIdx].max))
+										push(rightIdx);
+									if (overlapsLocal(level.meshBvhNodes[leftIdx].min, level.meshBvhNodes[leftIdx].max))
+										push(leftIdx);
+									continue;
+								}
+								for (std::uint32_t k = node.first; k < node.first + node.count; ++k)
+									visitTri(level.meshBvhTriangles[k]);
+							}
+						}
+					};
+
+					if (!needLight)
+					{
+						// Fast path: shadows, nearest-normal queries, and live-lit maps don't need ZSTD mesh decompression
+						auto shapeAt = [&](std::uint32_t index) {
+							const auto v = level.Shape(mesh.vertexFirst + level.indices[mesh.indexFirst + index]);
+							Corner out;
+							out.position = corner + math::Vector3d{v.position[0], v.position[1], v.position[2]};
+							return out;
+						};
+						forEachMeshTri([&](std::uint32_t tri) {
+							std::uint32_t i = tri * 3;
+							auto a = shapeAt(i), b = shapeAt(i + 1), c = shapeAt(i + 2);
+							if (!Overlaps(box, a.position, b.position, c.position))
+								return;
+							fn(a, b, c, FrontOf(a.position, b.position, c.position), place.page, place.mapWidth, width);
+						});
+						continue;
+					}
+
+					// Lightmapped path: collect overlapping triangles from shapes before paying for ZSTD decompression
+					thread_local std::vector<std::uint32_t> hitTris;
+					hitTris.clear();
+					forEachMeshTri([&](std::uint32_t tri) {
+						std::uint32_t i = tri * 3;
+						const auto v0 = level.Shape(mesh.vertexFirst + level.indices[mesh.indexFirst + i]);
+						const auto v1 = level.Shape(mesh.vertexFirst + level.indices[mesh.indexFirst + i + 1]);
+						const auto v2 = level.Shape(mesh.vertexFirst + level.indices[mesh.indexFirst + i + 2]);
+						auto p0 = corner + math::Vector3d{v0.position[0], v0.position[1], v0.position[2]};
+						auto p1 = corner + math::Vector3d{v1.position[0], v1.position[1], v1.position[2]};
+						auto p2 = corner + math::Vector3d{v2.position[0], v2.position[1], v2.position[2]};
+						if (Overlaps(box, p0, p1, p2))
+							hitTris.push_back(tri);
+					});
+					if (hitTris.empty())
+						continue;
+
 					thread_local std::vector<gmxmap::Vertex> vertices;
 					thread_local std::vector<std::uint16_t> indices;
 					level.MeshGeometry(meshIndex, false, vertices, indices);
@@ -71,11 +167,10 @@ namespace gmx::level
 						out.lightmap[1] = static_cast<float>((place.y + v.luxel[1]) / height);
 						return out;
 					};
-					for (std::uint32_t i = 0; i + 2 < mesh.indexCount; i += 3)
+					for (std::uint32_t tri : hitTris)
 					{
+						std::uint32_t i = tri * 3;
 						auto a = at(i), b = at(i + 1), c = at(i + 2);
-						if (!Overlaps(box, a.position, b.position, c.position))
-							continue;
 						fn(a, b, c, FrontOf(a.position, b.position, c.position), place.page, place.mapWidth, width);
 					}
 				}
@@ -226,12 +321,12 @@ namespace gmx::level
 		}
 	}
 
-	std::vector<Patch> ClipSurfaces(const Level& level, const LightLayout& light, const partition::Bounds& box,
+	std::vector<Patch> ClipSurfaces(const Level& level, const LightLayout* light, const partition::Bounds& box,
 		std::span<const ClipPlane> planes, const math::Vector3d& facing, double minFacing)
 	{
 		std::vector<Patch> patches;
 		std::vector<Corner> polygon;
-		ForEachTriangle(level, &light, box,
+		ForEachTriangle(level, light, box,
 			[&](const Corner& a, const Corner& b, const Corner& c, const math::Vector3d& normal, int page, int mapWidth, int pageWidth) {
 				if (math::Dot(normal, facing) < minFacing)
 					return;

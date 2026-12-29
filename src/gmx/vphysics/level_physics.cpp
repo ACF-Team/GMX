@@ -2016,13 +2016,18 @@ namespace gmx::vphysics
 
 	void InstanceShapes::IndexSolids(const level::Level& level)
 	{
+		std::vector<float> plantReach;
+		plantReach.reserve(level.foliageModels.size());
+		bool anySolidPlant = false;
 		for (const auto& plant : level.foliageModels)
 		{
 			const auto& model = level.models[plant.model];
 			// a trunk's model has the crown in its bounds, but isn't higher than them
 			bool solid = (plant.flags & gmxmap::InstanceSolid) && Collide(plant.model);
-			plantReach_.push_back(solid ? std::max(model.boundsMax[2], 64.0f) : 0.0f);
-			mostPlantReach_ = std::max(mostPlantReach_, plantReach_.back());
+			float reach = solid ? std::max(model.boundsMax[2], 64.0f) : 0.0f;
+			plantReach.push_back(reach);
+			if (reach > 0.0f)
+				anySolidPlant = true;
 		}
 		for (std::uint32_t i = 0; i < level.instances.size(); ++i)
 		{
@@ -2030,7 +2035,27 @@ namespace gmx::vphysics
 			if (!(instance.flags & gmxmap::InstanceSolid) || !Collide(instance.model))
 				continue;
 			auto radius = std::nextafter(static_cast<float>(level::InstanceRadius(level, instance)), std::numeric_limits<float>::infinity());
-			solids_.push_back({{instance.origin[0], instance.origin[1], instance.origin[2]}, radius, i});
+			solids_.push_back({{instance.origin[0], instance.origin[1], instance.origin[2]}, radius, instance.model,
+				level::InstanceAngles(instance)});
+		}
+		if (anySolidPlant)
+		{
+			for (const auto& cell : level.foliageCells)
+			{
+				for (auto i = cell.first; i < cell.first + cell.count; ++i)
+				{
+					const auto& plant = level.foliage[i];
+					float r = plantReach[plant.model];
+					if (r <= 0.0f)
+						continue;
+					Solid solid{};
+					gmxmap::FoliageOrigin(cell, plant, solid.origin);
+					solid.radius = r;
+					solid.model = level.foliageModels[plant.model].model;
+					solid.angles = {0.0f, gmxmap::FoliageYaw(plant), 0.0f};
+					solids_.push_back(solid);
+				}
+			}
 		}
 		solids_.shrink_to_fit();
 		std::vector<std::pair<std::uint64_t, std::uint32_t>> entries;
@@ -2038,8 +2063,14 @@ namespace gmx::vphysics
 		for (std::uint32_t s = 0; s < solids_.size(); ++s)
 		{
 			const auto& solid = solids_[s];
-			for (auto y = CellOf(solid.origin[1] - solid.radius); y <= CellOf(solid.origin[1] + solid.radius); ++y)
-				for (auto x = CellOf(solid.origin[0] - solid.radius); x <= CellOf(solid.origin[0] + solid.radius); ++x)
+			double r = solid.radius;
+			for (std::size_t axis = 0; axis < 3; ++axis)
+			{
+				solidBounds_.min[axis] = std::min(solidBounds_.min[axis], solid.origin[axis] - r);
+				solidBounds_.max[axis] = std::max(solidBounds_.max[axis], solid.origin[axis] + r);
+			}
+			for (auto y = CellOf(solid.origin[1] - r); y <= CellOf(solid.origin[1] + r); ++y)
+				for (auto x = CellOf(solid.origin[0] - r); x <= CellOf(solid.origin[0] + r); ++x)
 					entries.emplace_back(CellKey(x, y), s);
 		}
 		std::sort(entries.begin(), entries.end());
@@ -2047,50 +2078,21 @@ namespace gmx::vphysics
 		for (std::size_t i = 0; i < entries.size(); ++i)
 		{
 			const auto& [key, s] = entries[i];
+			const auto& solid = solids_[s];
+			double zLo = solid.origin[2] - solid.radius;
+			double zHi = solid.origin[2] + solid.radius;
 			if (cells_.empty() || cells_.back().key != key)
-				cells_.push_back({key, static_cast<std::uint32_t>(i), 0});
+				cells_.push_back({key, static_cast<std::uint32_t>(i), 0, zLo, zHi});
+			else
+			{
+				cells_.back().zMin = std::min(cells_.back().zMin, zLo);
+				cells_.back().zMax = std::max(cells_.back().zMax, zHi);
+			}
 			++cells_.back().count;
 			cellSolids_[i] = s;
 		}
 		cells_.shrink_to_fit();
 		cellGrid_.Index(cells_);
-	}
-
-	InstanceShapes::Solid InstanceShapes::SolidOf(const Kept& kept) const
-	{
-		const auto& instance = level_->instances[kept.instance];
-		return {{kept.origin[0], kept.origin[1], kept.origin[2]}, kept.radius, instance.model, level::InstanceAngles(instance)};
-	}
-
-	void InstanceShapes::PlantsNear(const partition::Bounds& box, const std::function<void(const Solid&)>& fn) const
-	{
-		if (mostPlantReach_ <= 0.0f)
-			return;
-		math::Vector3d around{mostPlantReach_, mostPlantReach_, mostPlantReach_};
-		level_->ForEachFoliageCell(partition::Bounds{box.min - around, box.max + around}, [&](const gmxmap::FoliageCell& cell) {
-			// its plants' places in the cell that can reach the box
-			auto within = [](double at, double cellAt) {
-				return static_cast<std::int64_t>(std::clamp(at - cellAt, -1.0, gmxmap::FoliageCellSize));
-			};
-			double x = cell.index[0] * gmxmap::FoliageCellSize, y = cell.index[1] * gmxmap::FoliageCellSize;
-			auto x0 = within(box.min.x - mostPlantReach_, x), x1 = within(box.max.x + mostPlantReach_, x);
-			auto y0 = within(box.min.y - mostPlantReach_, y), y1 = within(box.max.y + mostPlantReach_, y);
-			for (auto i = cell.first; i < cell.first + cell.count; ++i)
-			{
-				const auto& plant = level_->foliage[i];
-				auto px = static_cast<std::int64_t>(plant.x), py = static_cast<std::int64_t>(plant.y);
-				if (px < x0 || px > x1 || py < y0 || py > y1 || plantReach_[plant.model] <= 0.0f)
-					continue;
-				Solid solid{};
-				gmxmap::FoliageOrigin(cell, plant, solid.origin);
-				double r = solid.radius = plantReach_[plant.model];
-				if (solid.origin[2] - r > box.max.z || solid.origin[2] + r < box.min.z)
-					continue;
-				solid.model = level_->foliageModels[plant.model].model;
-				solid.angles = {0.0f, gmxmap::FoliageYaw(plant), 0.0f};
-				fn(solid);
-			}
-		});
 	}
 
 	std::shared_ptr<const InstanceShapes> LevelInstanceShapes()
@@ -2187,7 +2189,7 @@ namespace gmx::vphysics
 		shapes->level_ = level.get();
 		shapes->IndexSolids(*level);
 		shapes->loadedFor_ = level;
-		auto indexBytes = shapes->solids_.capacity() * sizeof(InstanceShapes::Kept) + shapes->cells_.capacity() * sizeof(InstanceShapes::Cell) +
+		auto indexBytes = shapes->solids_.capacity() * sizeof(InstanceShapes::Solid) + shapes->cells_.capacity() * sizeof(InstanceShapes::Cell) +
 			shapes->cellGrid_.Bytes() + shapes->cellSolids_.capacity() * sizeof(std::uint32_t);
 		Log::Info("map {}: {} instance models' collision loaded, {} solid instances in {} cells ({:.1f} MB), in {:.0f} ms", level->name,
 			loadedCount, shapes->solids_.size(), shapes->cells_.size(), indexBytes / 1048576.0,

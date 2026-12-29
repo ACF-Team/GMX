@@ -253,8 +253,7 @@ namespace gmx::client
 		}
 
 		/// A shadow's triangles, from where the engine has it now
-		void MakeShadow(Shadow& shadow, const level::Level& level, const level::LightLayout& light, const ShadowInfo& info,
-			const math::Vector3d& frame)
+		void MakeShadow(Shadow& shadow, const level::Level& level, const ShadowInfo& info, const math::Vector3d& frame)
 		{
 			shadow.vertices.clear();
 			// rows of the world to shadow matrix, with the frame it was projected in taken out of their translation
@@ -301,7 +300,7 @@ namespace gmx::client
 			}
 			shadow.bounds = box;
 			auto toward = -math::Normalized(zAxis);
-			auto patches = level::ClipSurfaces(level, light, box, planes, toward, 0.0);
+			auto patches = level::ClipSurfaces(level, nullptr, box, planes, toward, 0.0);
 			double span = std::max(maxDist - info.falloffOffset, 1e-3);
 			for (const auto& patch : patches)
 			{
@@ -394,7 +393,7 @@ namespace gmx::client
 					continue;
 				made.projections = shadow.projections;
 				if (const auto* info = HostNow().ShadowInfoOf(handle))
-					MakeShadow(made, level, light, *info, shadow.frame);
+					MakeShadow(made, level, *info, shadow.frame);
 			}
 		}
 	}

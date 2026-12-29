@@ -77,28 +77,28 @@ namespace gmx::vphysics
 			math::Vector3f angles;
 		};
 
-		/// Each solid instance whose sphere's box overlaps box, once
+		/// Each solid instance or solid plant whose sphere's box overlaps box, once
 		template <class Fn>
 		void ForEachSolidNear(const partition::Bounds& box, Fn&& fn) const
 		{
-			PlantsNear(box, fn);
-			if (cells_.empty())
+			if (cells_.empty() || !partition::Overlaps(solidBounds_, box))
 				return;
 			auto x0 = CellOf(box.min.x), x1 = CellOf(box.max.x);
 			auto y0 = CellOf(box.min.y), y1 = CellOf(box.max.y);
 			auto visit = [&](std::int64_t x, std::int64_t y, const Cell& cell) {
+				if (cell.zMax < box.min.z || cell.zMin > box.max.z)
+					return;
 				for (auto i = cell.first; i < cell.first + cell.count; ++i)
 				{
-					const auto& kept = solids_[cellSolids_[i]];
-					double r = kept.radius;
-					const auto& solid = kept;
+					const auto& solid = solids_[cellSolids_[i]];
+					double r = solid.radius;
 					if (solid.origin[0] - r > box.max.x || solid.origin[0] + r < box.min.x || solid.origin[1] - r > box.max.y ||
 						solid.origin[1] + r < box.min.y || solid.origin[2] - r > box.max.z || solid.origin[2] + r < box.min.z)
 						continue;
 					// a sphere in several cells comes from the cell where its overlap with box starts
 					if (CellOf(std::max(solid.origin[0] - r, box.min.x)) != x || CellOf(std::max(solid.origin[1] - r, box.min.y)) != y)
 						continue;
-					fn(SolidOf(kept));
+					fn(solid);
 				}
 			};
 			// past this many cells, walking the ones there are is quicker
@@ -121,6 +121,119 @@ namespace gmx::vphysics
 				}
 		}
 
+		/// Each solid instance or solid plant whose cell and sphere box can be reached along the swept box before getLimit()
+		template <class LimitFn, class Fn>
+		void ForEachSolidAlong(const math::Vector3d& start, const math::Vector3d& delta, const math::Vector3d& extents,
+			LimitFn&& getLimit, Fn&& fn) const
+		{
+			if (cells_.empty())
+				return;
+			for (std::size_t axis = 0; axis < 3; ++axis)
+			{
+				if (!std::isfinite(start[axis]) || !std::isfinite(delta[axis]) || !std::isfinite(extents[axis]))
+					return;
+			}
+			auto sweepBox = [&](const double bmin[3], const double bmax[3], double pad, double limit, double& enter, double& leave) {
+				enter = 0.0;
+				leave = limit;
+				for (std::size_t axis = 0; axis < 3; ++axis)
+				{
+					double reach = extents[axis] + pad;
+					double low = bmin[axis] - reach;
+					double high = bmax[axis] + reach;
+					double d = delta[axis];
+					if (std::abs(d) < 1e-12)
+					{
+						if (start[axis] < low || start[axis] > high)
+							return false;
+						continue;
+					}
+					double t0 = (low - start[axis]) / d;
+					double t1 = (high - start[axis]) / d;
+					if (!std::isfinite(t0) || !std::isfinite(t1))
+						continue;
+					if (t0 > t1)
+						std::swap(t0, t1);
+					enter = std::max(enter, t0);
+					leave = std::min(leave, t1);
+					if (enter > leave)
+						return false;
+				}
+				return true;
+			};
+
+			const double allMin[3] = {solidBounds_.min.x, solidBounds_.min.y, solidBounds_.min.z};
+			const double allMax[3] = {solidBounds_.max.x, solidBounds_.max.y, solidBounds_.max.z};
+			double enter = 0.0, leave = 0.0;
+			if (!sweepBox(allMin, allMax, 1.0, getLimit(), enter, leave))
+				return;
+
+			auto part = delta * (leave - enter);
+			double length = std::hypot(part.x, part.y, part.z);
+			double pieceLen = std::max({CellSize, 1.0, 2.0 * std::abs(extents.x), 2.0 * std::abs(extents.y), 2.0 * std::abs(extents.z)});
+			int pieces = static_cast<int>(std::clamp(std::ceil(length / pieceLen), 1.0, 4096.0));
+			auto end = start + delta;
+			partition::Bounds swept{
+				{std::min(start.x, end.x) - extents.x, std::min(start.y, end.y) - extents.y, std::min(start.z, end.z) - extents.z},
+				{std::max(start.x, end.x) + extents.x, std::max(start.y, end.y) + extents.y, std::max(start.z, end.z) + extents.z}};
+
+			for (int k = 0; k < pieces; ++k)
+			{
+				double from = enter + (leave - enter) * k / pieces;
+				double to = enter + (leave - enter) * (k + 1) / pieces;
+				double limit = getLimit();
+				if (limit < from)
+					break;
+				auto a = start + delta * from;
+				auto b = start + delta * to;
+				partition::Bounds region;
+				for (std::size_t axis = 0; axis < 3; ++axis)
+				{
+					region.min[axis] = std::max(std::min(a[axis], b[axis]) - extents[axis] - 1.0, swept.min[axis]);
+					region.max[axis] = std::min(std::max(a[axis], b[axis]) + extents[axis] + 1.0, swept.max[axis]);
+				}
+				auto x0 = CellOf(region.min.x), x1 = CellOf(region.max.x);
+				auto y0 = CellOf(region.min.y), y1 = CellOf(region.max.y);
+				auto visit = [&](std::int64_t x, std::int64_t y, const Cell& cell) {
+					const double cmin[3] = {x * CellSize, y * CellSize, cell.zMin};
+					const double cmax[3] = {(x + 1) * CellSize, (y + 1) * CellSize, cell.zMax};
+					double ce = 0.0, cl = 0.0;
+					if (!sweepBox(cmin, cmax, 1.0, getLimit(), ce, cl))
+						return;
+					for (auto i = cell.first; i < cell.first + cell.count; ++i)
+					{
+						const auto& solid = solids_[cellSolids_[i]];
+						double r = solid.radius;
+						if (solid.origin[0] - r > region.max.x || solid.origin[0] + r < region.min.x || solid.origin[1] - r > region.max.y ||
+							solid.origin[1] + r < region.min.y || solid.origin[2] - r > region.max.z || solid.origin[2] + r < region.min.z)
+							continue;
+						if (CellOf(std::max(solid.origin[0] - r, region.min.x)) != x || CellOf(std::max(solid.origin[1] - r, region.min.y)) != y)
+							continue;
+						fn(solid);
+					}
+				};
+				if (static_cast<double>(x1 - x0 + 1) * static_cast<double>(y1 - y0 + 1) > static_cast<double>(cells_.size()))
+				{
+					for (const auto& cell : cells_)
+					{
+						auto x = static_cast<std::int64_t>(static_cast<std::int32_t>(cell.key >> 32));
+						auto y = static_cast<std::int64_t>(static_cast<std::int32_t>(cell.key & 0xffffffffu));
+						if (x >= x0 && x <= x1 && y >= y0 && y <= y1)
+							visit(x, y, cell);
+					}
+				}
+				else
+				{
+					for (auto y = y0; y <= y1; ++y)
+						for (auto x = x0; x <= x1; ++x)
+						{
+							if (const auto* cell = cellGrid_.Find(cells_, x, y))
+								visit(x, y, *cell);
+						}
+				}
+			}
+		}
+
 	private:
 		friend std::shared_ptr<const InstanceShapes> LevelInstanceShapes();
 
@@ -132,18 +245,6 @@ namespace gmx::vphysics
 		}
 		void IndexSolids(const level::Level& level);
 
-		/// A solid instance, as it's kept
-		struct Kept
-		{
-			double origin[3];
-			float radius;
-			/// Level::instances
-			std::uint32_t instance;
-		};
-		Solid SolidOf(const Kept& kept) const;
-		/// The solid foliage whose sphere's box overlaps box
-		void PlantsNear(const partition::Bounds& box, const std::function<void(const Solid&)>& fn) const;
-
 		struct Model
 		{
 			/// vcollide_t, as VCollideLoad fills it
@@ -152,16 +253,17 @@ namespace gmx::vphysics
 			int surface = 0;
 		};
 		std::vector<Model> models_;
-		std::vector<Kept> solids_;
-		/// By FOLIAGE_MODELS: how far a trunk reaches at its model's size, 0 for one that isn't solid
-		std::vector<float> plantReach_;
-		float mostPlantReach_ = 0.0f;
-		/// The cells solids reach into, by key: where their solids' indices are in cellSolids_ and how many
+		/// All solid instances and solid foliage plants, pre-filtered at map load
+		std::vector<Solid> solids_;
+		partition::Bounds solidBounds_{{1e300, 1e300, 1e300}, {-1e300, -1e300, -1e300}};
+		/// The cells solids reach into, by key: where their solids' indices are in cellSolids_, how many, and their Z span
 		struct Cell
 		{
 			std::uint64_t key;
 			std::uint32_t first;
 			std::uint32_t count;
+			double zMin;
+			double zMax;
 		};
 		std::vector<Cell> cells_;
 		level::CellGrid cellGrid_;

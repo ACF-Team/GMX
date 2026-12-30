@@ -10,6 +10,7 @@
 #include "water_mirror_comp.h"
 #include "water_mirror_samples_comp.h"
 #include "water_mirror_less_comp.h"
+#include "water_foam_comp.h"
 
 #include "tier0/dbg.h"
 
@@ -44,7 +45,76 @@ enum WaterSampler_t
 static const uint32_t PIECES = 8;
 // How often the half size picture of what's behind it is halved again
 static const uint32_t MIRROR_LEVELS = 7;
+static const uint32_t FOAM_SIZE = 512, FOAM_LEVELS = 8;
 
+// The usual foam, for a material without its own
+bool CVkDevice::MakeWaterFoam()
+{
+	const VkPipeline pipeline = m_WaterMirrorPipelines[3] = ComputePipeline( g_WaterFoamCS, sizeof( g_WaterFoamCS ), m_WaterLayout );
+	VkImageCreateInfo ci = { VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO };
+	ci.imageType = VK_IMAGE_TYPE_2D;
+	ci.format = VK_FORMAT_R8G8B8A8_UNORM;
+	ci.extent = { FOAM_SIZE, FOAM_SIZE, 1 };
+	ci.mipLevels = FOAM_LEVELS;
+	ci.arrayLayers = 1;
+	ci.samples = VK_SAMPLE_COUNT_1_BIT;
+	ci.usage = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+	VmaAllocationCreateInfo ai = {};
+	ai.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
+	if ( !pipeline || vmaCreateImage( m_Allocator, &ci, &ai, &m_WaterFoam.image, &m_WaterFoam.alloc, nullptr ) != VK_SUCCESS )
+	{
+		m_WaterFoam = {};
+		return false;
+	}
+	VkImageViewCreateInfo vci = { VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO };
+	vci.image = m_WaterFoam.image;
+	vci.viewType = VK_IMAGE_VIEW_TYPE_2D;
+	vci.format = ci.format;
+	vci.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, FOAM_LEVELS, 0, 1 };
+	VkImageView first = VK_NULL_HANDLE;
+	bool bMade = vkCreateImageView( m_Device, &vci, nullptr, &m_WaterFoam.view ) == VK_SUCCESS;
+	vci.subresourceRange.levelCount = 1;
+	bMade = bMade && vkCreateImageView( m_Device, &vci, nullptr, &first ) == VK_SUCCESS;
+	if ( bMade )
+	{
+		VkCommandBuffer cmd = Cmd();
+		VkImageMemoryBarrier2 b = { VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2 };
+		b.dstStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+		b.dstAccessMask = VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT;
+		b.newLayout = VK_IMAGE_LAYOUT_GENERAL;
+		b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+		b.image = m_WaterFoam.image;
+		b.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, FOAM_LEVELS, 0, 1 };
+		VkDependencyInfo dep = { VK_STRUCTURE_TYPE_DEPENDENCY_INFO };
+		dep.imageMemoryBarrierCount = 1;
+		dep.pImageMemoryBarriers = &b;
+		vkCmdPipelineBarrier2( cmd, &dep );
+		const VkDescriptorImageInfo image = { VK_NULL_HANDLE, first, VK_IMAGE_LAYOUT_GENERAL };
+		VkWriteDescriptorSet write = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET };
+		write.dstBinding = WATER_MIRROR_MADE + 1;
+		write.descriptorCount = 1;
+		write.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+		write.pImageInfo = &image;
+		vkCmdBindPipeline( cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline );
+		m_pfnPushDescriptorSet( cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_WaterLayout, 0, 1, &write );
+		vkCmdDispatch( cmd, FOAM_SIZE / 8, FOAM_SIZE / 8, 1 );
+		FullBarrier();
+		for ( uint32_t l = 1; l < FOAM_LEVELS; l++ )
+		{
+			VkImageBlit blit = { { VK_IMAGE_ASPECT_COLOR_BIT, l - 1, 0, 1 }, {}, { VK_IMAGE_ASPECT_COLOR_BIT, l, 0, 1 }, {} };
+			const int32_t from = FOAM_SIZE >> ( l - 1 ), to = FOAM_SIZE >> l;
+			blit.srcOffsets[1] = { from, from, 1 };
+			blit.dstOffsets[1] = { to, to, 1 };
+			vkCmdBlitImage( cmd, m_WaterFoam.image, VK_IMAGE_LAYOUT_GENERAL, m_WaterFoam.image, VK_IMAGE_LAYOUT_GENERAL, 1, &blit, VK_FILTER_LINEAR );
+			FullBarrier();
+		}
+	}
+	if ( first )
+		DestroyLater( first );
+	return bMade;
+}
+
+// Once, outside of a rendering scope
 bool CVkDevice::InitWater()
 {
 	if ( m_bWaterTried )
@@ -94,6 +164,8 @@ bool CVkDevice::InitWater()
 	m_WaterMirrorPipelines[0] = ComputePipeline( g_WaterMirrorCS, sizeof( g_WaterMirrorCS ), m_WaterLayout );
 	m_WaterMirrorPipelines[1] = ComputePipeline( g_WaterMirrorSamplesCS, sizeof( g_WaterMirrorSamplesCS ), m_WaterLayout );
 	m_WaterMirrorPipelines[2] = ComputePipeline( g_WaterMirrorLessCS, sizeof( g_WaterMirrorLessCS ), m_WaterLayout );
+	if ( !MakeWaterFoam() )
+		Warning( "vk13: no foam on water\n" );
 	return true;
 }
 
@@ -109,6 +181,7 @@ void CVkDevice::ShutdownWater()
 	}
 	for ( WaterBehind_t &p : m_WaterBehind )
 		FreeWaterBehind( p );
+	FreeAirImage( m_WaterFoam );
 	for ( VkSampler &p : m_WaterSampler )
 	{
 		vkDestroySampler( m_Device, p, nullptr );
@@ -344,7 +417,10 @@ void CVkDevice::DrawWater( const GmxWater &water, const float *pView, const floa
 	SetDepthProjection( pProjection );
 	SetAirView( pView );
 	// an orthographic view has none
-	if ( water.squareCount <= 0 || !m_bDepthRow || !m_pRenderTargets[0] || !m_bRenderingDepth || !m_Viewport.Width || !m_Viewport.Height || !InitWater() )
+	if ( water.squareCount <= 0 || !m_bDepthRow || !m_pRenderTargets[0] || !m_bRenderingDepth || !m_Viewport.Width || !m_Viewport.Height )
+		return;
+	EndRendering();
+	if ( !InitWater() )
 		return;
 	CVkTexture *pTarget = m_pRenderTargets[0]->Texture(), *pDepth = m_pDepthStencil->Texture();
 	const VkFormatInfo_t *pInfo = pTarget->Info(), *pDepthInfo = pDepth->Info();
@@ -446,8 +522,7 @@ void CVkDevice::DrawWater( const GmxWater &water, const float *pView, const floa
 			if ( pTexture )
 				Transition( pTexture, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL );
 			textures.AddToTail( pTexture );
-			if ( k < 4 )
-				m.has[k] = pTexture != nullptr;
+			m.has[k] = pTexture != nullptr || ( k == GMX_WATER_FOAM && m_WaterFoam.view );
 		}
 		const int n = materials.AddToTail( Upload( sizeof( m ), nAlign ) );
 		memcpy( materials[n].ptr, &m, sizeof( m ) );
@@ -613,7 +688,10 @@ void CVkDevice::PushWater( const VkDescriptorBufferInfo &view, const VkDescripto
 	image( WATER_SOFT, behind.mirrorWhole[1], VK_IMAGE_LAYOUT_GENERAL );
 	image( WATER_MIRROR + 1, behind.nearnessWhole, VK_IMAGE_LAYOUT_GENERAL );
 	for ( int i = 0; i < GMX_WATER_TEXTURES; i++ )
-		image( WATER_TEXTURES + i, ppTextures[i] ? ppTextures[i]->View( i == GMX_WATER_FOAM ) : flat, read );
+	{
+		const bool bFoam = i == GMX_WATER_FOAM && !ppTextures[i] && m_WaterFoam.view;
+		image( WATER_TEXTURES + i, bFoam ? m_WaterFoam.view : ppTextures[i] ? ppTextures[i]->View( false ) : flat, bFoam ? VK_IMAGE_LAYOUT_GENERAL : read );
+	}
 	const VkSampler samplers[WATER_SAMPLER_COUNT] = { m_WaterSampler[0], m_WaterSampler[1], bAir ? m_AirSkySampler : m_WaterSampler[1], m_GmxCompareSampler };
 	for ( int i = 0; i < WATER_SAMPLER_COUNT; i++ )
 	{

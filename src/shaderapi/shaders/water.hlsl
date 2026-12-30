@@ -88,6 +88,68 @@ Out main( uint vertex : SV_VertexID, [[vk::location( 0 )]] float4 square : TEXCO
 	return o;
 }
 
+#elif defined( FOAM )
+
+// Foam, once, and it repeats: threads of it around holes of a few sizes. There's foam where it's over a number, less the higher
+// that is. g is a slow noise for how much there is
+
+[[vk::binding( 18 )]] [[spv::format_rgba8]] RWTexture2D<float4> foamMade;
+
+float2 Random( int2 cell, int cells, uint seed )
+{
+	const int2 c = ( cell % cells + cells ) % cells;
+	uint3 v = uint3( c, seed ) * 1664525u + 1013904223u;
+	v.x += v.y * v.z;
+	v.y += v.z * v.x;
+	v.z += v.x * v.y;
+	v ^= v >> 16u;
+	v.x += v.y * v.z;
+	v.y += v.z * v.x;
+	return float2( v.xy >> 8u ) / 16777216.0;
+}
+
+// How near it is to the line between the two nearest points of a cell's each
+float Threads( float2 p, int cells, uint seed )
+{
+	p *= float( cells );
+	const int2 i = int2( floor( p ) );
+	float first = 9.0, second = 9.0;
+	for ( int y = -1; y <= 1; y++ )
+	{
+		for ( int x = -1; x <= 1; x++ )
+		{
+			const int2 o = int2( x, y );
+			const float d = length( float2( i + o ) + Random( i + o, cells, seed ) - p );
+			second = min( second, max( first, d ) );
+			first = min( first, d );
+		}
+	}
+	return saturate( 1.0 - ( second - first ) * 1.6 );
+}
+
+float Slow( float2 p, int cells, uint seed )
+{
+	p *= float( cells );
+	const int2 i = int2( floor( p ) );
+	float2 f = p - float2( i );
+	f *= f * ( 3.0 - 2.0 * f );
+	return lerp( lerp( Random( i, cells, seed ).x, Random( i + int2( 1, 0 ), cells, seed ).x, f.x ), lerp( Random( i + int2( 0, 1 ), cells, seed ).x, Random( i + int2( 1, 1 ), cells, seed ).x, f.x ), f.y );
+}
+
+[numthreads( 8, 8, 1 )]
+void main( uint3 at : SV_DispatchThreadID )
+{
+	uint w, h;
+	foamMade.GetDimensions( w, h );
+	float2 p = ( float2( at.xy ) + 0.5 ) / float2( w, h );
+	const float slow = Slow( p, 4, 1u ) * 0.6 + Slow( p, 8, 2u ) * 0.3 + Slow( p, 16, 3u ) * 0.1;
+	// drawn out here and there
+	p += 0.02 * float2( Slow( p, 8, 4u ), Slow( p, 8, 5u ) ) + 0.006 * float2( Slow( p, 32, 6u ), Slow( p, 32, 7u ) );
+	const float large = Threads( p, 11, 8u ), middle = Threads( p, 24, 9u ), small_ = Threads( p, 53, 10u );
+	const float threads = max( large * large, max( middle * middle * 0.85, small_ * 0.6 ) * ( 0.35 + 0.65 * Slow( p, 12, 11u ) ) );
+	foamMade[at.xy] = float4( saturate( threads * ( 0.55 + 0.45 * Slow( p, 64, 12u ) ) * 0.75 + slow * 0.35 ), slow, 0.0, 1.0 );
+}
+
 #else
 
 // What's drawn so far
@@ -431,6 +493,24 @@ Ripples RipplesAt( float2 place, float away, float grazing )
 }
 
 //-----------------------------------------------------------------------------
+// Foam
+//-----------------------------------------------------------------------------
+// How much of a place it covers, where the water's that deep
+float FoamAt( float2 place, float deep )
+{
+	const float reach = water_foam.x;
+	if ( water_foamColor.w <= 0.0 || deep >= reach || water_has.z == 0 )
+		return 0.0;
+	const float2 at = place * water_foamAt.x + water_foamAt.yz;
+	const float slow = foams.Sample( wrapped, at * 0.043 ).g, near = 1.0 - deep / reach;
+	// lines of it come in one after another, not everywhere at once. Sharp to the shore, and breaking up behind
+	const float wash = frac( view_light.w * 0.08 - near * 1.1 + slow * 1.3 ), line_ = smoothstep( 0.0, 0.04, wash ) * pow( 1.0 - wash, 2.5 );
+	const float much = saturate( near * ( 0.18 + 0.75 * line_ ) + 0.25 * smoothstep( 0.85, 1.0, near ) ) * water_foamColor.w;
+	const float threads = max( foams.Sample( wrapped, at ).r, 0.85 * foams.Sample( wrapped, at.yx * 1.93 + 0.37 ).r );
+	return 0.9 * smoothstep( 1.0 - much, 1.5 - much, threads ) * smoothstep( 0.0, 0.1, much );
+}
+
+//-----------------------------------------------------------------------------
 // What it mirrors
 //-----------------------------------------------------------------------------
 float3 SkyAt( float3 way )
@@ -583,8 +663,12 @@ float4 main( float4 at : SV_Position, float3 place : TEXCOORD0 ) : SV_Target
 		color += air.left * ( bright / ( 1.0 + bright ) ) * view_light.x * max( 1.0 - color, 0.0 );
 	}
 
+	const float foam = FoamAt( ground, straight );
+	if ( foam > 0.0 )
+		color = lerp( color, Over( air, water_foamColor.rgb * light ), foam );
+
 	// nothing of it where it ends
-	color = lerp( whole, color, smoothstep( 0.0, max( water_clear.w, 1e-3 ), straight ) );
+	color = lerp( whole, color, max( smoothstep( 0.0, max( water_clear.w, 1e-3 ), straight ), foam * smoothstep( 0.0, 0.5, straight ) ) );
 	color = max( color + ( Grain( pixel ) - 0.5 ) * view_light.z * max( 2.2 * pow( max( color, 0.0 ), 0.545 ), 0.0774 ), 0.0 );
 	return float4( color, 1.0 );
 }

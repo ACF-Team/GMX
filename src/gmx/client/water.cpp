@@ -198,7 +198,7 @@ namespace gmx::client
 			look.tint[3] = keys.Number("$gmx_glint").value_or(1.0f);
 			put(look.foam, linear(keys.Three("$gmx_foamcolor").value_or(std::array{0.9f, 0.95f, 1.0f})));
 			look.foam[3] = keys.Number("$gmx_foam").value_or(1.0f);
-			look.foamMore[0] = 24.0f;
+			look.foamMore[0] = 32.0f;
 			look.foamMore[1] = 128.0f * keys.Number("$gmx_foamscale").value_or(1.0f);
 			std::fill(std::begin(look.textures), std::end(look.textures), 0ll);
 			look.textures[GMX_WATER_NORMALS] = keys.Texture("$normalmap", static_cast<int>(keys.Number("$bumpframe").value_or(0.0f)));

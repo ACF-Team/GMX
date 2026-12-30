@@ -995,6 +995,7 @@ private:
 		VkImageView nearnessWhole, nearnessLevels[WATER_NEARNESS_LEVELS];
 	};
 	bool InitWater();
+	bool MakeWaterFoam();
 	void ShutdownWater();
 	WaterBehind_t *WaterBehind( const VkFormatInfo_t *pInfo, uint32_t w, uint32_t h );
 	void FreeWaterBehind( WaterBehind_t &behind );
@@ -1002,7 +1003,8 @@ private:
 	void PushWater( const VkDescriptorBufferInfo &view, const VkDescriptorBufferInfo &material, const WaterBehind_t &behind, bool bAir, CVkTexture *const *ppCascades, CVkTexture *const *ppTextures );
 	void PushWaterMirror( const VkDescriptorBufferInfo &view, const WaterBehind_t &behind, uint32_t nLevel );
 	bool m_bWaterTried = false;
-	VkPipeline m_WaterMirrorPipelines[3] = {};	// its first level, that from a multisampled depth buffer, and the others
+	AirImage_t m_WaterFoam = {};
+	VkPipeline m_WaterMirrorPipelines[4] = {};	// its first level, that from a multisampled depth buffer, the others, and the foam
 	VkDescriptorSetLayout m_WaterSetLayout = VK_NULL_HANDLE;
 	VkPipelineLayout m_WaterLayout = VK_NULL_HANDLE;
 	VkSampler m_WaterSampler[2] = {};		// going on past its edges, and not

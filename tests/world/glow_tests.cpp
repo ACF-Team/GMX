@@ -55,7 +55,7 @@ namespace
 TEST(Glow, ReadsItsKeys)
 {
 	const auto glow = ReadGlow(Material("\"$selfillummask\" \"materials\\City\\Flats_Glow.vtf\"\n\"$selfillumtint\" \"{255 0 51}\"\n\"$gmx_glow\" \"4\"\n\"$gmx_glowfar\" \"0.4\"\n"
-										"\"$gmx_glowlight\" \"400\"\n\"$gmx_glowgroup\" \"Windows\""));
+										"\"$gmx_glowlight\" \"400\""));
 	ASSERT_TRUE(glow);
 	EXPECT_EQ(glow->mask, "city/flats_glow");
 	EXPECT_FLOAT_EQ(glow->tint[0], 1.0f);
@@ -63,7 +63,6 @@ TEST(Glow, ReadsItsKeys)
 	EXPECT_FLOAT_EQ(glow->brightness, 4.0f);
 	EXPECT_FLOAT_EQ(glow->farShare, 0.4f);
 	EXPECT_FLOAT_EQ(glow->light, 400.0f);
-	EXPECT_EQ(glow->group, "windows");
 }
 
 TEST(Glow, NeedsOnlyAMask)
@@ -76,7 +75,6 @@ TEST(Glow, NeedsOnlyAMask)
 	EXPECT_FLOAT_EQ(glow->brightness, 1.0f);
 	EXPECT_FLOAT_EQ(glow->farShare, 1.0f);
 	EXPECT_FLOAT_EQ(glow->light, 0.0f);
-	EXPECT_EQ(glow->group, "");
 }
 
 TEST(Glow, MeasuresItsMask)

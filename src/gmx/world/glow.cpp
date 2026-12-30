@@ -103,7 +103,6 @@ namespace gmx::world
 		glow.brightness = static_cast<float>(std::clamp(vmt.Number("$gmx_glow").value_or(1.0), 0.0, 1024.0));
 		glow.farShare = static_cast<float>(std::clamp(vmt.Number("$gmx_glowfar").value_or(1.0), 0.0, 16.0));
 		glow.light = static_cast<float>(std::clamp(vmt.Number("$gmx_glowlight").value_or(0.0), 0.0, 65536.0));
-		glow.group = Normalized(vmt.Get("$gmx_glowgroup").value_or(""));
 		return glow;
 	}
 

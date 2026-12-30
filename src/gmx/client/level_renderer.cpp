@@ -16,6 +16,7 @@
 #include "gmx/client/plants.h"
 #include "gmx/client/static_props.h"
 #include "gmx/client/world_overlays.h"
+#include "gmx/client/world_overlays_sites.h"
 #include "gmx/level/level.h"
 #include "gmx/level/level_trace.h"
 #include "gmx/log.h"
@@ -121,6 +122,8 @@ namespace gmx::client
 			int isAlphaTestedSlot = 0;
 			int vertexFormatSlot = 0;
 			int getPropertyFlagSlot = 0;
+			int findVarSlot = 0;
+			int varFloatSlot = 0;
 			int findTextureSlot = 0;
 			int textureAddRefSlot = 0;
 			int textureIsErrorSlot = 0;
@@ -177,6 +180,8 @@ namespace gmx::client
 			take(layout.isAlphaTestedSlot, sites::IsAlphaTestedSlot);
 			take(layout.vertexFormatSlot, sites::VertexFormatSlot);
 			take(layout.getPropertyFlagSlot, sites::GetPropertyFlagSlot);
+			take(layout.findVarSlot, sites::FindVarSlot);
+			take(layout.varFloatSlot, sites::VarFloatSlot);
 			take(layout.findTextureSlot, sites::FindTextureSlot);
 			take(layout.textureAddRefSlot, sites::TextureAddRefSlot);
 			take(layout.textureIsErrorSlot, sites::TextureIsErrorSlot);
@@ -291,6 +296,7 @@ namespace gmx::client
 		/// A material that glows. Held for as long as what's drawn with it
 		struct GlowLook
 		{
+			void* material = nullptr;
 			world::Glow keys;
 			world::GlowMask mask;
 			/// The material system's texture, and the device's for it
@@ -1703,11 +1709,11 @@ namespace gmx::client
 			return material.opaque && !material.glow ? colour | 0xFF000000u : colour;
 		}
 
-		/// A sweep's, a far off box's with FarGlow::above there
+		/// A sweep's, whose alpha is its wall's number and never lets anything through, a far off box's with FarGlow::above there
 		std::uint32_t ColourOf(const Graphics& graphics, const SweepMaterial& material, const gmxsweep::Vertex& in)
 		{
 			if (!material.flat || graphics.farGlows.empty())
-				return ColourOf(material, in.colour);
+				return material.glow && material.glow->numbered ? in.colour : in.colour | 0xFF000000u;
 			return (in.colour & 0xFFFFFFu) | static_cast<std::uint32_t>(world::ReadFarGlow(in.uv, in.colour).above) << 24;
 		}
 
@@ -2921,6 +2927,7 @@ namespace gmx::client
 			}
 			Virtual<void (*)(void*)>(texture, layout.textureAddRefSlot)(texture);
 			auto look = std::make_unique<GlowLook>();
+			look->material = material;
 			look->keys = std::move(*keys);
 			look->mask = *mask;
 			look->texture = texture;
@@ -2930,10 +2937,13 @@ namespace gmx::client
 			return looks.back().get();
 		}
 
-		/// How many of a group's windows are lit
-		float GlowAmount(const world::Glow&)
+		/// How many of a material's windows are lit, as it says this moment
+		float GlowAmount(const GlowLook& look)
 		{
-			return HostNow().GlowAmount();
+			bool found = false;
+			auto* var = Virtual<void* (*)(void*, const char*, bool*, bool)>(look.material, layout.findVarSlot)(look.material, "$gmx_glowamount", &found, false);
+			const float amount = found && var ? Virtual<float (*)(void*)>(var, layout.varFloatSlot)(var) : 1.0f;
+			return std::clamp(amount, 0.0f, 1.0f) * HostNow().GlowAmount();
 		}
 
 		GmxGlowConstants GlowConstants(const GlowLook& look)
@@ -2941,7 +2951,7 @@ namespace gmx::client
 			GmxGlowConstants out{};
 			for (std::size_t i = 0; i < 3; ++i)
 				out.colour[i] = look.keys.tint[i] * look.keys.brightness;
-			out.colour[3] = GlowAmount(look.keys);
+			out.colour[3] = GlowAmount(look);
 			out.windows[0] = look.mask.windows[0];
 			out.windows[1] = look.mask.windows[1];
 			out.windows[2] = look.numbered ? 1.0f : 0.0f;
@@ -2959,8 +2969,10 @@ namespace gmx::client
 			GmxGlowConstants out{};
 			for (std::size_t k = 1; k < looks.size(); ++k)
 			{
+				const auto& keys = looks[k]->keys;
+				const float bright = keys.brightness * keys.farShare * GlowAmount(*looks[k]);
 				for (std::size_t i = 0; i < 3; ++i)
-					out.farGlow[k][i] = looks[k]->mask.mean[i] * looks[k]->keys.tint[i] * looks[k]->keys.brightness * looks[k]->keys.farShare * GlowAmount(looks[k]->keys);
+					out.farGlow[k][i] = looks[k]->mask.mean[i] * keys.tint[i] * bright;
 			}
 			return out;
 		}
@@ -4586,8 +4598,7 @@ namespace gmx::client
 					for (const auto& batch : batches)
 					{
 						const auto& material = state_.graphics->sweepMaterials[batch.material];
-						const Glowing glowing(*state_.graphics, material);
-						Draw(material.material, material.carrier, whole, batch.first, batch.count);
+						Draw(material.material, material.carrier, whole, batch.first, batch.count, &material);
 					}
 				};
 				bool culled;
@@ -4627,29 +4638,31 @@ namespace gmx::client
 				{
 					if (byMaterial_[m].empty())
 						continue;
-					std::optional<Glowing> glowing;
-					if (glows_)
-						glowing.emplace(*state_.graphics, materials[m]);
-					Draw(materials[m].material, materials[m].carrier, std::move(byMaterial_[m]));
+					Draw(materials[m].material, materials[m].carrier, std::move(byMaterial_[m]), glows_ ? &materials[m] : nullptr);
 				}
 				depth_.clear();
 				byMaterial_.clear();
 			}
 
 		private:
-			void Draw(void* material, void* carrier, std::vector<GmxWorldDraw> list)
+			/// glows: how it does, null for not at all
+			void Draw(void* material, void* carrier, std::vector<GmxWorldDraw> list, const SweepMaterial* glows = nullptr)
 			{
 				std::ranges::sort(list, {}, [](const GmxWorldDraw& draw) { return std::tuple(draw.block, draw.wide, draw.bump); });
 				auto count = list.size();
-				Draw(material, carrier, std::make_shared<const std::vector<GmxWorldDraw>>(std::move(list)), 0, count);
+				Draw(material, carrier, std::make_shared<const std::vector<GmxWorldDraw>>(std::move(list)), 0, count, glows);
 			}
 
-			void Draw(void* material, void* carrier, std::shared_ptr<const std::vector<GmxWorldDraw>> draws, std::size_t first, std::size_t count)
+			void Draw(void* material, void* carrier, std::shared_ptr<const std::vector<GmxWorldDraw>> draws, std::size_t first, std::size_t count, const SweepMaterial* glows)
 			{
 				auto* c = context_;
 				Virtual<void (*)(void*, void*, void*)>(c, layout.bindSlot)(c, material, nullptr);
 				if (material != state_.writeZ)
 					BindLight(state_, c, material, NoPage);
+				// its proxies have run
+				std::optional<Glowing> glowing;
+				if (glows)
+					glowing.emplace(*state_.graphics, *glows);
 				auto offset = eye_ - frame_;
 				Virtual<void (*)(void*)>(c, layout.pushMatrixSlot)(c);
 				Virtual<void (*)(void*, float, float, float)>(c, layout.translateSlot)(c, static_cast<float>(offset.x), static_cast<float>(offset.y),
@@ -4733,13 +4746,14 @@ namespace gmx::client
 				else
 					world[{mesh.place, mesh.material}].push_back(draw);
 			}
-			auto drawWorld = [&](int placeId, void* material, void* carrier, std::vector<GmxWorldDraw>& list) {
+			auto drawWorld = [&](int placeId, void* material, void* carrier, std::vector<GmxWorldDraw>& list, const GlowLook* glow) {
 				std::ranges::sort(list, {}, [](const GmxWorldDraw& draw) { return std::tuple(draw.block, draw.wide, draw.bump); });
 				auto matrix = live.places.at(placeId).matrix;
 				matrix.SetOrigin(eye - frame);
 				Virtual<void (*)(void*, void*, void*)>(c, layout.bindSlot)(c, material, nullptr);
 				if (material != state.writeZ)
 					BindLight(state, c, material, NoPage);
+				const Glowing glowing(glow);
 				Virtual<void (*)(void*)>(c, layout.pushMatrixSlot)(c);
 				const auto rows = Rows(matrix);
 				Virtual<void (*)(void*, const ViewMatrix*)>(c, layout.loadMatrixSlot)(c, &rows);
@@ -4761,12 +4775,11 @@ namespace gmx::client
 			};
 			const auto carrier = std::ranges::find_if(live.materials, [](const auto& each) { return each.second.carrier != nullptr; });
 			for (auto& [place, list] : depth)
-				drawWorld(place, state.writeZ, carrier->second.carrier, list);
+				drawWorld(place, state.writeZ, carrier->second.carrier, list, nullptr);
 			for (auto& [key, list] : world)
 			{
 				const auto& material = live.materials.at(*key.second);
-				const Glowing glowing(depthOnly ? nullptr : material.glow);
-				drawWorld(key.first, material.material, material.carrier, list);
+				drawWorld(key.first, material.material, material.carrier, list, depthOnly ? nullptr : material.glow);
 			}
 			std::ranges::sort(own, {}, [](const LiveMesh* mesh) { return mesh->material; });
 			for (const auto* mesh : own)

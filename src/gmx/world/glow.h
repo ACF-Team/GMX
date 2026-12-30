@@ -20,7 +20,8 @@
 //	"$gmx_glowfar"        how much of that is left once a building's too far off for windows and only a box: 1 (the default) for
 //	                      as much light as its windows gave, 0 for none
 //	"$gmx_glowlight"      how far its light reaches, in units. 0 (the default) for one that gives off none
-//	"$gmx_glowgroup"      the name it's switched by. Without one it's always on
+//	"$gmx_glowamount"     how many of its windows are lit, 0 to 1 (the default). Read as it's drawn: a material proxy or
+//	                      Lua can change it
 // The mask's mips have to be made in linear light, or it's darker from afar than from near.
 // It's LightmappedGeneric's, on what GMX draws: buildings, meshes, roads and signs. The engine draws a stock map's walls, and
 // the game's shader has no texture there for it. Models have Valve's own $selfillummask
@@ -35,7 +36,6 @@ namespace gmx::world
 		float brightness = 1.0f;
 		float farShare = 1.0f;
 		float light = 0.0f;
-		std::string group;
 	};
 
 	/// Nullopt for a material that doesn't glow

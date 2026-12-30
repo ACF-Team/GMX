@@ -1,5 +1,6 @@
 #include "gmx/level/level.h"
 #include "gmx/level/level_trace.h"
+#include "gmx/level/surface_patches.h"
 #include "gmx/partition/spatial_grid.h"
 #include "level/test_level.h"
 
@@ -494,4 +495,63 @@ TEST(LevelTrace, SameAsAPlainTraceOnRandomMaps)
 	EXPECT_GT(solids, 500);
 	EXPECT_GT(misses, 500);
 	std::printf("%d hits, %d start solid, %d misses\n", hits, solids, misses);
+}
+
+// Shadows and decals take the surfaces near them, found by their boxes: against looking at every triangle
+TEST(SurfacePatches, SameAsAPlainSearchOnRandomMaps)
+{
+	constexpr std::array<std::array<std::int32_t, 3>, 3> places{{{0, 0, 0}, {37, -12, 3}, {1048575, -1048576, 5000}}};
+	std::size_t found = 0;
+	int empty = 0;
+	for (int seed = 0; seed < Seeds(); ++seed)
+	{
+		Random random(static_cast<std::uint64_t>(seed) + 1);
+		auto loaded = gmx::level::Level::Load("test", RandomMap(random, places[static_cast<std::size_t>(seed) % places.size()]));
+		ASSERT_TRUE(loaded.has_value()) << (loaded ? "" : loaded.error());
+		const auto& level = **loaded;
+		const auto& tile = level.tiles[0];
+		const auto corner = level.Corner(tile);
+		for (int i = 0; i < 400; ++i)
+		{
+			const auto middle = corner + Vector3d{random.In(-Room, 2 * Room), random.In(-Room, 2 * Room), random.In(-Room, 2 * Room)};
+			const Vector3d half{random.In(0, 1) * random.In(0, 600), random.In(0, 1) * random.In(0, 600), random.In(0, 1) * random.In(0, 600)};
+			const gmx::partition::Bounds box{middle - half, middle + half};
+			std::vector<Vector3d> plain;
+			for (std::uint32_t m = 0; m < tile.meshCount; ++m)
+			{
+				const auto& mesh = level.meshes[tile.meshFirst + m];
+				if (mesh.flags & gmxmap::MeshTranslucent)
+					continue;
+				for (std::uint32_t t = 0; t + 2 < mesh.indexCount; t += 3)
+				{
+					std::array<Vector3d, 3> triangle;
+					gmx::partition::Bounds bounds{{1e300, 1e300, 1e300}, {-1e300, -1e300, -1e300}};
+					for (std::uint32_t k = 0; k < 3; ++k)
+					{
+						const auto& v = level.shapeVertices[mesh.vertexFirst + level.indices[mesh.indexFirst + t + k]];
+						triangle[k] = corner + Vector3d{v.position[0], v.position[1], v.position[2]};
+						for (std::size_t axis = 0; axis < 3; ++axis)
+						{
+							bounds.min[axis] = std::min(bounds.min[axis], triangle[k][axis]);
+							bounds.max[axis] = std::max(bounds.max[axis], triangle[k][axis]);
+						}
+					}
+					if (gmx::partition::Overlaps(bounds, box))
+						plain.insert(plain.end(), triangle.begin(), triangle.end());
+				}
+			}
+			// not cut, and whichever way they face
+			std::vector<Vector3d> ours;
+			for (const auto& patch : gmx::level::ClipSurfaces(level, {}, box, {}, {0, 0, 1}, -2.0))
+			{
+				for (const auto& vertex : patch.vertices)
+					ours.push_back(vertex.position);
+			}
+			ASSERT_TRUE(ours == plain) << "map " << seed << " box " << i << ": " << ours.size() / 3 << " triangles for " << plain.size() / 3;
+			found += plain.size() / 3;
+			empty += plain.empty();
+		}
+	}
+	EXPECT_GT(found, 1000u);
+	EXPECT_GT(empty, 50);
 }

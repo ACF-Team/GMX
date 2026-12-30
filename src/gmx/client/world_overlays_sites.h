@@ -22,4 +22,6 @@ namespace gmx::client::sites
 	/// +0xd8 from client.dll 0x18012c54d)
 	inline constexpr Value<int> FindVarSlot = Value<int>("IMaterial::FindVar slot").With(Windows64, 11);
 	inline constexpr Value<int> VarFloatSlot = Value<int>("IMaterialVar::GetFloatValueInternal slot").With(Windows64, 27);
+	/// What ColorModulate set, a shadow material's own colour (materialsystem.dll 0x18000e660)
+	inline constexpr Value<int> ColorModulationSlot = Value<int>("IMaterial::GetColorModulation slot").With(Windows64, 45);
 }

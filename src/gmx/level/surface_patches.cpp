@@ -26,10 +26,51 @@ namespace gmx::level
 		{
 			for (std::size_t axis = 0; axis < 3; ++axis)
 			{
-				if (std::max({a[axis], b[axis], c[axis]}) < box.min[axis] || std::min({a[axis], b[axis], c[axis]}) > box.max[axis])
+				if (std::max(std::max(a[axis], b[axis]), c[axis]) < box.min[axis] || std::min(std::min(a[axis], b[axis]), c[axis]) > box.max[axis])
 					return false;
 			}
 			return true;
+		}
+
+		/// A triangle soup's triangles reaching into the box, by their first index. position(i) is where the i-th index's vertex
+		/// is, from corner. runs and parts are its boxes (triangle_boxes.h), null without
+		template <class PositionAt, class Fn>
+		void ForEachSoupTriangle(const partition::Bounds& box, const math::Vector3d& corner, std::uint32_t indexCount, const TriangleBox* runs,
+			const TriangleBox* parts, PositionAt&& position, Fn&& fn)
+		{
+			// the box from the corner in floats, a little bigger
+			float low[3], high[3];
+			for (std::size_t axis = 0; axis < 3; ++axis)
+			{
+				low[axis] = static_cast<float>(box.min[axis] - corner[axis]) - 1.0f;
+				high[axis] = static_cast<float>(box.max[axis] - corner[axis]) + 1.0f;
+			}
+			auto outside = [&](const TriangleBox& b) {
+				return b.max[0] < low[0] || b.max[1] < low[1] || b.max[2] < low[2] || b.min[0] > high[0] || b.min[1] > high[1] || b.min[2] > high[2];
+			};
+			auto at = [&](std::uint32_t i) {
+				const auto* p = position(i);
+				return corner + math::Vector3d{p[0], p[1], p[2]};
+			};
+			// a part at a time, the runs in between
+			const std::uint32_t triangles = indexCount / 3;
+			for (std::uint32_t first = 0; first < triangles; first += TrianglesPerPart)
+			{
+				if (runs && first % TrianglesPerRun == 0 && outside(runs[first / TrianglesPerRun]))
+				{
+					first += TrianglesPerRun - TrianglesPerPart;
+					continue;
+				}
+				if (parts && outside(parts[first / TrianglesPerPart]))
+					continue;
+				const std::uint32_t end = std::min(triangles, first + TrianglesPerPart);
+				for (std::uint32_t t = first; t < end; ++t)
+				{
+					const math::Vector3d a = at(t * 3), b = at(t * 3 + 1), c = at(t * 3 + 2);
+					if (Overlaps(box, a, b, c))
+						fn(t * 3, a, b, c);
+				}
+			}
 		}
 
 		/// Each triangle reaching into the box: its corners, front, page and bumped map width
@@ -58,6 +99,18 @@ namespace gmx::level
 					if (light && meshIndex < light->meshes.size())
 						place = light->meshes[meshIndex];
 					auto [width, height] = pageSize(place.page);
+					// which ones first, by what traces have of it: the rest is packed
+					thread_local std::vector<std::uint32_t> reaching;
+					reaching.clear();
+					const bool boxes = (mesh.flags & gmxmap::MeshCollides) && meshIndex < level.meshRuns.size();
+					const auto run = boxes ? level.meshRuns[meshIndex] : 0;
+					ForEachSoupTriangle(
+						box, corner, mesh.indexCount, boxes ? level.triangleRuns.data() + run : nullptr,
+						boxes ? level.triangleParts.data() + std::size_t{run} * PartsPerRun : nullptr,
+						[&](std::uint32_t i) { return level.shapeVertices[mesh.vertexFirst + level.indices[mesh.indexFirst + i]].position; },
+						[&](std::uint32_t first, const math::Vector3d&, const math::Vector3d&, const math::Vector3d&) { reaching.push_back(first); });
+					if (reaching.empty())
+						continue;
 					thread_local std::vector<gmxmap::Vertex> vertices;
 					thread_local std::vector<std::uint16_t> indices;
 					level.MeshGeometry(meshIndex, false, vertices, indices);
@@ -71,11 +124,9 @@ namespace gmx::level
 						out.lightmap[1] = static_cast<float>((place.y + v.luxel[1]) / height);
 						return out;
 					};
-					for (std::uint32_t i = 0; i + 2 < mesh.indexCount; i += 3)
+					for (const auto i : reaching)
 					{
 						auto a = at(i), b = at(i + 1), c = at(i + 2);
-						if (!Overlaps(box, a.position, b.position, c.position))
-							continue;
 						fn(a, b, c, FrontOf(a.position, b.position, c.position), place.page, place.mapWidth, width);
 					}
 				}
@@ -85,20 +136,17 @@ namespace gmx::level
 			level.sweeps.ForEachCellTouching(box, [&](std::uint32_t cell) {
 				auto built = level.sweeps.Built(cell);
 				std::uint32_t under = gmxmap::NoIndex;
-				for (const auto& part : built->parts)
+				for (std::size_t p = 0; p < built->parts.size(); ++p)
 				{
+					const auto& part = built->parts[p];
 					if (part.material < level.materials.size() && (level.materials[part.material].flags & gmxmap::MaterialTranslucent))
 						continue;
-					for (std::size_t i = 0; i + 2 < part.indices.size(); i += 3)
-					{
+					const auto* boxes = p < built->boxes.size() && !built->boxes[p].runs.empty() ? &built->boxes[p] : nullptr;
+					auto add = [&](std::uint32_t, const math::Vector3d& a, const math::Vector3d& b, const math::Vector3d& c) {
 						Corner corners[3];
-						for (int k = 0; k < 3; ++k)
-						{
-							const auto& v = built->vertices[part.indices[i + k]];
-							corners[k].position = built->corner + math::Vector3d{v.position[0], v.position[1], v.position[2]};
-						}
-						if (!Overlaps(box, corners[0].position, corners[1].position, corners[2].position))
-							continue;
+						corners[0].position = a;
+						corners[1].position = b;
+						corners[2].position = c;
 						LightPlace place;
 						int width = 1;
 						under = GroundLightAt(level, (corners[0].position + corners[1].position + corners[2].position) / 3.0, under).chunk;
@@ -117,7 +165,10 @@ namespace gmx::level
 						}
 						fn(corners[0], corners[1], corners[2], FrontOf(corners[0].position, corners[1].position, corners[2].position), place.page,
 							place.mapWidth, width);
-					}
+					};
+					ForEachSoupTriangle(
+						box, built->corner, static_cast<std::uint32_t>(part.indices.size()), boxes ? boxes->runs.data() : nullptr,
+						boxes ? boxes->parts.data() : nullptr, [&](std::uint32_t i) { return built->vertices[part.indices[i]].position; }, add);
 				}
 			});
 

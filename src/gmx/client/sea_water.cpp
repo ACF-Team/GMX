@@ -28,6 +28,7 @@ namespace gmx::client
 {
 	"$abovewater" 1
 	"$surfaceprop" "water"
+	"$fogcolor" "{0 0 0}"
 	"$reflecttexture" "_rt_WaterReflection"
 	"$reflectentities" 1
 })";

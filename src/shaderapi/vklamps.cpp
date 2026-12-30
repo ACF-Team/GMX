@@ -42,6 +42,9 @@ static const float GLOW_LIGHT = 16.0f;
 static const uint32_t LAMP_VIEWS = 256, LAMP_VIEW_SIZE = 1024;
 static_assert( LAMP_WIDER == 2 && GMX_LIGHT_FINE_REACH == LAMP_TEXEL * LAMP_TEXELS / 2 * ( 1 << ( GMX_LIGHT_FINE_SQUARES - 1 ) ) );
 static const VkFormat LAMP_FORMAT = VK_FORMAT_R16G16B16A16_SFLOAT;
+// Heights are the map's own: a half has only 32 units a step from 32768 on, and ends at 65504
+static const VkFormat LAMP_HEIGHT_FORMAT = VK_FORMAT_R32G32_SFLOAT;
+static const VkFormat LAMP_SUM_FORMATS[3] = { LAMP_FORMAT, LAMP_FORMAT, LAMP_HEIGHT_FORMAT };
 static_assert( sizeof( GmxLamps_t ) <= LAMP_VIEW_SIZE );
 
 // lamps.glsl's
@@ -197,14 +200,14 @@ bool CVkDevice::InitLamps()
 	if ( m_bLampsTried )
 		return m_LampPipeline && m_GlowWallPipeline;
 	m_bLampsTried = true;
-	for ( AirImage_t &sums : m_LampSums )
+	for ( int i = 0; i < ARRAYSIZE( LAMP_SUM_FORMATS ); i++ )
 	{
-		if ( !MakeAirImage( sums, VK_IMAGE_VIEW_TYPE_2D, LAMP_FORMAT, LAMP_TEXELS + 2, LAMP_TEXELS + 2, 1, 1, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT ) )
+		if ( !MakeAirImage( m_LampSums[i], VK_IMAGE_VIEW_TYPE_2D, LAMP_SUM_FORMATS[i], LAMP_TEXELS + 2, LAMP_TEXELS + 2, 1, 1, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT ) )
 			return false;
 	}
 	if ( !MakeAirImage( m_LampLight, VK_IMAGE_VIEW_TYPE_2D_ARRAY, LAMP_FORMAT, LAMP_TEXELS, LAMP_TEXELS, 1, GMX_LAMP_SQUARES ) ||
 		!MakeAirImage( m_LampFrom, VK_IMAGE_VIEW_TYPE_2D_ARRAY, LAMP_FORMAT, LAMP_TEXELS, LAMP_TEXELS, 1, GMX_LAMP_NEAR ) ||
-		!MakeAirImage( m_LampHigh, VK_IMAGE_VIEW_TYPE_2D_ARRAY, VK_FORMAT_R16G16_SFLOAT, LAMP_TEXELS, LAMP_TEXELS, 1, GMX_LAMP_NEAR ) )
+		!MakeAirImage( m_LampHigh, VK_IMAGE_VIEW_TYPE_2D_ARRAY, LAMP_HEIGHT_FORMAT, LAMP_TEXELS, LAMP_TEXELS, 1, GMX_LAMP_NEAR ) )
 		return false;
 	if ( !InitLampShadows() )
 		Warning( "vk13: lamps throw no shadows, their maps couldn't be made\n" );
@@ -285,10 +288,9 @@ VkPipeline CVkDevice::LampPipeline( const uint32_t *pVertex, size_t nVertex, con
 	VkPipelineDynamicStateCreateInfo dy = { VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO };
 	dy.dynamicStateCount = ARRAYSIZE( dyn );
 	dy.pDynamicStates = dyn;
-	const VkFormat formats[3] = { LAMP_FORMAT, LAMP_FORMAT, LAMP_FORMAT };
 	VkPipelineRenderingCreateInfo rci = { VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO };
-	rci.colorAttachmentCount = ARRAYSIZE( formats );
-	rci.pColorAttachmentFormats = formats;
+	rci.colorAttachmentCount = ARRAYSIZE( LAMP_SUM_FORMATS );
+	rci.pColorAttachmentFormats = LAMP_SUM_FORMATS;
 	VkGraphicsPipelineCreateInfo gci = { VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO };
 	gci.pNext = &rci;
 	gci.stageCount = 2;

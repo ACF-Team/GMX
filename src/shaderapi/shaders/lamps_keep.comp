@@ -5,10 +5,10 @@ layout( local_size_x = 8, local_size_y = 8 ) in;
 
 layout( set = 0, binding = 0, rgba16f ) uniform readonly image2D light;
 layout( set = 0, binding = 1, rgba16f ) uniform readonly image2D from;
-layout( set = 0, binding = 2, rgba16f ) uniform readonly image2D high;
+layout( set = 0, binding = 2, rg32f ) uniform readonly image2D high;
 layout( set = 0, binding = 3, rgba16f ) uniform writeonly image2DArray keptLight;
 layout( set = 0, binding = 4, rgba16f ) uniform writeonly image2DArray keptFrom;
-layout( set = 0, binding = 5, rg16f ) uniform writeonly image2DArray keptHigh;
+layout( set = 0, binding = 5, rg32f ) uniform writeonly image2DArray keptHigh;
 
 layout( push_constant ) uniform Constants
 {
@@ -22,7 +22,7 @@ layout( push_constant ) uniform Constants
 };
 
 const vec3 LUMINANCE = vec3( 0.2126, 0.7152, 0.0722 );
-// lamps.frag has heights in so many units
+// gmx_lamps.slang's GMX_LAMP_HEIGHT
 const float HEIGHT = 64.0;
 
 void main()
@@ -34,7 +34,8 @@ void main()
 	const ivec2 at = start + call;
 	const ivec3 into = ivec3( ( to + call ) & ( imageSize( keptLight ).xy - 1 ), square );
 	vec4 here = imageLoad( light, at );
-	vec4 heights = here, ways = imageLoad( from, at ), overs = imageLoad( high, at );
+	vec4 ways = imageLoad( from, at );
+	vec2 heights = imageLoad( high, at ).xy;
 	float bright = dot( here.rgb, LUMINANCE );
 	// many together aren't more than half again as bright as one
 	const float more = bright / brightest - 1.0;
@@ -43,15 +44,18 @@ void main()
 	if ( bright < 1e-5 )
 	{
 		// dark, but its light and its neighbours' are read as one
-		heights = ways = overs = vec4( 0.0 );
+		vec4 all = vec4( 0.0 );
+		ways = vec4( 0.0 );
+		heights = vec2( 0.0 );
 		for ( int i = 0; i < 9; i++ )
 		{
 			const ivec2 beside = at + ivec2( i % 3, i / 3 ) - 1;
-			heights += imageLoad( light, beside );
+			all += imageLoad( light, beside );
 			ways += imageLoad( from, beside );
-			overs += imageLoad( high, beside );
+			heights += imageLoad( high, beside ).xy;
 		}
-		bright = dot( heights.rgb, LUMINANCE );
+		here.a = all.a;
+		bright = dot( all.rgb, LUMINANCE );
 	}
 	if ( bright < 1e-5 )
 	{
@@ -63,10 +67,10 @@ void main()
 		}
 		return;
 	}
-	const float foot = heights.a / bright * HEIGHT, over = overs.x / bright * HEIGHT, aside = overs.y / bright;
+	const float foot = heights.x / bright, over = heights.y / bright, aside = here.a / bright;
 	if ( far != 0 )
 	{
-		imageStore( keptLight, into, vec4( here.rgb, foot + over + slack ) );
+		imageStore( keptLight, into, vec4( here.rgb, ( foot + over + slack ) / HEIGHT ) );
 		return;
 	}
 	// without how it falls to the side, which goes by height

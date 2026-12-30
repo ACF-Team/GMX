@@ -13,9 +13,9 @@ layout( location = 2 ) flat in uint kind;
 layout( location = 3 ) flat in vec2 front;
 layout( location = 4 ) flat in int whole;
 
-layout( location = 0 ) out vec4 light;	// rgb on what faces up, w where the lamp's foot is, times how bright that is
+layout( location = 0 ) out vec4 light;	// rgb on what faces up, w what walls get in all, times how bright that is
 layout( location = 1 ) out vec4 from;	// on walls that face along x, against it, along y and against it
-layout( location = 2 ) out vec4 high;	// x how high the lamp is, the same way, y what walls get in all
+layout( location = 2 ) out vec2 high;	// x where the lamp's foot is, y how high it is over that, the same way
 
 // world/lamp_light.cpp's Shine
 float Shine( vec2 at, float up, Kind k )
@@ -58,7 +58,7 @@ void main()
 		}
 	}
 	float bright = dot( colour, vec3( 0.2126, 0.7152, 0.0722 ) );
-	light = vec4( min( colour * up, vec3( 6e4 ) ), bright * up * heights.x * ( 1.0 / 64.0 ) );
+	light = vec4( min( colour * up, vec3( 6e4 ) ), bright * walls );
 	from = max( vec4( way.x, -way.x, way.y, -way.y ), 0.0 ) * bright;
-	high = vec4( up * heights.y * ( 1.0 / 64.0 ), walls, 0.0, 0.0 ) * bright;
+	high = heights * ( bright * up );
 }

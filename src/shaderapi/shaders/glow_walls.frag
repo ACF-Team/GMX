@@ -15,7 +15,7 @@ layout( location = 4 ) flat in float reach;
 
 layout( location = 0 ) out vec4 light;
 layout( location = 1 ) out vec4 from;
-layout( location = 2 ) out vec4 over;
+layout( location = 2 ) out vec2 high;
 
 // How far from a wall its windows can be told apart, in units
 const float WINDOWS_END = 700.0;
@@ -152,7 +152,7 @@ void main()
 	// as from a lamp: near a high wall what counts is its lower part. It lights what's higher than itself too
 	const float middle = clamp( ( w.low + min( w.high, w.low + 2.0 * away + 64.0 ) ) * 0.5, 32.0, 4096.0 ), aside = min( away / middle, 3.0 );
 	way = whole > 0.0 ? vec2( 0.0 ) : ( along * way.x + outward * way.y ) * aside;
-	light = vec4( sum, bright * ( w.foot + base ) * ( 1.0 / 64.0 ) );
+	light = vec4( sum, bright * aside );
 	from = max( vec4( way.x, -way.x, way.y, -way.y ), 0.0 ) * bright;
-	over = vec4( ( middle + 0.5 * reach ) * ( 1.0 / 64.0 ), aside, 0.0, 0.0 ) * bright;
+	high = vec2( w.foot + base, middle + 0.5 * reach ) * bright;
 }

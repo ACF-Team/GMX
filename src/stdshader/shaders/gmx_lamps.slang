@@ -23,8 +23,9 @@
 									// xy which way its front is, z how high it is over the ground, w how much its shadows show.
 									// x the tangent its map goes to, y how far down it goes, z how wide its light is
 };
-// The squares from GMX_LAMP_NEAR on are for what's far off: rgb the light on what faces up, w where the lamps' heads are. The
-// others have rgb the light without how it falls to the side, w how far to the side it comes from over how high the lamp is, squared
+// The squares from GMX_LAMP_NEAR on are for what's far off: rgb the light on what faces up, w where the lamps' heads are,
+// over GMX_LAMP_HEIGHT. The others have rgb the light without how it falls to the side, w how far to the side it comes from over
+// how high the lamp is, squared
 [[vk::binding( 1, 1 )]] Sampler2DArray gmx_lampLight;
 // How much of it walls get that face along x, against it, along y and against it
 [[vk::binding( 2, 1 )]] Sampler2DArray gmx_lampFrom;
@@ -35,6 +36,8 @@
 
 #define GMX_LAMP_SQUARES 9
 #define GMX_LAMP_NEAR 3
+// A half ends at 65504, and a map can have towns higher than that
+#define GMX_LAMP_HEIGHT 64.0
 // How far from the first one's middle the next one has taken over, in units: 205 of its texels
 #define GMX_LAMP_REACH 13120.0
 // A texel of a shadow map, over its width
@@ -156,7 +159,7 @@ float3 GmxLampLightOn( int square, float3 position, float3 normal, bool soft )
 	light.rgb *= share;
 	// walls get what they do on average, and nothing's lit from much higher than the lamps
 	if ( square >= GMX_LAMP_NEAR )
-		return light.rgb * ( saturate( ( light.w - high ) * ( 1.0 / 200.0 ) ) * ( 0.46 + 0.54 * saturate( normal.z ) ) );
+		return light.rgb * ( saturate( ( light.w * GMX_LAMP_HEIGHT - high ) * ( 1.0 / 200.0 ) ) * ( 0.46 + 0.54 * saturate( normal.z ) ) );
 	float2 lamp = gmx_lampHigh.SampleLevel( at, 0.0 ).xy;
 	// how far under the lamps' heads, 1 at their feet: from nearer they're further to the side. Well under their feet there's a
 	// bridge or the ground in between

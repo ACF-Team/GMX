@@ -84,8 +84,6 @@ static std::string Float( float f )
 }
 
 
-// d3d9's math, where it differs from glsl's
-// dx9.slang's GmxAir
 static_assert( GMX_LAMP_SQUARES == 9 && GMX_LAMP_NEAR == 3 && GMX_LAMP_SHADOWS == 8 && GMX_LAMP_SHADOW_TEXELS == 1024,
 	"DXSO_LAMPS and gmx_lamps.slang have them written out" );
 static const char *DXSO_LAMPS = R"(
@@ -186,6 +184,8 @@ vec4 lamps_at(vec4 at)
 }
 )";
 
+// d3d9's math, where it differs from glsl's
+// dx9.slang's GmxAir
 static const char *DXSO_AIR = R"(
 vec3 air_film(vec3 light)
 {

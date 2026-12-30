@@ -7,7 +7,8 @@
 //		"treerules" "trees.txt"  "canopy" { "file" "c.tif" } ...
 //		"lamprules" "lamps.txt"  "lamps" { "file" "d.osm" } ...  "groundrules" "ground.txt" }
 // The building rules' file has a gmx_building_style for each of its "style" chunks too, which goes into the map,
-// and the tree and lamp rules' a gmx_foliage for each of their "foliage" chunks.
+// and the tree and lamp rules' a gmx_foliage for each of their "foliage" chunks. The lamp rules' "light" chunks are the lights its
+// "lights" name.
 // "map" is the editor's (.gmxmap) or a .vmf. What was changed or deleted by hand in the editor's since the last import stays so.
 // gmximport -take <map.gmxmap> <x.vmf>: the map's ground and settings, for other programs that make things
 // gmximport -put <x.vmf> <map.gmxmap> [-all]: what they made, back in the map. -all: the last time made everything in it
@@ -1498,6 +1499,7 @@ int main( int argc, char **argv )
 		putEntities( buildingsFile, "style", "gmx_building_style", "190 160 110", "generated=buildingstyle" );
 		putEntities( treesFile, "foliage", "gmx_foliage", "96 150 80", "generated=foliage" );
 		putEntities( lampsFile, "foliage", "gmx_foliage", "220 200 120", "generated=foliage" );
+		putEntities( lampsFile, "light", "light", "220 200 120", "generated=foliage" );
 		double x = 0.0, y = 0.0;
 		if ( !grounds.empty() )
 			x = grounds[0].x0 + grounds[0].stepX * ( grounds[0].nPointsX - 1.0 ) * 0.5, y = grounds[0].y0 + grounds[0].stepY * ( grounds[0].nPointsY - 1.0 ) * 0.5;

@@ -2741,7 +2741,12 @@ namespace
 		GmxcTakeLiquids( objects, []( const std::string &name, GmxcLiquidMaterial &out ) {
 			const int contents = textureref[FindMiptex( NormalizedPath( name.c_str() ).c_str() )].contents & ( CONTENTS_WATER | CONTENTS_SLIME );
 			if ( !contents )
+			{
+				bool found = false;
+				const MaterialSystemMaterial_t handle = FindMaterial( NormalizedPath( name.c_str() ).c_str(), &found, false );
+				out.water = found && !V_strnicmp( GetMaterialShaderName( handle ), "Water", 5 );
 				return false;
+			}
 			out = { MaterialOf( name ).index, BottomOf( name ), contents & CONTENTS_SLIME ? (std::uint32_t)CONTENTS_SLIME : (std::uint32_t)CONTENTS_WATER };
 			return true;
 		}, []( int curve ) {

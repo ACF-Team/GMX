@@ -110,12 +110,19 @@ void GmxcTakeLiquids( GmxcObjects &objects, const std::function<bool( const std:
 		std::optional<int> entity;
 		const auto tiedTo = [&] { return entity ? *entity : *( entity = entityOf( curve.id ) ); };
 		std::vector<hammermesh::Spline> left;
+		const bool meant = std::any_of( curve.settings.begin(), curve.settings.end(), []( const auto &setting ) { return setting.first.rfind( "liquid.", 0 ) == 0; } );
+		bool said = false;
 		for ( std::uint32_t s = 0; s < curve.data.splines.size(); s++ )
 		{
 			const hammermesh::Spline &spline = curve.data.splines[s];
 			GmxcLiquidMaterial look;
 			if ( spline.material >= curve.data.materials.size() || !material( curve.data.materials[spline.material], look ) )
 			{
+				if ( !said && ( meant || look.water || tiedTo() >= 0 ) )
+				{
+					said = true;
+					Warning( "gmxbsp: curve %d isn't a liquid, its material %s has no %%compilewater\n", curve.id, spline.material < curve.data.materials.size() ? curve.data.materials[spline.material].c_str() : "" );
+				}
 				left.push_back( spline );
 				continue;
 			}

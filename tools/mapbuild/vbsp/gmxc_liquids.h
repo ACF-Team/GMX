@@ -19,6 +19,8 @@ struct GmxcLiquidMaterial
 	std::uint32_t surface = 0, under = 0;
 	/// CONTENTS_WATER or CONTENTS_SLIME
 	std::uint32_t contents = 0;
+	/// Water's own shader draws it, also for one that isn't a liquid's
+	bool water = false;
 };
 
 /// Takes the curves that are liquids out of the map's, before the others are made into geometry. material: false for one

@@ -127,6 +127,7 @@ namespace gmx::client
 		ProfileTimer timer(ProfilePart::SunCascades, 0);
 		ProfileGpuTimer gpu(ProfilePart::GpuCascades);
 		auto draw = [&](std::size_t map, bool moves) {
+			++timer.count;
 			const auto from = ViewFrom(near_, *near_.Places()[map].lamp, api->LampShadowSide());
 			QueueOnRenderThread([api, device = device_] { api->BeginLampShadow(device); });
 			std::uint64_t movers = 0;

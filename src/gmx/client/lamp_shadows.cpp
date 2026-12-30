@@ -24,8 +24,10 @@ namespace gmx::client
 	{
 		/// How many maps are drawn again for what stands still in a frame
 		constexpr std::size_t MostStill = 1;
-		/// and for what moves: entities are drawn by Lua once more for each
+		/// and for what moves
 		constexpr std::size_t MostMoves = 2;
+		/// Milliseconds of the main thread's they may take a frame, on average: Lua draws an entity once more for each map it's in
+		constexpr double Budget = 0.3;
 		/// A lamp's own housing is this near to its light, in units
 		constexpr double Housing = 32.0;
 
@@ -128,6 +130,7 @@ namespace gmx::client
 		ProfileGpuTimer gpu(ProfilePart::GpuCascades);
 		auto draw = [&](std::size_t map, bool moves) {
 			++timer.count;
+			const auto began = std::chrono::steady_clock::now();
 			const auto from = ViewFrom(near_, *near_.Places()[map].lamp, api->LampShadowSide());
 			QueueOnRenderThread([api, device = device_] { api->BeginLampShadow(device); });
 			std::uint64_t movers = 0;
@@ -141,17 +144,28 @@ namespace gmx::client
 			// where nothing moved and nothing does, its map is as it was
 			const int kept = moves && !movers && !near_.Places()[map].movers ? -1 : static_cast<int>(map);
 			QueueOnRenderThread([api, kept, from, moves] { api->EndLampShadow(kept, static_cast<float>(from.zNear), static_cast<float>(from.zFar), moves); });
+			left_ -= std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - began).count();
 			return movers;
 		};
-		for (const auto map : near_.StillToDraw(frame_, world, MostStill))
+		left_ = std::min(left_ + Budget, 2.0 * Budget);
+		std::optional<std::size_t> bare;
+		if (left_ > 0.0)
 		{
-			draw(map, false);
-			near_.StillDrawn(map, frame_, world);
+			for (const auto map : near_.StillToDraw(frame_, world, MostStill))
+			{
+				draw(map, false);
+				near_.StillDrawn(map, frame_, world);
+				bare = map;
+			}
 		}
 		const SunWedge wedge(view);
 		auto seen = [&](const math::Vector3d& light, double around) { return !wedge.Misses(light, {around, around, 0.0}, {}, 0.0); };
 		for (const auto map : near_.MovesToDraw(frame_, MostMoves, seen))
-			near_.MovesDrawn(map, frame_, draw(map, true));
+		{
+			// one that was just drawn without them would show it
+			if (left_ > 0.0 || map == bare)
+				near_.MovesDrawn(map, frame_, draw(map, true));
+		}
 		Give();
 	}
 }

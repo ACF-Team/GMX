@@ -13,8 +13,8 @@ struct IDirect3DTexture9;
 // The shadows of the street lamps near the view. The map of their light from above (client/light_above.h) lights everything, and
 // the shaders take a lamp's part of it away where its shadow map has something in between (gmx_lamps.slang). A map looks straight down
 // from the lamp's light, so on level ground its texels are all as big.
-// What stands still, GMX's world, is drawn into a map once. What moves is looked for every few frames, and drawn again every frame
-// while it does. gmx_lamp_shadows is how many lamps have them
+// What stands still, GMX's world, is drawn into a map once. What moves is looked for every few frames, and drawn again while it does,
+// the lamps that light most first, as often as there's time for. gmx_lamp_shadows is how many lamps have them
 
 namespace gmx::client
 {
@@ -44,6 +44,8 @@ namespace gmx::client
 		bool failed_ = false;
 		bool given_ = false;
 		std::uint64_t frame_ = 0;
+		/// Milliseconds of the main thread's there are left to draw with, under 0 for too many used
+		double left_ = 0.0;
 		int resets_ = -1;
 		std::chrono::steady_clock::time_point last_{};
 	};

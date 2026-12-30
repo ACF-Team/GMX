@@ -692,7 +692,14 @@ bool CVkDevice::PrepareDraw( D3DPRIMITIVETYPE type )
 	const bool bGlows = !bDepthOnly && m_pPixelShader->Glows();
 	if ( bGlows && bColor && !bPlain )
 		psVar.glow = m_nGmxGlow;
-	psVar.lamps = m_bLamps && bColor && !bPlain && m_pPixelShader->TakesLamps();
+	if ( m_bLamps && bColor && !bPlain )
+	{
+		psVar.lamps = m_pPixelShader->TakesLamps();
+		if ( m_nLampSampler >= D3DVERTEXTEXTURESAMPLER0 && !m_pVertexShader->IsNative() )
+			vsVar.lamps = m_nLampSampler - D3DVERTEXTEXTURESAMPLER0 + 1;
+		else if ( m_nLampSampler >= 0 && m_nLampSampler < 16 && !m_pPixelShader->IsNative() )
+			psVar.lamps = m_nLampSampler + 1;
+	}
 	VkShaderModule vs = m_pVertexShader->Module( vsVar );
 	VkShaderModule ps = bDepthOnly ? VK_NULL_HANDLE : m_pPixelShader->Module( psVar );
 	if ( !vs || ( !ps && !bDepthOnly ) )

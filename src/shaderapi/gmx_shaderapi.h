@@ -75,6 +75,7 @@ struct GmxLampView
 {
 	double eye[3];
 	double frame[3];			// where the draws' origin is
+	float unit;					// how high a unit is one ahead, over the view's height
 	float amount;				// how many are lit, 0 to 1
 	bool moves;					// the eye's place is the one to keep their light around
 };
@@ -487,4 +488,7 @@ public:
 	virtual void SetLamps( const GmxLampView *view ) = 0;
 	// gmx_lamp_amount
 	virtual float LampAmount() = 0;
+	// Render thread, in order with the drawing: a shader of gmx.dll's own gets their light on what faces up from this sampler,
+	// looked up by a place in the frame, until it's called with -1. Nothing should be bound there: without lamps that's black
+	virtual void LampsForShaders( int sampler ) = 0;
 };

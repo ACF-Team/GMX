@@ -152,7 +152,7 @@ namespace gmx::client
 		Give({});
 	}
 
-	Lamps::Lighting::Lighting(Lamps* lamps, const math::Vector3d& eye, const math::Vector3d& frame, std::uint64_t frameCount, bool water)
+	Lamps::Lighting::Lighting(Lamps* lamps, const math::Vector3d& eye, const math::Vector3d& frame, float unit, std::uint64_t frameCount, bool water)
 	{
 		const float amount = lamps ? HostNow().LampAmount() : 0.0f;
 		if (amount <= 0.0f)
@@ -164,7 +164,7 @@ namespace gmx::client
 			lamps->eye_ = eye;
 			lamps->seen_ = frameCount;
 		}
-		const GmxLampView view{{eye.x, eye.y, eye.z}, {frame.x, frame.y, frame.z}, amount, moves};
+		const GmxLampView view{{eye.x, eye.y, eye.z}, {frame.x, frame.y, frame.z}, unit, amount, moves};
 		set_ = QueueOnRenderThread([view] { HostNow().ShaderApi()->SetLamps(&view); });
 	}
 

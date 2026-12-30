@@ -30,13 +30,14 @@ layout( push_constant ) uniform Constants
 	vec2 size;
 	float texel;
 	float amount;		// how many of them are lit
-	int whole;			// they're smaller than its texels
+	int far;			// a square that's only seen from far off
 };
 
 layout( location = 0 ) out vec2 away;
 layout( location = 1 ) flat out float foot;
 layout( location = 2 ) flat out uint kind;
 layout( location = 3 ) flat out vec2 front;
+layout( location = 4 ) flat out int whole;	// smaller than its texels
 
 void main()
 {
@@ -44,9 +45,10 @@ void main()
 	Lamp lamp = lamps.lamps[gl_InstanceIndex];
 	kind = lamp.what & 255u;
 	foot = lamp.foot;
-	float turn = float( lamp.what >> 24 ) * ( 6.2831853 / 256.0 );
+	float turn = float( lamp.what >> 24 ) * ( 6.2831853 / 256.0 ), reach = kinds.kinds[kind].reach;
 	front = vec2( cos( turn ), sin( turn ) );
-	away = corners[gl_VertexIndex] * ( whole != 0 ? texel : kinds.kinds[kind].reach + texel );
+	whole = far != 0 && texel > reach * 0.7 ? 1 : 0;
+	away = corners[gl_VertexIndex] * ( whole != 0 ? texel : reach + texel );
 	gl_Position = vec4( ( vec2( lamp.x, lamp.y ) - corner + away ) / size * 2.0 - 1.0, 0.0, 1.0 );
 	if ( ( float( lamp.what >> 8 & 0xffffu ) + 0.5 ) / 65536.0 >= amount )
 		gl_Position = vec4( 2.0, 2.0, 2.0, 1.0 );

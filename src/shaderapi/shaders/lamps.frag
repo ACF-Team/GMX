@@ -2,7 +2,7 @@
 #extension GL_EXT_buffer_reference : require
 #extension GL_EXT_buffer_reference2 : require
 #extension GL_EXT_buffer_reference_uvec2 : require
-// What a street lamp adds to the map of their light from above. Sums, gmx_lamps.slang takes them apart
+// What a street lamp adds to the map of their light from above. Sums, lamps_keep.comp takes them apart
 
 struct Kind
 {
@@ -24,22 +24,23 @@ layout( push_constant ) uniform Constants
 	vec2 size;
 	float texel;
 	float amount;
-	int whole;
+	int far;
 };
 
 layout( location = 0 ) in vec2 away;
 layout( location = 1 ) flat in float foot;
 layout( location = 2 ) flat in uint kind;
 layout( location = 3 ) flat in vec2 front;
+layout( location = 4 ) flat in int whole;
 
-layout( location = 0 ) out vec4 light;	// rgb on what faces up, w how high the lamp is, times how bright that is
-layout( location = 1 ) out vec4 from;	// xy the way it comes from along the ground and z where the lamp's foot is, the same way, w what walls get in all
+layout( location = 0 ) out vec4 light;	// rgb on what faces up, w where the lamp's foot is, times how bright that is
+layout( location = 1 ) out vec4 from;	// xy the way it comes from along the ground and z how high the lamp is, the same way, w what walls get in all
 
 // world/lamp_light.cpp's LampPool
 float Pool( vec2 at, Kind k )
 {
-	float far = dot( at, at ), t = far / ( k.high * k.high ), edge = max( 1.0 - far / ( k.reach * k.reach ), 0.0 );
-	float ahead = dot( at, front ) / sqrt( far + k.high * k.high );
+	float off = dot( at, at ), t = off / ( k.high * k.high ), edge = max( 1.0 - off / ( k.reach * k.reach ), 0.0 );
+	float ahead = dot( at, front ) / sqrt( off + k.high * k.high );
 	return min( 1.0 + t, 8.0 ) / ( ( 1.0 + t ) * ( 1.0 + t ) ) * edge * edge * mix( k.back, 1.0, smoothstep( -0.6, 0.1, ahead ) );
 }
 
@@ -68,6 +69,6 @@ void main()
 		}
 	}
 	float bright = dot( k.light, vec3( 0.2126, 0.7152, 0.0722 ) );
-	light = vec4( k.light * up, bright * up * k.high * ( 1.0 / 64.0 ) );
-	from = vec4( way, up * foot * ( 1.0 / 64.0 ), walls ) * bright;
+	light = vec4( k.light * up, bright * up * foot * ( 1.0 / 64.0 ) );
+	from = vec4( way, up * k.high * ( 1.0 / 64.0 ), walls ) * bright;
 }

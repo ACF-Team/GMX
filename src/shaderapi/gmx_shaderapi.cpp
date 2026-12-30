@@ -862,6 +862,12 @@ public:
 		return gmx_lamp_amount.GetFloat();
 	}
 
+	void LampsForShaders( int sampler ) override
+	{
+		if ( s_pDevice )
+			s_pDevice->LampsForShaders( sampler );
+	}
+
 	float DetailDistance() override
 	{
 		return gmx_detail_distance.GetFloat();

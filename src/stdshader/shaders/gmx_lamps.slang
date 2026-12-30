@@ -1,5 +1,5 @@
 // The street lamps' light, from a map of it seen from above that gmx_shaderapi draws (vklamps.cpp): squares round the eye, each
-// four times as wide as the one before. Positions are in the frame the engine draws in
+// twice as wide as the one before. Positions are in the frame the engine draws in
 
 #ifndef GMX_LAMPS_SLANG
 #define GMX_LAMPS_SLANG
@@ -10,59 +10,50 @@
 // vkdxso.h's GmxLamps_t, in a set of GMX's own
 [[vk::binding( 0, 1 )]] cbuffer GmxLamps
 {
-	float4 gmx_lampSquares[5];		// xy where the frame's middle is on the square, z 1 / how wide it is
-	float4 gmx_lampMiddle;			// xy what they're round, z the frame's height over the map's middle, w how many squares
+	float4 gmx_lampSquares[9];		// xy where the frame's middle is on the square, z 1 / how wide it is, w how wide the first is over that
+	float4 gmx_lampMiddle;			// xy what they're round, z the frame's height over the map's middle, w how wide a pixel is one unit ahead, in
+									// the first one's texels
 };
+// The squares from GMX_LAMP_NEAR on are for what's far off: rgb the light on what faces up, w where the lamps' heads are. The
+// others have rgb the light without how it falls to the side, w how far to the side it comes from over how high the lamp is, squared
 [[vk::binding( 1, 1 )]] Sampler2DArray gmx_lampLight;
+// xy the way it comes from along the ground over how high, z where the lamps' feet are, w 1 / how high they are
 [[vk::binding( 2, 1 )]] Sampler2DArray gmx_lampFrom;
 
-// lamps.frag's, t is how far to the side the lamp is over how high it is, squared
-float GmxLampFalls( float t )
-{
-	return min( 1.0 + t, 8.0 ) / ( ( 1.0 + t ) * ( 1.0 + t ) );
-}
+#define GMX_LAMP_SQUARES 9
+#define GMX_LAMP_NEAR 3
+// How far from the first one's middle the next one has taken over, in units: 205 of its texels
+#define GMX_LAMP_REACH 13120.0
 
-// Light on a surface at one place of a square
-float3 GmxLampLightOn( int square, float3 position, float3 normal )
+// ahead: how far it is from the eye along the view
+float3 GmxLampLight( float3 position, float3 normal, float ahead, float2 pixel )
 {
-	float3 at = float3( position.xy * gmx_lampSquares[square].z + gmx_lampSquares[square].xy, float( square ) );
-	float4 light = gmx_lampLight.SampleLevel( at, 0.0 );
-	float bright = dot( light.rgb, float3( 0.2126, 0.7152, 0.0722 ) );
-	if ( bright < 1e-5 )
-		return float3( 0.0, 0.0, 0.0 );
-	float4 from = gmx_lampFrom.SampleLevel( at, 0.0 ) / bright;
-	// it was worked out for the lamps' feet: nearer to their height they're further to the side and closer. What's well under
-	// them has a bridge or the ground in between
-	float high = light.a / bright * 64.0, over = ( position.z + gmx_lampMiddle.z - from.z * 64.0 ) / high;
-	if ( over >= 1.0 )
-		return float3( 0.0, 0.0, 0.0 );
-	float nearer = 1.0 / max( 1.0 - over, 0.05 ), t = from.w * from.w;
-	float there = GmxLampFalls( t * nearer * nearer ) / GmxLampFalls( t ) * nearer * nearer * smoothstep( -0.6, -0.2, over ) * saturate( ( 1.0 - over ) * 8.0 );
-	float aside = max( dot( normal.xy, from.xy ), 0.0 ) + max( from.w - length( from.xy ), 0.0 ) * length( normal.xy ) * 0.318;
-	// what's right beside a lamp isn't blinding
-	return light.rgb * min( ( max( normal.z, 0.0 ) + aside * nearer ) * there, 2.0 );
-}
-
-float3 GmxLampLight( float3 position, float3 normal )
-{
-	if ( GMX_LAMPS == 0 )
-		return float3( 0.0, 0.0, 0.0 );
-	float length2 = dot( normal, normal );
-	normal = length2 > 1e-6 ? normal * rsqrt( length2 ) : float3( 0.0, 0.0, 1.0 );
+	// the nearest square that reaches here with texels no smaller than the pixel
 	float2 away = abs( position.xy - gmx_lampMiddle.xy );
-	float far = max( away.x, away.y );
-	for ( int square = 0; square < int( gmx_lampMiddle.w ); square++ )
+	float far = max( max( away.x, away.y ) * ( 1.0 / GMX_LAMP_REACH ), ahead * gmx_lampMiddle.w );
+	// 0 up to 1, 1 up to 2, 2 up to 4 and so on, from its exponent
+	int square = clamp( ( asint( far ) >> 23 ) - 126, 0, GMX_LAMP_SQUARES - 1 );
+	// towards the end of what it's for more and more pixels take the next one
+	float next = far * gmx_lampSquares[square].w - 0.825;
+	if ( next > 0.0 && next > 0.175 * frac( 52.9829189 * frac( dot( pixel, float2( 0.06711056, 0.00583715 ) ) ) ) )
 	{
-		// towards its edge the next one takes over
-		float next = smoothstep( 0.33, 0.40, far * gmx_lampSquares[square].z );
-		if ( next >= 1.0 )
-			continue;
-		float3 light = GmxLampLightOn( square, position, normal ) * ( 1.0 - next );
-		if ( next > 0.0 && square + 1 < int( gmx_lampMiddle.w ) )
-			light += GmxLampLightOn( square + 1, position, normal ) * next;
-		return light;
+		if ( ++square >= GMX_LAMP_SQUARES )
+			return float3( 0.0, 0.0, 0.0 );
 	}
-	return float3( 0.0, 0.0, 0.0 );
+
+	float3 at = float3( position.xy * gmx_lampSquares[square].z + gmx_lampSquares[square].xy, float( square ) );
+	float high = position.z + gmx_lampMiddle.z;
+	float4 light = gmx_lampLight.SampleLevel( at, 0.0 );
+	// walls get what they do on average, and nothing's lit from much higher than the lamps
+	if ( square >= GMX_LAMP_NEAR )
+		return light.rgb * ( saturate( ( light.w - high ) * ( 1.0 / 200.0 ) ) * ( 0.46 + 0.54 * saturate( normal.z ) ) );
+	float4 from = gmx_lampFrom.SampleLevel( at, 0.0 );
+	// how far under the lamps' heads, 1 at their feet: from nearer they're further to the side. Well under their feet there's a
+	// bridge or the ground in between
+	float under = 1.0 - ( high - from.z ) * from.w, near = max( under, 0.55 );
+	float falls = 1.0 / ( near * near + light.w );
+	falls = min( falls, 8.0 * near * near * falls * falls ) * saturate( min( under * 8.0, 4.0 - 2.5 * under ) );
+	return light.rgb * ( ( max( normal.z, 0.0 ) + max( dot( normal.xy, from.xy ), 0.0 ) / near ) * falls );
 }
 
 #endif // GMX_LAMPS_SLANG

@@ -7,6 +7,7 @@
 
 #include "lamps_vert.h"
 #include "lamps_frag.h"
+#include "lamps_keep_comp.h"
 
 #include "tier0/dbg.h"
 
@@ -15,7 +16,7 @@
 #include "tier0/memdbgon.h"
 
 // Texels across a square, and how wide the nearest one's are, in units
-static const int LAMP_TEXELS = 512, LAMP_WIDER = 4;
+static const int LAMP_TEXELS = 512, LAMP_WIDER = 2;
 static const double LAMP_TEXEL = 64.0;
 // How far the eye gets from a square's middle before the square goes along, in texels. Cameras near each other share it as it is
 static const int64_t LAMP_SLACK = 32;
@@ -35,7 +36,14 @@ struct LampConstants_t
 	uint64_t kinds, lamps;
 	float corner[2], size[2];
 	float texel, amount;
-	int whole;
+	int distant;
+};
+// lamps_keep.comp's
+struct LampKeep_t
+{
+	int to[2], size[2];
+	int square, distant;
+	float slack, brightest;
 };
 static_assert( sizeof( GmxLamp ) == 16 );
 
@@ -105,25 +113,23 @@ void CVkDevice::WriteLampSet( int nSet, const AirImage_t &light, const AirImage_
 
 void CVkDevice::ShutdownLamps()
 {
-	FreeAirImage( m_LampLight );
-	FreeAirImage( m_LampFrom );
-	FreeAirImage( m_LampNone );
-	for ( auto &layers : m_LampLayers )
-	{
-		for ( VkImageView &view : layers )
-		{
-			if ( view )
-				DestroyLater( view );
-			view = VK_NULL_HANDLE;
-		}
-	}
+	for ( AirImage_t *pImage : { &m_LampNone, &m_LampSums[0], &m_LampSums[1], &m_LampLight, &m_LampFrom } )
+		FreeAirImage( *pImage );
 	if ( m_LampBuffer.buffer )
 		DestroyLater( m_LampBuffer.buffer, m_LampBuffer.alloc );
 	m_LampBuffer = {};
-	if ( m_LampPipeline )
-		vkDestroyPipeline( m_Device, m_LampPipeline, nullptr );
-	if ( m_LampPipelineLayout )
-		vkDestroyPipelineLayout( m_Device, m_LampPipelineLayout, nullptr );
+	for ( VkPipeline pipeline : { m_LampPipeline, m_LampKeepPipeline } )
+	{
+		if ( pipeline )
+			vkDestroyPipeline( m_Device, pipeline, nullptr );
+	}
+	for ( VkPipelineLayout layout : { m_LampPipelineLayout, m_LampKeepLayout } )
+	{
+		if ( layout )
+			vkDestroyPipelineLayout( m_Device, layout, nullptr );
+	}
+	if ( m_LampKeepSetLayout )
+		vkDestroyDescriptorSetLayout( m_Device, m_LampKeepSetLayout, nullptr );
 	if ( m_LampViews )
 		vmaDestroyBuffer( m_Allocator, m_LampViews, m_LampViewsAlloc );
 	if ( m_LampSampler )
@@ -132,8 +138,9 @@ void CVkDevice::ShutdownLamps()
 		vkDestroyDescriptorPool( m_Device, m_LampPool, nullptr );
 	if ( m_LampSetLayout )
 		vkDestroyDescriptorSetLayout( m_Device, m_LampSetLayout, nullptr );
-	m_LampPipeline = VK_NULL_HANDLE;
-	m_LampPipelineLayout = VK_NULL_HANDLE;
+	m_LampPipeline = m_LampKeepPipeline = VK_NULL_HANDLE;
+	m_LampPipelineLayout = m_LampKeepLayout = VK_NULL_HANDLE;
+	m_LampKeepSetLayout = VK_NULL_HANDLE;
 	m_LampViews = VK_NULL_HANDLE;
 	m_LampSampler = VK_NULL_HANDLE;
 	m_LampPool = VK_NULL_HANDLE;
@@ -147,22 +154,39 @@ bool CVkDevice::InitLamps()
 	if ( m_bLampsTried )
 		return m_LampPipeline != VK_NULL_HANDLE;
 	m_bLampsTried = true;
-	for ( AirImage_t *pImage : { &m_LampLight, &m_LampFrom } )
+	for ( AirImage_t &sums : m_LampSums )
 	{
-		if ( !MakeAirImage( *pImage, VK_IMAGE_VIEW_TYPE_2D_ARRAY, LAMP_FORMAT, LAMP_TEXELS, LAMP_TEXELS, 1, GMX_LAMP_SQUARES, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT ) )
+		if ( !MakeAirImage( sums, VK_IMAGE_VIEW_TYPE_2D, LAMP_FORMAT, LAMP_TEXELS + 2, LAMP_TEXELS + 2, 1, 1, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT ) )
 			return false;
-		for ( uint32_t layer = 0; layer < GMX_LAMP_SQUARES; layer++ )
-		{
-			VkImageViewCreateInfo vci = { VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO };
-			vci.image = pImage->image;
-			vci.viewType = VK_IMAGE_VIEW_TYPE_2D;
-			vci.format = LAMP_FORMAT;
-			vci.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, layer, 1 };
-			if ( vkCreateImageView( m_Device, &vci, nullptr, &m_LampLayers[layer][pImage == &m_LampFrom] ) != VK_SUCCESS )
-				return false;
-		}
 	}
+	if ( !MakeAirImage( m_LampLight, VK_IMAGE_VIEW_TYPE_2D_ARRAY, LAMP_FORMAT, LAMP_TEXELS, LAMP_TEXELS, 1, GMX_LAMP_SQUARES ) ||
+		!MakeAirImage( m_LampFrom, VK_IMAGE_VIEW_TYPE_2D_ARRAY, LAMP_FORMAT, LAMP_TEXELS, LAMP_TEXELS, 1, GMX_LAMP_NEAR ) )
+		return false;
 	WriteLampSet( 1, m_LampLight, m_LampFrom );
+
+	VkDescriptorSetLayoutBinding b[4] = {};
+	for ( uint32_t i = 0; i < ARRAYSIZE( b ); i++ )
+	{
+		b[i].binding = i;
+		b[i].descriptorCount = 1;
+		b[i].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+		b[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+	}
+	VkDescriptorSetLayoutCreateInfo lci = { VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO };
+	lci.flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR;
+	lci.bindingCount = ARRAYSIZE( b );
+	lci.pBindings = b;
+	const VkPushConstantRange keep = { VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof( LampKeep_t ) };
+	VkPipelineLayoutCreateInfo kci = { VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO };
+	kci.setLayoutCount = 1;
+	kci.pSetLayouts = &m_LampKeepSetLayout;
+	kci.pushConstantRangeCount = 1;
+	kci.pPushConstantRanges = &keep;
+	if ( vkCreateDescriptorSetLayout( m_Device, &lci, nullptr, &m_LampKeepSetLayout ) != VK_SUCCESS || vkCreatePipelineLayout( m_Device, &kci, nullptr, &m_LampKeepLayout ) != VK_SUCCESS )
+		return false;
+	m_LampKeepPipeline = ComputePipeline( g_LampsKeepCS, sizeof( g_LampsKeepCS ), m_LampKeepLayout );
+	if ( !m_LampKeepPipeline )
+		return false;
 
 	const VkPushConstantRange range = { VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof( LampConstants_t ) };
 	VkPipelineLayoutCreateInfo pci = { VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO };
@@ -224,10 +248,7 @@ bool CVkDevice::InitLamps()
 	gci.pDynamicState = &dy;
 	gci.layout = m_LampPipelineLayout;
 	if ( vkCreateGraphicsPipelines( m_Device, m_PipelineCache, 1, &gci, nullptr, &m_LampPipeline ) != VK_SUCCESS )
-	{
 		m_LampPipeline = VK_NULL_HANDLE;
-		Warning( "vk13: no street lamps, their pipeline couldn't be made\n" );
-	}
 	for ( VkPipelineShaderStageCreateInfo &stage : stages )
 		vkDestroyShaderModule( m_Device, stage.module, nullptr );
 	return m_LampPipeline != VK_NULL_HANDLE;
@@ -247,11 +268,13 @@ void CVkDevice::SetLampList( const GmxLampKind *pKinds, int nKinds, const GmxLam
 	UploadSlice_t slice = Upload( size, 16 );
 	LampKind_t *pOut = (LampKind_t *)slice.ptr;
 	m_flLampReach = 0.0f;
+	m_flLampBrightest = 1e-3f;
 	for ( int i = 0; i < nKinds; i++ )
 	{
 		const GmxLampKind &k = pKinds[i];
 		pOut[i] = { { k.light[0], k.light[1], k.light[2] }, k.high, k.reach, k.flux, k.wallFlux, k.back };
 		m_flLampReach = MAX( m_flLampReach, k.reach );
+		m_flLampBrightest = MAX( m_flLampBrightest, 0.2126f * k.light[0] + 0.7152f * k.light[1] + 0.0722f * k.light[2] );
 	}
 	memcpy( (unsigned char *)slice.ptr + kindsSize, pLamps, (size_t)nLamps * sizeof( GmxLamp ) );
 	EndRendering();
@@ -268,62 +291,96 @@ void CVkDevice::SetLampList( const GmxLampKind *pKinds, int nKinds, const GmxLam
 void CVkDevice::DrawLampsInto( int nSquare, const int64_t from[2], const int64_t to[2], float flAmount )
 {
 	const double texel = LAMP_TEXEL * pow( (double)LAMP_WIDER, nSquare );
+	const int32_t size[2] = { (int32_t)( to[0] - from[0] ), (int32_t)( to[1] - from[1] ) };
+	const bool bFar = nSquare >= GMX_LAMP_NEAR;
 	VkCommandBuffer cmd = Cmd();
-	// it goes round: up to four pieces of the texture
-	for ( int64_t y = from[1]; y < to[1]; )
+
+	// their sums, with a texel more on every side
+	const VkRect2D rect = { {}, { (uint32_t)size[0] + 2, (uint32_t)size[1] + 2 } };
+	VkRenderingAttachmentInfo colors[2];
+	for ( int i = 0; i < 2; i++ )
 	{
-		const int64_t row = ( y % LAMP_TEXELS + LAMP_TEXELS ) % LAMP_TEXELS, high = MIN( to[1] - y, LAMP_TEXELS - row );
-		for ( int64_t x = from[0]; x < to[0]; )
-		{
-			const int64_t column = ( x % LAMP_TEXELS + LAMP_TEXELS ) % LAMP_TEXELS, wide = MIN( to[0] - x, LAMP_TEXELS - column );
-			const VkRect2D rect = { { (int32_t)column, (int32_t)row }, { (uint32_t)wide, (uint32_t)high } };
-			const VkViewport viewport = { (float)column, (float)row, (float)wide, (float)high, 0.0f, 1.0f };
-			vkCmdSetViewport( cmd, 0, 1, &viewport );
-			vkCmdSetScissor( cmd, 0, 1, &rect );
-			VkClearAttachment clears[2] = {};
-			clears[0].aspectMask = clears[1].aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
-			clears[1].colorAttachment = 1;
-			const VkClearRect clear = { rect, 0, 1 };
-			vkCmdClearAttachments( cmd, 2, clears, 1, &clear );
-			LampConstants_t c = {};
-			c.kinds = m_LampBuffer.address;
-			c.lamps = m_LampBuffer.address + m_nLampsAt;
-			c.corner[0] = (float)( x * texel );
-			c.corner[1] = (float)( y * texel );
-			c.size[0] = (float)( wide * texel );
-			c.size[1] = (float)( high * texel );
-			c.texel = (float)texel;
-			c.amount = flAmount;
-			c.whole = texel > m_flLampReach * 0.35f;
-			vkCmdPushConstants( cmd, m_LampPipelineLayout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof( c ), &c );
-			// the runs of cells it can have light from
-			const double reach = c.whole ? texel : m_flLampReach + texel;
-			const double low[2] = { x * texel - reach, y * texel - reach }, most[2] = { ( x + wide ) * texel + reach, ( y + high ) * texel + reach };
-			uint32_t first = 0, count = 0;
-			auto draw = [&] {
-				if ( count )
-					vkCmdDraw( cmd, 6, count, 0, first );
-			};
-			const GmxLampCell *pEnd = m_LampCells.Base() + m_LampCells.Count();
-			for ( const GmxLampCell *pCell = std::partition_point( m_LampCells.Base(), m_LampCells.Base() + m_LampCells.Count(), [&]( const GmxLampCell &c ) { return c.high[1] < low[1]; } );
-				pCell != pEnd && pCell->low[1] <= most[1]; pCell++ )
-			{
-				const GmxLampCell &cell = *pCell;
-				if ( cell.low[0] > most[0] || cell.high[0] < low[0] )
-					continue;
-				if ( first + count != cell.first )
-				{
-					draw();
-					first = cell.first;
-					count = 0;
-				}
-				count += cell.count;
-			}
-			draw();
-			x += wide;
-		}
-		y += high;
+		colors[i] = { VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO };
+		colors[i].imageView = m_LampSums[i].view;
+		colors[i].imageLayout = VK_IMAGE_LAYOUT_GENERAL;
+		colors[i].loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+		colors[i].storeOp = VK_ATTACHMENT_STORE_OP_STORE;
 	}
+	VkRenderingInfo ri = { VK_STRUCTURE_TYPE_RENDERING_INFO };
+	ri.renderArea = rect;
+	ri.layerCount = 1;
+	ri.colorAttachmentCount = 2;
+	ri.pColorAttachments = colors;
+	vkCmdBeginRendering( cmd, &ri );
+	vkCmdBindPipeline( cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_LampPipeline );
+	const VkViewport viewport = { 0.0f, 0.0f, (float)rect.extent.width, (float)rect.extent.height, 0.0f, 1.0f };
+	vkCmdSetViewport( cmd, 0, 1, &viewport );
+	vkCmdSetScissor( cmd, 0, 1, &rect );
+	LampConstants_t c = {};
+	c.kinds = m_LampBuffer.address;
+	c.lamps = m_LampBuffer.address + m_nLampsAt;
+	const double corner[2] = { ( from[0] - 1 ) * texel, ( from[1] - 1 ) * texel };
+	for ( int i = 0; i < 2; i++ )
+	{
+		c.corner[i] = (float)corner[i];
+		c.size[i] = (float)( ( size[i] + 2 ) * texel );
+	}
+	c.texel = (float)texel;
+	c.amount = flAmount;
+	c.distant = bFar;
+	vkCmdPushConstants( cmd, m_LampPipelineLayout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof( c ), &c );
+	// the runs of cells it can have light from
+	const double reach = m_flLampReach + texel;
+	const double low[2] = { corner[0] - reach, corner[1] - reach }, most[2] = { corner[0] + c.size[0] + reach, corner[1] + c.size[1] + reach };
+	uint32_t first = 0, count = 0;
+	auto draw = [&] {
+		if ( count )
+			vkCmdDraw( cmd, 6, count, 0, first );
+	};
+	const GmxLampCell *pCell = m_LampCells.Base(), *pEnd = pCell + m_LampCells.Count();
+	for ( pCell = std::partition_point( pCell, pEnd, [&]( const GmxLampCell &cell ) { return cell.high[1] < low[1]; } ); pCell != pEnd && pCell->low[1] <= most[1]; pCell++ )
+	{
+		if ( pCell->low[0] > most[0] || pCell->high[0] < low[0] )
+			continue;
+		if ( first + count != pCell->first )
+		{
+			draw();
+			first = pCell->first;
+			count = 0;
+		}
+		count += pCell->count;
+	}
+	draw();
+	vkCmdEndRendering( cmd );
+	FullBarrier();
+
+	vkCmdBindPipeline( cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_LampKeepPipeline );
+	const AirImage_t *images[4] = { &m_LampSums[0], &m_LampSums[1], &m_LampLight, &m_LampFrom };
+	VkDescriptorImageInfo infos[4];
+	VkWriteDescriptorSet writes[4];
+	for ( uint32_t i = 0; i < ARRAYSIZE( writes ); i++ )
+	{
+		infos[i] = { VK_NULL_HANDLE, images[i]->view, VK_IMAGE_LAYOUT_GENERAL };
+		writes[i] = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET };
+		writes[i].dstBinding = i;
+		writes[i].descriptorCount = 1;
+		writes[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+		writes[i].pImageInfo = &infos[i];
+	}
+	m_pfnPushDescriptorSet( cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_LampKeepLayout, 0, ARRAYSIZE( writes ), writes );
+	LampKeep_t k = {};
+	for ( int i = 0; i < 2; i++ )
+	{
+		k.to[i] = (int)( ( from[i] % LAMP_TEXELS + LAMP_TEXELS ) % LAMP_TEXELS );
+		k.size[i] = size[i];
+	}
+	k.square = nSquare;
+	k.distant = bFar;
+	k.slack = (float)( texel * 0.1 );
+	k.brightest = m_flLampBrightest;
+	vkCmdPushConstants( cmd, m_LampKeepLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof( k ), &k );
+	vkCmdDispatch( cmd, ( size[0] + 7 ) / 8, ( size[1] + 7 ) / 8, 1 );
+	FullBarrier();
 }
 
 void CVkDevice::FillLampSquares( const GmxLampView &view )
@@ -349,23 +406,6 @@ void CVkDevice::FillLampSquares( const GmxLampView &view )
 			FullBarrier();
 			bBegun = true;
 		}
-		VkCommandBuffer cmd = Cmd();
-		VkRenderingAttachmentInfo colors[2];
-		for ( int i = 0; i < 2; i++ )
-		{
-			colors[i] = { VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO };
-			colors[i].imageView = m_LampLayers[n][i];
-			colors[i].imageLayout = VK_IMAGE_LAYOUT_GENERAL;
-			colors[i].loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
-			colors[i].storeOp = VK_ATTACHMENT_STORE_OP_STORE;
-		}
-		VkRenderingInfo ri = { VK_STRUCTURE_TYPE_RENDERING_INFO };
-		ri.renderArea.extent = { LAMP_TEXELS, LAMP_TEXELS };
-		ri.layerCount = 1;
-		ri.colorAttachmentCount = 2;
-		ri.pColorAttachments = colors;
-		vkCmdBeginRendering( cmd, &ri );
-		vkCmdBindPipeline( cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_LampPipeline );
 		const int64_t end[2] = { now[0] + LAMP_TEXELS, now[1] + LAMP_TEXELS };
 		if ( bAll || llabs( moved[0] ) >= LAMP_TEXELS || llabs( moved[1] ) >= LAMP_TEXELS )
 			DrawLampsInto( n, now, end, view.amount );
@@ -383,17 +423,13 @@ void CVkDevice::FillLampSquares( const GmxLampView &view )
 				DrawLampsInto( n, from, to, view.amount );
 			}
 		}
-		vkCmdEndRendering( cmd );
 		was[0] = now[0];
 		was[1] = now[1];
 	}
 	m_bLampSquaresFilled = true;
 	m_flLampAmount = view.amount;
 	if ( bBegun )
-	{
-		FullBarrier();
 		m_bStateLost = true;
-	}
 }
 
 void CVkDevice::SetLamps( const GmxLampView *pView )
@@ -414,12 +450,13 @@ void CVkDevice::SetLamps( const GmxLampView *pView )
 			c.squares[n][i] = (float)( at - floor( at ) );
 		}
 		c.squares[n][2] = (float)( 1.0 / wide );
+		c.squares[n][3] = (float)( LAMP_TEXEL * LAMP_TEXELS / wide );
 	}
 	// the nearest one's, in the frame. The others' are up to LAMP_SLACK of their own texels off it
 	for ( int i = 0; i < 2; i++ )
 		c.middle[i] = (float)( ( m_nLampCorners[0][i] + LAMP_TEXELS / 2 ) * LAMP_TEXEL - pView->frame[i] );
 	c.middle[2] = (float)pView->frame[2];
-	c.middle[3] = (float)GMX_LAMP_SQUARES;
+	c.middle[3] = pView->unit > 0.0f ? (float)( 1.0 / ( pView->unit * MAX( 1u, m_Viewport.Height ) * LAMP_TEXEL ) ) : 0.0f;
 	m_nLampView = ( m_nLampView + 1 ) % LAMP_VIEWS;
 	memcpy( m_pLampViews + m_nLampView * LAMP_VIEW_SIZE, &c, sizeof( c ) );
 	m_bLampViewSet = true;

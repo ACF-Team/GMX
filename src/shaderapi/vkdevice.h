@@ -624,6 +624,7 @@ public:
 	// The map's street lamps, none until it's called. Then where a view is, for the draws after it, or null for no light of theirs
 	void SetLampList( const GmxLampKind *pKinds, int nKinds, const GmxLamp *pLamps, int nLamps, const GmxLampCell *pCells, int nCells );
 	void SetLamps( const GmxLampView *pView );
+	void LampsForShaders( int nSampler ) { m_nLampSampler = nSampler; }
 	// whether the depth target is one of the sun's cascades
 	bool IsGmxCascadeTarget() const;
 	// whether a directional light going this way is the engine's sun, which the shaders draw themselves
@@ -996,15 +997,16 @@ private:
 	unsigned char *m_pLampViews = nullptr;
 	uint32_t m_nLampView = 0;
 	bool m_bLamps = false, m_bLampViewSet = true, m_bLampsTried = false;
-	VkPipelineLayout m_LampPipelineLayout = VK_NULL_HANDLE;
-	VkPipeline m_LampPipeline = VK_NULL_HANDLE;
-	AirImage_t m_LampNone = {}, m_LampLight = {}, m_LampFrom = {};
-	VkImageView m_LampLayers[GMX_LAMP_SQUARES][2] = {};
+	int m_nLampSampler = -1;
+	VkPipelineLayout m_LampPipelineLayout = VK_NULL_HANDLE, m_LampKeepLayout = VK_NULL_HANDLE;
+	VkDescriptorSetLayout m_LampKeepSetLayout = VK_NULL_HANDLE;
+	VkPipeline m_LampPipeline = VK_NULL_HANDLE, m_LampKeepPipeline = VK_NULL_HANDLE;
+	AirImage_t m_LampNone = {}, m_LampSums[2] = {}, m_LampLight = {}, m_LampFrom = {};
 	CullBuffer_t m_LampBuffer = {};				// the kinds, then the lamps
 	VkDeviceSize m_nLampsAt = 0;
 	int m_nLamps = 0;
 	CUtlVector<GmxLampCell> m_LampCells;
-	float m_flLampReach = 0.0f;
+	float m_flLampReach = 0.0f, m_flLampBrightest = 1.0f;
 	bool m_bLampSquaresFilled = false;			// with m_flLampAmount of them, from these texels of the world on
 	float m_flLampAmount = 0.0f;
 	int64_t m_nLampCorners[GMX_LAMP_SQUARES][2] = {};

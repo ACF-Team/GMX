@@ -43,7 +43,8 @@ struct DxsoVariant_t
 	uint32_t air = 0;					// GMX_AIR_BY_PIXEL (ps) or GMX_AIR_BY_VERTEX (both) with an atmosphere's haze
 	uint32_t plants = 0;				// ps: the target's samples for plants, which blend from one level of detail into the next
 	uint32_t glow = 0;					// native ps: GMX_GLOW_MASK or GMX_GLOW_FAR for one that glows
-	uint32_t lamps = 0;					// native ps: 1 for one the street lamps light
+	uint32_t lamps = 0;					// native ps: 1 for one the street lamps light. Others: 1 + the sampler a lookup by a place in
+										// the frame gets their light there from
 };
 
 // Bindings and locations the translator and the pipeline code agree on
@@ -115,13 +116,16 @@ struct GmxSun_t
 	float ground[4];			// rgb the light on one facing down
 };
 
-#define GMX_LAMP_SQUARES 5
+// The first GMX_LAMP_NEAR of them know which way their light comes from
+#define GMX_LAMP_SQUARES 9
+#define GMX_LAMP_NEAR 3
 
 // Where the map of the street lamps' light is, std140. gmx_lamps.slang's, in the second descriptor set
 struct GmxLamps_t
 {
-	float squares[GMX_LAMP_SQUARES][4];	// xy where the frame's middle is on the square, z 1 / how wide it is
-	float middle[4];			// xy what they're round, z the frame's height over the map's middle, w how many squares
+	float squares[GMX_LAMP_SQUARES][4];	// xy where the frame's middle is on the square, z 1 / how wide it is, w how wide the first is over that
+	float middle[4];			// xy what they're round, z the frame's height over the map's middle, w how wide a pixel is one unit ahead, in
+								// the first one's texels
 };
 
 // Where a VS output / PS input with this semantic lives, so vs 2.0 and 3.0 link the same way

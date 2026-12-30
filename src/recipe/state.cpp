@@ -1,6 +1,7 @@
 #include "recipe/state.h"
 
 #include "recipe/embedded.h"
+#include "recipe/stop.h"
 
 extern "C"
 {
@@ -38,11 +39,12 @@ namespace gmx::recipe
 				return *watchdog;
 			}
 
+			/// On the thread that's going to run it
 			void Add(lua_State* state, Budget& budget, double seconds)
 			{
 				const auto until = Clock::now() + std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(seconds));
 				std::lock_guard lock(mutex_);
-				runs_.push_back({state, &budget, until});
+				runs_.push_back({state, &budget, until, ThisThread()});
 				if (!awake_)
 				{
 					std::thread([this] { Watch(); }).detach();
@@ -66,11 +68,13 @@ namespace gmx::recipe
 				lua_State* state;
 				Budget* budget;
 				Clock::time_point until;
+				RunningThread thread;
 			};
 
 			void Watch()
 			{
 				constexpr auto Idle = std::chrono::seconds(2);
+				constexpr auto Soon = std::chrono::milliseconds(1), Again = std::chrono::milliseconds(20);
 				std::unique_lock lock(mutex_);
 				for (;;)
 				{
@@ -81,9 +85,9 @@ namespace gmx::recipe
 						if (run.until <= now)
 						{
 							run.budget->Stop();
-							// the one thing Lua lets another thread do. LuaJIT looks at it in compiled loops too (LUAJIT_ENABLE_CHECKHOOK)
-							lua_sethook(run.state, TooLong, LUA_MASKCOUNT | LUA_MASKLINE | LUA_MASKCALL, 1);
-							run.until = Clock::time_point::max();
+							// LuaJIT looks at it in compiled loops too (LUAJIT_ENABLE_CHECKHOOK)
+							const bool told = StopLua(run.thread, run.state, TooLong);
+							run.until = now + (told ? Again : Soon);
 						}
 						next_ = std::min(next_, run.until);
 					}

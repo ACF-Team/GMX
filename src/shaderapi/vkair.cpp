@@ -472,7 +472,12 @@ void CVkDevice::MakeAirSky( const AirConstants_t &now, int nIn, const int *pAirs
 	// what changes slowly is made a slice each time, and isn't seen before it's whole
 	const bool bNear = bSameTables && SameSky( now, *sky.pShown, 20.0f );
 	if ( !bNear )
+	{
 		sky.slices = 0;
+		// what's mirrored has none until there are some again
+		if ( !m_pAirView->sky )
+			m_nCloudAroundSeen = m_nCloudSlices = 0;
+	}
 	else if ( !sky.slices && SameSky( now, *sky.pShown, 1.0f ) )
 		return;
 	if ( !sky.slices )

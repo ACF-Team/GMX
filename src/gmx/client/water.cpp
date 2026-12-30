@@ -260,7 +260,7 @@ namespace gmx::client
 		// the ones further down are behind the others
 		std::ranges::stable_sort(drawn.squares, [](const GmxWaterSquare& a, const GmxWaterSquare& b) { return a.height != b.height ? a.height < b.height : a.look < b.look; });
 		return QueueOnRenderThread([api, drawn = std::move(drawn), frame = state.frame, time = Now(), view = *view, projection = *projection, scale = ToneMappingScale()] {
-			const GmxWater water{drawn.looks.data(), static_cast<int>(drawn.looks.size()), drawn.squares.data(), static_cast<int>(drawn.squares.size()), {frame.x, frame.y, frame.z}, time};
+			const GmxWater water{drawn.looks.data(), static_cast<int>(drawn.looks.size()), drawn.squares.data(), static_cast<int>(drawn.squares.size()), {frame.x, frame.y, frame.z}, time, api->WaterQuality() > 1};
 			api->DrawWater(water, view.data(), projection.data(), scale);
 		});
 	}

@@ -23,8 +23,10 @@ struct SunAt
 	float4 view_port;		// its corner and size, in pixels
 	float4 view_depths;		// how far ahead a depth is: x / ( depth - y ), endless from z on. w how many samples it has
 	float4 view_light;		// x what colours are multiplied by, y 1 for linear ones, z how far they're dithered, w the time in seconds
-	float4 view_ground[3];	// two ways along flat water and up from it
+	float4 view_ground[3];	// two ways along flat water and up from it, w where the eye is in the frame
+	float4 view_surface;	// x how high the water is over the eye
 	float4 view_depthRow;
+	float4 view_quality;	// x how many steps the way to what it mirrors on the screen is gone in at most, 0 for none
 	float4 view_air, view_airPixel, view_airRay, view_airVolume;	// vkdxso.h's DxsoState_t's
 	float4 view_airShell[2], view_airLand[2], view_airSky[3], view_airWorld[3];
 	float4 view_bend[5];
@@ -88,9 +90,505 @@ Out main( uint vertex : SV_VertexID, [[vk::location( 0 )]] float4 square : TEXCO
 
 #else
 
+// What's drawn so far
+[[vk::binding( 2 )]] Texture2D behind;
+#ifdef SAMPLES
+[[vk::binding( 3 )]] Texture2DMS<float> depth;
+#else
+[[vk::binding( 3 )]] Texture2D<float> depth;
+#endif
+[[vk::binding( 4 )]] Texture3D airLights;
+[[vk::binding( 5 )]] Texture3D airLefts;
+[[vk::binding( 6 )]] Texture2D airAround;
+[[vk::binding( 7 )]] Texture2D<float> cascade0;
+[[vk::binding( 8 )]] Texture2D<float> cascade1;
+[[vk::binding( 9 )]] Texture2D<float> cascade2;
+[[vk::binding( 10 )]] Texture2D<float> cascade3;
+[[vk::binding( 11 )]] Texture2D normals;
+[[vk::binding( 12 )]] Texture2D moreNormals;
+[[vk::binding( 13 )]] Texture2D foams;
+// Half as big: what's drawn over the water times how much of it there is where that isn't the sky, w that much, and the nearest of it
+[[vk::binding( 14 )]] Texture2D mirror;
+[[vk::binding( 15 )]] Texture2D<float> mirrorNearness;
+// And all that isn't the sky, the same way
+[[vk::binding( 16 )]] Texture2D soft;
+[[vk::binding( 20 )]] SamplerState wrapped;
+[[vk::binding( 21 )]] SamplerState clamped;
+[[vk::binding( 22 )]] SamplerState aroundOnce;
+[[vk::binding( 23 )]] SamplerComparisonState compared;
+
+static const float PI = 3.14159265;
+// How wide a unit of water blurs what's under it
+static const float SOFTENS = 0.03;
+
+float Grain( float2 pixel )
+{
+	return frac( 52.9829189 * frac( dot( pixel, float2( 0.06711056, 0.00583715 ) ) ) );
+}
+
+// 1 / how far ahead what's drawn is there, 0 for nothing. A straight way through the view changes it evenly
+float NearnessAt( int2 pixel, int sample_ )
+{
+	pixel = clamp( pixel, int2( view_port.xy ), int2( view_port.xy + view_port.zw ) - 1 );
+#ifdef SAMPLES
+	const float d = depth.Load( pixel, sample_ );
+#else
+	const float d = depth.Load( int3( pixel, 0 ) );
+#endif
+	const float nearness = ( d - view_depths.y ) / view_depths.x;
+	return nearness * view_depths.z > 1.0 ? nearness : 0.0;
+}
+
+// The view's own way through a pixel, one unit ahead
+float2 WayAhead( float2 pixel )
+{
+	const float2 flat_ = ( pixel - view_port.xy ) / view_port.zw * float2( 2.0, -2.0 ) + float2( -1.0, 1.0 );
+	return ( flat_ + view_middle.xy ) * float2( view_across.w, view_up.w );
+}
+
+#ifdef MIRROR_LESS
+
+[[vk::binding( 17 )]] [[spv::format_r32f]] RWTexture2D<float> mirrorNearnessMade;
+
+// The nearest of four, and of what's left over at an odd edge
+[numthreads( 8, 8, 1 )]
+void main( uint3 at : SV_DispatchThreadID )
+{
+	uint w, h, W, H;
+	mirrorNearnessMade.GetDimensions( w, h );
+	mirrorNearness.GetDimensions( W, H );
+	if ( at.x >= w || at.y >= h )
+		return;
+	const int2 first = int2( at.xy ) * 2, end = int2( at.x == w - 1 ? int( W ) : first.x + 2, at.y == h - 1 ? int( H ) : first.y + 2 );
+	float most = 0.0;
+	for ( int y = first.y; y < end.y; y++ )
+	{
+		for ( int x = first.x; x < end.x; x++ )
+			most = max( most, mirrorNearness.Load( int3( x, y, 0 ) ) );
+	}
+	mirrorNearnessMade[at.xy] = most;
+}
+
+#elif defined( MIRROR )
+
+[[vk::binding( 17 )]] [[spv::format_r32f]] RWTexture2D<float> mirrorNearnessMade;
+[[vk::binding( 18 )]] [[spv::format_rgba16f]] RWTexture2D<float4> mirrorMade;
+[[vk::binding( 19 )]] [[spv::format_rgba16f]] RWTexture2D<float4> softMade;
+
+[numthreads( 8, 8, 1 )]
+void main( uint3 at : SV_DispatchThreadID )
+{
+	uint w, h;
+	mirrorMade.GetDimensions( w, h );
+	if ( at.x >= w || at.y >= h )
+		return;
+	float4 sum = 0.0, all_ = 0.0;
+	float most = 0.0;
+	for ( int i = 0; i < 4; i++ )
+	{
+		const int2 pixel = int2( at.xy ) * 2 + int2( i % 2, i / 2 );
+		const float nearness = NearnessAt( pixel + int2( view_port.xy ), 0 );
+		if ( nearness <= 0.0 )
+			continue;
+		const float4 color = float4( behind.Load( int3( min( pixel, int2( view_port.zw ) - 1 ), 0 ) ).rgb, 1.0 );
+		all_ += color;
+		const float2 way = WayAhead( float2( pixel ) + view_port.xy + 0.5 );
+		const float3 place = ( view_across.xyz * way.x + view_up.xyz * way.y + view_ahead.xyz ) / nearness;
+		// the water mirrors nothing under it
+		if ( dot( place, view_ground[2].xyz ) < view_surface.x )
+			continue;
+		sum += color;
+		most = max( most, nearness );
+	}
+	softMade[at.xy] = all_ * 0.25;
+	mirrorMade[at.xy] = sum * 0.25;
+	mirrorNearnessMade[at.xy] = most;
+}
+
+#else
+
+float2 PixelOf( float3 v )
+{
+	const float2 flat_ = v.xy / ( v.z * float2( view_across.w, view_up.w ) ) - view_middle.xy;
+	return ( flat_ * float2( 0.5, -0.5 ) + 0.5 ) * view_port.zw + view_port.xy;
+}
+
+float3 InView( float3 v )
+{
+	return float3( dot( view_across.xyz, v ), dot( view_up.xyz, v ), dot( view_ahead.xyz, v ) );
+}
+
+// What's drawn there so far, blurred over so many pixels
+float3 BehindAt( float2 pixel, float blur )
+{
+	const float2 at = ( pixel - view_port.xy ) * view_middle.zw;
+	const float level = log2( max( blur, 1.0 ) );
+	float3 color = 0.0;
+	if ( level < 1.0 )
+		color = behind.SampleLevel( clamped, at, 0.0 ).rgb;
+	if ( level > 0.0 )
+	{
+		const float4 blurred = soft.SampleLevel( clamped, at, level - 1.0 );
+		color = lerp( color, blurred.rgb / max( blurred.a, 1e-3 ), min( level, 1.0 ) );
+	}
+	return color;
+}
+
+//-----------------------------------------------------------------------------
+// The air: dx9.slang's GmxAirFilm, GmxAirAround, GmxAirTo and GmxAirMirrored
+//-----------------------------------------------------------------------------
+float3 AirFilm( float3 light )
+{
+	const float earthly = view_airSky[2].w;
+	light = max( light, 0.0 );
+	light = 0.33 * pow( lerp( light, dot( light, 1.0 / 3.0 ).xxx, 0.1 ) / 0.27, 1.45 );
+	light = 0.78 * ( 1.0 - exp( -light / 0.78 ) );
+	light = ( light - 0.08 * dot( light, 1.0 / 3.0 ) ) / 0.92;
+	light = max( lerp( dot( light, float3( 0.2126, 0.7152, 0.0722 ) ).xxx, light, 1.22 ), 0.0 );
+	const float over = light.g - 0.46 * light.r - 0.54 * light.b, wide = 0.08 * max( light.r, max( light.g, light.b ) );
+	light.g = max( light.g - earthly * 0.5 * ( over + sqrt( over * over + wide * wide ) ), 0.0 );
+	return light;
+}
+
+float3 AirAround( float x, float y, float z )
+{
+	uint w, h;
+	airAround.GetDimensions( w, h );
+	const float dip = view_airSky[1].w, rows = float( h / 2 );
+	const float up = asin( clamp( z, -1.0, 1.0 ) ) + dip;
+	const float s = sqrt( up >= 0.0 ? up / ( 1.57079633 + dip ) : -up / ( 1.57079633 - dip ) ) * ( rows - 1.0 );
+	return AirFilm( airAround.SampleLevel( aroundOnce, float2( atan2( y, x ) / 6.28318531, ( up >= 0.0 ? rows - 0.5 - s : rows + 0.5 + s ) / ( rows * 2.0 ) ), 0.0 ).rgb );
+}
+
+bool HasAir()
+{
+	return view_airVolume.y > 0.0;
+}
+
+struct Air
+{
+	float3 light, left, gone;
+	float share;
+};
+
+// What's in front of something at a pixel, that far ahead
+Air AirTo( float2 pixel, float ahead )
+{
+	Air air;
+	air.light = air.gone = 0.0;
+	air.left = 1.0;
+	air.share = 0.0;
+	if ( !HasAir() )
+		return air;
+	const float2 ray = pixel * view_airPixel.xy + view_airPixel.zw;
+	const float one = length( float3( ray, 1.0 ) ), away = one * ahead;
+	float from = view_airVolume.x, over = view_airVolume.y;
+	if ( view_airShell[1].w > 0.0 )
+	{
+		const float b = dot( view_airShell[0].xyz, float3( ray, 1.0 ) ) / one, down = max( -b, 0.0 ), outer = view_airShell[1].x, inner = view_airShell[1].y;
+		from = 0.0;
+		over = view_airShell[1].z;
+		if ( outer <= 0.0 || ( b < 0.0 && b * b > outer ) )
+		{
+			from = outer > 0.0 ? outer / ( down + sqrt( b * b - outer ) ) : 0.0;
+			over = max( ( b < 0.0 && b * b >= inner ? inner / ( down + sqrt( b * b - inner ) ) : outer > 0.0 ? down : b < 0.0 ? sqrt( max( inner, 0.0 ) ) : view_airShell[0].w ) - from, over );
+		}
+		over = 1.0 / over;
+	}
+	const float steps = view_airVolume.z, x = saturate( ( away - from ) * over );
+	const float i = min( floor( sqrt( x ) * steps ), steps - 1.0 ), f = saturate( ( x * steps * steps - i * i ) / ( 2.0 * i + 1.0 ) );
+	uint w, h, d;
+	airLights.GetDimensions( w, h, d );
+	const float3 size = float3( w, h, d ), at = ( float3( saturate( ray * view_airRay.xy + view_airRay.zw ) * ( size.xy - 1.0 ), i + f ) + 0.5 ) / size;
+	air.light = airLights.SampleLevel( clamped, at, 0.0 ).rgb * view_light.x;
+	air.left = airLefts.SampleLevel( clamped, at, 0.0 ).rgb;
+	const float3 way = float3( ray, 1.0 ) * ahead;
+	air.share = smoothstep( 0.7, 1.0, way.z * view_airSky[0].w );
+	if ( view_airVolume.w > 0.0 )
+	{
+		const float2 land = abs( float2( dot( view_airLand[0].xyz, way ) + view_airLand[0].w, dot( view_airLand[1].xyz, way ) + view_airLand[1].w ) );
+		air.share = max( air.share, smoothstep( 1.0 - view_airVolume.w, 1.0, max( land.x, land.y ) ) );
+	}
+	if ( air.share > 0.0 )
+	{
+		const float3 on = normalize( way );
+		air.gone = AirAround( dot( view_airSky[0].xyz, on ), dot( view_airSky[1].xyz, on ), dot( view_airSky[2].xyz, on ) ) * view_light.x;
+	}
+	return air;
+}
+
+float3 Over( Air air, float3 color )
+{
+	return lerp( color * air.left + air.light, air.gone, air.share );
+}
+
+//-----------------------------------------------------------------------------
+// The sun: gmx_sun.slang's
+//-----------------------------------------------------------------------------
+float CascadeAt( int cascade, float2 uv, float d )
+{
+	if ( cascade == 0 )
+		return cascade0.SampleCmpLevelZero( compared, uv, d );
+	if ( cascade == 1 )
+		return cascade1.SampleCmpLevelZero( compared, uv, d );
+	if ( cascade == 2 )
+		return cascade2.SampleCmpLevelZero( compared, uv, d );
+	return cascade3.SampleCmpLevelZero( compared, uv, d );
+}
+
+// How much of the sun gets to a place, from the frame's origin
+float SunSeen( float3 position, float3 normal, float2 pixel )
+{
+	if ( sun.direction.w == 0.0 )
+		return 1.0;
+	float dark = 0.0, left = 1.0;
+	const float angle = 6.2831853 * Grain( pixel );
+	const float2 turn = float2( cos( angle ), sin( angle ) );
+	for ( int c = 0; c < int( sun.quality.z ) && c < 4; c++ )
+	{
+		const float texel = sun.texel[c];
+		const float4 p = float4( position + normal * texel * 1.5, 1.0 );
+		const float3 at = float3( dot( sun.cascades[c * 3], p ), dot( sun.cascades[c * 3 + 1], p ), dot( sun.cascades[c * 3 + 2], p ) );
+		const float2 inward = min( at.xy, 1.0 - at.xy );
+		const float edge = min( inward.x, inward.y ) - 2.0 * sun.quality.x;
+		if ( edge < 0.0 || at.z > 1.0 )
+			continue;
+		const float d = at.z - texel * length( sun.cascades[c * 3 + 2].xyz );
+		float lit = 0.0;
+		for ( int t = 0; t < 4; t++ )
+		{
+			const float2 tap = float2( t == 0 ? -0.6 : t == 1 ? 0.2 : t == 2 ? 0.6 : -0.2, t == 0 ? -0.2 : t == 1 ? -0.6 : t == 2 ? 0.2 : 0.6 );
+			lit += CascadeAt( c, at.xy + float2( tap.x * turn.x - tap.y * turn.y, tap.x * turn.y + tap.y * turn.x ) * ( 1.5 * sun.quality.x ), d );
+		}
+		const float share = smoothstep( 0.0, sun.quality.w, edge );
+		dark += left * share * ( 1.0 - lit * 0.25 );
+		left *= 1.0 - share;
+		if ( left <= 0.0 )
+			break;
+	}
+	return 1.0 - dark;
+}
+
+float2 Day( float rise )
+{
+	return lerp( float2( 1.0, 1.0 ), float2( smoothstep( -0.02, 0.25, rise ), smoothstep( -0.15, 0.4, rise ) ), view_bend[3].zw );
+}
+
+// What lights something flat in it. A map without the sun drawn in the game has it as bright as its colour says
+float3 LightOn( float seen )
+{
+	if ( sun.sky.w == 0.0 )
+		return 1.0;
+	const float rise = dot( view_ground[2].xyz, sun.direction.xyz );
+	const float2 day = Day( rise );
+	return min( sun.sky.rgb * day.y + sun.color.rgb * ( saturate( rise ) * day.x * seen ), 1.0 );
+}
+
+//-----------------------------------------------------------------------------
+// Ripples
+//-----------------------------------------------------------------------------
+struct Ripples
+{
+	float2 slope;		// how it rises along the ground's two ways
+	float lost;			// how far slopes too small to see here go to either side, squared
+};
+
+// What each size's slopes are multiplied by, and how far those of the game's own textures go to either side
+static const float STEEP[4] = { 1.8, 1.9, 1.7, 1.3 };
+static const float SPREAD = 0.03;
+
+Ripples RipplesAt( float2 place, float away, float grazing )
+{
+	Ripples r;
+	r.slope = 0.0;
+	// finer ones than any texture has
+	r.lost = 0.0003 * water_ripples.x * water_ripples.x;
+	// a pixel on the water, longer the flatter it's looked over
+	const float wide = away * 2.0 * view_up.w / view_port.w / max( grazing, 0.01 );
+	for ( int i = 0; i < 4; i++ )
+	{
+		const float4 w = water_ripple[i];
+		const float2 at = float2( w.x * place.x - w.y * place.y, w.y * place.x + w.x * place.y );
+		const float all = SPREAD * STEEP[i] * water_ripples.x;
+		// the texture's slopes are between a 64th and a quarter of it long. Its own blurring takes those a pixel is wider than
+		const float gone = saturate( ( log2( max( wide * length( w.xy ), 1e-6 ) ) + 5.5 ) / 4.0 );
+		const float share = STEEP[i] * saturate( 3.0 - 3.0 * gone );
+		r.lost += all * all * gone * ( 2.0 - gone );
+		if ( share <= 0.0 )
+			continue;
+		float3 n;
+		if ( i % 2 == 1 && water_has.y != 0 )
+			n = moreNormals.Sample( wrapped, at + w.zw ).xyz;
+		else
+			n = normals.Sample( wrapped, at + w.zw ).xyz;
+		n = n * 2.0 - 1.0;
+		// turned back
+		const float2 s = n.xy / max( n.z, 0.2 );
+		r.slope += float2( w.x * s.x + w.y * s.y, -w.y * s.x + w.x * s.y ) / length( w.xy ) * share;
+	}
+	r.slope *= water_ripples.x;
+	return r;
+}
+
+//-----------------------------------------------------------------------------
+// What it mirrors
+//-----------------------------------------------------------------------------
+float3 SkyAt( float3 way )
+{
+	if ( !HasAir() )
+		return lerp( float3( 0.45, 0.58, 0.72 ), float3( 0.16, 0.3, 0.55 ), saturate( dot( way, view_ground[2].xyz ) ) ) * view_light.x;
+	return AirAround( dot( view_airWorld[0].xyz, way ), dot( view_airWorld[1].xyz, way ), max( dot( view_airWorld[2].xyz, way ), 0.01 ) ) * view_light.x;
+}
+
+// How far along the way from start to stop, both pixels, the screen has something. Nearness goes evenly from one to the other's.
+// Under 0 for nothing, and past then gets how far it is where it goes by over the last of what it was in front of.
+// Squares that have nothing near enough are gone past whole: Y. Uludag, Hi-Z Screen-Space Cone-Traced Reflections, 2014
+float Along( float2 start, float2 stop, float nearStart, float nearStop, float most, out float past )
+{
+	const float2 from = ( start - view_port.xy ) * 0.5, go = ( stop - start ) * 0.5, way = abs( go ) < 1e-4 ? 1e-4 : go;
+	const float texel = 1.0 / max( max( abs( go.x ), abs( go.y ) ), 1e-3 );
+	float s = 1.5 * texel, last = 0.0;
+	int level = 1;
+	past = 0.0;
+	for ( int i = 0; i < int( view_quality.x ) && s < most; i++ )
+	{
+		const float size = exp2( float( level ) );
+		const float2 cell = floor( ( from + go * s ) / size ), edge = ( ( cell + ( way > 0.0 ? 1.0 : 0.0 ) ) * size - from ) / way;
+		const float next = max( min( edge.x, edge.y ), s ) + 0.02 * texel;
+		const float seen = mirrorNearness.Load( int3( cell, level ) ), in_ = lerp( nearStart, nearStop, s ), out_ = lerp( nearStart, nearStop, min( next, most ) );
+		if ( seen > min( in_, out_ ) )
+		{
+			if ( level > 0 )
+			{
+				level--;
+				continue;
+			}
+			// what's nearer than the water there is in front of it all, and it can go on behind something
+			if ( seen < nearStart * 1.02 && max( in_, out_ ) > seen * 0.9 )
+				return min( s, most );
+		}
+		else
+			level = min( level + 1, 5 );
+		last = seen > 0.0 ? seen : last;
+		s = next;
+	}
+	past = last > 0.0 ? clamp( ( last - nearStart ) / min( nearStop - nearStart, -1e-9 ), 0.0, most ) : 0.0;
+	return -1.0;
+}
+
+// What's on the screen that way from a place in the view, times how much of it there is, w that much
+float4 ScreenAt( float3 from, float3 way, float rough )
+{
+	// up to where it goes past the horizon, or most of the way back to the eye
+	const float3 end = way.z > 0.02 ? way : from + way * ( 0.85 * from.z / max( -way.z, 0.02 ) );
+	const float2 start = PixelOf( from ), stop = PixelOf( end );
+	// how much further apart than their pixels neighbours look
+	const float apart = max( length( ddx( stop ) ), length( ddy( stop ) ) );
+	const float nearStart = 1.0 / from.z, nearStop = way.z > 0.02 ? 0.0 : 1.0 / max( end.z, 1e-3 );
+	const float2 go = stop - start, low = view_port.xy, high = view_port.xy + view_port.zw;
+	const float2 edges = float2( go.x > 0.0 ? high.x - start.x : low.x - start.x, go.y > 0.0 ? high.y - start.y : low.y - start.y ) / ( abs( go ) < 1e-3 ? 1e-3 : go );
+	const float most = saturate( min( edges.x, edges.y ) );
+	float past;
+	const float hit = Along( start, stop, nearStart, nearStop, most, past );
+	if ( hit < 0.0 && past <= 0.0 )
+		return 0.0;
+	const float s = hit < 0.0 ? past : hit, ray = 1.0 / max( lerp( nearStart, nearStop, s ), 1e-7 );
+	const float2 at = start + go * s;
+	float close = 1.0;
+	if ( hit > 0.0 )
+	{
+		// something thin has the way go on behind it
+		const float there = 1.0 / max( mirrorNearness.Load( int3( ( at - low ) * 0.5, 0 ) ), 1e-7 );
+		close = saturate( 2.0 - ( ray - there ) / ( 0.04 * ray + 8.0 ) );
+	}
+	// the further from the water, the more blurred by slopes that aren't seen
+	const float far = ( ray - from.z ) / ray, blur = max( rough * far / view_up.w * view_port.w, apart * s );
+	const float2 inward = min( at - low, high - at ) / view_port.zw;
+	return mirror.SampleLevel( clamped, ( at - low ) * view_middle.zw, log2( max( blur * 0.5, 1.0 ) ) ) * ( close * saturate( inward.x * 12.0 ) * saturate( inward.y * 12.0 ) );
+}
+
+//-----------------------------------------------------------------------------
+// All of it
+//-----------------------------------------------------------------------------
 float4 main( float4 at : SV_Position, float3 place : TEXCOORD0 ) : SV_Target
 {
-	return float4( water_color.rgb * view_light.x, 1.0 );
+	const float2 pixel = at.xy;
+	const float ahead = 1.0 / at.w, away = length( place );
+	const float3 toEye = -place / away, up = view_ground[2].xyz;
+	const float grazing = saturate( dot( toEye, up ) );
+
+	// how much water there is, straight down. Of a pixel with something in front of the water too, what's behind it
+	float nearness = NearnessAt( int2( pixel ), 0 );
+#ifdef SAMPLES
+	for ( int k = 1; k < int( view_depths.w ); k++ )
+	{
+		const float other = NearnessAt( int2( pixel ), k );
+		nearness = nearness * ahead > 1.0 || ( other * ahead <= 1.0 && other > nearness ) ? other : nearness;
+	}
+#endif
+	const float straight = max( ( 1.0 / max( nearness, 1e-7 ) / ahead - 1.0 ) * away * grazing, 0.0 );
+
+	const float2 ground = float2( dot( place, view_ground[0].xyz ), dot( place, view_ground[1].xyz ) );
+	const Ripples ripples = RipplesAt( ground, away, grazing );
+	const float3 normal = normalize( up - view_ground[0].xyz * ripples.slope.x - view_ground[1].xyz * ripples.slope.y );
+	const Air air = AirTo( pixel, ahead );
+
+	// what's under it, bent by them, and less where there's little water
+	float down = straight;
+	const float pixels = 0.5 * view_port.w / view_up.w / ahead;
+	const float3 whole = BehindAt( pixel, 0.0 );
+	float3 under = BehindAt( pixel, straight * SOFTENS * pixels );
+	const float2 bend = InView( normal - up ).xy * float2( 1.0, -1.0 ) * ( pixels * water_ripples.w * min( straight, 96.0 ) * 0.25 );
+	if ( dot( bend, bend ) > 0.25 )
+	{
+		const float other = NearnessAt( int2( pixel + bend ), 0 );
+		// not something in front of the water
+		if ( other * ahead < 1.0 )
+		{
+			const float2 way = WayAhead( pixel + bend );
+			down = max( ( 1.0 / max( other, 1e-7 ) / ahead - 1.0 ) * away * grazing, 0.0 );
+			under = BehindAt( pixel + bend, down * SOFTENS * pixels );
+		}
+	}
+	const float seen = SunSeen( place + float3( view_ground[0].w, view_ground[1].w, view_ground[2].w ), up, pixel );
+	const float3 light = LightOn( seen ) * view_light.x;
+	// light goes down and comes back up on a way that's bent by the surface, the steeper one of the two
+	const float steep = sqrt( 1.0 - ( 1.0 - grazing * grazing ) / 1.777 );
+	const float3 through = exp( -down * ( 1.0 / steep + 0.6 ) / water_clear.rgb );
+	float3 color = under * through + Over( air, water_color.rgb * light ) * ( 1.0 - through );
+
+	// what it mirrors. Slopes too small to see make it less even at a flat angle: E. Bruneton, 2010
+	const float rough = sqrt( max( ripples.lost, 1e-8 ) );
+	const float facing = saturate( dot( toEye, normal ) );
+	const float fresnel = 0.02 + 0.98 * pow( 1.0 - facing, 5.0 * exp( -2.69 * rough ) ) / ( 1.0 + 10.0 * pow( rough, 1.5 ) );
+	float3 way = reflect( -toEye, normalize( normal + toEye * rough * 0.3 ) );
+	way = normalize( way + up * max( 0.02 - dot( way, up ), 0.0 ) );
+	float3 mirrored = Over( air, 0.5 * ( SkyAt( normalize( way + up * rough ) ) + SkyAt( normalize( way - up * min( rough, dot( way, up ) * 0.8 ) ) ) ) );
+	if ( view_quality.x > 0.0 )
+	{
+		const float4 screen = ScreenAt( InView( place ), InView( way ), rough );
+		mirrored = mirrored * ( 1.0 - screen.w ) + screen.rgb;
+	}
+	color = lerp( color, mirrored * water_tint.rgb, saturate( fresnel * water_color.w ) );
+
+	// the sun in the ripples, seen and not: C. Cox and W. Munk
+	if ( sun.sky.w != 0.0 && water_tint.w > 0.0 )
+	{
+		const float steepness = 0.0006 + ripples.lost * 2.0;
+		const float3 half_ = normalize( toEye + sun.direction.xyz );
+		const float upward = max( dot( half_, normal ), 0.05 );
+		const float share = exp( ( 1.0 - 1.0 / ( upward * upward ) ) / steepness ) / ( 4.0 * PI * steepness * max( grazing, 0.12 ) );
+		const float glint = 0.02 + 0.98 * pow( 1.0 - saturate( dot( half_, toEye ) ), 5.0 );
+		const float3 bright = sun.color.rgb * ( share * glint * seen * water_tint.w * Day( sun.direction.z ).x );
+		color += air.left * ( bright / ( 1.0 + bright ) ) * view_light.x * max( 1.0 - color, 0.0 );
+	}
+
+	// nothing of it where it ends
+	color = lerp( whole, color, smoothstep( 0.0, max( water_clear.w, 1e-3 ), straight ) );
+	color = max( color + ( Grain( pixel ) - 0.5 ) * view_light.z * max( 2.2 * pow( max( color, 0.0 ), 0.545 ), 0.0774 ), 0.0 );
+	return float4( color, 1.0 );
 }
+
+#endif
 
 #endif

@@ -975,13 +975,24 @@ private:
 		uint32_t samples;
 		VkPipeline pipeline;
 	};
+	static const uint32_t WATER_NEARNESS_LEVELS = 6;
 	struct WaterBehind_t
 	{
 		VkFormat format;
 		VkExtent2D size;
+		uint32_t levels;
+		uint64_t used;			// the submission it was last in
 		VkImage image;
 		VmaAllocation alloc;
 		VkImageView view;
+		// half as big, what's over the water and all of it, with what the sky leaves of that
+		VkExtent2D mirrorSize;
+		VkImage mirror[2];
+		VmaAllocation mirrorAlloc[2];
+		VkImageView mirrorWhole[2], mirrorFirst[2];	// all their levels, and the first
+		VkImage nearness;			// the nearest there, with levels too
+		VmaAllocation nearnessAlloc;
+		VkImageView nearnessWhole, nearnessLevels[WATER_NEARNESS_LEVELS];
 	};
 	bool InitWater();
 	void ShutdownWater();
@@ -989,12 +1000,14 @@ private:
 	void FreeWaterBehind( WaterBehind_t &behind );
 	VkPipeline WaterPipeline( VkFormat color, VkFormat depth, bool bStencil, uint32_t nSamples );
 	void PushWater( const VkDescriptorBufferInfo &view, const VkDescriptorBufferInfo &material, const WaterBehind_t &behind, bool bAir, CVkTexture *const *ppCascades, CVkTexture *const *ppTextures );
+	void PushWaterMirror( const VkDescriptorBufferInfo &view, const WaterBehind_t &behind, uint32_t nLevel );
 	bool m_bWaterTried = false;
+	VkPipeline m_WaterMirrorPipelines[3] = {};	// its first level, that from a multisampled depth buffer, and the others
 	VkDescriptorSetLayout m_WaterSetLayout = VK_NULL_HANDLE;
 	VkPipelineLayout m_WaterLayout = VK_NULL_HANDLE;
 	VkSampler m_WaterSampler[2] = {};		// going on past its edges, and not
 	CUtlVector<WaterPipeline_t> m_WaterPipelines;
-	WaterBehind_t m_WaterBehind[2] = {};
+	WaterBehind_t m_WaterBehind[4] = {};
 	bool m_bViewRow = false;
 	float m_ViewRow[12] = {};		// the view matrix, its rows
 	float m_Projection[4] = {};		// across, up, and where ahead is

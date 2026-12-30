@@ -348,6 +348,7 @@ struct GmxWater
 	int squareCount;
 	double origin[3];			// the view's matrix has it there in the world
 	double time;				// in seconds
+	bool mirrorsScreen;			// or the sky alone
 };
 
 class IGmxShaderApi

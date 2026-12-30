@@ -12,6 +12,9 @@ namespace gmx::recipe
 		/// A triangle's corners can be anywhere in a square, the widest there are are this
 		constexpr double MostCorner = 3e8;
 		constexpr std::size_t MostCorners = 4096, MostGroups = 4000000, MostVertices = 4000000;
+		/// A liquid's surface, in the world
+		constexpr double MostHeight = 1e11;
+		constexpr std::size_t MostBodies = 1000000;
 
 		template <class P>
 		double Turn(const P& a, const P& b, const P& c)
@@ -33,6 +36,8 @@ namespace gmx::recipe
 		case Step::Smooth: return Smooth(*l[0], *l[1]);
 		case Step::Mesh: return Mesh(*l[0], *l[1]);
 		case Step::LiquidAreas: return LiquidAreas(*l[0], *l[1], *l[2]);
+		case Step::LiquidSurface: return LiquidSurfaceOf(*l[0], *l[1]);
+		case Step::LiquidDrops: return LiquidDrops(*l[0], *l[1]);
 		}
 		return Fail("no such step");
 	}
@@ -449,7 +454,7 @@ namespace gmx::recipe
 	std::uint32_t BuildKit::Faces(const List& faces, const List& corners)
 	{
 		if (!mesh)
-			return Fail("triangles are made for a square, in Build");
+			return surface ? 0 : Fail("triangles are made for a square, in Build");
 		auto& vertices = mesh->vertices;
 		const std::size_t had = vertices.size();
 		if (had + corners.count > MostVertices)
@@ -602,7 +607,7 @@ namespace gmx::recipe
 	std::uint32_t BuildKit::Mesh(const List& vertices, const List& triangles)
 	{
 		if (!mesh)
-			return Fail("triangles are made for a square, in Build");
+			return surface ? 0 : Fail("triangles are made for a square, in Build");
 		const auto base = static_cast<std::uint32_t>(mesh->vertices.size());
 		if (std::uint64_t{base} + vertices.count > MostVertices)
 			return Fail("too many triangles");
@@ -641,8 +646,6 @@ namespace gmx::recipe
 	{
 		if (!liquids)
 			return Fail("liquids are made for the whole map, in Whole");
-		constexpr double MostHeight = 1e11;
-		constexpr std::size_t MostBodies = 1000000;
 		if (liquids->bodies.size() + bodies.count > MostBodies || liquids->corners.size() + corners.count > MostVertices)
 			return Fail("too much liquid");
 		const auto bodyFirst = static_cast<std::uint32_t>(liquids->bodies.size()), cornerFirst = static_cast<std::uint32_t>(liquids->corners.size());
@@ -678,5 +681,76 @@ namespace gmx::recipe
 			liquids->corners.push_back({corner[0], corner[1]});
 		}
 		return bodies.count;
+	}
+
+	// corners: x y z depth flowx flowy share otherheight. triangles: a b c body other way, either way round. An other of 0 is none
+	std::uint32_t BuildKit::LiquidSurfaceOf(const List& corners, const List& triangles)
+	{
+		if (!surface)
+			return mesh ? 0 : Fail("a liquid's surface is made for a square, in Build");
+		const auto base = static_cast<std::uint32_t>(surface->corners.size());
+		if (std::uint64_t{base} + corners.count > MostVertices || std::uint64_t{surface->triangles.size()} + triangles.count > MostVertices * 2)
+			return Fail("too much liquid");
+		for (std::uint32_t i = 0; i < corners.count; ++i)
+		{
+			const double* c = corners.At(i);
+			if (!Within(c[0], c[1], c[2], MostCorner) || !(c[3] >= 0.0 && c[3] < MostCorner) || !Within(c[4], c[5], 0.0, 1e6) || !(c[6] >= 0.0 && c[6] <= 1.0) || !(std::abs(c[7]) < MostHeight))
+				return Fail("a liquid's corner too far off, or that can't be");
+			surface->corners.push_back({static_cast<float>(c[0]), static_cast<float>(c[1]), static_cast<float>(c[2]), static_cast<float>(c[3]), {static_cast<float>(c[4]), static_cast<float>(c[5])},
+				static_cast<float>(c[6]), c[7]});
+		}
+		for (std::uint32_t t = 0; t < triangles.count; ++t)
+		{
+			const double* triangle = triangles.At(t);
+			std::size_t corner[3], body, other, way;
+			for (int k = 0; k < 3; ++k)
+			{
+				if (!Index(triangle[k], 1.0, corners.count, corner[k]))
+					return Fail("no such corner");
+			}
+			if (!Index(triangle[3], 1.0, MostBodies, body) || !Index(triangle[4], 0.0, MostBodies, other) || !Index(triangle[5], 0.0, 3, way))
+				return Fail("no such liquid");
+			const double *a = corners.At(static_cast<std::uint32_t>(corner[0])), *b = corners.At(static_cast<std::uint32_t>(corner[1])), *c = corners.At(static_cast<std::uint32_t>(corner[2]));
+			const double turn = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+			// one that's on its side has no surface
+			if (std::abs(turn) < 0.01)
+				continue;
+			if (turn < 0.0)
+				std::swap(corner[1], corner[2]);
+			surface->triangles.push_back({{base + static_cast<std::uint32_t>(corner[0]), base + static_cast<std::uint32_t>(corner[1]), base + static_cast<std::uint32_t>(corner[2])},
+				static_cast<std::uint32_t>(body), other ? static_cast<std::uint32_t>(other) - 1 : NoLiquid, static_cast<std::uint32_t>(way)});
+		}
+		return triangles.count;
+	}
+
+	// drops: body count. points: x y z wayx wayy width depth speed, count a drop in turn
+	std::uint32_t BuildKit::LiquidDrops(const List& drops, const List& points)
+	{
+		if (!surface)
+			return mesh ? 0 : Fail("a liquid's drops are made for a square, in Build");
+		if (surface->drops.size() + drops.count > MostVertices || surface->points.size() + points.count > MostVertices)
+			return Fail("too much liquid");
+		auto first = static_cast<std::uint32_t>(surface->points.size());
+		std::uint32_t left = points.count;
+		for (std::uint32_t i = 0; i < drops.count; ++i)
+		{
+			std::size_t body, count;
+			if (!Index(drops.At(i)[0], 1.0, MostBodies, body) || !Index(drops.At(i)[1], 2.0, left - 1ull, count) || left < 2)
+				return Fail("a drop of no liquid, or with more points than there are");
+			count += 2;
+			surface->drops.push_back({static_cast<std::uint32_t>(body), first, static_cast<std::uint32_t>(count)});
+			first += static_cast<std::uint32_t>(count);
+			left -= static_cast<std::uint32_t>(count);
+		}
+		for (std::uint32_t i = 0; i < points.count; ++i)
+		{
+			const double* p = points.At(i);
+			if (!Within(p[0], p[1], p[2], MostCorner) || !Within(p[3], p[4], 0.0, 1.001) || !(p[5] >= 0.0 && p[5] < MostCorner) || !(p[6] >= 0.0 && p[6] < MostCorner) || !(std::abs(p[7]) < 1e6))
+				return Fail("a drop too far off, or that can't be");
+			auto& to = surface->points.emplace_back();
+			to = {static_cast<float>(p[0]), static_cast<float>(p[1]), static_cast<float>(p[2]), {static_cast<float>(p[3]), static_cast<float>(p[4])}, static_cast<float>(p[5]), static_cast<float>(p[6]),
+				static_cast<float>(p[7])};
+		}
+		return drops.count;
 	}
 }

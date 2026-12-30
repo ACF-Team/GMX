@@ -670,6 +670,8 @@ public:
 
 	// GMX's world meshes (vkworld.cpp)
 	bool MakeWorldMesh( const void *pVertices, int nVertices, bool bBump, const unsigned int *pIndices, int nIndices, const GmxWorldPiece *pPieces, int nPieces, GmxWorldMesh &mesh );
+	bool MakeWaterMesh( const GmxWaterCorner *pCorners, int nCorners, const unsigned int *pIndices, int nIndices, GmxWorldMesh &mesh );
+	bool MakeMesh( const void *pVertices, int nVertices, VkDeviceSize stride, const unsigned int *pIndices, int nIndices, const GmxWorldPiece *pPieces, int nPieces, GmxWorldMesh &mesh );
 	void FreeWorldMesh( const GmxWorldMesh &mesh );
 	bool MakeMarks( const GmxMark *pMarks, int nMarks, GmxMarks &made );
 	void FreeMarks( const GmxMarks &marks );
@@ -974,6 +976,7 @@ private:
 		VkFormat color, depth;		// no colour for what only goes into the depth buffer
 		uint32_t samples;
 		int shader;
+		bool mesh;					// for GmxWaterDraws
 		VkPipeline pipeline;
 	};
 	static const uint32_t WATER_NEARNESS_LEVELS = 6;
@@ -994,14 +997,17 @@ private:
 		VkImage nearness;			// the nearest there, with levels too
 		VmaAllocation nearnessAlloc;
 		VkImageView nearnessWhole, nearnessLevels[WATER_NEARNESS_LEVELS];
+		VkImage surface;			// the water's own depth, as big as they are
+		VmaAllocation surfaceAlloc;
+		VkImageView surfaceView;
 	};
 	bool InitWater();
 	bool MakeWaterFoam();
 	void ShutdownWater();
 	WaterBehind_t *WaterBehind( const VkFormatInfo_t *pInfo, uint32_t w, uint32_t h );
 	void FreeWaterBehind( WaterBehind_t &behind );
-	VkPipeline WaterPipeline( VkFormat color, VkFormat depth, uint32_t nSamples, int nShader );
-	VkPipeline MakeWaterPipeline( VkFormat color, VkFormat depth, uint32_t nSamples, const uint32_t *pCode, size_t nSize );
+	VkPipeline WaterPipeline( VkFormat color, VkFormat depth, uint32_t nSamples, int nShader, bool bMesh );
+	VkPipeline MakeWaterPipeline( VkFormat color, VkFormat depth, uint32_t nSamples, bool bMesh, const uint32_t *pCode, size_t nSize );
 	void PushWater( const VkDescriptorBufferInfo &view, const VkDescriptorBufferInfo &material, const WaterBehind_t &behind, bool bAir, CVkTexture *pSky, CVkTexture *const *ppCascades, CVkTexture *const *ppTextures, uint32_t nAsTheyAre );
 	void PushWaterMirror( const VkDescriptorBufferInfo &view, const WaterBehind_t &behind, uint32_t nLevel );
 	bool m_bWaterTried = false, m_bDepthClamp = false;

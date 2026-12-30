@@ -7,7 +7,7 @@ local band, bor, bxor, rshift, lshift, tobit = bit.band, bit.bor, bit.bxor, bit.
 local floor = math.floor
 
 -- recipe/build_kit.h's Step, in its order
-local Step = api.numbered { "Edges", "Offset", "Rectangles", "Lowest", "Under", "Faces", "Smooth", "Mesh", "LiquidAreas" }
+local Step = api.numbered { "Edges", "Offset", "Rectangles", "Lowest", "Under", "Faces", "Smooth", "Mesh", "LiquidAreas", "LiquidSurface", "LiquidDrops" }
 
 local steps = {}
 function steps.edges(corners, out) return step(2, Step.Edges, 0, 0, listWith(corners, "group x y"), outWith(out, "group ax ay bx by nx ny length index")) end
@@ -22,6 +22,8 @@ function steps.smooth(vertices, triangles) return step(2, Step.Smooth, 0, 0, out
 function steps.liquidareas(bodies, rings, corners)
 	return step(2, Step.LiquidAreas, 0, 0, listWith(bodies, "material under contents sea height depth low high flow blend model"), listWith(rings, "body count"), listWith(corners, "x y"))
 end
+function steps.liquidsurface(corners, triangles) return step(2, Step.LiquidSurface, 0, 0, listWith(corners, "x y z depth flowx flowy share otherheight"), listWith(triangles, "a b c body other way")) end
+function steps.liquiddrops(drops, points) return step(2, Step.LiquidDrops, 0, 0, listWith(drops, "body count"), listWith(points, "x y z wayx wayy width depth speed")) end
 function steps.mesh(vertices, triangles) return step(2, Step.Mesh, 0, 0, listWith(vertices, "x y z nx ny nz u v colour"), listWith(triangles, "a b c material solid")) end
 
 -- whole numbers to 2^32 by one another, and what's left of it over 2^32: in halves, a double holds those

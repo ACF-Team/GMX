@@ -926,6 +926,180 @@ static std::vector<Field> &Fields()
 }
 static bool s_bFieldsLoaded = false, s_bFieldsShaped = false;
 
+struct RiverBed
+{
+	std::vector<gmx::liquid::RiverRow> rows;
+	bool raise;
+};
+
+struct LakeBed
+{
+	gmx::liquid::Area area;
+	double height, depth;
+	bool raise;
+};
+
+static std::vector<RiverBed> s_RiverBeds;
+static std::vector<LakeBed> s_LakeBeds;
+
+void GmxcAddBed( std::vector<gmx::liquid::RiverRow> rows, bool raise )
+{
+	s_RiverBeds.push_back( { std::move( rows ), raise } );
+}
+
+void GmxcAddBed( const gmx::liquid::Area &area, double height, double depth, bool raise )
+{
+	s_LakeBeds.push_back( { area, height, depth, raise } );
+}
+
+// Ground this far over a bed is over it, as with a road
+static const double OverBed = 4096.0;
+// How far the banks are over the surface where the ground lies right at it
+static const double Bank = 8.0;
+
+// under: how far the bed is under the surface there, less than 0 beside it. lower: whether the ground can go down
+static void MoveToBed( float &ground, double surface, double under, double step, bool lower, bool raise, std::size_t &moved )
+{
+	const double before = ground, beside = -under;
+	double now = before;
+	if ( under > 0.0 )
+		now = raise ? surface - under : std::min( now, surface - under );
+	else
+	{
+		now = std::min( now, surface + std::max( beside, Bank ) );
+		if ( beside <= 3.0 * step && ( raise || now > surface - Bank ) )
+			now = std::max( now, surface + Bank * ( 1.0 - beside / ( 4.0 * step ) ) );
+		else if ( raise )
+			now = std::max( now, surface + Bank - ( beside - 3.0 * step ) * 0.5 );
+	}
+	if ( before - surface > OverBed || now == before || ( now < before && !lower ) )
+		return;
+	ground = (float)now;
+	moved++;
+}
+
+static std::size_t DigRiver( Field &f, const RiverBed &bed )
+{
+	const double step = std::max( f.stepX, f.stepY );
+	// a point of the ground, and the nearest place of the river to it
+	struct Near
+	{
+		double away, surface, half, depth;
+	};
+	std::unordered_map<std::size_t, Near> near_;
+	for ( std::size_t r = 0; r + 1 < bed.rows.size(); r++ )
+	{
+		const gmx::liquid::RiverRow &a = bed.rows[r], &b = bed.rows[r + 1];
+		if ( a.drop )
+			continue;
+		const V3 p = f.WorldToLocal( { a.x, a.y, a.z } ), q = f.WorldToLocal( { b.x, b.y, b.z } );
+		const double halfA = std::max( a.width * 0.5, step ), halfB = std::max( b.width * 0.5, step );
+		const double reach = std::max( halfA, halfB ) + std::max( std::max( a.depth, b.depth ), 3.0 * step ) + ( bed.raise ? 2048.0 : 0.0 );
+		const auto from = []( double at, double size, double by ) { return (long long)ceil( ( at + size * 0.5 ) / by ); };
+		const auto to = []( double at, double size, double by ) { return (long long)floor( ( at + size * 0.5 ) / by ); };
+		const long long i0 = std::max( from( std::min( p.x, q.x ) - reach, f.sizeX, f.stepX ), 0ll ), i1 = std::min( to( std::max( p.x, q.x ) + reach, f.sizeX, f.stepX ), (long long)f.pointsX - 1 );
+		const long long j0 = std::max( from( std::min( p.y, q.y ) - reach, f.sizeY, f.stepY ), 0ll ), j1 = std::min( to( std::max( p.y, q.y ) + reach, f.sizeY, f.stepY ), (long long)f.pointsY - 1 );
+		const double dx = q.x - p.x, dy = q.y - p.y, square = dx * dx + dy * dy;
+		for ( long long j = j0; j <= j1; j++ )
+		{
+			for ( long long i = i0; i <= i1; i++ )
+			{
+				const V3 l = f.PointLocal( (std::uint32_t)i, (std::uint32_t)j, 0.0 );
+				const double t = square > 0.0 ? std::clamp( ( ( l.x - p.x ) * dx + ( l.y - p.y ) * dy ) / square, 0.0, 1.0 ) : 0.0;
+				const double away = hypot( l.x - p.x - dx * t, l.y - p.y - dy * t );
+				if ( away > reach )
+					continue;
+				const auto [at, fresh] = near_.try_emplace( (std::size_t)j * f.pointsX + (std::size_t)i, Near{ 1e300, 0, 0, 0 } );
+				if ( away < at->second.away )
+					at->second = { away, p.z + ( q.z - p.z ) * t, halfA + ( halfB - halfA ) * t, a.depth + ( b.depth - a.depth ) * t };
+			}
+		}
+	}
+	std::size_t moved = 0;
+	for ( const auto &[at, n] : near_ )
+	{
+		const double share = n.away / n.half;
+		const double under = share < 1.0 ? n.depth * ( 1.0 - share * share ) : n.half - n.away;
+		if ( bed.raise || -under <= std::max( n.depth, 3.0 * step ) )
+			MoveToBed( f.heights[at], n.surface, under, step, true, bed.raise, moved );
+	}
+	return moved;
+}
+
+static std::size_t DigLake( Field &f, const LakeBed &bed )
+{
+	const double step = std::max( f.stepX, f.stepY );
+	const int Beside = 4;
+	double low[2] = { 1e300, 1e300 }, high[2] = { -1e300, -1e300 };
+	for ( int corner = 0; corner < 4; corner++ )
+	{
+		const V3 l = f.WorldToLocal( { corner & 1 ? bed.area.areaMax[0] : bed.area.areaMin[0], corner & 2 ? bed.area.areaMax[1] : bed.area.areaMin[1], bed.height } );
+		const double at[2] = { ( l.x + f.sizeX * 0.5 ) / f.stepX, ( l.y + f.sizeY * 0.5 ) / f.stepY };
+		for ( int axis = 0; axis < 2; axis++ )
+			low[axis] = std::min( low[axis], at[axis] ), high[axis] = std::max( high[axis], at[axis] );
+	}
+	const long long i0 = (long long)std::max( floor( low[0] ) - Beside, 0.0 ), i1 = (long long)std::min( ceil( high[0] ) + Beside, f.pointsX - 1.0 );
+	const long long j0 = (long long)std::max( floor( low[1] ) - Beside, 0.0 ), j1 = (long long)std::min( ceil( high[1] ) + Beside, f.pointsY - 1.0 );
+	if ( i0 > i1 || j0 > j1 )
+		return 0;
+	// how far each point is from the nearest on the other side of the shore, from its neighbours'
+	const std::size_t wide = (std::size_t)( i1 - i0 + 1 ), tall = (std::size_t)( j1 - j0 + 1 );
+	std::vector<std::uint8_t> inside( wide * tall );
+	std::vector<float> away( wide * tall, 1e30f );
+	for ( std::size_t j = 0; j < tall; j++ )
+	{
+		for ( std::size_t i = 0; i < wide; i++ )
+		{
+			const V3 w = f.LocalToWorld( f.PointLocal( (std::uint32_t)( i0 + i ), (std::uint32_t)( j0 + j ), 0.0 ) );
+			inside[j * wide + i] = bed.area.Inside( w.x, w.y );
+		}
+	}
+	const float across[3] = { (float)f.stepX, (float)f.stepY, (float)hypot( f.stepX, f.stepY ) };
+	const auto look = [&]( std::size_t at, std::size_t i, std::size_t j, int di, int dj ) {
+		const long long x = (long long)i + di, y = (long long)j + dj;
+		if ( x < 0 || y < 0 || x >= (long long)wide || y >= (long long)tall )
+			return;
+		const std::size_t other = (std::size_t)y * wide + (std::size_t)x;
+		const float by = across[di && dj ? 2 : dj ? 1 : 0];
+		away[at] = std::min( away[at], inside[other] != inside[at] ? by * 0.5f : away[other] + by );
+	};
+	for ( std::size_t n = 0; n < wide * tall; n++ )
+	{
+		for ( const auto &[di, dj] : { std::pair( -1, 0 ), std::pair( -1, -1 ), std::pair( 0, -1 ), std::pair( 1, -1 ) } )
+			look( n, n % wide, n / wide, di, dj );
+	}
+	for ( std::size_t n = wide * tall; n-- > 0; )
+	{
+		for ( const auto &[di, dj] : { std::pair( 1, 0 ), std::pair( 1, 1 ), std::pair( 0, 1 ), std::pair( -1, 1 ) } )
+			look( n, n % wide, n / wide, di, dj );
+	}
+	std::size_t moved = 0;
+	const double surface = f.WorldToLocal( { bed.area.areaMin[0], bed.area.areaMin[1], bed.height } ).z;
+	for ( std::size_t n = 0; n < wide * tall; n++ )
+	{
+		// the shore's inside the outline, which the surface ends at
+		const double in = ( inside[n] ? away[n] : -away[n] ) - 1.5 * step;
+		// down one in four
+		const double under = in > 0.0 ? std::min( in * 0.25, bed.depth ) : in;
+		if ( in > 0.0 || -in <= ( bed.raise ? 2048.0 : 3.0 * step ) )
+			MoveToBed( f.heights[(std::size_t)( j0 + n / wide ) * f.pointsX + (std::size_t)i0 + n % wide], surface, under, step, inside[n] != 0, bed.raise, moved );
+	}
+	return moved;
+}
+
+static void DigBeds( Field &f )
+{
+	if ( f.axes[2].z < 0.999 )
+		return;
+	std::size_t moved = 0;
+	for ( const LakeBed &bed : s_LakeBeds )
+		moved += DigLake( f, bed );
+	for ( const RiverBed &bed : s_RiverBeds )
+		moved += DigRiver( f, bed );
+	if ( moved )
+		Msg( "gmxbsp: heightmap %d: %zu points of the ground moved for the beds of liquids\n", f.id, moved );
+}
+
 void GmxcLoadHeightmaps( const char *pszSource )
 {
 	if ( s_bFieldsLoaded || Sources().empty() )
@@ -956,9 +1130,25 @@ void GmxcShapeHeightmaps( const char *pszSource )
 	for ( std::size_t n = 0; n < fields.size(); n++ )
 	{
 		fields[n].unmoved = fields[n].heights;
+		DigBeds( fields[n] );
 		ShapeUnderCurves( fields, n, GmxcMapObjects( pszSource ) );
 	}
 	ResolveOverlaps( fields );
+	std::vector<RiverBed>().swap( s_RiverBeds );
+	std::vector<LakeBed>().swap( s_LakeBeds );
+}
+
+double GmxcGroundStep( double x, double y )
+{
+	const auto &fields = Fields();
+	for ( auto f = fields.rbegin(); f != fields.rend(); ++f )
+	{
+		double height;
+		const V3 l = f->WorldToLocal( { x, y, f->center.z } );
+		if ( f->axes[2].z >= 0.999 && f->GroundAt( l.x, l.y, height ) )
+			return std::max( f->stepX, f->stepY );
+	}
+	return 0.0;
 }
 
 double GmxcGroundMoved( const DVector &point )

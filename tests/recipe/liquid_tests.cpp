@@ -3,7 +3,9 @@
 
 #include <gtest/gtest.h>
 
+#include <cmath>
 #include <string>
+#include <vector>
 
 namespace recipe = gmx::recipe;
 
@@ -70,6 +72,66 @@ TEST(LiquidRecipe, WhatCantBeIsLeftOut)
 	for (const char* step : {"steps.mesh(List \"x y z nx ny nz u v colour\", List \"a b c material solid\")", "steps.faces(List \"material solid nx ny nz count\", List \"x y z u v colour\")"})
 		EXPECT_NE(fails([&](auto& r) { r.text = std::string("function Build() end function Whole() ") + step + " end"; }).find("in Build"), std::string::npos) << step;
 	EXPECT_NE(fails([](auto& r) { r.text = "function Whole(shared) while true do end end function Build() end"; }).find("too long"), std::string::npos);
+}
+
+TEST(LiquidRecipe, RiversHaveASurface)
+{
+	auto recipe = TwoLakes();
+	recipe.sharedRows[recipe::LiquidBodies].Add({1, -1, 32, 0, 0, 0, 0, 0, 200, 512, 0});
+	recipe.sharedRows[recipe::LiquidRivers].Add({2, 5000, 0, 0, 0, 0});
+	std::vector<gmxlists::Rows> rows(recipe.lists.size());
+	rows[recipe::LiquidStretches].Add({0, 256, 5});
+	// to the north, and over an edge
+	rows[recipe::LiquidRows].Add({1000, 100, 900, 16384, 200, 60, 1});
+	rows[recipe::LiquidRows].Add({1000, 300, 880, 16384, 200, 60, 1.5});
+	rows[recipe::LiquidRows].Add({1000, 500, 870, 16384, 200, 60, 2});
+	rows[recipe::LiquidRows].Add({1000, 540, 300, 16384, 240, 80, 1});
+	rows[recipe::LiquidRows].Add({1000, 900, 290, 16384, 240, 80, 1});
+	const auto block = gmxlists::Pack(recipe.lists, rows);
+	recipe::Builder builder(recipe, 5);
+	recipe::LiquidSurface near_, far;
+	std::string error;
+	ASSERT_TRUE(builder.Surface(block, recipe::Detail::Near, near_, error)) << error;
+	ASSERT_TRUE(builder.Surface(block, recipe::Detail::Far, far, error)) << error;
+	ASSERT_EQ(near_.corners.size(), 25u);
+	EXPECT_EQ(far.corners.size(), 15u);
+	// none over the edge
+	EXPECT_EQ(near_.triangles.size(), 3u * 8u);
+	EXPECT_EQ(far.triangles.size(), 3u * 4u);
+	const auto& middle = near_.corners[7];
+	EXPECT_NEAR(middle.x, 1000.0, 1e-3);
+	EXPECT_NEAR(middle.flow[0], 0.0, 1e-3);
+	EXPECT_NEAR(middle.flow[1], 300.0, 1e-3);
+	EXPECT_EQ(middle.depth, 60.0f);
+	EXPECT_NEAR(std::abs(near_.corners[5].x - 1000.0f), 100.0, 1e-3);
+	EXPECT_LT(near_.corners[5].flow[1], 150.0f);
+	for (const auto& t : near_.triangles)
+	{
+		const auto &a = near_.corners[t.corners[0]], &b = near_.corners[t.corners[1]], &c = near_.corners[t.corners[2]];
+		EXPECT_GT((b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x), 0.0f);
+		EXPECT_EQ(t.body, 2u);
+		EXPECT_EQ(t.other, recipe::NoLiquid);
+	}
+	ASSERT_EQ(near_.drops.size(), 1u);
+	EXPECT_EQ(near_.drops[0].pointCount, 2u);
+	EXPECT_EQ(near_.points[0].z, 870.0f);
+	EXPECT_EQ(near_.points[1].z, 300.0f);
+	EXPECT_EQ(near_.points[0].speed, 400.0f);
+	// it has no triangles for what's solid
+	gmxsweep::Cell cell;
+	ASSERT_TRUE(builder.Build(block, 0, recipe::Detail::Near, cell, error)) << error;
+	EXPECT_TRUE(cell.vertices.empty());
+
+	const auto fails = [&](const char* text) {
+		recipe.text = text;
+		recipe::Builder broken(recipe, 5);
+		EXPECT_FALSE(broken.Surface(block, recipe::Detail::Near, near_, error)) << text;
+		EXPECT_EQ(near_.corners.size(), 25u);
+	};
+	fails("function Build() local c, t = List \"x y z depth flowx flowy share otherheight\", List \"a b c body other way\" c:add(0, 0, 0, 1, 0, 0, 0, 0) t:add(1, 1, 2, 1, 0, 0) steps.liquidsurface(c, t) end");
+	fails("function Build() local c, t = List \"x y z depth flowx flowy share otherheight\", List \"a b c body other way\" c:add(0, 0, 0, -1, 0, 0, 0, 0) steps.liquidsurface(c, t) end");
+	fails("function Build() local d, p = List \"body count\", List \"x y z wayx wayy width depth speed\" d:add(1, 3) p:add(0, 0, 0, 1, 0, 1, 1, 1) p:add(0, 0, 0, 1, 0, 1, 1, 1) steps.liquiddrops(d, p) end");
+	fails("function Build(given, shared) steps.liquidareas(shared.bodies, shared.rings, shared.corners) end");
 }
 
 TEST(LiquidRecipe, OthersHaveNothingForTheWholeMap)

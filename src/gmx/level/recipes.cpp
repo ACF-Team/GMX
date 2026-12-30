@@ -3,7 +3,9 @@
 #include "gmx/log.h"
 
 #include <algorithm>
+#include <array>
 #include <iterator>
+#include <thread>
 
 namespace gmx::level
 {
@@ -27,12 +29,68 @@ namespace gmx::level
 		return true;
 	}
 
-	void Recipes::Whole(recipe::Liquids& out) const
+	void Recipes::Whole(recipe::Liquids& out)
 	{
-		for (const auto& one : recipes_)
+		for (auto& one : recipes_)
 		{
+			one.bodyFirst = static_cast<std::uint32_t>(out.bodies.size());
 			if (std::string error; !one.builder->Whole(out, error))
 				Log::Warning("recipe {}: nothing made for the whole map: {}", one.builder->Name(), error);
+			one.bodyCount = static_cast<std::uint32_t>(out.bodies.size()) - one.bodyFirst;
+		}
+	}
+
+	void Recipes::Surfaces(liquid::Surfaces& out) const
+	{
+		std::vector<const gmxmap::RecipeCell*> cells;
+		for (const auto& cell : cells_)
+		{
+			if (cell.level == 0 && recipes_[cell.recipe].bodyCount)
+				cells.push_back(&cell);
+		}
+		std::vector<std::shared_ptr<const liquid::Surface>> made(cells.size());
+		std::atomic<std::size_t> next{0};
+		const auto work = [&] {
+			for (std::size_t n; (n = next++) < cells.size();)
+			{
+				const auto& cell = *cells[n];
+				const One& one = recipes_[cell.recipe];
+				std::vector<std::uint8_t> block;
+				std::string error = "its numbers can't be read";
+				recipe::LiquidSurface near_, far;
+				const auto own = [&](recipe::LiquidSurface& surface) {
+					const auto body = [&](std::uint32_t& b) {
+						b += one.bodyFirst;
+						return b - one.bodyFirst < one.bodyCount;
+					};
+					return std::ranges::all_of(surface.triangles, [&](auto& t) { return body(t.body) && (t.other == recipe::NoLiquid || body(t.other)); }) &&
+						std::ranges::all_of(surface.drops, [&](auto& d) { return body(d.body); });
+				};
+				if (!gmxrecipes::ReadBlock(read_, cell.data, cell.dataLength, cell.dataFull, block) || !one.builder->Surface(block, recipe::Detail::Near, near_, error) ||
+					!one.builder->Surface(block, recipe::Detail::Far, far, error) || !(error = "it has a liquid that isn't there", own(near_) && own(far)))
+				{
+					if (!one.said->exchange(true))
+						Log::Warning("recipe {}: no liquid at {} {}: {}", one.builder->Name(), cell.index[0], cell.index[1], error);
+					continue;
+				}
+				if (near_.triangles.empty() && near_.drops.empty())
+					continue;
+				auto surface = std::make_shared<liquid::Surface>(
+					std::array{cell.index[0] * gmxmap::SweepCellSize, cell.index[1] * gmxmap::SweepCellSize, cell.base}, std::move(near_));
+				surface->far = std::move(far);
+				made[n] = std::move(surface);
+			}
+		};
+		std::vector<std::thread> pool;
+		for (std::size_t t = 1; t < std::min<std::size_t>(std::thread::hardware_concurrency(), cells.size()); ++t)
+			pool.emplace_back(work);
+		work();
+		for (auto& thread : pool)
+			thread.join();
+		for (std::size_t n = 0; n < cells.size(); ++n)
+		{
+			if (made[n])
+				out.Add(cells[n]->index[0], cells[n]->index[1], std::move(made[n]));
 		}
 	}
 

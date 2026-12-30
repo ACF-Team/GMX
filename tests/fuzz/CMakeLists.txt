@@ -19,7 +19,7 @@ add_library(gmx_fuzz_readers STATIC
 	${GMX_SOURCE}/gmx/world/vtf.cpp
 )
 target_include_directories(gmx_fuzz_readers PUBLIC ${GMX_SOURCE})
-target_link_libraries(gmx_fuzz_readers PUBLIC gmx_bsp gmx_recipe_build)
+target_link_libraries(gmx_fuzz_readers PUBLIC gmx_bsp gmx_recipe_build gmx_liquid)
 gmx_configure_target(gmx_fuzz_readers)
 
 function(gmx_fuzz_target name source)

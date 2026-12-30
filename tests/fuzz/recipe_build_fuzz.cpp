@@ -3,14 +3,16 @@
 
 #include "recipe/build.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <limits>
 #include <memory>
 #include <string>
 #include <vector>
 
-// What the game makes of a map's squares: buildings nobody would draw, lists of any numbers their columns can have, and
+// What the game makes of a map's squares: buildings and rivers nobody would draw, lists of any numbers their columns can have, and
 // blocks that aren't what was packed. Whatever comes in, what comes out is sound, and the same without LuaJIT's compiler
 
 namespace recipe = gmx::recipe;
@@ -27,6 +29,15 @@ namespace
 				return false;
 		}
 		return a.vertices.empty() || std::memcmp(a.vertices.data(), b.vertices.data(), a.vertices.size() * sizeof(a.vertices[0])) == 0;
+	}
+
+	bool Same(const recipe::LiquidSurface& a, const recipe::LiquidSurface& b)
+	{
+		const auto same = [](const auto& p, const auto& q, const auto& equal) { return std::equal(p.begin(), p.end(), q.begin(), q.end(), equal); };
+		return same(a.corners, b.corners, [](const auto& p, const auto& q) {
+			return p.x == q.x && p.y == q.y && p.z == q.z && p.depth == q.depth && p.flow[0] == q.flow[0] && p.flow[1] == q.flow[1] && p.share == q.share && p.otherHeight == q.otherHeight;
+		}) && same(a.triangles, b.triangles, [](const auto& p, const auto& q) { return std::equal(p.corners, p.corners + 3, q.corners) && p.body == q.body && p.other == q.other && p.way == q.way; }) &&
+			a.drops.size() == b.drops.size() && a.points.size() == b.points.size();
 	}
 
 	recipe::Builder& BuilderOf(std::size_t which, bool compiled)
@@ -84,12 +95,12 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
 	const int way = choices.Below(6);
 	if (way == 0 && size > 1)
 	{
-		which = data[size - 1] % 3;
+		which = data[size - 1] % Recipes().size();
 		block.assign(data + 1, data + size);
 	}
 	else if (way > 3)
 	{
-		which = static_cast<std::size_t>(choices.Below(3));
+		which = static_cast<std::size_t>(choices.Below(static_cast<int>(Recipes().size())));
 		block = gmxlists::Pack(Recipes()[which].lists, AnyRows(choices, Recipes()[which]));
 	}
 	else
@@ -119,6 +130,19 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
 		block = gmxlists::Pack(Recipes()[0].lists, rows);
 		for (int k = way == 1 ? 1 + choices.Below(5) : 0; k > 0 && !block.empty(); --k)
 			block[static_cast<std::size_t>(choices.Between(0.0, static_cast<double>(block.size()) - 0.01))] = static_cast<std::uint8_t>(choices.Below(256));
+	}
+	for (const auto detail : {recipe::Detail::Near, recipe::Detail::Far})
+	{
+		recipe::LiquidSurface surfaces[2];
+		std::string errors[2];
+		bool made[2];
+		for (int i = 0; i < 2; ++i)
+		{
+			made[i] = BuilderOf(which, i != 0).Surface(block, detail, surfaces[i], errors[i]);
+			CheckSound(surfaces[i], std::numeric_limits<std::size_t>::max());
+		}
+		if (made[0] != made[1] || !Same(surfaces[0], surfaces[1]))
+			std::abort();
 	}
 	for (const auto detail : {recipe::Detail::Near, recipe::Detail::Plain, recipe::Detail::Far})
 	{

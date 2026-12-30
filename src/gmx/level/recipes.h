@@ -3,6 +3,7 @@
 #include "gmxrecipes.h"
 #include "gmxsweep.h"
 
+#include "gmx/liquid/surface.h"
 #include "recipe/build.h"
 
 #include <atomic>
@@ -43,7 +44,9 @@ namespace gmx::level
 			double finest = 0.0) const;
 
 		/// What they have for the whole map, added to out. One that goes wrong is left out and says so
-		void Whole(recipe::Liquids& out) const;
+		void Whole(recipe::Liquids& out);
+		/// The liquids of all their squares, once Whole has been. On every core
+		void Surfaces(liquid::Surfaces& out) const;
 
 		/// The materials they can draw with. Not liquids', whose surfaces aren't triangles of theirs
 		const std::vector<std::uint32_t>& Materials() const { return materials_; }
@@ -55,6 +58,8 @@ namespace gmx::level
 		{
 			std::unique_ptr<recipe::Builder> builder;
 			std::unique_ptr<std::atomic<bool>> said;
+			/// Its own among all the liquids
+			std::uint32_t bodyFirst = 0, bodyCount = 0;
 		};
 
 		std::vector<One> recipes_;

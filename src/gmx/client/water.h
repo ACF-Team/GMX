@@ -3,6 +3,9 @@
 #include "gmx/math/vector.h"
 #include "gmx/liquid/area.h"
 
+#include "shaderapi/gmx_shaderapi.h"
+
+#include <cstdint>
 #include <vector>
 
 // Water's surface as GMX draws it itself (IGmxShaderApi::DrawWater), over all that isn't see-through and under what is.
@@ -20,13 +23,26 @@ namespace gmx::client
 		double surface = 0.0;
 	};
 
+	/// Triangles of a surface that's in video memory
+	struct WaterRun
+	{
+		/// IMaterial
+		void* material = nullptr;
+		GmxWorldMesh mesh{};
+		std::uint32_t first = 0, count = 0;
+		/// Seen from both sides
+		bool falls = false;
+		/// Where the mesh's places are from, in the world
+		math::Vector3d corner;
+	};
+
 	/// Whether it draws a material's: with its shader API, gmx_water_quality over 0 and no $gmx_oldwater. Main thread
 	bool DrawsWater(void* material);
 	/// $gmx_mirror: it's to have the engine's own drawing of what it mirrors, from over it. Main thread
 	bool MirrorsExactly(void* material);
 
 	/// The water the view being drawn has, until DrawWater. frame is where the view's own coordinates start
-	void KeepWater(std::vector<WaterPiece> pieces, const math::Vector3d& frame);
+	void KeepWater(std::vector<WaterPiece> pieces, std::vector<WaterRun> runs, const math::Vector3d& frame);
 	/// Once all that isn't see-through is drawn in that view. False for none
 	bool DrawWater();
 }

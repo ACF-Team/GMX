@@ -927,6 +927,12 @@ public:
 		return WaterShaderNumber( name, text );
 	}
 
+	bool MakeWaterMesh( const GmxWaterCorner *corners, int cornerCount, const unsigned int *indices, int indexCount, GmxWorldMesh &mesh ) override
+	{
+		mesh = {};
+		return s_pDevice && s_pDevice->MakeWaterMesh( corners, cornerCount, indices, indexCount, mesh );
+	}
+
 	void DrawWater( const GmxWater &water, const float *view, const float *projection, float scale ) override
 	{
 		if ( !s_pDevice )

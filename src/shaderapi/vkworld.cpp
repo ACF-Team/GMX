@@ -131,11 +131,23 @@ bool CVkDevice::PlaceInWorld( VkDeviceSize bytes, VkDeviceSize stride, Fill &&fi
 
 bool CVkDevice::MakeWorldMesh( const void *pVertices, int nVertices, bool bBump, const unsigned int *pIndices, int nIndices, const GmxWorldPiece *pPieces, int nPieces, GmxWorldMesh &mesh )
 {
+	const bool bMade = MakeMesh( pVertices, nVertices, bBump ? sizeof( GmxWorldBumpVertex ) : sizeof( GmxWorldVertex ), pIndices, nIndices, pPieces, nPieces, mesh );
+	mesh.bump = bBump && bMade;
+	return bMade;
+}
+
+bool CVkDevice::MakeWaterMesh( const GmxWaterCorner *pCorners, int nCorners, const unsigned int *pIndices, int nIndices, GmxWorldMesh &mesh )
+{
+	return MakeMesh( pCorners, nCorners, sizeof( GmxWaterCorner ), pIndices, nIndices, nullptr, 0, mesh );
+}
+
+bool CVkDevice::MakeMesh( const void *pVertices, int nVertices, VkDeviceSize stride, const unsigned int *pIndices, int nIndices, const GmxWorldPiece *pPieces, int nPieces, GmxWorldMesh &mesh )
+{
 	mesh = {};
 	if ( nVertices <= 0 || nIndices <= 0 )
 		return false;
 	const bool bWide = nVertices > 65536;
-	const VkDeviceSize indexSize = bWide ? 4 : 2, stride = bBump ? sizeof( GmxWorldBumpVertex ) : sizeof( GmxWorldVertex );
+	const VkDeviceSize indexSize = bWide ? 4 : 2;
 	const VkDeviceSize vertexBytes = nVertices * stride, piecesAt = ( vertexBytes + nIndices * indexSize + 3 ) & ~(VkDeviceSize)3;
 	const VkDeviceSize bytes = piecesAt + nPieces * sizeof( GmxWorldPiece );
 	auto fill = [&]( unsigned char *pOut ) {
@@ -156,7 +168,6 @@ bool CVkDevice::MakeWorldMesh( const void *pVertices, int nVertices, bool bBump,
 		return false;
 	VK_LOCK();
 	mesh.wide = bWide;
-	mesh.bump = bBump;
 	mesh.vertexOffset = (int)first;
 	// the indices follow, on a whole one of theirs
 	mesh.firstIndex = (unsigned int)( ( first * stride + vertexBytes ) / indexSize );

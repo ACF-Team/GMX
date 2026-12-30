@@ -10,6 +10,7 @@
 #include <cstring>
 #include <fstream>
 #include <iterator>
+#include <memory>
 #include <random>
 #include <string>
 #include <tuple>
@@ -220,6 +221,73 @@ TEST(LevelTrace, AnIslandIsntInTheLiquid)
 	EXPECT_NEAR(-300.0 + 600.0 * over.fractionLeftSolid, -100.0 + 50.0 * 100.0 / 220.0, 0.1);
 	EXPECT_NEAR(-300.0 + 600.0 * over.fraction, 100.0 - 50.0 * 100.0 / 220.0, 0.1);
 	EXPECT_FALSE(gmx::level::Trace(*level, {0, 0, 600}, {0, 0, -250}, {}, gmxmap::ContentsWater).fraction < 1.0);
+}
+
+TEST(LevelTrace, RiversAreOneBody)
+{
+	auto level = MakeLevel();
+	ASSERT_TRUE(level);
+	level->liquids.clear();
+	// 300 wide from (-600, 0) to (600, 0), down from 520 to 400, 90 deep, in uneven parts
+	gmx::recipe::LiquidSurface made;
+	const auto height = [](double x) { return 460.0 - x * 0.1; };
+	for (double x : {-600.0, -350.0, -330.0, 20.0, 190.0, 600.0})
+	{
+		for (double y : {-150.0, 40.0, 150.0})
+			made.corners.push_back({static_cast<float>(x), static_cast<float>(y), static_cast<float>(height(x)), 90.0f, {50.0f, 0.0f}, 0.0f, 0.0});
+		const auto at = static_cast<std::uint32_t>(made.corners.size()) - 3;
+		for (std::uint32_t k = 0; at && k < 2; ++k)
+		{
+			made.triangles.push_back({{at - 3 + k, at + k, at + k + 1}, 0, gmx::recipe::NoLiquid, 0});
+			made.triangles.push_back({{at - 3 + k, at + k + 1, at - 2 + k}, 0, gmx::recipe::NoLiquid, 0});
+		}
+	}
+	level->rivers.Add(0, 0, std::make_shared<gmx::liquid::Surface>(std::array{0.0, 0.0, 0.0}, std::move(made)));
+	level->liquidBodies.push_back({0, -1, gmxmap::ContentsWater, 0, 0, 0, 0, 0, 50, 0, 0});
+	const auto inside = [&](const gmx::math::Vector3d& p) { return std::abs(p.x) < 600 && std::abs(p.y) < 150 && p.z < height(p.x) && p.z > height(p.x) - 90; };
+
+	const auto deep = [&](const gmx::math::Vector3d& p) { return std::abs(p.x) < 599.9 && std::abs(p.y) < 149.9 && p.z < height(p.x) - 0.1 && p.z > height(p.x) - 89.9; };
+
+	std::mt19937 random(11);
+	std::uniform_real_distribution<double> along(-800.0, 800.0), across(-300.0, 300.0), up(250.0, 650.0);
+	int hits = 0, left = 0, all = 0;
+	for (int i = 0; i < 20000; ++i)
+	{
+		const gmx::math::Vector3d start{along(random), across(random), up(random)}, delta = gmx::math::Vector3d{along(random), across(random), up(random)} - start;
+		const auto hit = gmx::level::Trace(*level, start, delta, {}, gmxmap::ContentsWater);
+		ASSERT_EQ(gmx::level::PointContents(*level, start) == gmxmap::ContentsWater, inside(start)) << i;
+		ASSERT_EQ(hit.startSolid, inside(start)) << i;
+		const auto at = [&](double t) { return inside(start + delta * t); };
+		if (hit.allSolid)
+		{
+			++all;
+			ASSERT_TRUE(at(0.5) && at(1.0)) << i;
+		}
+		else if (hit.startSolid)
+		{
+			++left;
+			ASSERT_TRUE(at(hit.fractionLeftSolid * 0.98)) << i;
+			ASSERT_FALSE(deep(start + delta * std::min(hit.fractionLeftSolid + 0.001, 1.0))) << i;
+			ASSERT_EQ(hit.fraction, 1.0) << i;
+		}
+		else if (hit.fraction < 1.0)
+		{
+			++hits;
+			ASSERT_FALSE(at(hit.fraction)) << i;
+			ASSERT_EQ(hit.contents, gmxmap::ContentsWater) << i;
+			// and it wasn't in it before
+			for (double t = 0.0; t < hit.fraction; t += 0.02)
+				ASSERT_FALSE(at(t)) << i << " " << t;
+		}
+		else
+		{
+			for (double t = 0.0; t <= 1.0; t += 0.02)
+				ASSERT_FALSE(deep(start + delta * t)) << i << " " << t;
+		}
+	}
+	EXPECT_GT(hits, 1000);
+	EXPECT_GT(left, 1000);
+	EXPECT_GT(all, 100);
 }
 
 TEST(LevelTrace, PointInsideTheCubeIsSolid)

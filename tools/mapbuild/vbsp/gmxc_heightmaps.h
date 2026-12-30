@@ -5,6 +5,7 @@
 #include "gmxmaplib.h"
 
 #include "gmx/liquid/area.h"
+#include "gmx/liquid/river.h"
 
 #include <cstdint>
 #include <functional>
@@ -37,7 +38,12 @@ void GmxcHeightmapMaterials( const char *pszMap, const GmxcMaterialLook &look, c
 /// Reads the heightmaps the VMF had with their heights from <source>.meshes, for GmxcOnGround until they're compiled
 void GmxcLoadHeightmaps( const char *pszSource );
 
-/// Moves their ground to the curves that shape it, once GmxcResolveCurves has been
+/// A river's bed, taken out of the ground when they're shaped. Raise: and the ground brought up where it's lower than the
+/// banks. A depth of 0 leaves it all as it is
+void GmxcAddBed( std::vector<gmx::liquid::RiverRow> rows, bool raise );
+/// A lake's
+void GmxcAddBed( const gmx::liquid::Area &area, double height, double depth, bool raise );
+/// Moves their ground to the curves that shape it and takes the beds out of it, once GmxcResolveCurves has been
 void GmxcShapeHeightmaps( const char *pszSource );
 
 /// Whether a point lies on a heightmap's ground: a little over it or under it, or in a cut the ground has along a curve.
@@ -50,6 +56,8 @@ double GmxcGroundMoved( const class DVector &point );
 bool GmxcGroundAt( double x, double y, double &height );
 /// The lowest there is of it in an area. False without any
 bool GmxcLowestGround( const gmx::liquid::Area &area, double &height );
+/// How far apart its points are there, 0 without any
+double GmxcGroundStep( double x, double y );
 
 /// The heightmaps compiled. materialIndex gives MATERIALS' index of a name
 void GmxcCompileHeightmaps( const char *pszSource, double tileSize, const std::function<std::uint32_t( const std::string & )> &materialIndex,

@@ -5,7 +5,10 @@
 #include <cmath>
 #include <cstddef>
 #include <optional>
+#include <span>
 #include <type_traits>
+#include <utility>
+#include <vector>
 
 #include <emmintrin.h>
 
@@ -941,85 +944,171 @@ namespace gmx::level
 			});
 		}
 
-		/// A liquid with an outline: a prism for each of its pieces the sweep comes near. They're one body, going from one into the
-		/// next isn't a hit
-		void TraceArea(const liquid::Area& area, const Sweep& sweep, TraceResult& trace)
+		/// A liquid that's several convex pieces: one body, going from one into the next isn't a hit
+		class LiquidClip
 		{
-			// only the part of the way that's as deep as it
-			double from = 0.0, to = 1.0;
-			if (sweep.delta.z != 0.0)
+		public:
+			explicit LiquidClip(const Sweep& sweep) : sweep_(&sweep) {}
+
+			void Add(std::span<const Plane> planes)
 			{
-				const double a = (area.bottom - sweep.extents.z - 1.0 - sweep.start.z) / sweep.delta.z, b = (area.surface + sweep.extents.z + 1.0 - sweep.start.z) / sweep.delta.z;
-				from = std::max(from, std::min(a, b));
-				to = std::min(to, std::max(a, b));
+				TraceResult alone;
+				BrushClip clip(*sweep_, alone);
+				if (!std::ranges::all_of(planes, [&](const Plane& plane) { return clip.Add(plane.normal, plane.distance); }))
+					return;
+				if (!clip.StartsOut())
+					stretches_.push_back({NeverUpdated, clip.Leave(), false, clip.EndsOut(), {}});
+				else if (clip.Enter() < clip.Leave() && clip.Enter() > NeverUpdated)
+					stretches_.push_back({std::max(clip.Enter(), 0.0), clip.Leave(), true, clip.EndsOut(), planes[clip.Entered()]});
 			}
-			const auto p = sweep.start + sweep.delta * from, q = sweep.start + sweep.delta * to;
-			const double aroundX = sweep.extents.x + 1.0, aroundY = sweep.extents.y + 1.0;
+
+			void Finish(std::uint32_t contents, TraceResult& trace)
+			{
+				std::ranges::sort(stretches_, {}, &Stretch::enter);
+				// one is left a DistEpsilon early, where the next is gone into
+				const double gap = 2.0 * DistEpsilon / std::max(std::sqrt(math::Dot(sweep_->delta, sweep_->delta)), DistEpsilon);
+				auto next = stretches_.begin();
+				if (next != stretches_.end() && !next->startsOut)
+				{
+					double left = 0.0;
+					bool endsOut = true;
+					for (; next != stretches_.end() && next->enter <= left + gap; ++next)
+					{
+						left = std::max(left, next->leave);
+						endsOut = endsOut && next->endsOut;
+					}
+					trace.startSolid = true;
+					trace.contents = contents;
+					if (!endsOut)
+					{
+						trace.allSolid = true;
+						trace.fraction = 0.0;
+						trace.fractionLeftSolid = 1.0;
+						return;
+					}
+					if (left > trace.fractionLeftSolid)
+					{
+						trace.fractionLeftSolid = left;
+						if (trace.fraction <= left)
+						{
+							trace.fraction = 1.0;
+							trace.material = gmxmap::NoIndex;
+						}
+					}
+				}
+				if (next != stretches_.end() && next->enter < trace.fraction)
+				{
+					trace.fraction = next->enter;
+					trace.normal = next->plane.normal;
+					trace.distance = next->plane.distance;
+					trace.contents = contents;
+					trace.material = next->plane.material;
+				}
+			}
+
+		private:
 			struct Stretch
 			{
 				double enter, leave;
 				bool startsOut, endsOut;
 				Plane plane;
 			};
-			std::vector<Stretch> stretches;
-			for (const auto& piece : area.In(std::min(p.x, q.x) - aroundX, std::min(p.y, q.y) - aroundY, std::max(p.x, q.x) + aroundX, std::max(p.y, q.y) + aroundY))
+			const Sweep* sweep_;
+			std::vector<Stretch> stretches_;
+		};
+
+		/// The part of the way that's within a stretch of heights, with room around it
+		partition::Bounds WayWithin(const Sweep& sweep, double low, double high)
+		{
+			double from = 0.0, to = 1.0;
+			if (sweep.delta.z != 0.0)
+			{
+				const double a = (low - sweep.extents.z - 1.0 - sweep.start.z) / sweep.delta.z, b = (high + sweep.extents.z + 1.0 - sweep.start.z) / sweep.delta.z;
+				from = std::max(from, std::min(a, b));
+				to = std::min(to, std::max(a, b));
+			}
+			const auto p = sweep.start + sweep.delta * from, q = sweep.start + sweep.delta * to;
+			const math::Vector3d around{sweep.extents.x + 1.0, sweep.extents.y + 1.0, sweep.extents.z + 1.0};
+			return {math::Vector3d{std::min(p.x, q.x), std::min(p.y, q.y), std::min(p.z, q.z)} - around, math::Vector3d{std::max(p.x, q.x), std::max(p.y, q.y), std::max(p.z, q.z)} + around};
+		}
+
+		/// The upright plane along an edge of something that lies to the left of it. False for no edge
+		bool SideOf(double ax, double ay, double bx, double by, std::uint32_t material, Plane& plane)
+		{
+			const double x = by - ay, y = ax - bx, length = std::hypot(x, y);
+			if (!(length > 0.0))
+				return false;
+			plane = {{x / length, y / length, 0}, (x * ax + y * ay) / length, material};
+			return true;
+		}
+
+		/// One with an outline: a prism for each of its pieces the sweep comes near
+		void TraceArea(const liquid::Area& area, const Sweep& sweep, TraceResult& trace)
+		{
+			const auto way = WayWithin(sweep, area.bottom, area.surface);
+			LiquidClip clip(sweep);
+			for (const auto& piece : area.In(way.min.x, way.min.y, way.max.x, way.max.y))
 			{
 				std::array<Plane, 6> planes{Plane{{0, 0, 1}, area.surface, area.surfaceMaterial}, Plane{{0, 0, -1}, -area.bottom, area.surfaceMaterial}};
 				std::size_t count = 2;
 				for (std::size_t i = 0; i < piece.size(); ++i)
 				{
 					const auto &a = piece[i], &b = piece[(i + 1) % piece.size()];
-					const double x = b[1] - a[1], y = a[0] - b[0], length = std::hypot(x, y);
-					if (length > 0.0)
-						planes[count++] = {{x / length, y / length, 0}, (x * a[0] + y * a[1]) / length, area.surfaceMaterial};
+					count += SideOf(a[0], a[1], b[0], b[1], area.surfaceMaterial, planes[count]);
 				}
-				TraceResult alone;
-				BrushClip clip(sweep, alone);
-				if (!std::all_of(planes.begin(), planes.begin() + static_cast<std::ptrdiff_t>(count), [&](const Plane& plane) { return clip.Add(plane.normal, plane.distance); }))
-					continue;
-				if (!clip.StartsOut())
-					stretches.push_back({NeverUpdated, clip.Leave(), false, clip.EndsOut(), {}});
-				else if (clip.Enter() < clip.Leave() && clip.Enter() > NeverUpdated)
-					stretches.push_back({std::max(clip.Enter(), 0.0), clip.Leave(), true, clip.EndsOut(), planes[clip.Entered()]});
+				clip.Add(std::span(planes).first(count));
 			}
-			std::ranges::sort(stretches, {}, &Stretch::enter);
+			clip.Finish(area.contents, trace);
+		}
 
-			auto next = stretches.begin();
-			if (next != stretches.end() && !next->startsOut)
-			{
-				double left = 0.0;
-				bool endsOut = true;
-				for (; next != stretches.end() && next->enter <= left; ++next)
+		/// Rivers: a prism under each triangle of their surface the sweep comes near
+		void TraceRivers(const Level& level, const Sweep& sweep, std::uint32_t mask, TraceResult& trace)
+		{
+			if (level.rivers.Empty() || trace.allSolid)
+				return;
+			const auto& box = sweep.bounds;
+			std::vector<std::uint32_t> near_;
+			std::vector<std::pair<std::uint32_t, LiquidClip>> clips;
+			level.rivers.Near({{box.min.x, box.min.y, box.min.z}, {box.max.x, box.max.y, box.max.z}}, [&](const liquid::Surface& surface) {
+				const auto way = WayWithin(sweep, surface.Bounds().min[2], surface.Bounds().max[2]);
+				surface.Near(way.min.x, way.min.y, way.max.x, way.max.y, near_);
+				const auto& made = surface.Made();
+				const auto& corner = surface.Corner();
+				for (auto t : near_)
 				{
-					left = std::max(left, next->leave);
-					endsOut = endsOut && next->endsOut;
-				}
-				trace.startSolid = true;
-				trace.contents = area.contents;
-				if (!endsOut)
-				{
-					trace.allSolid = true;
-					trace.fraction = 0.0;
-					trace.fractionLeftSolid = 1.0;
-					return;
-				}
-				if (left > trace.fractionLeftSolid)
-				{
-					trace.fractionLeftSolid = left;
-					if (trace.fraction <= left)
+					const auto& triangle = made.triangles[t];
+					const auto& body = level.liquidBodies[triangle.body];
+					if (!(body.contents & mask))
+						continue;
+					math::Vector3d at[3];
+					double depth = 0.0;
+					for (int k = 0; k < 3; ++k)
 					{
-						trace.fraction = 1.0;
-						trace.material = gmxmap::NoIndex;
+						const auto& c = made.corners[triangle.corners[k]];
+						at[k] = {corner[0] + c.x, corner[1] + c.y, corner[2] + c.z};
+						depth = std::max(depth, double{c.depth});
 					}
+					const auto material = body.material < 0 ? gmxmap::NoIndex : static_cast<std::uint32_t>(body.material);
+					const auto across = math::Cross(at[1] - at[0], at[2] - at[0]);
+					const double length = std::sqrt(math::Dot(across, across));
+					if (!(across.z > 0.0))
+						continue;
+					const auto normal = across * (1.0 / length);
+					const double top = math::Dot(normal, at[0]);
+					std::array<Plane, 5> planes{Plane{normal, top, material}, Plane{normal * -1.0, depth * normal.z - top, material}};
+					std::size_t count = 2;
+					for (int k = 0; k < 3; ++k)
+						count += SideOf(at[k].x, at[k].y, at[(k + 1) % 3].x, at[(k + 1) % 3].y, material, planes[count]);
+					auto clip = std::ranges::find(clips, body.contents, &std::pair<std::uint32_t, LiquidClip>::first);
+					if (clip == clips.end())
+						clip = clips.insert(clip, {body.contents, LiquidClip(sweep)});
+					clip->second.Add(std::span(planes).first(count));
 				}
-			}
-			if (next != stretches.end() && next->enter < trace.fraction)
+			});
+			for (auto& [contents, clip] : clips)
 			{
-				trace.fraction = next->enter;
-				trace.normal = next->plane.normal;
-				trace.distance = next->plane.distance;
-				trace.contents = area.contents;
-				trace.material = next->plane.material;
+				if (!trace.allSolid)
+					clip.Finish(contents, trace);
 			}
 		}
 
@@ -1142,6 +1231,7 @@ namespace gmx::level
 		}
 		if (!trace.allSolid)
 			TraceSeas(level, sweep, mask, trace);
+			TraceRivers(level, sweep, mask, trace);
 		return trace;
 	}
 
@@ -1176,6 +1266,8 @@ namespace gmx::level
 				if (point.z >= sea.bottom && point.z <= sea.surface && sea.Inside(point.x, point.y))
 					contents |= sea.contents;
 			}
+			if (liquid::Place place; !level.rivers.Empty() && level.rivers.At(point.x, point.y, point.z, place) && point.z <= place.surface && point.z >= place.surface - place.depth)
+				contents |= level.liquidBodies[place.body].contents;
 		}
 		return contents;
 	}

@@ -89,6 +89,11 @@ namespace gmx::recipe
 						   Whole("model")}},
 			{"rings", {RowOf("body", LiquidBodies), Whole("count")}},
 			{"corners", {Sixteenths("x"), Sixteenths("y")}},
+			{"rivers", {RowOf("body", LiquidBodies), Sixteenths("length"), Whole("into"), Whole("outof"), fine("intoheight"), fine("outofheight")}},
+		};
+		recipe.lists = {
+			{"stretches", {SharedRow("river", LiquidRivers), Sixteenths("along"), Whole("count")}},
+			{"rows", {Sixteenths("x"), Sixteenths("y"), Sixteenths("z"), Whole("turn"), quarters("width"), quarters("depth"), fine("speed")}},
 		};
 		recipe.sharedRows.resize(recipe.shared.size());
 		return recipe;

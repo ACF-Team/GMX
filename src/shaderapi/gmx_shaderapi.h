@@ -348,12 +348,38 @@ struct GmxWaterPiece
 	int look;
 };
 
+// A corner of a surface that isn't level, or flows
+struct GmxWaterCorner
+{
+	float place[3];
+	float depth;				// how far down there's water
+	float flow[2];				// units a second. Where it falls: units across, and for how many seconds it has
+	float share;				// how much of another water it is there, drawn before it. -1 where it falls
+	float slope[2];				// how it rises along x and y
+	float spare;
+};
+
+// A run of the triangles of one (MakeWaterMesh), anticlockwise from above, and where it is from the origin of the view's matrix
+struct GmxWaterDraw
+{
+	int block;
+	int vertexOffset;
+	unsigned int firstIndex;
+	unsigned int indexCount;
+	bool wide;
+	bool bothSides;				// seen from behind as well
+	float offset[3];
+	int look;
+};
+
 struct GmxWater
 {
 	const GmxWaterLook *looks;
 	int lookCount;
 	const GmxWaterPiece *pieces;	// what's nearer to the eye after what's behind it
 	int pieceCount;
+	const GmxWaterDraw *draws;	// over the pieces
+	int drawCount;
 	double origin[3];			// the view's matrix has it there in the world
 	double time;				// in seconds
 	bool mirrorsScreen;			// or the sky alone
@@ -497,6 +523,8 @@ public:
 	// It's compiled aside, and until that's done, or when it can't be, water has the usual look. What's wrong with it goes to
 	// the console
 	virtual int MakeWaterShader( const char *name, const char *text ) = 0;
+	// Any thread: a surface in video memory, FreeWorldMesh's to free. False without a device or room
+	virtual bool MakeWaterMesh( const GmxWaterCorner *corners, int cornerCount, const unsigned int *indices, int indexCount, GmxWorldMesh &mesh ) = 0;
 	// Render thread, in order with the drawing, once all that isn't see-through is drawn and before the clouds: water's
 	// surface, seen from over it. The rest as for DrawAirSky
 	virtual void DrawWater( const GmxWater &water, const float *view, const float *projection, float scale ) = 0;

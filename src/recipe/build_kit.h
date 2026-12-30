@@ -28,6 +28,8 @@ namespace gmx::recipe
 			Smooth,
 			Mesh,
 			LiquidAreas,
+			LiquidSurface,
+			LiquidDrops,
 		};
 
 		BuildKit(std::int64_t bytes, std::uint32_t materials) : Kit(bytes, 1), materials_(materials) {}
@@ -38,6 +40,8 @@ namespace gmx::recipe
 		bool solid = false;
 		/// Where liquids go, when it's made for the whole map
 		Liquids* liquids = nullptr;
+		/// Where a square's go. mesh and it can be without the other: what's for the one that's missing is let go
+		LiquidSurface* surface = nullptr;
 
 	protected:
 		std::uint32_t DoStep(int step, const double* numbers, List* const* given) override;
@@ -81,6 +85,8 @@ namespace gmx::recipe
 		std::uint32_t Smooth(List& vertices, const List& triangles);
 		std::uint32_t Mesh(const List& vertices, const List& triangles);
 		std::uint32_t LiquidAreas(const List& bodies, const List& rings, const List& corners);
+		std::uint32_t LiquidSurfaceOf(const List& corners, const List& triangles);
+		std::uint32_t LiquidDrops(const List& drops, const List& points);
 		bool VertexOf(const double* place, std::uint32_t normal, const double* texel, gmxsweep::Vertex& vertex);
 		bool NormalOf(const double* normal, std::uint32_t& packed);
 

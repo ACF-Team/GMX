@@ -56,6 +56,8 @@ add_executable(gmx_tests
 	shaderapi/water_text_tests.cpp
 	${PROJECT_SOURCE_DIR}/src/shaderapi/watertext.cpp
 	liquid/area_tests.cpp
+	liquid/river_tests.cpp
+	liquid/surface_tests.cpp
 	world/air_light_tests.cpp
 	world/atmosphere_tests.cpp
 	world/ground_look_tests.cpp

@@ -80,7 +80,8 @@ namespace gmx::recipe
 			return state_ != nullptr;
 		}
 
-		bool Build(const std::vector<std::uint8_t>& block, const gmxlists::Bounds& bounds, Detail detail, double finest, double seconds, gmxsweep::Cell& out, std::string& error)
+		bool Build(const std::vector<std::uint8_t>& block, const gmxlists::Bounds& bounds, Detail detail, double finest, double seconds, gmxsweep::Cell* mesh, LiquidSurface* surface,
+			std::string& error)
 		{
 			const auto room = [&](std::size_t l, std::uint32_t count) -> double* {
 				List* list = given_.given[l] = kit_.lists.Make(static_cast<std::uint32_t>(recipe_.lists[l].columns.size()));
@@ -105,7 +106,8 @@ namespace gmx::recipe
 						list.At(i)[c] += 1.0;
 				}
 			}
-			kit_.mesh = &out;
+			kit_.mesh = mesh;
+			kit_.surface = surface;
 			kit_.solid = detail == Detail::Near;
 			const bool made = state_->Call(
 				[&](lua_State* L) {
@@ -117,6 +119,7 @@ namespace gmx::recipe
 				},
 				seconds, error);
 			kit_.mesh = nullptr;
+			kit_.surface = nullptr;
 			return made;
 		}
 
@@ -211,8 +214,7 @@ namespace gmx::recipe
 		return false;
 	}
 
-	bool Builder::Build(const std::vector<std::uint8_t>& block, std::uint32_t sweeps, Detail detail, gmxsweep::Cell& out, std::string& error,
-		double finest)
+	bool Builder::Make(const std::vector<std::uint8_t>& block, std::uint32_t sweeps, Detail detail, double finest, gmxsweep::Cell* mesh, LiquidSurface* surface, std::string& error)
 	{
 		if (recipe_.steps > gmxrecipes::Steps)
 		{
@@ -226,21 +228,39 @@ namespace gmx::recipe
 		bounds.shared = sharedCounts_;
 		bounds.materials = materials_;
 		bounds.sweeps = sweeps;
+		// one that went wrong isn't used again
+		if (!worker->Build(block, bounds, detail, finest, limits.seconds, mesh, surface, error))
+			return false;
+		std::lock_guard lock(mutex_);
+		workers_.push_back(std::move(worker));
+		return true;
+	}
+
+	bool Builder::Build(const std::vector<std::uint8_t>& block, std::uint32_t sweeps, Detail detail, gmxsweep::Cell& out, std::string& error,
+		double finest)
+	{
 		const auto vertices = out.vertices.size(), parts = out.parts.size();
 		std::vector<std::size_t> indices;
 		for (const auto& part : out.parts)
 			indices.push_back(part.indices.size());
-		if (worker->Build(block, bounds, detail, finest, limits.seconds, out, error))
-		{
-			std::lock_guard lock(mutex_);
-			workers_.push_back(std::move(worker));
+		if (Make(block, sweeps, detail, finest, &out, nullptr, error))
 			return true;
-		}
-		// one that went wrong isn't used again
 		out.vertices.resize(vertices);
 		out.parts.resize(parts);
 		for (std::size_t p = 0; p < parts; ++p)
 			out.parts[p].indices.resize(indices[p]);
+		return false;
+	}
+
+	bool Builder::Surface(const std::vector<std::uint8_t>& block, Detail detail, LiquidSurface& out, std::string& error, double finest)
+	{
+		const auto corners = out.corners.size(), triangles = out.triangles.size(), drops = out.drops.size(), points = out.points.size();
+		if (Make(block, 0, detail, finest, nullptr, &out, error))
+			return true;
+		out.corners.resize(corners);
+		out.triangles.resize(triangles);
+		out.drops.resize(drops);
+		out.points.resize(points);
 		return false;
 	}
 }

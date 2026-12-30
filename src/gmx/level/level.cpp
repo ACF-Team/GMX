@@ -434,6 +434,8 @@ namespace gmx::level
 		recipe::Liquids liquids;
 		level->sweeps.recipes.Whole(liquids);
 		AddLiquids(*level, liquids);
+		level->liquidBodies = std::move(liquids.bodies);
+		level->sweeps.recipes.Surfaces(level->rivers);
 
 		// VERTICES and INDICES stay as the map has them until what's kept of them is made
 		const auto* vertexData = map.Get(gmxmap::VerticesLump, error);

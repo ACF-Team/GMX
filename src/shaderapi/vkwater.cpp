@@ -7,6 +7,7 @@
 #include <vk_mem_alloc.h>
 
 #include "water_vert.h"
+#include "water_mesh_vert.h"
 #include "water_frag.h"
 #include "water_samples_frag.h"
 #include "water_mirror_comp.h"
@@ -43,6 +44,10 @@ enum WaterSampler_t
 	WATER_COMPARED,
 	WATER_SAMPLER_COUNT
 };
+
+// The water's own depth, for its mirror
+static const uint32_t WATER_SURFACE = WATER_SAMPLERS + WATER_SAMPLER_COUNT;
+static const VkFormat SURFACE_FORMAT = VK_FORMAT_D32_SFLOAT;
 
 // A wide piece is drawn in this many each way, for a world that's bent
 static const uint32_t PARTS = 8;
@@ -142,7 +147,7 @@ bool CVkDevice::InitWater()
 	if ( vkCreateSampler( m_Device, &sci, nullptr, &m_WaterSampler[1] ) != VK_SUCCESS )
 		return false;
 
-	VkDescriptorSetLayoutBinding b[WATER_SAMPLERS + WATER_SAMPLER_COUNT] = {};
+	VkDescriptorSetLayoutBinding b[WATER_SURFACE + 1] = {};
 	uint32_t n = 0;
 	for ( uint32_t i = 0; i < ARRAYSIZE( b ); i++ )
 	{
@@ -152,8 +157,8 @@ bool CVkDevice::InitWater()
 		binding.binding = i;
 		binding.descriptorCount = 1;
 		binding.stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT | ( i == WATER_VIEW ? VK_SHADER_STAGE_VERTEX_BIT : 0 );
-		binding.descriptorType = i <= WATER_MATERIAL ? VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER : i >= WATER_SAMPLERS ? VK_DESCRIPTOR_TYPE_SAMPLER :
-			i >= WATER_MIRROR_MADE ? VK_DESCRIPTOR_TYPE_STORAGE_IMAGE : VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
+		binding.descriptorType = i <= WATER_MATERIAL ? VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER : i >= WATER_SAMPLERS && i < WATER_SURFACE ? VK_DESCRIPTOR_TYPE_SAMPLER :
+			i >= WATER_MIRROR_MADE && i < WATER_SAMPLERS ? VK_DESCRIPTOR_TYPE_STORAGE_IMAGE : VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
 	}
 	VkDescriptorSetLayoutCreateInfo lci = { VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO };
 	lci.flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR;
@@ -209,7 +214,7 @@ void CVkDevice::FreeWaterBehind( WaterBehind_t &behind )
 		DestroyLater( behind.view );
 	if ( behind.image )
 		DestroyLater( behind.image, behind.alloc );
-	for ( VkImageView view : { behind.mirrorWhole[0], behind.mirrorWhole[1], behind.mirrorFirst[0], behind.mirrorFirst[1], behind.nearnessWhole } )
+	for ( VkImageView view : { behind.mirrorWhole[0], behind.mirrorWhole[1], behind.mirrorFirst[0], behind.mirrorFirst[1], behind.nearnessWhole, behind.surfaceView } )
 	{
 		if ( view )
 			DestroyLater( view );
@@ -226,6 +231,8 @@ void CVkDevice::FreeWaterBehind( WaterBehind_t &behind )
 	}
 	if ( behind.nearness )
 		DestroyLater( behind.nearness, behind.nearnessAlloc );
+	if ( behind.surface )
+		DestroyLater( behind.surface, behind.surfaceAlloc );
 	behind = {};
 }
 
@@ -300,6 +307,14 @@ CVkDevice::WaterBehind_t *CVkDevice::WaterBehind( const VkFormatInfo_t *pInfo, u
 		vci.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, bAll ? 0 : i, bAll ? WATER_NEARNESS_LEVELS : 1, 0, 1 };
 		bMade = vkCreateImageView( m_Device, &vci, nullptr, bAll ? &pBehind->nearnessWhole : &pBehind->nearnessLevels[i] ) == VK_SUCCESS;
 	}
+	ci.format = vci.format = SURFACE_FORMAT;
+	ci.mipLevels = 1;
+	ci.extent = { pBehind->mirrorSize.width, pBehind->mirrorSize.height, 1 };
+	ci.usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT;
+	bMade = bMade && vmaCreateImage( m_Allocator, &ci, &ai, &pBehind->surface, &pBehind->surfaceAlloc, nullptr ) == VK_SUCCESS;
+	vci.image = pBehind->surface;
+	vci.subresourceRange = { VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, 1 };
+	bMade = bMade && vkCreateImageView( m_Device, &vci, nullptr, &pBehind->surfaceView ) == VK_SUCCESS;
 	if ( !bMade )
 	{
 		FreeWaterBehind( *pBehind );
@@ -313,13 +328,13 @@ CVkDevice::WaterBehind_t *CVkDevice::WaterBehind( const VkFormatInfo_t *pInfo, u
 }
 
 // The one for a target, with an artist's look or the usual one. An artist's is made on another thread, null until it's there
-VkPipeline CVkDevice::WaterPipeline( VkFormat color, VkFormat depth, uint32_t nSamples, int nShader )
+VkPipeline CVkDevice::WaterPipeline( VkFormat color, VkFormat depth, uint32_t nSamples, int nShader, bool bMesh )
 {
 	{
 		std::lock_guard<std::mutex> lock( m_WaterPipelineMutex );
 		for ( const WaterPipeline_t &p : m_WaterPipelines )
 		{
-			if ( p.color == color && p.depth == depth && p.samples == nSamples && p.shader == nShader )
+			if ( p.color == color && p.depth == depth && p.samples == nSamples && p.shader == nShader && p.mesh == bMesh )
 				return p.pipeline;
 		}
 	}
@@ -329,10 +344,10 @@ VkPipeline CVkDevice::WaterPipeline( VkFormat color, VkFormat depth, uint32_t nS
 	int nPlace;
 	{
 		std::lock_guard<std::mutex> lock( m_WaterPipelineMutex );
-		nPlace = m_WaterPipelines.AddToTail( { color, depth, nSamples, nShader, VK_NULL_HANDLE } );
+		nPlace = m_WaterPipelines.AddToTail( { color, depth, nSamples, nShader, bMesh, VK_NULL_HANDLE } );
 	}
 	auto make = [=] {
-		const VkPipeline pipeline = MakeWaterPipeline( color, depth, nSamples, pCode ? pCode->data() : nullptr, pCode ? pCode->size() * 4 : 0 );
+		const VkPipeline pipeline = MakeWaterPipeline( color, depth, nSamples, bMesh, pCode ? pCode->data() : nullptr, pCode ? pCode->size() * 4 : 0 );
 		std::lock_guard<std::mutex> lock( m_WaterPipelineMutex );
 		m_WaterPipelines[nPlace].pipeline = pipeline;
 	};
@@ -345,9 +360,11 @@ VkPipeline CVkDevice::WaterPipeline( VkFormat color, VkFormat depth, uint32_t nS
 }
 
 // Any thread. Without pCode the usual look's
-VkPipeline CVkDevice::MakeWaterPipeline( VkFormat color, VkFormat depth, uint32_t nSamples, const uint32_t *pCode, size_t nSize )
+VkPipeline CVkDevice::MakeWaterPipeline( VkFormat color, VkFormat depth, uint32_t nSamples, bool bMesh, const uint32_t *pCode, size_t nSize )
 {
 	struct { const uint32_t *code; size_t size; } shaders[3] = { { g_WaterVS, sizeof( g_WaterVS ) }, { g_WaterPS, sizeof( g_WaterPS ) }, { g_WaterSamplesPS, sizeof( g_WaterSamplesPS ) } };
+	if ( bMesh )
+		shaders[0] = { g_WaterMeshVS, sizeof( g_WaterMeshVS ) };
 	if ( pCode )
 		shaders[1] = shaders[2] = { pCode, nSize };
 	const uint32_t nStages = color ? 2 : 1;
@@ -367,11 +384,14 @@ VkPipeline CVkDevice::MakeWaterPipeline( VkFormat color, VkFormat depth, uint32_
 	const VkVertexInputBindingDescription binding = { 0, sizeof( WaterPiece_t ), VK_VERTEX_INPUT_RATE_INSTANCE };
 	const VkVertexInputAttributeDescription attributes[3] = { { 0, 0, VK_FORMAT_R32G32B32A32_SFLOAT, 0 }, { 1, 0, VK_FORMAT_R32G32B32A32_SFLOAT, 16 },
 		{ 2, 0, VK_FORMAT_R32G32_SFLOAT, offsetof( WaterPiece_t, height ) } };
+	const VkVertexInputBindingDescription meshBindings[2] = { { 0, sizeof( GmxWaterCorner ), VK_VERTEX_INPUT_RATE_VERTEX }, { 1, sizeof( float ) * 3, VK_VERTEX_INPUT_RATE_INSTANCE } };
+	const VkVertexInputAttributeDescription meshAttributes[4] = { { 0, 0, VK_FORMAT_R32G32B32A32_SFLOAT, 0 }, { 1, 0, VK_FORMAT_R32G32B32_SFLOAT, offsetof( GmxWaterCorner, flow ) },
+		{ 2, 0, VK_FORMAT_R32G32_SFLOAT, offsetof( GmxWaterCorner, slope ) }, { 3, 1, VK_FORMAT_R32G32B32_SFLOAT, 0 } };
 	VkPipelineVertexInputStateCreateInfo vi = { VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO };
-	vi.vertexBindingDescriptionCount = 1;
-	vi.pVertexBindingDescriptions = &binding;
-	vi.vertexAttributeDescriptionCount = ARRAYSIZE( attributes );
-	vi.pVertexAttributeDescriptions = attributes;
+	vi.vertexBindingDescriptionCount = bMesh ? ARRAYSIZE( meshBindings ) : 1;
+	vi.pVertexBindingDescriptions = bMesh ? meshBindings : &binding;
+	vi.vertexAttributeDescriptionCount = bMesh ? ARRAYSIZE( meshAttributes ) : ARRAYSIZE( attributes );
+	vi.pVertexAttributeDescriptions = bMesh ? meshAttributes : attributes;
 	VkPipelineInputAssemblyStateCreateInfo ia = { VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO };
 	ia.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
 	VkPipelineViewportStateCreateInfo vp = { VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO };
@@ -380,6 +400,7 @@ VkPipeline CVkDevice::MakeWaterPipeline( VkFormat color, VkFormat depth, uint32_
 	VkPipelineRasterizationStateCreateInfo rast = { VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO };
 	rast.polygonMode = VK_POLYGON_MODE_FILL;
 	rast.cullMode = VK_CULL_MODE_NONE;
+	rast.frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE;
 	rast.lineWidth = 1.0f;
 	// the near plane doesn't cut a hole into it right over the surface
 	rast.depthClampEnable = m_bDepthClamp;
@@ -391,10 +412,16 @@ VkPipeline CVkDevice::MakeWaterPipeline( VkFormat color, VkFormat depth, uint32_
 	VkPipelineColorBlendAttachmentState att = {};
 	// alpha has the picture's own uses
 	att.colorWriteMask = 0x7;
+	// fades into the water that's drawn before it
+	att.blendEnable = bMesh;
+	att.srcColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA;
+	att.dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+	att.colorBlendOp = att.alphaBlendOp = VK_BLEND_OP_ADD;
+	att.srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
 	VkPipelineColorBlendStateCreateInfo cb = { VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO };
 	cb.attachmentCount = color ? 1 : 0;
 	cb.pAttachments = &att;
-	static const VkDynamicState dyn[] = { VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR, VK_DYNAMIC_STATE_DEPTH_COMPARE_OP };
+	static const VkDynamicState dyn[] = { VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR, VK_DYNAMIC_STATE_DEPTH_COMPARE_OP, VK_DYNAMIC_STATE_CULL_MODE };
 	VkPipelineDynamicStateCreateInfo dy = { VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO };
 	dy.dynamicStateCount = ARRAYSIZE( dyn );
 	dy.pDynamicStates = dyn;
@@ -429,7 +456,7 @@ void CVkDevice::DrawWater( const GmxWater &water, const float *pView, const floa
 	SetDepthProjection( pProjection );
 	SetAirView( pView );
 	// an orthographic view has none
-	if ( water.pieceCount <= 0 || !m_bDepthRow || !m_pRenderTargets[0] || !m_bRenderingDepth || !m_Viewport.Width || !m_Viewport.Height )
+	if ( water.pieceCount + water.drawCount <= 0 || !m_bDepthRow || !m_pRenderTargets[0] || !m_bRenderingDepth || !m_Viewport.Width || !m_Viewport.Height )
 		return;
 	WaterShaderSay();
 	EndRendering();
@@ -442,13 +469,27 @@ void CVkDevice::DrawWater( const GmxWater &water, const float *pView, const floa
 	if ( pTarget->Format() == VKFMT_NULL || nSamples != nDepthSamples )
 		return;
 	const VkFormat colorFormat = pInfo->srgb ? pInfo->srgb : pInfo->format;
-	VkPipeline pipeline = WaterPipeline( colorFormat, pDepthInfo->format, nSamples, 0 );
-	VkPipeline depthPipeline = WaterPipeline( VK_FORMAT_UNDEFINED, pDepthInfo->format, nSamples, 0 );
+	// what's level can be mirrored by its height alone, when there's one
+	bool bLevel = !water.drawCount;
+	for ( int i = 1; i < water.pieceCount; i++ )
+		bLevel = bLevel && water.pieces[i].height == water.pieces[0].height;
+	enum Target_t { TARGET_COLOR, TARGET_DEPTH, TARGET_SURFACE, TARGET_COUNT };
+	VkPipeline pipelines[TARGET_COUNT][2] = {};
+	bool bPipelines = true;
+	for ( int m = 0; m < 2; m++ )
+	{
+		if ( m ? !water.drawCount : !water.pieceCount )
+			continue;
+		pipelines[TARGET_COLOR][m] = WaterPipeline( colorFormat, pDepthInfo->format, nSamples, 0, m != 0 );
+		pipelines[TARGET_DEPTH][m] = WaterPipeline( VK_FORMAT_UNDEFINED, pDepthInfo->format, nSamples, 0, m != 0 );
+		pipelines[TARGET_SURFACE][m] = bLevel ? VK_NULL_HANDLE : WaterPipeline( VK_FORMAT_UNDEFINED, SURFACE_FORMAT, 1, 0, m != 0 );
+		bPipelines = bPipelines && pipelines[TARGET_COLOR][m] && pipelines[TARGET_DEPTH][m] && ( bLevel || pipelines[TARGET_SURFACE][m] );
+	}
 	const VkRect2D area = { { (int32_t)m_Viewport.X, (int32_t)m_Viewport.Y },
 		{ MIN( m_Viewport.Width, m_pRenderTargets[0]->Width() - MIN( m_pRenderTargets[0]->Width(), m_Viewport.X ) ),
 			MIN( m_Viewport.Height, m_pRenderTargets[0]->Height() - MIN( m_pRenderTargets[0]->Height(), m_Viewport.Y ) ) } };
 	WaterBehind_t *pBehind = area.extent.width && area.extent.height ? WaterBehind( pInfo, area.extent.width, area.extent.height ) : nullptr;
-	if ( !pipeline || !depthPipeline || !pBehind )
+	if ( !bPipelines || !pBehind )
 		return;
 
 	WaterView_t c;
@@ -514,14 +555,15 @@ void CVkDevice::DrawWater( const GmxWater &water, const float *pView, const floa
 		c.ground[i][i] = 1.0f;
 		c.ground[i][3] = (float)eye[i];
 	}
-	c.surface[0] = (float)( water.pieces[water.pieceCount - 1].height - eye[2] );
+	c.surface[0] = water.pieceCount ? (float)( water.pieces[0].height - eye[2] ) : 0.0f;
+	c.surface[1] = bLevel ? 0.0f : 1.0f;
 
 	EndRendering();
 	GpuStamp( GMX_GPU_WATER, false );
 	const VkDeviceSize nAlign = MAX( (VkDeviceSize)16, m_Props.limits.minUniformBufferOffsetAlignment );
 	UploadSlice_t view = Upload( sizeof( c ), nAlign );
 	memcpy( view.ptr, &c, sizeof( c ) );
-	UploadSlice_t pieces = Upload( sizeof( WaterPiece_t ) * water.pieceCount, 16 );
+	UploadSlice_t pieces = Upload( sizeof( WaterPiece_t ) * MAX( water.pieceCount, 1 ), 16 );
 	WaterPiece_t *pPieces = (WaterPiece_t *)pieces.ptr;
 	for ( int i = 0; i < water.pieceCount; i++ )
 	{
@@ -536,6 +578,12 @@ void CVkDevice::DrawWater( const GmxWater &water, const float *pView, const floa
 		to.height = (float)( from.height - eye[2] );
 		to.parts = (float)PartsOf( from );
 		pPieces[i] = to;
+	}
+	UploadSlice_t offsets = Upload( sizeof( float ) * 3 * MAX( water.drawCount, 1 ), 16 );
+	for ( int i = 0; i < water.drawCount; i++ )
+	{
+		for ( int k = 0; k < 3; k++ )
+			( (float *)offsets.ptr )[i * 3 + k] = (float)( water.draws[i].offset[k] - eye[k] );
 	}
 	const double origin[3] = { water.origin[0] + eye[0], water.origin[1] + eye[1], water.origin[2] + eye[2] };
 	CUtlVector<UploadSlice_t> materials;
@@ -622,6 +670,106 @@ void CVkDevice::DrawWater( const GmxWater &water, const float *pView, const floa
 	b.subresourceRange.levelCount = WATER_NEARNESS_LEVELS;
 	vkCmdPipelineBarrier2( cmd, &dep );
 	const VkDescriptorBufferInfo viewInfo = { view.buffer, view.offset, sizeof( c ) };
+	const float w = (float)m_Viewport.Width, h = (float)m_Viewport.Height;
+	const auto draw = [&]( Target_t target ) {
+		// the surface's own is half as big
+		const float by = target == TARGET_SURFACE ? 0.5f : 1.0f;
+		const VkRect2D all = target == TARGET_SURFACE ? VkRect2D{ { 0, 0 }, pBehind->mirrorSize } : area;
+		const VkViewport viewport = { target == TARGET_SURFACE ? 0.0f : (float)m_Viewport.X, ( target == TARGET_SURFACE ? 0.0f : (float)m_Viewport.Y ) + h * by, w * by, -h * by, m_Viewport.MinZ, m_Viewport.MaxZ };
+		VkPipeline bound = VK_NULL_HANDLE;
+		vkCmdSetViewport( cmd, 0, 1, &viewport );
+		vkCmdSetScissor( cmd, 0, 1, &all );
+		vkCmdSetDepthCompareOp( cmd, bReversed ? VK_COMPARE_OP_GREATER_OR_EQUAL : VK_COMPARE_OP_LESS_OR_EQUAL );
+		const auto bind = [&]( int nLook, bool bMesh ) {
+			const GmxWaterLook &look = water.looks[nLook];
+			const VkPipeline own = target == TARGET_COLOR && look.shader && water.shaders ? WaterPipeline( colorFormat, pDepthInfo->format, nSamples, look.shader, bMesh ) : VK_NULL_HANDLE;
+			if ( const VkPipeline its = own ? own : pipelines[target][bMesh]; its != bound )
+				vkCmdBindPipeline( cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, bound = its );
+			PushWater( viewInfo, { materials[nLook].buffer, materials[nLook].offset, sizeof( WaterMaterial_t ) }, *pBehind, bAir, pSky, pCascades, &textures[nLook * GMX_WATER_TEXTURES], look.asTheyAre );
+		};
+		vkCmdSetCullMode( cmd, VK_CULL_MODE_NONE );
+		vkCmdBindVertexBuffers( cmd, 0, 1, &pieces.buffer, &pieces.offset );
+		for ( int i = 0; i < water.pieceCount; )
+		{
+			const int nLook = water.pieces[i].look, first = i;
+			const uint32_t nParts = PartsOf( water.pieces[i] );
+			while ( i < water.pieceCount && water.pieces[i].look == nLook && PartsOf( water.pieces[i] ) == nParts )
+				i++;
+			bind( nLook, false );
+			vkCmdDraw( cmd, nParts * nParts * 6, i - first, 0, first );
+		}
+		int nLook = -1, nBlock = -1, nWide = -1, nSides = -1;
+		for ( int i = 0; i < water.drawCount; i++ )
+		{
+			const GmxWaterDraw &d = water.draws[i];
+			if ( d.look != nLook )
+				bind( nLook = d.look, true );
+			if ( d.block != nBlock || (int)d.wide != nWide )
+			{
+				const VkBuffer buffer = m_WorldBlocks[nBlock = d.block].buffer, buffers[2] = { buffer, offsets.buffer };
+				const VkDeviceSize from[2] = { 0, offsets.offset };
+				vkCmdBindVertexBuffers( cmd, 0, 2, buffers, from );
+				vkCmdBindIndexBuffer( cmd, buffer, 0, ( nWide = d.wide ) ? VK_INDEX_TYPE_UINT32 : VK_INDEX_TYPE_UINT16 );
+			}
+			if ( (int)d.bothSides != nSides )
+				vkCmdSetCullMode( cmd, ( nSides = d.bothSides ) ? VK_CULL_MODE_NONE : VK_CULL_MODE_BACK_BIT );
+			vkCmdDrawIndexed( cmd, d.indexCount, 1, d.firstIndex, d.vertexOffset, i );
+		}
+	};
+	const auto drawOn = [&]( bool bColor ) {
+		Transition( pDepth, bColor ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL );
+		VkRenderingAttachmentInfo color = { VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO }, depth = { VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO };
+		color.loadOp = depth.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+		color.storeOp = depth.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+		depth.imageView = pDepth->AttachmentView( m_pDepthStencil->Layer(), m_pDepthStencil->Level(), false );
+		depth.imageLayout = pDepth->m_Layout;
+		VkRenderingInfo ri = { VK_STRUCTURE_TYPE_RENDERING_INFO };
+		ri.renderArea = area;
+		ri.layerCount = 1;
+		ri.pDepthAttachment = &depth;
+		if ( bColor )
+		{
+			Transition( pTarget, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL );
+			color.imageView = pTarget->AttachmentView( m_pRenderTargets[0]->Layer(), m_pRenderTargets[0]->Level(), pInfo->srgb != VK_FORMAT_UNDEFINED );
+			color.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+			ri.colorAttachmentCount = 1;
+			ri.pColorAttachments = &color;
+		}
+		vkCmdBeginRendering( cmd, &ri );
+		draw( bColor ? TARGET_COLOR : TARGET_DEPTH );
+		vkCmdEndRendering( cmd );
+	};
+	// what's under water isn't mirrored: how far away the water is, to compare with
+	b.image = pBehind->surface;
+	b.subresourceRange = { VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, 1 };
+	b.srcStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+	if ( !bLevel )
+	{
+		b.dstStageMask = VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT;
+		b.dstAccessMask = VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+		b.newLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+		vkCmdPipelineBarrier2( cmd, &dep );
+		VkRenderingAttachmentInfo depth = { VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO };
+		depth.imageView = pBehind->surfaceView;
+		depth.imageLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+		depth.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+		depth.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+		depth.clearValue.depthStencil.depth = bReversed ? 0.0f : 1.0f;
+		VkRenderingInfo ri = { VK_STRUCTURE_TYPE_RENDERING_INFO };
+		ri.renderArea = { { 0, 0 }, pBehind->mirrorSize };
+		ri.layerCount = 1;
+		ri.pDepthAttachment = &depth;
+		vkCmdBeginRendering( cmd, &ri );
+		draw( TARGET_SURFACE );
+		vkCmdEndRendering( cmd );
+		b.srcStageMask = b.dstStageMask;
+		b.srcAccessMask = VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+		b.oldLayout = b.newLayout;
+	}
+	b.dstStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+	b.dstAccessMask = VK_ACCESS_2_SHADER_READ_BIT;
+	b.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+	vkCmdPipelineBarrier2( cmd, &dep );
 	vkCmdBindPipeline( cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_WaterMirrorPipelines[nSamples > 1] );
 	PushWaterMirror( viewInfo, *pBehind, 0 );
 	vkCmdDispatch( cmd, ( pBehind->mirrorSize.width + 7 ) / 8, ( pBehind->mirrorSize.height + 7 ) / 8, 1 );
@@ -647,51 +795,8 @@ void CVkDevice::DrawWater( const GmxWater &water, const float *pView, const floa
 		FullBarrier();
 	}
 
-	const float w = (float)m_Viewport.Width, h = (float)m_Viewport.Height;
-	const VkViewport viewport = { (float)m_Viewport.X, (float)m_Viewport.Y + h, w, -h, m_Viewport.MinZ, m_Viewport.MaxZ };
-	auto draw = [&]( bool bColor ) {
-		Transition( pDepth, bColor ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL );
-		VkRenderingAttachmentInfo color = { VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO }, depth = { VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO };
-		color.loadOp = depth.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
-		color.storeOp = depth.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
-		depth.imageView = pDepth->AttachmentView( m_pDepthStencil->Layer(), m_pDepthStencil->Level(), false );
-		depth.imageLayout = pDepth->m_Layout;
-		VkRenderingInfo ri = { VK_STRUCTURE_TYPE_RENDERING_INFO };
-		ri.renderArea = area;
-		ri.layerCount = 1;
-		ri.pDepthAttachment = &depth;
-		if ( bColor )
-		{
-			Transition( pTarget, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL );
-			color.imageView = pTarget->AttachmentView( m_pRenderTargets[0]->Layer(), m_pRenderTargets[0]->Level(), pInfo->srgb != VK_FORMAT_UNDEFINED );
-			color.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-			ri.colorAttachmentCount = 1;
-			ri.pColorAttachments = &color;
-		}
-		vkCmdBeginRendering( cmd, &ri );
-		VkPipeline bound = bColor ? pipeline : depthPipeline;
-		vkCmdBindPipeline( cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, bound );
-		vkCmdSetViewport( cmd, 0, 1, &viewport );
-		vkCmdSetScissor( cmd, 0, 1, &area );
-		vkCmdSetDepthCompareOp( cmd, bReversed ? VK_COMPARE_OP_GREATER_OR_EQUAL : VK_COMPARE_OP_LESS_OR_EQUAL );
-		vkCmdBindVertexBuffers( cmd, 0, 1, &pieces.buffer, &pieces.offset );
-		for ( int i = 0; i < water.pieceCount; )
-		{
-			const int nLook = water.pieces[i].look, first = i;
-			const uint32_t nParts = PartsOf( water.pieces[i] );
-			while ( i < water.pieceCount && water.pieces[i].look == nLook && PartsOf( water.pieces[i] ) == nParts )
-				i++;
-			const GmxWaterLook &look = water.looks[nLook];
-			const VkPipeline own = bColor && look.shader && water.shaders ? WaterPipeline( colorFormat, pDepthInfo->format, nSamples, look.shader ) : VK_NULL_HANDLE;
-			if ( const VkPipeline its = own ? own : bColor ? pipeline : depthPipeline; its != bound )
-				vkCmdBindPipeline( cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, bound = its );
-			PushWater( viewInfo, { materials[nLook].buffer, materials[nLook].offset, sizeof( WaterMaterial_t ) }, *pBehind, bAir, pSky, pCascades, &textures[nLook * GMX_WATER_TEXTURES], look.asTheyAre );
-			vkCmdDraw( cmd, nParts * nParts * 6, i - first, 0, first );
-		}
-		vkCmdEndRendering( cmd );
-	};
-	draw( true );
-	draw( false );
+	drawOn( true );
+	drawOn( false );
 	GpuStamp( GMX_GPU_WATER, true );
 	m_bStateLost = true;
 	DrawRecorded();
@@ -746,22 +851,23 @@ void CVkDevice::PushWater( const VkDescriptorBufferInfo &view, const VkDescripto
 // nLevel for one from the level before it
 void CVkDevice::PushWaterMirror( const VkDescriptorBufferInfo &view, const WaterBehind_t &behind, uint32_t nLevel )
 {
-	const VkDescriptorImageInfo images[6] = { { VK_NULL_HANDLE, behind.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL },
+	const VkDescriptorImageInfo images[7] = { { VK_NULL_HANDLE, behind.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL },
 		{ VK_NULL_HANDLE, m_pDepthStencil->Texture()->View( false ), VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL },
 		{ VK_NULL_HANDLE, behind.nearnessLevels[nLevel ? nLevel - 1 : 0], VK_IMAGE_LAYOUT_GENERAL }, { VK_NULL_HANDLE, behind.nearnessLevels[nLevel], VK_IMAGE_LAYOUT_GENERAL },
-		{ VK_NULL_HANDLE, behind.mirrorFirst[0], VK_IMAGE_LAYOUT_GENERAL }, { VK_NULL_HANDLE, behind.mirrorFirst[1], VK_IMAGE_LAYOUT_GENERAL } };
-	static const uint32_t bindings[6] = { WATER_BEHIND, WATER_DEPTH, WATER_MIRROR + 1, WATER_MIRROR_MADE, WATER_MIRROR_MADE + 1, WATER_MIRROR_MADE + 2 };
-	VkWriteDescriptorSet writes[7] = {};
-	for ( int i = 0; i < 7; i++ )
+		{ VK_NULL_HANDLE, behind.mirrorFirst[0], VK_IMAGE_LAYOUT_GENERAL }, { VK_NULL_HANDLE, behind.mirrorFirst[1], VK_IMAGE_LAYOUT_GENERAL },
+		{ VK_NULL_HANDLE, behind.surfaceView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL } };
+	static const uint32_t bindings[7] = { WATER_BEHIND, WATER_DEPTH, WATER_MIRROR + 1, WATER_MIRROR_MADE, WATER_MIRROR_MADE + 1, WATER_MIRROR_MADE + 2, WATER_SURFACE };
+	VkWriteDescriptorSet writes[8] = {};
+	for ( int i = 0; i < 8; i++ )
 	{
 		writes[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
 		writes[i].dstBinding = i ? bindings[i - 1] : WATER_VIEW;
 		writes[i].descriptorCount = 1;
-		writes[i].descriptorType = !i ? VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER : i < 4 ? VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE : VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+		writes[i].descriptorType = !i ? VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER : i < 4 || i == 7 ? VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE : VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
 		if ( i )
 			writes[i].pImageInfo = &images[i - 1];
 		else
 			writes[i].pBufferInfo = &view;
 	}
-	m_pfnPushDescriptorSet( Cmd(), VK_PIPELINE_BIND_POINT_COMPUTE, m_WaterLayout, 0, 7, writes );
+	m_pfnPushDescriptorSet( Cmd(), VK_PIPELINE_BIND_POINT_COMPUTE, m_WaterLayout, 0, 8, writes );
 }

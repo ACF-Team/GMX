@@ -8,7 +8,11 @@ endif()
 configure_file(gmx/version.h.in ${CMAKE_CURRENT_BINARY_DIR}/generated/gmx/version.h @ONLY)
 
 # Where liquids are, for the game and the tools
-add_library(gmx_liquid STATIC gmx/liquid/area.cpp)
+add_library(gmx_liquid STATIC
+	gmx/liquid/area.cpp
+	gmx/liquid/river.cpp
+	gmx/liquid/surface.cpp
+)
 target_include_directories(gmx_liquid PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_include_directories(gmx_liquid SYSTEM PUBLIC ${PROJECT_SOURCE_DIR}/tools/mapbuild/common)
 gmx_configure_target(gmx_liquid)
@@ -88,6 +92,7 @@ if(WIN32)
 		gmx/client/level_renderer.cpp
 		gmx/client/level_view.cpp
 		gmx/client/plants.cpp
+		gmx/client/rivers.cpp
 		gmx/client/render_space.cpp
 		gmx/client/render_thread.cpp
 		gmx/client/static_props.cpp

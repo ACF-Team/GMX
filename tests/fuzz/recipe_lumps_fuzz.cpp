@@ -132,6 +132,20 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
 			}
 		}
 	}
+	gmx::liquid::Surfaces rivers;
+	recipes.Surfaces(rivers);
+	for (const auto& surface : rivers.All())
+	{
+		CheckSound(surface->Made(), liquids.bodies.size());
+		CheckSound(surface->far, liquids.bodies.size());
+		std::vector<std::uint32_t> triangles;
+		surface->Near(-1e4, -1e4, 1e4, 1e4, triangles);
+	}
+	for (double at = -16000.0; at < 34000.0; at += 700.0)
+	{
+		if (gmx::liquid::Place place; rivers.At(at, at * 0.7, 0.0, place) && (!std::isfinite(place.surface) || place.body >= liquids.bodies.size()))
+			std::abort();
+	}
 	gmxsweep::Cell cell;
 	recipes.Add(0, 0, 0, 0.0, 3, gmx::recipe::Detail::Near, cell);
 	recipes.Add(0, 1, 0, 0.0, 3, gmx::recipe::Detail::Far, cell, 1);

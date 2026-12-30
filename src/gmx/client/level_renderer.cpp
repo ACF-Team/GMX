@@ -13,6 +13,7 @@
 #include "gmx/client/render_thread.h"
 #include "gmx/client/sun_shadows.h"
 #include "gmx/client/plants.h"
+#include "gmx/client/rivers.h"
 #include "gmx/client/static_props.h"
 #include "gmx/client/water.h"
 #include "gmx/client/world_overlays.h"
@@ -627,6 +628,7 @@ namespace gmx::client
 			std::vector<SweepMaterial> sweepMaterials;
 			/// Its trees and bushes, what they are drawn with by Plants::Materials, and how high a unit was in the last view
 			std::unique_ptr<Plants> plants;
+			std::unique_ptr<Rivers> rivers;
 			std::vector<SweepMaterial> plantMaterials;
 			float plantPixels = 1.0f;
 			/// ViewZoom of the view being drawn, the last one's for its sun shadows
@@ -1196,6 +1198,7 @@ namespace gmx::client
 				FreeWorldCells(draws.cells);
 			}
 			state.graphics->plants.reset();
+			state.graphics->rivers.reset();
 			for (auto& material : state.graphics->plantMaterials)
 				state.graphics->sweepMaterials.push_back(material);
 			for (auto& material : state.graphics->sweepMaterials)
@@ -2672,7 +2675,7 @@ namespace gmx::client
 		}
 
 		/// Leaves what it can of the water over the nodes drawn in this view to DrawWater. False when there's more
-		bool LeaveWaters(State& state, const math::Vector3d& frame, const math::Vector3d& eye)
+		bool LeaveWaters(State& state, const math::Vector3d& frame, const math::Vector3d& eye, const std::function<bool(const partition::Bounds&)>& visible)
 		{
 			std::vector<WaterPiece> pieces;
 			bool all = true;
@@ -2690,7 +2693,15 @@ namespace gmx::client
 						pieces.push_back({water.material, piece, water.surface});
 				}
 			}
-			KeepWater(std::move(pieces), frame);
+			std::vector<WaterRun> runs;
+			if (state.graphics->rivers && state.level && !state.graphics->orthographic)
+			{
+				state.graphics->rivers->Pick(eye, visible, [&](std::uint32_t index) {
+					auto* material = WorldMaterial(state, state.level->MaterialName(index));
+					return DrawsWater(material) ? material : nullptr;
+				}, runs);
+			}
+			KeepWater(std::move(pieces), std::move(runs), frame);
 			return all;
 		}
 
@@ -3229,6 +3240,7 @@ namespace gmx::client
 			};
 			if (state.level)
 				graphics->plants = Plants::Of(state.level);
+			graphics->rivers = Rivers::Of(state.level);
 			if (graphics->plants)
 			{
 				for (const auto& name : graphics->plants->Materials())
@@ -4901,7 +4913,7 @@ namespace gmx::client
 				DrawLive(state, c, frame, eye, visible, false, true);
 				bound = nullptr;
 			}
-			if (waters && !LeaveWaters(state, frame, eye))
+			if (waters && !LeaveWaters(state, frame, eye, visible))
 			{
 				auto* api = sunEye ? nullptr : HostNow().ShaderApi();
 				const bool counts = api && QueueOnRenderThread([api] { api->CountSeen(false); });

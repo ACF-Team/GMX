@@ -1,0 +1,52 @@
+#pragma once
+
+#include "gmx/client/water.h"
+#include "gmx/level/level.h"
+
+#include "shaderapi/gmx_shaderapi.h"
+
+#include <functional>
+#include <memory>
+#include <vector>
+
+// The surfaces of Level::rivers in video memory, for DrawWater
+
+namespace gmx::client
+{
+	class Rivers
+	{
+	public:
+		/// Null without any, or without gmx_shaderapi. Main thread
+		static std::unique_ptr<Rivers> Of(const std::shared_ptr<const level::Level>& level);
+		~Rivers();
+		Rivers(const Rivers&) = delete;
+		Rivers& operator=(const Rivers&) = delete;
+
+		/// What a view has of them. material: IMaterial of one of MATERIALS, null for one that can't be drawn
+		void Pick(const math::Vector3d& eye, const std::function<bool(const partition::Bounds&)>& visible, const std::function<void*(std::uint32_t)>& material,
+			std::vector<WaterRun>& picked) const;
+
+	private:
+		Rivers() = default;
+		struct Run
+		{
+			/// MATERIALS
+			std::uint32_t material;
+			std::uint32_t first, count;
+			bool falls;
+		};
+		struct Mesh
+		{
+			GmxWorldMesh mesh{};
+			std::vector<Run> runs;
+		};
+		struct Square
+		{
+			math::Vector3d corner;
+			partition::Bounds bounds;
+			Mesh near, far;
+		};
+		static Mesh Make(IGmxShaderApi* api, const level::Level& level, const liquid::Surface& surface, const recipe::LiquidSurface& made);
+		std::vector<Square> squares_;
+	};
+}

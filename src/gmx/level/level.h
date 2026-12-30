@@ -5,6 +5,7 @@
 #include "gmx/math/vector.h"
 #include "gmx/partition/spatial_grid.h"
 #include "gmx/liquid/area.h"
+#include "gmx/liquid/surface.h"
 
 #include "gmxmaplib.h"
 
@@ -165,6 +166,9 @@ namespace gmx::level
 		std::vector<gmxmap::Instance> instances;
 		/// Its level liquids: SEAS, then what a recipe has
 		std::vector<liquid::Area> liquids;
+		/// Its rivers, and what liquids recipes have, by the body their surfaces give
+		liquid::Surfaces rivers;
+		std::vector<recipe::LiquidBody> liquidBodies;
 		/// The LOD tree, the root first (gmxmap::LodNode), and its nodes' meshes. Empty for a map without one
 		std::vector<gmxmap::LodNode> lodNodes;
 		std::vector<gmxmap::Mesh> lodMeshes;

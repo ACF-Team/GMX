@@ -43,6 +43,30 @@ namespace gmx::world
 			return name;
 		}
 
+		bool Glows(const std::uint8_t* texel) { return std::max({texel[0], texel[1], texel[2]}) > Glowing; }
+
+		/// The alpha of what glows in each of that many squares, empty where one has two
+		std::vector<std::uint8_t> AlphasIn(const std::vector<std::uint8_t>& texels, int width, int height, int across, int down)
+		{
+			std::vector<int> found(static_cast<std::size_t>(across) * down, -1);
+			for (int y = 0; y < height; ++y)
+			{
+				for (int x = 0; x < width; ++x)
+				{
+					const auto* texel = &texels[(static_cast<std::size_t>(y) * width + x) * 4];
+					auto& alpha = found[static_cast<std::size_t>(y * down / height) * across + x * across / width];
+					if (!Glows(texel) || alpha == texel[3])
+						continue;
+					if (alpha >= 0)
+						return {};
+					alpha = texel[3];
+				}
+			}
+			std::vector<std::uint8_t> alphas(found.size());
+			std::ranges::transform(found, alphas.begin(), [](int alpha) { return static_cast<std::uint8_t>(std::max(alpha, 0)); });
+			return alphas;
+		}
+
 		/// How many windows its glowing rows go through, on average
 		double WindowsAlong(const std::vector<std::uint8_t>& texels, int length, int rows, std::ptrdiff_t next, std::ptrdiff_t nextRow)
 		{
@@ -56,7 +80,7 @@ namespace gmx::world
 				for (int i = 0; i < length; ++i)
 				{
 					const auto* texel = at + i * next;
-					glows = glows || std::max({texel[0], texel[1], texel[2]}) > Glowing;
+					glows = glows || Glows(texel);
 					count += i > 0 && texel[3] != texel[3 - next];
 				}
 				if (!glows)
@@ -103,6 +127,19 @@ namespace gmx::world
 		const std::ptrdiff_t across = 4, down = across * whole->width;
 		mask.windows = {static_cast<float>(WindowsAlong(texels, whole->width, whole->height, across, down)),
 			static_cast<float>(WindowsAlong(texels, whole->height, whole->width, down, across))};
+		// the fewest that do
+		for (int count = 1; count <= GlowSquares && mask.alphas.empty(); count *= 2)
+		{
+			for (int columns = 1; columns <= count && mask.alphas.empty(); columns *= 2)
+			{
+				if (columns > whole->width || count / columns > whole->height)
+					continue;
+				mask.squares = {columns, count / columns};
+				mask.alphas = AlphasIn(texels, whole->width, whole->height, columns, count / columns);
+			}
+		}
+		if (mask.alphas.empty())
+			mask.squares = {};
 		return mask;
 	}
 

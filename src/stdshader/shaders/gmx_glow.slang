@@ -13,7 +13,9 @@
 {
 	float4 gmx_glowColour;			// rgb what the mask is multiplied by, w how many of the windows are lit
 	float4 gmx_glowWindows;			// xy how many the mask has across and down, z 1 where the vertices' alpha is a wall's number
-	float4 gmx_glowFar[64];			// rgb what the materials boxes can be of glow like in all
+	float4 gmx_glowSquares;			// xy how many squares the table has across and down, 0 where windows are read from the mask
+	// a mask's: which window each of its squares is of, a byte each. For boxes: rgb what the materials they can be of glow like in all
+	uint4 gmx_glowTable[64];
 };
 DX9_SAMPLER( 10 ) Sampler2D gmx_glowMask;
 
@@ -31,10 +33,23 @@ bool GmxGlowOwnsAlpha()
 // 1 where the window there is lit
 float GmxGlowLit( float2 uv, uint wall )
 {
-	uint width, height;
-	gmx_glowMask.GetDimensions( width, height );
-	float2 size = float2( width, height ), texel = floor( uv * size ), repeat = floor( texel / size );
-	uint window = uint( gmx_glowMask.SampleLevel( ( texel - repeat * size + 0.5 ) / size, 0.0 ).a * 255.0 + 0.5 );
+	float2 size = gmx_glowSquares.xy;
+	if ( size.x == 0.0 )
+	{
+		uint width, height;
+		gmx_glowMask.GetDimensions( width, height );
+		size = float2( width, height );
+	}
+	float2 texel = floor( uv * size ), repeat = floor( texel / size );
+	texel -= repeat * size;
+	uint window;
+	if ( gmx_glowSquares.x == 0.0 )
+		window = uint( gmx_glowMask.SampleLevel( ( texel + 0.5 ) / size, 0.0 ).a * 255.0 + 0.5 );
+	else
+	{
+		uint square = uint( texel.y * size.x + texel.x );
+		window = gmx_glowTable[square >> 4][square >> 2 & 3u] >> ( ( square & 3u ) * 8u ) & 255u;
+	}
 	return GmxGlowNumber( int( repeat.x ), int( repeat.y ), window, wall ) < gmx_glowColour.w ? 1.0 : 0.0;
 }
 
@@ -45,7 +60,7 @@ float3 GmxGlowAt( float2 uv, float alpha, float3 toEye )
 		int2 glow = clamp( int2( uv ), 0, 63 );
 		// how much brighter it is from above, in eighths of a doubling. Near the ground houses hide each other
 		float above = exp2( alpha * 255.0 / 8.0 * saturate( 5.0 * toEye.z / length( toEye ) ) );
-		return ( gmx_glowFar[glow.x].rgb * GmxGlowFarShare( uv.x ) + gmx_glowFar[glow.y].rgb * GmxGlowFarShare( uv.y ) ) * above;
+		return ( asfloat( gmx_glowTable[glow.x].rgb ) * GmxGlowFarShare( uv.x ) + asfloat( gmx_glowTable[glow.y].rgb ) * GmxGlowFarShare( uv.y ) ) * above;
 	}
 	uint wall = GmxGlowNumbered() ? uint( alpha * 255.0 + 0.5 ) : 255u;
 	float2 right = ddx( uv ), down = ddy( uv );

@@ -41,7 +41,12 @@ struct GmxGlowConstants
 {
 	float colour[4];			// rgb what its mask is multiplied by, w how many of the mask's windows are lit, 0 to 1
 	float windows[4];			// xy how many windows the mask has across and down, z 1 where the vertices' alpha is their wall's number
-	float farGlow[GMX_FAR_GLOWS][4];	// rgb what the materials far off boxes can be of glow like in all, the first none
+	float squares[4];			// xy how many equal squares of the mask alphas has across and down, 0 where they're only in the mask
+	union
+	{
+		float farGlow[GMX_FAR_GLOWS][4];	// for boxes far off, rgb what the materials they can be of glow like in all, the first none
+		unsigned char alphas[GMX_FAR_GLOWS * 16];	// the mask's in each square, row by row
+	};
 };
 
 // Stretches of a frame gmx.dll times on the GPU, its own numbering

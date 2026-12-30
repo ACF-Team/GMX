@@ -92,11 +92,19 @@ TEST(Glow, MeasuresItsMask)
 	EXPECT_FLOAT_EQ(mask->mean[1], 0.0f);
 	EXPECT_FLOAT_EQ(mask->windows[0], 4.0f);
 	EXPECT_FLOAT_EQ(mask->windows[1], 2.0f);
+	EXPECT_EQ(mask->squares, (std::array{4, 2}));
+	EXPECT_EQ(mask->alphas, (std::vector<std::uint8_t>{0, 1, 2, 3, 4, 5, 6, 7}));
 	// one number is one window
 	const auto whole = MeasureGlowMask(Vtf(32, [](int, int, int) -> std::array<std::uint8_t, 4> { return {255, 255, 255, 255}; }));
 	ASSERT_TRUE(whole);
 	EXPECT_FLOAT_EQ(whole->windows[0], 1.0f);
 	EXPECT_FLOAT_EQ(whole->mean[2], 1.0f);
+	EXPECT_EQ(whole->squares, (std::array{1, 1}));
+	// ones too small or crooked for squares are left in the mask
+	const auto crooked = MeasureGlowMask(Vtf(64, [](int, int x, int y) -> std::array<std::uint8_t, 4> { return {255, 255, 255, static_cast<std::uint8_t>(x > y)}; }));
+	ASSERT_TRUE(crooked);
+	EXPECT_EQ(crooked->squares, (std::array{0, 0}));
+	EXPECT_TRUE(crooked->alphas.empty());
 	EXPECT_FALSE(MeasureGlowMask(std::vector<std::uint8_t>(100)));
 }
 

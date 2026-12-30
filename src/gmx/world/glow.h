@@ -8,6 +8,7 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <vector>
 
 // How a wall's material glows, from keys of its .vmt:
 //	"$selfillummask"      a texture. Its rgb is where the material glows and in what colour, on top of all light. Its alpha is
@@ -43,7 +44,12 @@ namespace gmx::world
 		std::array<float, 3> mean{};
 		/// How many windows there are across it and down
 		std::array<float, 2> windows{1.0f, 1.0f};
+		/// Cut into this many equal squares across and down, each within one window: their alphas, row by row. 0 where it takes more
+		/// than GlowSquares of them
+		std::array<int, 2> squares{};
+		std::vector<std::uint8_t> alphas;
 	};
+	inline constexpr int GlowSquares = 1024;
 
 	std::expected<GlowMask, std::string> MeasureGlowMask(std::span<const std::uint8_t> vtf);
 

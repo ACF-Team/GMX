@@ -2945,6 +2945,10 @@ namespace gmx::client
 			out.windows[0] = look.mask.windows[0];
 			out.windows[1] = look.mask.windows[1];
 			out.windows[2] = look.numbered ? 1.0f : 0.0f;
+			static_assert(world::GlowSquares == sizeof(out.alphas));
+			out.squares[0] = static_cast<float>(look.mask.squares[0]);
+			out.squares[1] = static_cast<float>(look.mask.squares[1]);
+			std::ranges::copy(look.mask.alphas, out.alphas);
 			return out;
 		}
 

@@ -8,6 +8,7 @@
 #include "gmx/client/water.h"
 #include "gmx/engine/client_view_patch.h"
 #include "gmx/engine/double_queries.h"
+#include "shaderapi/gmx_shaderapi.h"
 
 #include <array>
 #include <map>
@@ -22,8 +23,14 @@ namespace gmx::client
 		constexpr int FogLinear = 1;
 		constexpr int FogLinearBelowFogZ = 2;
 
-		/// The game's own that has $reflecttexture and no $refracttexture: the engine draws a reflection for it and nothing else
-		constexpr const char* MirrorMaterial = "dev/ocean";
+		/// $reflecttexture and no $refracttexture: the engine draws a reflection for it and nothing else
+		constexpr const char* MirrorText = R"("Water"
+{
+	"$abovewater" 1
+	"$surfaceprop" "water"
+	"$reflecttexture" "_rt_WaterReflection"
+	"$reflectentities" 1
+})";
 
 		template <class Fn>
 		Fn Virtual(void* object, int slot)
@@ -101,6 +108,8 @@ namespace gmx::client
 			std::map<std::string, WaterMaterial, std::less<>> known;
 			/// The view's water is one GMX draws, the engine only draws what it mirrors
 			bool onlyMirrored = false;
+			/// What the engine's told that water's material is
+			void* mirror = nullptr;
 		};
 
 		State& Current()
@@ -145,6 +154,19 @@ namespace gmx::client
 			return engine::ClientFrame().value_or(math::Vector3d{});
 		}
 
+		void* Mirror()
+		{
+			auto& state = Current();
+			if (!state.mirror)
+			{
+				state.mirror = HostNow().ShaderApi()->MakeMaterial(state.materials, "gmx/mirrored_water", MirrorText);
+				// it has no textures until it's asked for something they decide
+				if (state.mirror)
+					Virtual<int (*)(void*)>(state.mirror, state.slots.mappingWidth)(state.mirror);
+			}
+			return state.mirror;
+		}
+
 		bool SeenFrom(const math::Vector3d& eye, engine::ViewWater& out)
 		{
 			auto water = SeaSeenFrom(eye, Frame());
@@ -152,11 +174,8 @@ namespace gmx::client
 			if (void* top = water && !water->eyeIn ? Material(water->material, "World textures").material : nullptr; DrawsWater(top))
 			{
 				// drawn without the engine's help from over it, but for a mirror
-				void* mirror = MirrorsExactly(top) && SeaMaybeInView(eye, Frame()) ? Material(MirrorMaterial, "Other textures").material : nullptr;
+				void* mirror = MirrorsExactly(top) && SeaMaybeInView(eye, Frame()) ? Mirror() : nullptr;
 				Current().onlyMirrored = mirror != nullptr;
-				// a material the engine hasn't used has no textures until it's asked for something they decide
-				if (mirror)
-					Virtual<int (*)(void*)>(mirror, Current().slots.mappingWidth)(mirror);
 				// the eye is always near enough to it
 				out = {water->id, false, 0.0f, static_cast<float>(water->height), mirror};
 				return mirror != nullptr;

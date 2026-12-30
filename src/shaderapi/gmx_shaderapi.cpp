@@ -17,7 +17,9 @@
 
 #include "tier1/convar.h"
 #include "tier1/interface.h"
+#include "tier1/KeyValues.h"
 #include "tier1/strtools.h"
+#include "materialsystem/imaterialsystem.h"
 
 #include "tier0/memdbgon.h"
 
@@ -931,6 +933,16 @@ public:
 			return;
 		GmxCommitViewport();
 		s_pDevice->DrawWater( water, view, projection, scale );
+	}
+
+	void *MakeMaterial( void *materials, const char *name, const char *text ) override
+	{
+		// the material keeps it
+		KeyValues *pKeys = new KeyValues( name );
+		if ( pKeys->LoadFromBuffer( name, text ) )
+			return static_cast<IMaterialSystem *>( materials )->CreateMaterial( name, pKeys );
+		pKeys->deleteThis();
+		return nullptr;
 	}
 
 	void SetPlainLook( const GmxPlainLook *look ) override

@@ -500,4 +500,7 @@ public:
 	// Render thread, in order with the drawing, once all that isn't see-through is drawn and before the clouds: water's
 	// surface, seen from over it. The rest as for DrawAirSky
 	virtual void DrawWater( const GmxWater &water, const float *view, const float *projection, float scale ) = 0;
+	// Main thread: an IMaterial of the IMaterialSystem's from a .vmt's text, with a reference that's the caller's. Null when
+	// it can't be read
+	virtual void *MakeMaterial( void *materials, const char *name, const char *text ) = 0;
 };

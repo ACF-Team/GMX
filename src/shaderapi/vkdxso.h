@@ -43,6 +43,7 @@ struct DxsoVariant_t
 	uint32_t air = 0;					// GMX_AIR_BY_PIXEL (ps) or GMX_AIR_BY_VERTEX (both) with an atmosphere's haze
 	uint32_t plants = 0;				// ps: the target's samples for plants, which blend from one level of detail into the next
 	uint32_t glow = 0;					// native ps: GMX_GLOW_MASK or GMX_GLOW_FAR for one that glows
+	uint32_t lamps = 0;					// native ps: 1 for one the street lamps light
 };
 
 // Bindings and locations the translator and the pipeline code agree on
@@ -68,6 +69,9 @@ enum
 
 // Specialization constant of a native ps for how it glows
 #define DXSO_CONSTANT_GLOW 101
+
+// Specialization constant of a native ps that's 1 where street lamps light it
+#define DXSO_CONSTANT_LAMPS 102
 
 enum
 {
@@ -109,6 +113,15 @@ struct GmxSun_t
 	float quality[4];			// x 1 / the cascades' resolution, y the taps each lookup takes, z the cascades drawn, w how much of one's side goes over into the next
 	float sky[4];				// rgb the sky's light on a surface facing up, w 1 where it's in place of the lightmaps
 	float ground[4];			// rgb the light on one facing down
+};
+
+#define GMX_LAMP_SQUARES 5
+
+// Where the map of the street lamps' light is, std140. gmx_lamps.slang's, in the second descriptor set
+struct GmxLamps_t
+{
+	float squares[GMX_LAMP_SQUARES][4];	// xy where the frame's middle is on the square, z 1 / how wide it is
+	float middle[4];			// xy what they're round, z the frame's height over the map's middle, w how many squares
 };
 
 // Where a VS output / PS input with this semantic lives, so vs 2.0 and 3.0 link the same way

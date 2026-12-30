@@ -57,6 +57,7 @@ add_executable(gmx_tests
 	world/heavens_tests.cpp
 	world/land_bend_tests.cpp
 	world/keyvalue_text_tests.cpp
+	world/lamp_light_tests.cpp
 	world/mesh_simplify_tests.cpp
 	world/model_lighting_tests.cpp
 	world/pakfile_tests.cpp

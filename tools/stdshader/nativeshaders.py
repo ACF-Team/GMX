@@ -378,7 +378,8 @@ def compile_variant(args, src, base, define, stage, combos, fixed):
     first = 3 if bPixel else 19
     for p in refl["parameters"]:
         b, t = p.get("binding", {}), p.get("type", {})
-        if b.get("kind") == "descriptorTableSlot" and t.get("kind") == "resource":
+        # those in another set aren't the game's
+        if b.get("kind") == "descriptorTableSlot" and not b.get("space") and t.get("kind") == "resource":
             samplers.setdefault(b["index"] - first, SAMPLER_TYPES[t["baseShape"]])
 
     spv = base + ".remapped.spv"

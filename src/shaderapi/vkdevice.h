@@ -348,16 +348,18 @@ public:
 	// combo values plus what's decided per draw, null for translated shaders
 	struct SpecData_t
 	{
-		VkSpecializationMapEntry entries[66];
-		int32_t values[66];
+		VkSpecializationMapEntry entries[67];
+		int32_t values[67];
 		VkSpecializationInfo info;
 	};
-	const VkSpecializationInfo *SpecInfo( SpecData_t &data, bool bAir, int nGlow = 0 ) const;
+	const VkSpecializationInfo *SpecInfo( SpecData_t &data, bool bAir, int nGlow = 0, bool bLamps = false ) const;
 	uint32_t NativeReads() const;
 	const struct NativeShaderVariant_t *NativeVariant( uint32_t depthSamplers ) const;
 	const char *NativeName() const;
 	// LightmappedGeneric's, which gmx_glow.slang adds to
 	bool Glows() const { return m_bGlows; }
+	// The ones gmx_lamps.slang adds to
+	bool TakesLamps() const { return m_bLamps; }
 	// 1: it isn't hazed, what it reads already is or it isn't of the view's. 2: the same, but it goes by the air's light
 	int OwnAir() const;
 
@@ -389,7 +391,7 @@ private:
 	const struct NativeShaderVariant_t *m_pModuleOf = nullptr;	// what m_Module was made from
 	VkShaderModule m_Module = VK_NULL_HANDLE;
 	mutable int m_nOwnAir = -1;		// not known yet
-	bool m_bGlows = false;
+	bool m_bGlows = false, m_bLamps = false;
 };
 
 class CVkVertexDecl : public CVkResource
@@ -619,6 +621,9 @@ public:
 	void SetGmxGround( const GmxGroundConstants *pGround );
 	// What a LightmappedGeneric one gets there in its place, with the mask at GMX_GLOW_SAMPLER. Null for no glow
 	void SetGmxGlow( const GmxGlowConstants *pGlow, CVkTexture *pMask );
+	// The map's street lamps, none until it's called. Then where a view is, for the draws after it, or null for no light of theirs
+	void SetLampList( const GmxLampKind *pKinds, int nKinds, const GmxLamp *pLamps, int nLamps, const GmxLampCell *pCells, int nCells );
+	void SetLamps( const GmxLampView *pView );
 	// whether the depth target is one of the sun's cascades
 	bool IsGmxCascadeTarget() const;
 	// whether a directional light going this way is the engine's sun, which the shaders draw themselves
@@ -875,7 +880,7 @@ private:
 	};
 	bool InitAir();
 	void ShutdownAir();
-	bool MakeAirImage( AirImage_t &image, VkImageViewType type, VkFormat format, uint32_t w, uint32_t h, uint32_t d, uint32_t layers );
+	bool MakeAirImage( AirImage_t &image, VkImageViewType type, VkFormat format, uint32_t w, uint32_t h, uint32_t d, uint32_t layers, VkImageUsageFlags moreUses = 0 );
 	void FreeAirImage( AirImage_t &image );
 	void PushAir( VkPipelineBindPoint point, const VkDescriptorBufferInfo *pConstants, bool bTables, const AirImage_t *const *ppMade, const AirImage_t *pSky );
 	void MakeAirTables( int nLayer );
@@ -974,6 +979,35 @@ private:
 	float m_ViewRow[12] = {};		// the view matrix, its rows
 	float m_Projection[4] = {};		// across, up, and where ahead is
 	float m_flViewAhead = -1.0f;	// 1 when it looks down its z
+	// vklamps.cpp
+	bool InitLampSet();
+	bool InitLamps();
+	void ShutdownLamps();
+	void WriteLampSet( int nSet, const AirImage_t &light, const AirImage_t &from );
+	void BindLampSet( VkCommandBuffer cmd );
+	void FillLampSquares( const GmxLampView &view );
+	void DrawLampsInto( int nSquare, const int64_t from[2], const int64_t to[2], float flAmount );
+	VkDescriptorSetLayout m_LampSetLayout = VK_NULL_HANDLE;
+	VkDescriptorPool m_LampPool = VK_NULL_HANDLE;
+	VkDescriptorSet m_LampSets[2] = {};			// with no lamps, and with them
+	VkSampler m_LampSampler = VK_NULL_HANDLE;
+	VkBuffer m_LampViews = VK_NULL_HANDLE;		// a GmxLamps_t for each of the last views
+	VmaAllocation m_LampViewsAlloc = VK_NULL_HANDLE;
+	unsigned char *m_pLampViews = nullptr;
+	uint32_t m_nLampView = 0;
+	bool m_bLamps = false, m_bLampViewSet = true, m_bLampsTried = false;
+	VkPipelineLayout m_LampPipelineLayout = VK_NULL_HANDLE;
+	VkPipeline m_LampPipeline = VK_NULL_HANDLE;
+	AirImage_t m_LampNone = {}, m_LampLight = {}, m_LampFrom = {};
+	VkImageView m_LampLayers[GMX_LAMP_SQUARES][2] = {};
+	CullBuffer_t m_LampBuffer = {};				// the kinds, then the lamps
+	VkDeviceSize m_nLampsAt = 0;
+	int m_nLamps = 0;
+	CUtlVector<GmxLampCell> m_LampCells;
+	float m_flLampReach = 0.0f;
+	bool m_bLampSquaresFilled = false;			// with m_flLampAmount of them, from these texels of the world on
+	float m_flLampAmount = 0.0f;
+	int64_t m_nLampCorners[GMX_LAMP_SQUARES][2] = {};
 	bool InitPlants();
 	void DrawPlantBatch();
 	CVkShader *m_pPlantAlphaShader = nullptr;

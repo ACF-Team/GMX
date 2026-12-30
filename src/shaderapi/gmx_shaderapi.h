@@ -49,6 +49,36 @@ struct GmxGlowConstants
 	};
 };
 
+// Lamp posts of a kind, for the light they give what's under them
+struct GmxLampKind
+{
+	float light[3];				// linear, on flat ground right under one
+	float high;					// from there to the lamp
+	float reach;				// how far along the ground
+	float flux;					// that light over all the ground it's on, 1 for light of 1, and what walls facing it get
+	float wallFlux;
+	float back;					// how much goes behind the post, of what goes to the front
+};
+struct GmxLamp
+{
+	float x, y, foot;			// the ground under its lamp, in the world
+	unsigned int what;			// the kind, from the 8th bit its number, 0 to 65535, which are lit up to a share of, and from the
+								// 24th which way its front is, in 256ths of a turn
+};
+// Lamps one after the other that are in this square. All squares are as big
+struct GmxLampCell
+{
+	double low[2], high[2];
+	unsigned int first, count;
+};
+struct GmxLampView
+{
+	double eye[3];
+	double frame[3];			// where the draws' origin is
+	float amount;				// how many are lit, 0 to 1
+	bool moves;					// the eye's place is the one to keep their light around
+};
+
 // Stretches of a frame gmx.dll times on the GPU, its own numbering
 #define GMX_GPU_PARTS 10
 // The atmospheres', which the shader API times itself
@@ -450,4 +480,11 @@ public:
 	virtual void *TextureNamed( const char *name ) = 0;
 	// gmx_glow_amount
 	virtual float GlowAmount() = 0;
+
+	// Render thread, in order with the drawing: the map's street lamps, a square's together and the squares by y and x. None with no count
+	virtual void SetLampList( const GmxLampKind *kinds, int kindCount, const GmxLamp *lamps, int lampCount, const GmxLampCell *cells, int cellCount ) = 0;
+	// Render thread, in order with the drawing: the world's draws after it are lit by them, or not with null
+	virtual void SetLamps( const GmxLampView *view ) = 0;
+	// gmx_lamp_amount
+	virtual float LampAmount() = 0;
 };

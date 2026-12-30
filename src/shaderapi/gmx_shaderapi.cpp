@@ -752,6 +752,8 @@ static ConVar gmx_sun_quality( "gmx_sun_quality", "2", FCVAR_ARCHIVE,
 
 static ConVar gmx_glow_amount( "gmx_glow_amount", "1", 0, "How many of the windows on GMX maps are lit, 0 to 1", true, 0.0f, true, 1.0f );
 
+static ConVar gmx_lamp_amount( "gmx_lamp_amount", "1", 0, "How many of the street lamps on GMX maps are lit, 0 to 1", true, 0.0f, true, 1.0f );
+
 static ConVar gmx_detail_distance( "gmx_detail_distance", "1", FCVAR_ARCHIVE,
 	"How far a GMX map's grass is drawn, times the map's own distance. 0 draws none", true, 0.0f, true, 4.0f );
 
@@ -841,6 +843,23 @@ public:
 	float GlowAmount() override
 	{
 		return gmx_glow_amount.GetFloat();
+	}
+
+	void SetLampList( const GmxLampKind *kinds, int kindCount, const GmxLamp *lamps, int lampCount, const GmxLampCell *cells, int cellCount ) override
+	{
+		if ( s_pDevice )
+			s_pDevice->SetLampList( kinds, kindCount, lamps, lampCount, cells, cellCount );
+	}
+
+	void SetLamps( const GmxLampView *view ) override
+	{
+		if ( s_pDevice )
+			s_pDevice->SetLamps( view );
+	}
+
+	float LampAmount() override
+	{
+		return gmx_lamp_amount.GetFloat();
 	}
 
 	float DetailDistance() override

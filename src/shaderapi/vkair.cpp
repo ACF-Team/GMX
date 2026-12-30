@@ -77,7 +77,7 @@ int CVkShader::OwnAir() const
 	return m_nOwnAir;
 }
 
-bool CVkDevice::MakeAirImage( AirImage_t &image, VkImageViewType type, VkFormat format, uint32_t w, uint32_t h, uint32_t d, uint32_t layers )
+bool CVkDevice::MakeAirImage( AirImage_t &image, VkImageViewType type, VkFormat format, uint32_t w, uint32_t h, uint32_t d, uint32_t layers, VkImageUsageFlags moreUses )
 {
 	VkImageCreateInfo ci = { VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO };
 	ci.imageType = type == VK_IMAGE_VIEW_TYPE_3D ? VK_IMAGE_TYPE_3D : VK_IMAGE_TYPE_2D;
@@ -86,7 +86,7 @@ bool CVkDevice::MakeAirImage( AirImage_t &image, VkImageViewType type, VkFormat 
 	ci.mipLevels = 1;
 	ci.arrayLayers = layers;
 	ci.samples = VK_SAMPLE_COUNT_1_BIT;
-	ci.usage = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+	ci.usage = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | moreUses;
 	VmaAllocationCreateInfo ai = {};
 	ai.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
 	if ( vmaCreateImage( m_Allocator, &ci, &ai, &image.image, &image.alloc, nullptr ) != VK_SUCCESS )

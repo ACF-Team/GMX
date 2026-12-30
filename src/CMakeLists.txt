@@ -32,6 +32,7 @@ add_library(gmx_level STATIC
 	gmx/world/heavens.cpp
 	gmx/world/land_bend.cpp
 	gmx/world/keyvalue_text.cpp
+	gmx/world/lamp_light.cpp
 	gmx/world/mesh_trace.cpp
 	gmx/world/model_lighting.cpp
 	gmx/world/pakfile.cpp
@@ -82,6 +83,7 @@ if(WIN32)
 		gmx/client/land_look.cpp
 		gmx/client/level_renderer.cpp
 		gmx/client/level_view.cpp
+		gmx/client/lamps.cpp
 		gmx/client/plants.cpp
 		gmx/client/render_space.cpp
 		gmx/client/render_thread.cpp

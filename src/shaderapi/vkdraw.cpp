@@ -199,11 +199,12 @@ bool CVkDevice::InitDraw()
 	lci.flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR;
 	lci.bindingCount = DXSO_BINDING_COUNT;
 	lci.pBindings = b;
-	if ( vkCreateDescriptorSetLayout( m_Device, &lci, nullptr, &m_SetLayout ) != VK_SUCCESS )
+	if ( vkCreateDescriptorSetLayout( m_Device, &lci, nullptr, &m_SetLayout ) != VK_SUCCESS || !InitLampSet() )
 		return false;
+	const VkDescriptorSetLayout sets[2] = { m_SetLayout, m_LampSetLayout };
 	VkPipelineLayoutCreateInfo pci = { VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO };
-	pci.setLayoutCount = 1;
-	pci.pSetLayouts = &m_SetLayout;
+	pci.setLayoutCount = ARRAYSIZE( sets );
+	pci.pSetLayouts = sets;
 	const VkPushConstantRange plain = { VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof( PlainConstants_t ) };
 	pci.pushConstantRangeCount = 1;
 	pci.pPushConstantRanges = &plain;
@@ -375,6 +376,7 @@ void CVkDevice::ShutdownDraw()
 		vkDestroyShaderModule( m_Device, m_PlainModule, nullptr );
 	m_PlainModule = VK_NULL_HANDLE;
 	DestroyMarks();
+	ShutdownLamps();
 	if ( m_PipelineLayout )
 		vkDestroyPipelineLayout( m_Device, m_PipelineLayout, nullptr );
 	if ( m_SetLayout )
@@ -690,6 +692,7 @@ bool CVkDevice::PrepareDraw( D3DPRIMITIVETYPE type )
 	const bool bGlows = !bDepthOnly && m_pPixelShader->Glows();
 	if ( bGlows && bColor && !bPlain )
 		psVar.glow = m_nGmxGlow;
+	psVar.lamps = m_bLamps && bColor && !bPlain && m_pPixelShader->TakesLamps();
 	VkShaderModule vs = m_pVertexShader->Module( vsVar );
 	VkShaderModule ps = bDepthOnly ? VK_NULL_HANDLE : m_pPixelShader->Module( psVar );
 	if ( !vs || ( !ps && !bDepthOnly ) )
@@ -901,7 +904,7 @@ bool CVkDevice::PrepareDraw( D3DPRIMITIVETYPE type )
 		if ( bPlain )
 			stages[1].module = m_PlainModule;
 		else if ( !bDepthOnly )
-			stages[1].pSpecializationInfo = m_pPixelShader->SpecInfo( psSpec, psVar.air != 0, (int)psVar.glow );
+			stages[1].pSpecializationInfo = m_pPixelShader->SpecInfo( psSpec, psVar.air != 0, (int)psVar.glow, psVar.lamps != 0 );
 
 		VkVertexInputBindingDescription bindings[16];
 		uint32_t nBindings = 0;
@@ -1008,6 +1011,8 @@ bool CVkDevice::PrepareDraw( D3DPRIMITIVETYPE type )
 	if ( cache.boundPipeline != pipeline )
 		vkCmdBindPipeline( cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline );
 	cache.boundPipeline = pipeline;
+	if ( bAll || m_bLampViewSet )
+		BindLampSet( cmd );
 	if ( bPlain )
 	{
 		PlainConstants_t plain = {};

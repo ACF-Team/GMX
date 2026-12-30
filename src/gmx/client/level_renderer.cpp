@@ -13,6 +13,7 @@
 #include "gmx/client/render_thread.h"
 #include "gmx/client/sky_cubemap_sites.h"
 #include "gmx/client/sun_shadows.h"
+#include "gmx/client/lamps.h"
 #include "gmx/client/plants.h"
 #include "gmx/client/static_props.h"
 #include "gmx/client/world_overlays.h"
@@ -662,6 +663,8 @@ namespace gmx::client
 			std::vector<const GlowLook*> farGlows;
 			/// Its trees and bushes, what they are drawn with by Plants::Materials, and how high a unit was in the last view
 			std::unique_ptr<Plants> plants;
+			/// The light of those that are lamp posts
+			std::unique_ptr<Lamps> lamps;
 			std::vector<SweepMaterial> plantMaterials;
 			float plantPixels = 1.0f;
 			/// ViewZoom of the view being drawn, the last one's for its sun shadows
@@ -3421,7 +3424,10 @@ namespace gmx::client
 				graphics->worldMeshes = graphics->worldMeshes && held.carrier;
 			};
 			if (state.level)
+			{
 				graphics->plants = Plants::Of(state.level);
+				graphics->lamps = Lamps::Of(*state.level);
+			}
 			if (graphics->plants)
 			{
 				for (const auto& name : graphics->plants->Materials())
@@ -4957,6 +4963,7 @@ namespace gmx::client
 				side = WaterSide{water->height, (flags & AboveWater) != 0};
 		}
 		bool waterView = (flags & (ReflectionPass | RefractionPass)) != 0;
+		const Lamps::Lighting lighting(sunEye ? nullptr : state.graphics->lamps.get(), eye, frame, state.graphics->ground.frame, waterView);
 		// in the water's reflection and refraction, what shows through the seas the view saw. A reflection's eye is under
 		// the surface
 		const std::vector<SeaArea>* through = nullptr;

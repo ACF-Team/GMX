@@ -112,6 +112,7 @@ CVkShader::CVkShader( CVkDevice *pDevice, const NativeShader_t *pNative, int nCo
 	}
 	m_Info.major = 3;
 	m_bGlows = pNative->bPixel && !V_strncmp( pNative->name, "lightmappedgeneric_ps", 21 );
+	m_bLamps = m_bGlows || ( pNative->bPixel && !V_strncmp( pNative->name, "lightmapped_4wayblend_ps", 24 ) );
 	for ( int i = 0; i < v->nInputs; i++ )
 		m_Info.inputs.push_back( { v->inputs[i].usage, v->inputs[i].usageIndex, v->inputs[i].location } );
 	for ( int i = 0; i < v->nSamplers; i++ )
@@ -128,7 +129,7 @@ CVkShader::CVkShader( CVkDevice *pDevice, const NativeShader_t *pNative, int nCo
 		m_Info.vsOutputs = v->varyings;
 }
 
-const VkSpecializationInfo *CVkShader::SpecInfo( SpecData_t &data, bool bAir, int nGlow ) const
+const VkSpecializationInfo *CVkShader::SpecInfo( SpecData_t &data, bool bAir, int nGlow, bool bLamps ) const
 {
 	VK_LOCK();
 	if ( !m_pNative )
@@ -148,6 +149,11 @@ const VkSpecializationInfo *CVkShader::SpecInfo( SpecData_t &data, bool bAir, in
 	{
 		data.entries[n] = { DXSO_CONSTANT_GLOW, (uint32_t)( n * sizeof( int32_t ) ), sizeof( int32_t ) };
 		data.values[n++] = nGlow;
+	}
+	if ( bLamps )
+	{
+		data.entries[n] = { DXSO_CONSTANT_LAMPS, (uint32_t)( n * sizeof( int32_t ) ), sizeof( int32_t ) };
+		data.values[n++] = 1;
 	}
 	data.info.mapEntryCount = n;
 	data.info.pMapEntries = data.entries;

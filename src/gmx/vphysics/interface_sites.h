@@ -25,7 +25,7 @@ namespace gmx::vphysics::sites
 	inline constexpr Value<int> GetSurfaceIndexSlot = Value<int>("IPhysicsSurfaceProps::GetSurfaceIndex slot").With(Windows64, 3).With(LinuxDev64, 4);
 	inline constexpr Value<int> IsStaticSlot = Value<int>("IPhysicsObject::IsStatic slot").With(Windows64, 1).With(LinuxDev64, 2);
 	inline constexpr Value<int> IsAsleepSlot = Value<int>("IPhysicsObject::IsAsleep slot").With(Windows64, 2).With(LinuxDev64, 3);
-	inline constexpr Value<int> WakeSlot = Value<int>("IPhysicsObject::Wake slot").With(Windows64, 24).With(LinuxDev64, 25);
+	inline constexpr Value<int> WakeObjectSlot = Value<int>("IPhysicsObject::Wake slot").With(Windows64, 24).With(LinuxDev64, 25);
 	inline constexpr Value<int> EnableCollisionsSlot = Value<int>("IPhysicsObject::EnableCollisions slot").With(Windows64, 12).With(LinuxDev64, 13);
 	inline constexpr Value<int> SleepSlot = Value<int>("IPhysicsObject::Sleep slot").With(Windows64, 25).With(LinuxDev64, 26);
 	inline constexpr Value<int> GetGameDataSlot = Value<int>("IPhysicsObject::GetGameData slot").With(Windows64, 17).With(LinuxDev64, 18);

@@ -1236,6 +1236,7 @@ namespace gmx::level
 		}
 		if (!trace.allSolid)
 			TraceSeas(level, sweep, mask, trace);
+		if (!trace.allSolid)
 			TraceRivers(level, sweep, mask, trace);
 		return trace;
 	}

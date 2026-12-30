@@ -111,6 +111,22 @@ struct GmxLightChange
 	double low[2], high[2];
 	int squares;
 };
+// A street lamp near the view with a shadow map, which looks straight down from its light. The map's x goes against the world's y
+// and its y against the world's x
+struct GmxLampShadow
+{
+	double place[3];			// its light's
+	float high;					// from the ground to there
+	float bright;				// on the ground right under it
+	float reach, back;			// GmxLampKind's
+	float front[2];				// which way that is
+	float shows;				// how much of its shadows there are, 0 for one that has no map yet
+	float spread;				// the tangent of how far to the sides its map goes
+	float farthest;				// how far down
+	float wide;					// how big its light is
+};
+#define GMX_LAMP_SHADOWS_MOST 8
+
 struct GmxLampView
 {
 	double eye[3];
@@ -543,4 +559,15 @@ public:
 	// gmx_glow_light and gmx_lamp_heads
 	virtual float GlowLight() = 0;
 	virtual bool LampHeads() = 0;
+
+	// Render thread, in order with the drawing: what's drawn into this depth texture between the two, an IDirect3DTexture9
+	// LampShadowSide wide and high, is what throws shadows from a lamp. It's kept as the map of that number: what stands still, or
+	// what moves together with what stood still the last time. Not at all with a number under 0
+	virtual void BeginLampShadow( void *depth ) = 0;
+	virtual void EndLampShadow( int map, float nearest, float farthest, bool moves ) = 0;
+	virtual int LampShadowSide() = 0;
+	// Render thread, in order with the drawing: the lamps with shadows in the views after it, by the numbers of their maps
+	virtual void SetLampShadows( const GmxLampShadow *lamps, int count ) = 0;
+	// gmx_lamp_shadows
+	virtual int LampShadows() = 0;
 };

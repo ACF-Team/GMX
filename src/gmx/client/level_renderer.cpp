@@ -6,6 +6,7 @@
 #include "gmx/client/frame_profile.h"
 #include "gmx/client/game_files.h"
 #include "gmx/client/lamp_heads.h"
+#include "gmx/client/lamp_shadows.h"
 #include "gmx/client/lamps.h"
 #include "gmx/client/level_renderer_sites.h"
 #include "gmx/client/light_above.h"
@@ -683,6 +684,9 @@ namespace gmx::client
 			/// The lamp posts' light and the glowing walls'. Null for a map without either
 			std::unique_ptr<LightAbove> lightAbove;
 			std::unique_ptr<LampHeads> lampHeads;
+			std::unique_ptr<LampShadows> lampShadows;
+			/// Counts the sweep cells made near the eye
+			std::uint64_t nearSweeps = 0;
 			/// By MATERIALS, what light the sweeps' walls give. Empty for none
 			std::vector<level::GlowSurface> glowSurfaces;
 			/// The furthest one's light reaches
@@ -1278,6 +1282,7 @@ namespace gmx::client
 			state.graphics->sweepWorker.reset();
 			state.graphics->lightAbove.reset();
 			state.graphics->lampHeads.reset();
+			state.graphics->lampShadows.reset();
 			for (auto& prepared : state.graphics->preparedSweeps)
 				FreeSweepMeshes(prepared.cells, prepared.glowWalls);
 			for (auto& draws : state.graphics->sweeps)
@@ -2212,6 +2217,9 @@ namespace gmx::client
 			return graphics.sweepFar[index % graphics.sweepFar.size()].bounds;
 		}
 
+		/// What's nearer than this can be in a lamp's shadow map
+		constexpr double NearSweeps = 8192.0;
+
 		/// A sweep cell's static meshes from what was prepared. Main thread
 		void MakeSweepMeshes(Graphics& graphics, void* context, PreparedSweeps& prepared)
 		{
@@ -2247,6 +2255,7 @@ namespace gmx::client
 				draws.drawn.push_back(std::move(drawn));
 			}
 			draws.made = true;
+			graphics.nearSweeps += partition::DistanceTo(SweepBounds(graphics, prepared.index), graphics.eye) < NearSweeps;
 			graphics.sweepVertices += draws.vertices;
 			// asked for this frame or the last: not one to let go yet
 			draws.used = draws.wanted;
@@ -3531,6 +3540,7 @@ namespace gmx::client
 					graphics->lightAbove = std::make_unique<LightAbove>();
 					graphics->lightAbove->SetLamps(lamps);
 					graphics->lampHeads = std::make_unique<LampHeads>(lamps);
+					graphics->lampShadows = std::make_unique<LampShadows>(lamps);
 				}
 			}
 			if (graphics->plants)
@@ -5546,6 +5556,13 @@ namespace gmx::client
 			best = SeenWater{SeaWaterIds + static_cast<int>(i), inside, distance, sea.surface - frame.z, level.MaterialName(sea.surfaceMaterial)};
 		}
 		return best;
+	}
+
+	void DrawLampShadows(const SunView& view, const LampPass& pass)
+	{
+		auto& state = Current();
+		if (state.graphics && state.graphics->lampShadows)
+			state.graphics->lampShadows->Draw(view, GroundMeshesMade() + LiveMeshChanges() + state.graphics->nearSweeps, pass);
 	}
 
 	std::uint64_t GroundMeshesMade()

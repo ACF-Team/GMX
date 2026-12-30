@@ -626,6 +626,9 @@ public:
 	void SetLamps( const GmxLampView *pView );
 	void LampsForShaders( int nSampler ) { m_nLampSampler = nSampler; }
 	void SetStreet( bool bStreet ) { m_bStreet = bStreet; }
+	void BeginLampShadow( CVkTexture *pDepth ) { m_pLampDepth = pDepth; }
+	void EndLampShadow( int nMap, float flNearest, float flFarthest, bool bMoves );
+	void SetLampShadows( const GmxLampShadow *pLamps, int nLamps );
 	void SetGlowWalls( const GmxGlowLight *pLights, int nLights, const GmxGlowWalls *pWalls, int nWalls, const GmxLightChange *pChanges, int nChanges );
 	// whether the depth target is one of the sun's cascades
 	bool IsGmxCascadeTarget() const;
@@ -987,7 +990,8 @@ private:
 	bool InitLamps();
 	VkPipeline LampPipeline( const uint32_t *pVertex, size_t nVertex, const uint32_t *pPixel, size_t nPixel, uint32_t nConstants, VkPipelineLayout &layout );
 	void ShutdownLamps();
-	void WriteLampSet( int nSet, const AirImage_t &light, const AirImage_t &from, const AirImage_t &high );
+	void WriteLampSet( int nSet, const AirImage_t &light, const AirImage_t &from, const AirImage_t &high, const AirImage_t &shadows );
+	bool InitLampShadows();
 	void BindLampSet( VkCommandBuffer cmd );
 	void FillLampSquares( const GmxLampView &view );
 	// Part of a square, in its texels in the world
@@ -1008,6 +1012,13 @@ private:
 	uint32_t m_nLampView = 0;
 	bool m_bLamps = false, m_bLampViewSet = true, m_bLampsTried = false;
 	int m_nLampSampler = -1;
+	AirImage_t m_LampShadowStill = {}, m_LampShadowMaps = {};	// of what stands still, and with what moves
+	VkPipeline m_LampShadowPipeline = VK_NULL_HANDLE;
+	VkPipelineLayout m_LampShadowLayout = VK_NULL_HANDLE;
+	VkDescriptorSetLayout m_LampShadowSetLayout = VK_NULL_HANDLE;
+	CVkTexture *m_pLampDepth = nullptr;			// what a lamp's shadow map is being drawn into
+	GmxLampShadow m_LampShadows[GMX_LAMP_SHADOWS] = {};
+	int m_nLampShadows = 0;
 	bool m_bStreet = false;
 	VkPipelineLayout m_LampPipelineLayout = VK_NULL_HANDLE, m_LampKeepLayout = VK_NULL_HANDLE;
 	VkDescriptorSetLayout m_LampKeepSetLayout = VK_NULL_HANDLE;

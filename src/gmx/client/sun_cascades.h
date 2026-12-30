@@ -35,6 +35,9 @@ namespace gmx::client
 		/// Its texels a side, and one's size in units
 		int resolution = 0;
 		double texel = 0.0;
+		/// For a view that widens from its eye, a lamp's (client/lamp_shadows.h): the tangent of how far to its sides, in extent's
+		/// place
+		double spread = 0.0;
 	};
 
 	/// The view the cascades are fitted to

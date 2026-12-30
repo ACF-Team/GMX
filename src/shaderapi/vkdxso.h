@@ -119,6 +119,9 @@ struct GmxSun_t
 // The first GMX_LAMP_NEAR of them know which way their light comes from
 #define GMX_LAMP_SQUARES 9
 #define GMX_LAMP_NEAR 3
+// Lamps with a shadow map, and how wide one is
+#define GMX_LAMP_SHADOWS 8
+#define GMX_LAMP_SHADOW_TEXELS 1024
 
 // Where the map of the street lamps' light is, std140. gmx_lamps.slang's, in the second descriptor set
 struct GmxLamps_t
@@ -126,7 +129,12 @@ struct GmxLamps_t
 	float squares[GMX_LAMP_SQUARES][4];	// xy where the frame's middle is on the square, z 1 / how wide it is, w how wide the first is over that
 	float middle[4];			// xy what they're round, z the frame's height over the map's middle, w how wide a pixel is one unit ahead, in
 								// the first one's texels
-	int first[4];				// x the finest square that's up to date, y 1 while street lamps are lit
+	int first[4];				// x the finest square that's up to date, y 1 while street lamps are lit, z how many of the lamps there are
+	float round[4];				// xy the middle of what those light, z how far from it, squared
+	float lamps[GMX_LAMP_SHADOWS][4][4];	// the ones with shadows. xyz where its light is, w 1 / how far it reaches along the ground, squared.
+								// x how bright it is on the ground under it, y how much goes behind the post, zw which way its front is.
+								// x how much its shadows show, y the tangent its map goes to, z how far down it goes, w how high the lamp is.
+								// x how wide its light is
 };
 
 // Where a VS output / PS input with this semantic lives, so vs 2.0 and 3.0 link the same way

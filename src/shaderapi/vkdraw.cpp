@@ -1534,6 +1534,8 @@ bool CVkDevice::IsGmxCascadeTarget() const
 	VK_LOCK();
 	if ( !m_bRenderingDepth )
 		return false;
+	if ( m_pLampDepth && m_pDepthStencil->Texture() == m_pLampDepth )
+		return true;
 	for ( CVkTexture *p : m_pGmxCascadeTargets )
 	{
 		if ( p && m_pDepthStencil->Texture() == p )

@@ -198,7 +198,8 @@ namespace gmx::client
 			Virtual<void (*)(void*, bool, bool, bool)>(context, slots.clearBuffers)(context, false, true, false);
 			const auto eye = cascade.origin - frame;
 			const auto view = ViewOf({cascade.forward, cascade.right, cascade.up}, eye);
-			const auto projection = OrthoOf(cascade.extent, cascade.extent, cascade.zNear, cascade.zFar);
+			const auto projection = cascade.spread > 0.0 ? PerspectiveOf(cascade.spread, cascade.spread, cascade.zNear, cascade.zFar) :
+														   OrthoOf(cascade.extent, cascade.extent, cascade.zNear, cascade.zFar);
 			{
 				Matrices matrices(context, view, projection);
 				DrawLevel(ShadowDepthPass, eye, frame, FrustumOf(view, projection));
@@ -298,6 +299,15 @@ namespace gmx::client
 				view.tanAcross = view.tanUp * camera.aspect;
 			}
 			RenderSunShadows(*kept_->sun, &view, [&](const SunCascade& cascade, void* target, void* depth) { DrawCascade(context, cascade, space.frame, target, depth); });
+			if (!orthographic)
+			{
+				DrawLampShadows(view, [&](const SunCascade& from, bool moves, void* target, void* depth) -> std::uint64_t {
+					// nothing here does
+					if (!moves)
+						DrawCascade(context, from, space.frame, target, depth);
+					return 0;
+				});
+			}
 			SetDetailView(kept_->sun->id);
 			if (!orthographic)
 				DrawAirSky();

@@ -2,6 +2,7 @@
 
 #include "gmx/client/air.h"
 #include "gmx/client/draw_host.h"
+#include "gmx/client/level_renderer.h"
 #include "gmx/client/light_above.h"
 #include "gmx/client/model_lighting_patch.h"
 #include "gmx/client/render_thread.h"
@@ -98,8 +99,12 @@ namespace gmx::client
 			int entitySlot = 0;
 			/// m_fEffects, from the renderable. Unset, lua::SunCasterEffect does nothing
 			std::optional<std::ptrdiff_t> effects;
-			/// A cascade is being drawn
+			/// A shadow map of GMX's own is being drawn
 			bool casting = false;
+			/// and nothing but the world casts in it
+			bool onlyWorld = false;
+			/// Changes when what casts in it moves, 0 for nothing there
+			std::uint64_t movers = 0;
 			void* view = nullptr;
 			/// The view being drawn. Lua can open another inside of it
 			const void* drawing = nullptr;
@@ -617,6 +622,17 @@ namespace gmx::client
 			return Virtual<int (*)(void*)>(renderable, patch.castTypeSlot)(renderable) != 0 || SunCaster(patch, renderable);
 		}
 
+		/// Where something is and how much room it takes, which turning changes too, as a number
+		std::uint64_t PoseOf(const State& patch, void* renderable, const math::Vector3d& frame)
+		{
+			math::Vector3f low, high;
+			Virtual<void (*)(void*, math::Vector3f&, math::Vector3f&)>(renderable, patch.boundsSlot)(renderable, low, high);
+			std::uint64_t pose = reinterpret_cast<std::uintptr_t>(renderable);
+			for (const double part : {low.x + frame.x, low.y + frame.y, low.z + frame.z, high.x + frame.x, high.y + frame.y, high.z + frame.z})
+				pose = (pose ^ static_cast<std::uint64_t>(std::llround(part * 8.0))) * 0x9E3779B97F4A7C15ull;
+			return pose | 1;
+		}
+
 		void DrawOpaqueRangeHook(std::byte* begin, std::byte* end, int depthMode)
 		{
 			auto& patch = Current();
@@ -629,8 +645,10 @@ namespace gmx::client
 					auto*& renderable = *reinterpret_cast<void**>(entry);
 					if (!renderable)
 						continue;
-					if (!Casts(patch, renderable) || (leftOut && LeavesOut(patch, *leftOut, renderable, frame)))
+					if (patch.onlyWorld || !Casts(patch, renderable) || (leftOut && LeavesOut(patch, *leftOut, renderable, frame)))
 						renderable = nullptr;
+					else
+						patch.movers += PoseOf(patch, renderable, frame);
 				}
 			}
 			patch.drawOpaqueRange(begin, end, depthMode);
@@ -685,6 +703,42 @@ namespace gmx::client
 			return {{fields.origin[0], fields.origin[1], fields.origin[2]}, frame, {fields.angles[0], fields.angles[1], fields.angles[2]}, tanAcross, tanUp};
 		}
 
+		/// What a shadow map of GMX's own has, by the engine's own pass for a flashlight's. mainView: what else its view is like
+		void DrawShadowMap(State& patch, const void* mainView, const math::Vector3d& frame, const SunCascade& cascade, void* target, void* depth)
+		{
+			alignas(16) std::byte setup[ViewSetupCopy];
+			std::memcpy(setup, mainView, sizeof(setup));
+			ViewSetupFields shadow;
+			std::memcpy(&shadow, mainView, sizeof(shadow));
+			shadow.x = shadow.unscaledX = shadow.y = shadow.unscaledY = 0;
+			shadow.width = shadow.unscaledWidth = shadow.height = shadow.unscaledHeight = cascade.resolution;
+			shadow.stereoEye = 0;
+			shadow.ortho = cascade.spread <= 0.0;
+			shadow.orthoLeft = static_cast<float>(-cascade.extent);
+			shadow.orthoTop = static_cast<float>(-cascade.extent);
+			shadow.orthoRight = static_cast<float>(cascade.extent);
+			shadow.orthoBottom = static_cast<float>(cascade.extent);
+			shadow.fov = shadow.fovViewmodel = shadow.ortho ? 90.0f : static_cast<float>(std::atan(cascade.spread) * 360.0 / std::numbers::pi);
+			auto origin = (cascade.origin - frame).ToFloat();
+			shadow.origin[0] = origin.x;
+			shadow.origin[1] = origin.y;
+			shadow.origin[2] = origin.z;
+			math::Vector3d right, up;
+			SunBasis(cascade.forward, shadow.angles, right, up);
+			shadow.zNear = shadow.zNearViewmodel = static_cast<float>(cascade.zNear);
+			shadow.zFar = shadow.zFarViewmodel = static_cast<float>(cascade.zFar);
+			shadow.renderToSubrectOfLargerScreen = false;
+			shadow.aspectRatio = 1.0f;
+			shadow.offCenter = false;
+			shadow.doBloomAndToneMapping = false;
+			shadow.cacheFullSceneState = false;
+			shadow.viewToProjectionOverride = false;
+			std::memcpy(setup, &shadow, sizeof(shadow));
+			patch.casting = true;
+			Virtual<UpdateShadowDepthTextureFn>(patch.view, patch.updateSlot)(patch.view, target, depth, setup);
+			patch.casting = false;
+		}
+
 		void Render(State& patch, const void* mainView)
 		{
 			auto frame = engine::ClientFrame();
@@ -693,37 +747,23 @@ namespace gmx::client
 			ViewSetupFields fields;
 			std::memcpy(&fields, mainView, sizeof(fields));
 			const auto view = SunViewOf(fields, *frame);
-			alignas(16) std::byte setup[ViewSetupCopy];
-			RenderSunShadows(patch.sun, &view, [&](const SunCascade& cascade, void* target, void* depth) {
-				std::memcpy(setup, mainView, sizeof(setup));
-				ViewSetupFields shadow = fields;
-				shadow.x = shadow.unscaledX = shadow.y = shadow.unscaledY = 0;
-				shadow.width = shadow.unscaledWidth = shadow.height = shadow.unscaledHeight = cascade.resolution;
-				shadow.stereoEye = 0;
-				shadow.ortho = true;
-				shadow.orthoLeft = static_cast<float>(-cascade.extent);
-				shadow.orthoTop = static_cast<float>(-cascade.extent);
-				shadow.orthoRight = static_cast<float>(cascade.extent);
-				shadow.orthoBottom = static_cast<float>(cascade.extent);
-				shadow.fov = shadow.fovViewmodel = 90.0f;
-				auto origin = (cascade.origin - *frame).ToFloat();
-				shadow.origin[0] = origin.x;
-				shadow.origin[1] = origin.y;
-				shadow.origin[2] = origin.z;
-				math::Vector3d right, up;
-				SunBasis(cascade.forward, shadow.angles, right, up);
-				shadow.zNear = shadow.zNearViewmodel = static_cast<float>(cascade.zNear);
-				shadow.zFar = shadow.zFarViewmodel = static_cast<float>(cascade.zFar);
-				shadow.renderToSubrectOfLargerScreen = false;
-				shadow.aspectRatio = 1.0f;
-				shadow.offCenter = false;
-				shadow.doBloomAndToneMapping = false;
-				shadow.cacheFullSceneState = false;
-				shadow.viewToProjectionOverride = false;
-				std::memcpy(setup, &shadow, sizeof(shadow));
-				patch.casting = true;
-				Virtual<UpdateShadowDepthTextureFn>(patch.view, patch.updateSlot)(patch.view, target, depth, setup);
-				patch.casting = false;
+			RenderSunShadows(patch.sun, &view, [&](const SunCascade& cascade, void* target, void* depth) { DrawShadowMap(patch, mainView, *frame, cascade, target, depth); });
+		}
+
+		void RenderLamps(State& patch, const void* mainView)
+		{
+			const auto frame = engine::ClientFrame();
+			// without the hook nothing tells what moves apart from what doesn't
+			if (!frame || !patch.rangeDetour)
+				return;
+			ViewSetupFields fields;
+			std::memcpy(&fields, mainView, sizeof(fields));
+			DrawLampShadows(SunViewOf(fields, *frame), [&](const SunCascade& from, bool moves, void* target, void* depth) {
+				patch.onlyWorld = !moves;
+				patch.movers = 0;
+				DrawShadowMap(patch, mainView, *frame, from, target, depth);
+				patch.onlyWorld = false;
+				return patch.movers;
 			});
 		}
 
@@ -813,7 +853,10 @@ namespace gmx::client
 			BeginLitView();
 			Render(patch, view);
 			if (mainView)
+			{
+				RenderLamps(patch, view);
 				UpdateModelLighting();
+			}
 			RequestCheck(state);
 			TakeViewCheck(patch);
 			const auto* around = std::exchange(patch.drawing, view);

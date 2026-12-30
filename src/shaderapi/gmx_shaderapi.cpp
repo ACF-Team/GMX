@@ -754,6 +754,8 @@ static ConVar gmx_glow_amount( "gmx_glow_amount", "1", 0, "How many of the windo
 
 static ConVar gmx_glow_light( "gmx_glow_light", "1", 0, "How bright the light of windows is on what's in front of them on GMX maps, 0 for none", true, 0.0f, true, 16.0f );
 
+static ConVar gmx_lamp_shadows( "gmx_lamp_shadows", "8", 0, "How many of the nearest street lamps on GMX maps throw shadows, 0 for none", true, 0.0f, true, (float)GMX_LAMP_SHADOWS );
+
 static ConVar gmx_lamp_heads( "gmx_lamp_heads", "1", 0, "Draw the lamps of street lamps on GMX maps" );
 
 static ConVar gmx_lamp_amount( "gmx_lamp_amount", "1", 0, "How many of the street lamps on GMX maps are lit, 0 to 1", true, 0.0f, true, 1.0f );
@@ -886,6 +888,34 @@ public:
 	bool LampHeads() override
 	{
 		return gmx_lamp_heads.GetBool();
+	}
+
+	void BeginLampShadow( void *depth ) override
+	{
+		if ( s_pDevice )
+			s_pDevice->BeginLampShadow( VkTexture( static_cast<IDirect3DTexture9 *>( depth ) ) );
+	}
+
+	void EndLampShadow( int map, float nearest, float farthest, bool moves ) override
+	{
+		if ( s_pDevice )
+			s_pDevice->EndLampShadow( map, nearest, farthest, moves );
+	}
+
+	int LampShadowSide() override
+	{
+		return GMX_LAMP_SHADOW_TEXELS;
+	}
+
+	void SetLampShadows( const GmxLampShadow *lamps, int count ) override
+	{
+		if ( s_pDevice )
+			s_pDevice->SetLampShadows( lamps, count );
+	}
+
+	int LampShadows() override
+	{
+		return gmx_lamp_shadows.GetInt();
 	}
 
 	void LampsForShaders( int sampler ) override

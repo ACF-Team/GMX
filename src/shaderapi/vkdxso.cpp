@@ -86,17 +86,65 @@ static std::string Float( float f )
 
 // d3d9's math, where it differs from glsl's
 // dx9.slang's GmxAir
-static_assert( GMX_LAMP_SQUARES == 9 && GMX_LAMP_NEAR == 3, "DXSO_LAMPS and gmx_lamps.slang have them written out" );
+static_assert( GMX_LAMP_SQUARES == 9 && GMX_LAMP_NEAR == 3 && GMX_LAMP_SHADOWS == 8 && GMX_LAMP_SHADOW_TEXELS == 1024,
+	"DXSO_LAMPS and gmx_lamps.slang have them written out" );
 static const char *DXSO_LAMPS = R"(
 layout(std140, set = 1, binding = 0) uniform Lamps
 {
 	vec4 lampSquares[9];
 	vec4 lampMiddle;
 	ivec4 lampFirst;
+	vec4 lampRound;
+	vec4 lampNear[8][4];
 };
 layout(set = 1, binding = 1) uniform sampler2DArray lampLight;
 layout(set = 1, binding = 2) uniform sampler2DArray lampFrom;
 layout(set = 1, binding = 3) uniform sampler2DArray lampHigh;
+layout(set = 1, binding = 4) uniform sampler2DArray lampShadow;
+
+// gmx_lamps.slang's GmxLampShadows, with fewer looks
+float lamp_open(int lamp, vec2 at, float nearer)
+{
+	vec2 place = at * 1024.0 - 0.5, corner = floor(place), share = place - corner;
+	vec4 found = step(vec4(nearer), textureGather(lampShadow, vec3((corner + 1.0) / 1024.0, float(lamp))));
+	return mix(mix(found.w, found.z, share.x), mix(found.x, found.y, share.x), share.y);
+}
+
+float lamp_shadows(vec3 position, vec3 normal, float ground)
+{
+	vec2 middle = position.xy - lampRound.xy;
+	if (lampFirst.z == 0 || dot(middle, middle) > lampRound.z || ground <= 1e-4)
+		return 1.0;
+	float hidden = 0.0, all = 0.0;
+	for (int i = 0; i < lampFirst.z; i++)
+	{
+		vec3 away = position - lampNear[i][0].xyz;
+		float off = dot(away.xy, away.xy), edge = 1.0 - off * lampNear[i][0].w, down = -away.z;
+		if (edge <= 0.0 || down <= 1.0)
+			continue;
+		float high = lampNear[i][2].w, t = off / (high * high), ahead = dot(away.xy, lampNear[i][1].zw) / sqrt(off + high * high);
+		float light = lampNear[i][1].x * min(1.0 + t, 8.0) / ((1.0 + t) * (1.0 + t)) * edge * edge * mix(lampNear[i][1].y, 1.0, smoothstep(-0.6, 0.1, ahead));
+		all += light;
+		float wide = down * lampNear[i][2].y, shows = light * lampNear[i][2].x;
+		vec2 at = 0.5 + 0.5 / 1024.0 - away.yx * (0.5 / wide);
+		shows *= clamp(9.0 - 18.0 * max(abs(at.x - 0.5), abs(at.y - 0.5)), 0.0, 1.0);
+		if (shows < 0.01 * ground)
+			continue;
+		float texel = wide / 512.0, farthest = lampNear[i][2].z;
+		vec2 slope = normal.yx * (2.0 * lampNear[i][2].y * farthest / max(-dot(normal, away), 0.05 * down));
+		float nearer = max(down - 1.0 - 0.3 * texel, 1.0) / farthest;
+		nearer /= 1.0 + nearer * dot(abs(slope), vec2(1.0 / 1024.0));
+		vec4 found = textureGather(lampShadow, vec3(at, float(i))), blocks = step(found, vec4(nearer));
+		float between = dot(blocks, vec4(1.0));
+		if (between == 0.0)
+			continue;
+		between = dot(found, blocks) / between;
+		float soft = clamp(lampNear[i][3].x * 0.5 * (nearer - between) / between / texel, 0.8, 7.0) * 0.7 / 1024.0;
+		float open = lamp_open(i, at + vec2(soft, soft), nearer) + lamp_open(i, at + vec2(-soft, soft), nearer) + lamp_open(i, at + vec2(soft, -soft), nearer) + lamp_open(i, at - soft, nearer);
+		hidden += shows * (1.0 - open * 0.25);
+	}
+	return 1.0 - clamp(hidden / max(all, ground), 0.0, 1.0);
+}
 
 // gmx_lamps.slang's GmxLampLight, for what's too small to be in two squares. at has a place in the frame, and w what it faces a
 // byte each
@@ -115,6 +163,8 @@ vec4 lamps_at(vec4 at)
 	if (square >= 3)
 		return vec4(light.rgb * (clamp((light.w - high) * (1.0 / 200.0), 0.0, 1.0) * (0.46 + 0.54 * clamp(normal.z, 0.0, 1.0))), 1.0);
 	vec2 lamp = textureLod(lampHigh, uv, 0.0).xy;
+	float level = 1.0 / (1.0 + light.w);
+	light.rgb *= lamp_shadows(at.xyz, normal, dot(light.rgb, vec3(0.2126, 0.7152, 0.0722)) * min(level, 8.0 * level * level));
 	float under = 1.0 - (high - lamp.x) * lamp.y, near = max(under, 0.65), falls = 1.0 / (near * near + light.w);
 	light.rgb *= min(falls, 8.0 * near * near * falls * falls) * clamp(min(under * 2.5, 4.0 - 2.5 * under), 0.0, 1.0);
 	float wall = dot(textureLod(lampFrom, uv, 0.0), max(vec4(normal.x, -normal.x, normal.y, -normal.y), 0.0)) / near;

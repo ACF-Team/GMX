@@ -16,6 +16,7 @@
 #include <cmath>
 #include <format>
 #include <numbers>
+#include <tuple>
 #include <windows.h>
 #include <d3d9.h>
 
@@ -25,6 +26,7 @@ namespace gmx::client
 	{
 		/// IMaterialSystem::CreateNamedRenderTargetTextureEx (level_renderer_sites.h)
 		constexpr int CreateRenderTargetSlot = 85;
+		using CreateRenderTargetFn = void* (*)(void* materials, const char* name, int width, int height, int size, int format, int depth, unsigned flags, unsigned moreFlags);
 		constexpr int SizeAsGiven = 0;
 		constexpr int NoDepth = 2;
 		/// ImageFormat: IMAGE_FORMAT_NV_DST24, a D24S8 depth texture, and IMAGE_FORMAT_NV_NULL, a target without memory
@@ -39,6 +41,8 @@ namespace gmx::client
 
 		/// What RenderSunShadows last had
 		SunShadows* last = nullptr;
+		/// ShadowPass's
+		std::optional<math::Vector3d> passEye;
 
 		template <class Fn>
 		Fn Virtual(void* object, int slot)
@@ -208,29 +212,11 @@ namespace gmx::client
 			if (state.made || state.failed)
 				return state.made;
 			state.failed = true;
-			auto* materials = HostNow().Materials();
-			if (!materials)
-				return false;
-			auto create = Virtual<void* (*)(void*, const char*, int, int, int, int, int, unsigned, unsigned)>(materials, CreateRenderTargetSlot);
 			const auto prefix = state.id ? std::format("_rt_gmx_sun{}", state.id) : std::string("_rt_gmx_sun");
-			state.dummy = create(materials, std::format("{}_dummy_{}", prefix, resolution).c_str(), resolution, resolution, SizeAsGiven, NullFormat,
-				NoDepth, TextureFlags, 0);
+			state.dummy = MakeNoColour(std::format("{}_dummy_{}", prefix, resolution), resolution);
 			for (int c = 0; c < SunCascades; ++c)
 			{
-				auto name = std::format("{}_{}_{}", prefix, resolution, c);
-				HostNow().WatchTexturesMade(
-					[&] {
-						state.depth[c] = create(materials, name.c_str(), resolution, resolution, SizeAsGiven, DepthFormat, NoDepth, TextureFlags, 0);
-					},
-					[&](void* seen) {
-						auto* texture = static_cast<IDirect3DTexture9*>(seen);
-						D3DSURFACE_DESC desc{};
-						if (!state.deviceDepth[c] && SUCCEEDED(texture->GetLevelDesc(0, &desc)) && desc.Format == D3DFMT_D24S8)
-						{
-							texture->AddRef();
-							state.deviceDepth[c] = texture;
-						}
-					});
+				std::tie(state.depth[c], state.deviceDepth[c]) = MakeDepthTarget(std::format("{}_{}_{}", prefix, resolution, c), resolution);
 				// without a device texture there's nothing to draw into
 				if (!state.depth[c] || !state.deviceDepth[c])
 					return false;
@@ -403,10 +389,9 @@ namespace gmx::client
 				if (!draw[static_cast<std::size_t>(c)])
 					continue;
 				const auto& cascade = cascades[static_cast<std::size_t>(c)];
-				state.passEye = view->origin;
+				const ShadowPass own(view->origin);
 				state.leftOut = &state.kept.leftOut[static_cast<std::size_t>(c)];
 				pass(cascade, state.dummy, state.depth[static_cast<std::size_t>(c)]);
-				state.passEye.reset();
 				state.leftOut = nullptr;
 			}
 			state.cascades = cascades;
@@ -425,9 +410,48 @@ namespace gmx::client
 		++state.frames;
 	}
 
+	std::pair<void*, IDirect3DTexture9*> MakeDepthTarget(const std::string& name, int side)
+	{
+		std::pair<void*, IDirect3DTexture9*> made{};
+		auto* materials = HostNow().Materials();
+		if (!materials)
+			return made;
+		HostNow().WatchTexturesMade(
+			[&] {
+				made.first = Virtual<CreateRenderTargetFn>(materials, CreateRenderTargetSlot)(materials, name.c_str(), side, side, SizeAsGiven, DepthFormat, NoDepth, TextureFlags, 0);
+			},
+			[&](void* seen) {
+				auto* texture = static_cast<IDirect3DTexture9*>(seen);
+				D3DSURFACE_DESC desc{};
+				if (!made.second && SUCCEEDED(texture->GetLevelDesc(0, &desc)) && desc.Format == D3DFMT_D24S8)
+				{
+					texture->AddRef();
+					made.second = texture;
+				}
+			});
+		return made;
+	}
+
+	void* MakeNoColour(const std::string& name, int side)
+	{
+		auto* materials = HostNow().Materials();
+		return materials ? Virtual<CreateRenderTargetFn>(materials, CreateRenderTargetSlot)(materials, name.c_str(), side, side, SizeAsGiven, NullFormat, NoDepth, TextureFlags, 0) :
+						   nullptr;
+	}
+
+	ShadowPass::ShadowPass(const math::Vector3d& eye)
+	{
+		passEye = eye;
+	}
+
+	ShadowPass::~ShadowPass()
+	{
+		passEye.reset();
+	}
+
 	std::optional<math::Vector3d> SunShadowPassEye()
 	{
-		return last ? last->passEye : std::nullopt;
+		return passEye;
 	}
 
 	std::optional<world::SkyLight> CurrentSkyLight()

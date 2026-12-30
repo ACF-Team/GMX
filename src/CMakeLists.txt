@@ -85,8 +85,10 @@ if(WIN32)
 		gmx/client/level_renderer.cpp
 		gmx/client/level_view.cpp
 		gmx/client/lamp_heads.cpp
+		gmx/client/lamp_shadows.cpp
 		gmx/client/lamps.cpp
 		gmx/client/light_above.cpp
+		gmx/client/near_lamps.cpp
 		gmx/client/plants.cpp
 		gmx/client/render_space.cpp
 		gmx/client/render_thread.cpp

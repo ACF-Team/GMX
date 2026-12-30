@@ -525,8 +525,9 @@ void CVkDevice::DrawWater( const GmxWater &water, const float *pView, const floa
 	const bool bReversed = pDepthInfo->reversed;
 	c.across[3] = 1.0f / m_Projection[0];
 	c.up[3] = 1.0f / m_Projection[1];
-	c.middle[0] = m_Projection[2];
-	c.middle[1] = m_Projection[3];
+	// half a pixel over, as DxsoState_t's halfPixel has all the rest. Without it water near a flat shore shows through the ground
+	c.middle[0] = m_Projection[2] - 1.0f / MAX( 1u, m_Viewport.Width );
+	c.middle[1] = m_Projection[3] + 1.0f / MAX( 1u, m_Viewport.Height );
 	c.middle[2] = 1.0f / pBehind->size.width;
 	c.middle[3] = 1.0f / pBehind->size.height;
 	c.port[0] = (float)m_Viewport.X;

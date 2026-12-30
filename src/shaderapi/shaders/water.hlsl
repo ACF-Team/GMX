@@ -323,6 +323,18 @@ float NearnessAt( int2 pixel, int sample_ )
 	return nearness * view_depths.z > 1.0 ? nearness : 0.0;
 }
 
+#ifdef SAMPLES
+// A sample lies beside its pixel's middle, where the water is worked out: what to multiply its nearness by to compare the two.
+// Water's own changes evenly over the screen. The places are the usual ones of 2, 4 and 8
+float InMiddle( float nearness, int sample_ )
+{
+	static const float2 places[14] = { float2( 4, 4 ), float2( -4, -4 ), float2( -2, -6 ), float2( 6, -2 ), float2( -6, 2 ), float2( 2, 6 ), float2( 1, -3 ),
+		float2( -1, 3 ), float2( 5, 1 ), float2( -3, -5 ), float2( -5, 5 ), float2( -7, -1 ), float2( 3, 7 ), float2( 7, -7 ) };
+	const int count = int( view_depths.w ), first = count == 2 ? 0 : count == 4 ? 2 : count == 8 ? 6 : -1;
+	return first < 0 ? 1.0 : nearness / max( nearness + dot( places[first + sample_] / 16.0, float2( ddx( nearness ), ddy( nearness ) ) ), nearness * 0.1 );
+}
+#endif
+
 // The view's own way through a pixel, one unit ahead
 float2 WayAhead( float2 pixel )
 {
@@ -861,6 +873,7 @@ float4 ScreenAt( float3 from, float3 way, float rough )
 // The pixel's own, for what doesn't take a place
 static float3 its_place;
 static float its_ahead;
+static float its_first;		// InMiddle of its first sample
 static float its_down;		// how far down it is to something that's one further than the water that way
 static Air its_air;
 
@@ -876,13 +889,13 @@ float2 Bent( Water w, float3 normal )
 	const float pixels = 0.5 * view_port.w / view_up.w / its_ahead;
 	const float2 bend = InView( normal - w.surface ).xy * float2( 1.0, -1.0 ) * ( pixels * water_ripples.w * min( w.depth, 96.0 ) * 0.25 );
 	// not something in front of the water
-	return NearnessAt( int2( w.pixel + bend ), 0 ) * its_ahead < 1.0 && dot( bend, bend ) > 0.25 ? w.pixel + bend : w.pixel;
+	return NearnessAt( int2( w.pixel + bend ), 0 ) * its_first * its_ahead < 1.0 && dot( bend, bend ) > 0.25 ? w.pixel + bend : w.pixel;
 }
 
 float DepthBehind( Water w, float3 normal )
 {
 	const float2 at = Bent( w, normal );
-	return all( at == w.pixel ) ? w.depth : DepthAt( at, NearnessAt( int2( at ), 0 ) );
+	return all( at == w.pixel ) ? w.depth : DepthAt( at, NearnessAt( int2( at ), 0 ) * its_first );
 }
 
 float3 Behind( Water w, float3 normal )
@@ -951,7 +964,7 @@ float4 Usual( Water w )
 	// light goes down and comes back up on a way that's bent by the surface, the steeper one of the two
 	const float grazing = saturate( dot( w.toEye, w.surface ) ), steep = sqrt( 1.0 - ( 1.0 - grazing * grazing ) / 1.777 );
 	const float2 at = Bent( w, w.normal );
-	const float deep = all( at == w.pixel ) ? w.depth : DepthAt( at, NearnessAt( int2( at ), 0 ) );
+	const float deep = all( at == w.pixel ) ? w.depth : DepthAt( at, NearnessAt( int2( at ), 0 ) * its_first );
 	const float3 through = exp( -deep * ( 1.0 / steep + 0.6 ) / max( w.clear, 1e-3 ) );
 	// some of the light from under it goes a long way to the side first, more the deeper that is
 	const float pixels = deep * 0.5 * view_port.w / view_up.w / its_ahead, astray = 0.6 * ( 1.0 - exp( -2.0 * deep / max( w.clear.g, 1e-3 ) ) );
@@ -1002,11 +1015,15 @@ float4 main( float4 at : SV_Position, float3 place : TEXCOORD0, float4 flow : TE
 	its_down = grazing / max( dot( w.surface, w.up ), 0.05 );
 
 	// of a pixel with something in front of the water too, what's behind it
-	float nearness = NearnessAt( int2( at.xy ), 0 );
+	its_first = 1.0;
+#ifdef SAMPLES
+	its_first = InMiddle( at.w, 0 );
+#endif
+	float nearness = NearnessAt( int2( at.xy ), 0 ) * its_first;
 #ifdef SAMPLES
 	for ( int k = 1; k < int( view_depths.w ); k++ )
 	{
-		const float other = NearnessAt( int2( at.xy ), k );
+		const float other = NearnessAt( int2( at.xy ), k ) * InMiddle( at.w, k );
 		nearness = nearness * its_ahead > 1.0 || ( other * its_ahead <= 1.0 && other > nearness ) ? other : nearness;
 	}
 #endif

@@ -107,7 +107,7 @@ namespace gmx::recipe
 			}
 			kit_.mesh = &out;
 			kit_.solid = detail == Detail::Near;
-			return state_->Call(
+			const bool made = state_->Call(
 				[&](lua_State* L) {
 					PushNames(L, recipe_.shared);
 					PushNames(L, recipe_.lists);
@@ -116,6 +116,8 @@ namespace gmx::recipe
 					return 4;
 				},
 				seconds, error);
+			kit_.mesh = nullptr;
+			return made;
 		}
 
 		bool Whole(double seconds, Liquids& out, std::string& error)

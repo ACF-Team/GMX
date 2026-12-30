@@ -67,6 +67,8 @@ TEST(LiquidRecipe, WhatCantBeIsLeftOut)
 	EXPECT_NE(fails([](auto& r) { r.sharedRows[recipe::LiquidRings].values[0] = 7; }).find("ring"), std::string::npos);
 	EXPECT_NE(fails([](auto& r) { r.sharedRows[recipe::LiquidCorners].values[3] = 1e300; }).find("far"), std::string::npos);
 	EXPECT_NE(fails([](auto& r) { r.steps = 99; }).find("newer GMX"), std::string::npos);
+	for (const char* step : {"steps.mesh(List \"x y z nx ny nz u v colour\", List \"a b c material solid\")", "steps.faces(List \"material solid nx ny nz count\", List \"x y z u v colour\")"})
+		EXPECT_NE(fails([&](auto& r) { r.text = std::string("function Build() end function Whole() ") + step + " end"; }).find("in Build"), std::string::npos) << step;
 	EXPECT_NE(fails([](auto& r) { r.text = "function Whole(shared) while true do end end function Build() end"; }).find("too long"), std::string::npos);
 }
 

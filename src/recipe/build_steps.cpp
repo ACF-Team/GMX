@@ -448,6 +448,8 @@ namespace gmx::recipe
 	// it faces the way of its normal. A material of -1 is none
 	std::uint32_t BuildKit::Faces(const List& faces, const List& corners)
 	{
+		if (!mesh)
+			return Fail("triangles are made for a square, in Build");
 		auto& vertices = mesh->vertices;
 		const std::size_t had = vertices.size();
 		if (had + corners.count > MostVertices)
@@ -599,6 +601,8 @@ namespace gmx::recipe
 	// vertices: x y z nx ny nz u v colour. triangles: a b c material solid, clockwise from the front
 	std::uint32_t BuildKit::Mesh(const List& vertices, const List& triangles)
 	{
+		if (!mesh)
+			return Fail("triangles are made for a square, in Build");
 		const auto base = static_cast<std::uint32_t>(mesh->vertices.size());
 		if (std::uint64_t{base} + vertices.count > MostVertices)
 			return Fail("too many triangles");

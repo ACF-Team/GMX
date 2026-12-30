@@ -32,7 +32,7 @@ namespace gmx::recipe
 
 		BuildKit(std::int64_t bytes, std::uint32_t materials) : Kit(bytes, 1), materials_(materials) {}
 
-		/// Where triangles go
+		/// Where triangles go, when it's made for a square
 		gmxsweep::Cell* mesh = nullptr;
 		/// Whether any of them can be solid
 		bool solid = false;

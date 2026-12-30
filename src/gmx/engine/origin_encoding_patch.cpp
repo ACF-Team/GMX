@@ -46,6 +46,10 @@ namespace gmx::engine
 			EntityOrigin,
 			/// A world position: effects, beams, ragdoll bones
 			Position,
+			/// From the entity it's on, which for the world is anywhere in it: a rope's ends. Stock's wraps at 16384
+			Offset,
+			/// Where a beam entity ends, world unless parented as its origin is
+			EntityEnd,
 			/// One axis of a world position sent as three floats
 			Axis0,
 			Axis1,
@@ -54,6 +58,8 @@ namespace gmx::engine
 
 		constexpr std::string_view EntityOriginName = "m_vecOrigin";
 		constexpr std::string_view PositionNames[] = {"m_vecStart", "m_vecEnd", "m_vecStartPoint", "m_vecEndPoint", "m_vecPos", "m_vStart"};
+		constexpr std::string_view EntityEndName = "m_vecEndPos";
+		constexpr std::string_view OffsetNames[] = {"m_vecStartOffset", "m_vecEndOffset"};
 		constexpr std::string_view PositionPrefixes[] = {"m_ragPos["};
 		constexpr std::string_view AxisPrefixes[] = {"m_vOrigin[", "m_vStart[", "m_vecOrigin["};
 
@@ -164,6 +170,7 @@ namespace gmx::engine
 			std::mutex mutex;
 			std::unordered_map<const std::byte*, Kind> props;
 			std::unordered_map<int, ReceivedOrigin> received;
+			std::unordered_map<int, ReceivedOrigin> receivedEnds;
 			std::array<std::pair<math::Vector3f, math::Vector3d>, RecentDoubles> recent{};
 			std::atomic<FieldProvider> fieldProvider = nullptr;
 			std::size_t nextRecent = 0;
@@ -209,10 +216,17 @@ namespace gmx::engine
 			{
 				if (name == EntityOriginName)
 					return Kind::EntityOrigin;
+				if (name == EntityEndName)
+					return Kind::EntityEnd;
 				for (auto position : PositionNames)
 				{
 					if (name == position)
 						return Kind::Position;
+				}
+				for (auto offset : OffsetNames)
+				{
+					if (name == offset)
+						return Kind::Offset;
 				}
 				for (auto prefix : PositionPrefixes)
 				{
@@ -327,9 +341,16 @@ namespace gmx::engine
 			{
 				auto& state = Current();
 				math::Vector3f floats{value[0], value[1], value[2]};
+				if (kind == Kind::Offset)
+					return {.value = math::Vector3d(floats), .world = false};
 				std::optional<SentOrigin> sent;
-				if (auto provider = state.provider.load(); provider && kind == Kind::EntityOrigin && objectId >= 0)
+				if (auto provider = state.provider.load(); provider && objectId >= 0 && (kind == Kind::EntityOrigin || kind == Kind::EntityEnd))
+				{
 					sent = provider(objectId, floats);
+					// only whether it's parented, for the double is its origin's
+					if (sent && kind == Kind::EntityEnd)
+						sent->value = sent->world ? Sent(floats) : math::Vector3d(floats);
+				}
 				if (!sent && kind == Kind::Position && !ThreadFrame())
 				{
 					if (auto field = FieldDouble(object, prop, floats))
@@ -354,9 +375,16 @@ namespace gmx::engine
 				WriteBits(out, std::bit_cast<std::uint64_t>(sent.value[axis]), AxisBits);
 		}
 
-		void Received(State& state, int index, std::ptrdiff_t field, const SentOrigin& sent, const math::Vector3f& floats)
+		void Received(State& state, Kind kind, int index, std::ptrdiff_t field, const SentOrigin& sent, const math::Vector3f& floats)
 		{
+			if (index < 0 || (kind != Kind::EntityOrigin && kind != Kind::EntityEnd))
+				return;
 			std::scoped_lock lock(state.mutex);
+			if (kind == Kind::EntityEnd)
+			{
+				state.receivedEnds[index] = {floats, sent.value, sent.world, field};
+				return;
+			}
 			bool first = !state.received.contains(index);
 			state.received[index] = {floats, sent.value, sent.world, field};
 			static int logged = 0;
@@ -391,9 +419,8 @@ namespace gmx::engine
 				auto sent = ReadWide(in, 3);
 				auto floats = InClientFrame(sent);
 				std::memcpy(info + layout.decodeValue, &floats, sizeof(floats));
-				if (kind == Kind::EntityOrigin && At<int>(info, layout.decodeObjectId) >= 0)
-					Received(state, At<int>(info, layout.decodeObjectId),
-						At<std::byte*>(info, layout.decodeData) - At<std::byte*>(info, layout.decodeStruct), sent, floats);
+				Received(state, kind, At<int>(info, layout.decodeObjectId),
+					At<std::byte*>(info, layout.decodeData) - At<std::byte*>(info, layout.decodeStruct), sent, floats);
 			}
 			auto* recvProp = At<std::byte*>(info, layout.decodeRecvProp);
 			if (recvProp)
@@ -431,8 +458,7 @@ namespace gmx::engine
 			{
 				auto floats = InClientFrame(sent);
 				std::memcpy(value, &floats, sizeof(floats));
-				if (kind == Kind::EntityOrigin && objectId >= 0)
-					Received(state, objectId, At<int>(recvProp, layout.recvPropOffset), sent, floats);
+				Received(state, kind, objectId, At<int>(recvProp, layout.recvPropOffset), sent, floats);
 			}
 			auto proxy = At<ProxyFn>(recvProp, layout.recvPropProxy);
 			proxy(data, recvData, recvData + At<int>(recvProp, layout.recvPropOffset));
@@ -633,7 +659,10 @@ namespace gmx::engine
 		std::scoped_lock lock(state.mutex);
 		state.props.clear();
 		if (!wide)
+		{
 			state.received.clear();
+			state.receivedEnds.clear();
+		}
 	}
 
 	bool WideOrigins()
@@ -651,12 +680,25 @@ namespace gmx::engine
 		return found->second;
 	}
 
+	std::optional<ReceivedOrigin> LastReceivedEnd(int entityIndex)
+	{
+		auto& state = Current();
+		std::scoped_lock lock(state.mutex);
+		auto found = state.receivedEnds.find(entityIndex);
+		if (found == state.receivedEnds.end())
+			return std::nullopt;
+		return found->second;
+	}
+
 	void RenarrowReceived()
 	{
 		auto& state = Current();
 		std::scoped_lock lock(state.mutex);
-		for (auto& [index, received] : state.received)
-			received.floats = InClientFrame({received.value, received.world});
+		for (auto* all : {&state.received, &state.receivedEnds})
+		{
+			for (auto& [index, received] : *all)
+				received.floats = InClientFrame({received.value, received.world});
+		}
 	}
 
 	void ForgetReceived()
@@ -664,6 +706,7 @@ namespace gmx::engine
 		auto& state = Current();
 		std::scoped_lock lock(state.mutex);
 		state.received.clear();
+		state.receivedEnds.clear();
 		state.props.clear();
 	}
 

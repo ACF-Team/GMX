@@ -347,6 +347,13 @@ namespace gmx::client
 			}
 		}
 
+		/// Where a beam entity ends, its start is its origin. Off the double, the float is from an earlier frame
+		void ShiftBeamEnd(void* beam, int index, const math::Vector3d& frame)
+		{
+			if (auto end = engine::LastReceivedEnd(index); end && end->world && end->field > 0)
+				Field<math::Vector3f>(beam, end->field) = mirror::Narrow(end->value - frame);
+		}
+
 		/// A server ragdoll's bones, which are world points and not its entity's
 		void ShiftRagdoll(State& state, void* ragdoll, const math::Vector3d& delta)
 		{
@@ -444,6 +451,17 @@ namespace gmx::client
 			}
 		}
 
+		/// The world gets its network origin like the others but stays where it was made. Ropes and beams tied to it would
+		/// end there
+		void PlaceWorld(State& state, const math::Vector3d& frame)
+		{
+			auto* world = Virtual<GetEntityFn>(state.entityList, GetClientEntitySlot)(state.entityList, 0);
+			if (!world || !platform::DerivesFrom(world, "C_BaseEntity"))
+				return;
+			auto origin = mirror::Narrow(-frame);
+			reinterpret_cast<SetLocalOriginFn>(state.binary.setLocalOrigin)(world, &origin);
+		}
+
 		void MoveFrame(State& state, const math::Vector3d& from, const math::Vector3d& to)
 		{
 			// the render thread can still be drawing the last frame in the old one
@@ -463,6 +481,8 @@ namespace gmx::client
 					ShiftRope(state, entity, delta);
 				else if (platform::DerivesFrom(entity, "C_SpriteTrail"))
 					ShiftTrail(state, entity, delta);
+				else if (platform::DerivesFrom(entity, "C_Beam"))
+					ShiftBeamEnd(entity, index, to);
 				else if (platform::DerivesFrom(entity, "C_ServerRagdoll"))
 					ShiftRagdoll(state, entity, delta);
 				++shifted;
@@ -581,8 +601,11 @@ namespace gmx::client
 			if (stage == NetUpdateEnd && state.transmitted)
 			{
 				state.transmitted = false;
-				if (state.entityList && engine::ClientFrame())
+				if (auto frame = engine::ClientFrame(); frame && state.entityList)
+				{
+					PlaceWorld(state, *frame);
 					RefreshChildren(state);
+				}
 			}
 			if (stage == RenderEnd && state.player)
 			{

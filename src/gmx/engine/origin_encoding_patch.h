@@ -11,7 +11,7 @@
 // from the entity's float anyway. Between GMX peers each axis goes as a raw double instead (wide origins).
 // - The engine's DPT_Vector and DPT_Float encoders, decoders, delta compares, zero tests and skips are replaced for
 //   position props only, by name, and only while wide: m_vecOrigin, effect data's m_vOrigin[i] and m_vStart, temp
-//   entities' points, ragdoll bones. Send table definitions and their CRC stay stock.
+//   entities' points, ragdoll bones, a beam entity's end and a rope's. Send table definitions and their CRC stay stock.
 // - Temp entities are encoded as they're played, in whatever entity frame the server is in: their floats are
 //   relative to it. Outside frames a position Lua kept the double of is sent as that double.
 // - The server sends an entity's double where the prop holds its unparented origin, and the prop's floats otherwise,
@@ -52,6 +52,8 @@ namespace gmx::engine
 
 	/// Client: the last origin a wide server sent for an entity
 	std::optional<ReceivedOrigin> LastReceivedOrigin(int entityIndex);
+	/// Client: the last end it sent for a beam entity. Another entity can have had the index then
+	std::optional<ReceivedOrigin> LastReceivedEnd(int entityIndex);
 	/// Client: the floats again, for a new client frame
 	void RenarrowReceived();
 	/// Client: a new level, whose entities and send tables come anew

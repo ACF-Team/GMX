@@ -36,6 +36,7 @@ namespace gmx::client
 			std::uint64_t world = 0;
 			/// When what moves was, what that was, and how many frames it can wait until it's looked for again
 			std::uint64_t moved = 0;
+			double movedAt = 0.0;
 			std::uint64_t movers = 0;
 			unsigned wait = 1;
 		};
@@ -54,6 +55,8 @@ namespace gmx::client
 		std::vector<std::size_t> MovesToDraw(std::uint64_t frame, std::size_t most, const std::function<bool(const math::Vector3d& light, double around)>& seen) const;
 		/// movers: the same number for as long as nothing in it moves, 0 for nothing there
 		void MovesDrawn(std::size_t map, std::uint64_t frame, std::uint64_t movers);
+		/// One of the two that light most, whose moving shadows would be seen to lag if it waited any longer
+		bool CantWait(std::size_t map) const;
 
 		const std::array<Place, Most>& Places() const { return places_; }
 		math::Vector3d LightOf(unsigned lamp) const;
@@ -65,5 +68,7 @@ namespace gmx::client
 	private:
 		std::shared_ptr<const LightAbove::Lamps> lamps_;
 		std::array<Place, Most> places_;
+		/// Seconds
+		double now_ = 0.0;
 	};
 }

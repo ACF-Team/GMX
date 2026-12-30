@@ -145,8 +145,8 @@ TEST(NearLamps, OnlySoManyAFrameHaveWhatMovesDrawn)
 		lamps.Choose(eye, 1.0f, NearLamps::Most, 1.0 / 60.0);
 		for (auto map : lamps.StillToDraw(n, 0, 1))
 			lamps.StillDrawn(map, n, 0);
-		const auto maps = lamps.MovesToDraw(n, 2, [](const Vector3d&, double) { return true; });
-		EXPECT_LE(maps.size(), 2u);
+		const auto maps = lamps.MovesToDraw(n, 3, [](const Vector3d&, double) { return true; });
+		EXPECT_LE(maps.size(), 3u);
 		for (auto map : maps)
 		{
 			lamps.MovesDrawn(map, n, n);
@@ -164,4 +164,38 @@ TEST(NearLamps, OnlySoManyAFrameHaveWhatMovesDrawn)
 	EXPECT_GT(times[static_cast<std::size_t>(best)] * 2, times[static_cast<std::size_t>(least)] * 3);
 	// nor those nobody sees
 	EXPECT_TRUE(lamps.MovesToDraw(1000, 2, [](const Vector3d&, double) { return false; }).empty());
+}
+
+TEST(NearLamps, TheTwoThatLightMostKeepUp)
+{
+	NearLamps lamps(Street(50, 1600.0));
+	constexpr double Frame = 1.0 / 60.0;
+	std::array<std::uint64_t, NearLamps::Most> last{};
+	std::array<std::uint64_t, NearLamps::Most> longest{};
+	// something that takes 10 times what there is for a frame, under every lamp
+	double left = 0.0;
+	for (std::uint64_t n = 1; n < 2000; ++n)
+	{
+		lamps.Choose({40000.0, 0.0, 60.0}, 1.0f, NearLamps::Most, Frame);
+		for (auto map : lamps.StillToDraw(n, 0, 1))
+			lamps.StillDrawn(map, n, 0);
+		left = std::min(left + 0.3, 0.6);
+		for (auto map : lamps.MovesToDraw(n, 3, [](const Vector3d&, double) { return true; }))
+		{
+			if (left <= 0.0 && !lamps.CantWait(map))
+				continue;
+			left -= 3.0;
+			lamps.MovesDrawn(map, n, n);
+			if (n > 300)
+				longest[map] = std::max(longest[map], n - last[map]);
+			last[map] = n;
+		}
+	}
+	const auto& places = lamps.Places();
+	for (std::size_t i = 0; i < places.size(); ++i)
+	{
+		const auto more = std::ranges::count_if(places, [&](const auto& place) { return place.worth > places[i].worth; });
+		if (more < 2)
+			EXPECT_LE(longest[i], 3u) << i;
+	}
 }

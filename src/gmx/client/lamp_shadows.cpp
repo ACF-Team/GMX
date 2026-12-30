@@ -25,7 +25,7 @@ namespace gmx::client
 		/// How many maps are drawn again for what stands still in a frame
 		constexpr std::size_t MostStill = 1;
 		/// and for what moves
-		constexpr std::size_t MostMoves = 2;
+		constexpr std::size_t MostMoves = 3;
 		/// Milliseconds of the main thread's they may take a frame, on average: Lua draws an entity once more for each map it's in
 		constexpr double Budget = 0.3;
 		/// A lamp's own housing is this near to its light, in units
@@ -163,7 +163,7 @@ namespace gmx::client
 		for (const auto map : near_.MovesToDraw(frame_, MostMoves, seen))
 		{
 			// one that was just drawn without them would show it
-			if (left_ > 0.0 || map == bare)
+			if (left_ > 0.0 || map == bare || near_.CantWait(map))
 				near_.MovesDrawn(map, frame_, draw(map, true));
 		}
 		Give();

@@ -18,6 +18,8 @@ namespace gmx::client
 		/// Frames until what stands still is drawn again though nothing said it changed
 		constexpr std::uint64_t StillLasts = 240;
 		constexpr unsigned MostWait = 8;
+		/// Seconds
+		constexpr double Lag = 1.0 / 30.0;
 	}
 
 	NearLamps::NearLamps(std::shared_ptr<const LightAbove::Lamps> lamps) : lamps_(std::move(lamps)) {}
@@ -45,6 +47,7 @@ namespace gmx::client
 
 	void NearLamps::Choose(const math::Vector3d& eye, float amount, std::size_t count, double seconds)
 	{
+		now_ += seconds;
 		struct Found
 		{
 			double worth;
@@ -139,7 +142,7 @@ namespace gmx::client
 			if (place.lamp && place.still && frame >= place.moved + place.wait && seen(LightOf(*place.lamp), KindOf(*place.lamp).reach))
 				maps.push_back(i);
 		}
-		std::ranges::stable_sort(maps, std::ranges::greater{}, [&](std::size_t i) { return std::sqrt(places_[i].worth) * static_cast<double>(frame - places_[i].moved); });
+		std::ranges::stable_sort(maps, std::ranges::greater{}, [&](std::size_t i) { return std::pair(CantWait(i), std::sqrt(places_[i].worth) * static_cast<double>(frame - places_[i].moved)); });
 		maps.resize(std::min(maps.size(), most));
 		return maps;
 	}
@@ -150,5 +153,12 @@ namespace gmx::client
 		place.wait = movers == place.movers ? std::min(place.wait * 2, MostWait) : 1;
 		place.movers = movers;
 		place.moved = frame;
+		place.movedAt = now_;
+	}
+
+	bool NearLamps::CantWait(std::size_t map) const
+	{
+		const auto more = std::ranges::count_if(places_, [&](const Place& place) { return place.lamp && place.worth > places_[map].worth; });
+		return more < 2 && now_ >= places_[map].movedAt + Lag;
 	}
 }

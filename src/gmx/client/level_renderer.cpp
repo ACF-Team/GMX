@@ -5434,20 +5434,14 @@ namespace gmx::client
 		}
 		// one side of the view's water, as the engine draws its own leaves
 		std::optional<WaterSide> side;
-		if (((flags & AboveWater) != 0) != ((flags & UnderWater) != 0))
-		{
-			const auto water = SeaSeenFrom(view, frame);
-			if (water)
-				side = WaterSide{water->height, (flags & AboveWater) != 0};
-			// GMX draws the water over what's under it, in the same view
-			if (side && side->above && !(flags & (ReflectionPass | RefractionPass)))
-			{
-				auto* material = WorldMaterial(state, water->material);
-				if (DrawsWater(material) && MirrorsExactly(material))
-					side.reset();
-			}
-		}
 		bool waterView = (flags & (ReflectionPass | RefractionPass)) != 0;
+		const bool above = (flags & AboveWater) != 0;
+		// from over a lake there's lower land beside it, and its water is drawn over what's in it
+		if (above != ((flags & UnderWater) != 0) && (waterView || !above))
+		{
+			if (const auto water = SeaSeenFrom(view, frame))
+				side = WaterSide{water->height, above};
+		}
 		auto* lightAbove = sunEye ? nullptr : state.graphics->lightAbove.get();
 		const auto clip = lightAbove && !orthographic ? CurrentViewProjection() : std::nullopt;
 		const float unit = clip ? PlantPixels(*clip, false) : 0.0f;

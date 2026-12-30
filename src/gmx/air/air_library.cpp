@@ -5,11 +5,14 @@
 #include "gmx/log.h"
 #include "gmx/lua/chunk_loader.h"
 #include "gmx/lua/editor_play.h"
+#include "gmx/lua/light_sensor.h"
 #include "gmx/lua/userdata.h"
 #include "gmx/math/transform.h"
 
 #if defined(_WIN32)
 #include "gmx/client/air.h"
+#include "gmx/client/level_renderer.h"
+#include "gmx/lua/light_proxy.h"
 #endif
 
 #include <algorithm>
@@ -159,6 +162,15 @@ namespace gmx::air
 			return 0;
 		}
 
+		int SunHeight(lua_State* L)
+		{
+			if (const auto height = world::StarHeightAt(HeavensNow(Realm::Server), CheckVector(L, 1)))
+				Lua().pushnumber(L, *height);
+			else
+				Lua().pushnil(L);
+			return 1;
+		}
+
 		int TickInterval(lua_State* L)
 		{
 			SetTickInterval(Lua().tonumber(L, 1));
@@ -279,6 +291,20 @@ namespace gmx::air
 			}
 		}
 
+#if defined(_WIN32)
+		int LightNamed(lua_State* L)
+		{
+			const auto& api = Lua();
+			std::size_t length = 0;
+			const char* name = api.tolstring(L, 1, &length);
+			if (const auto light = name ? client::LightNamed({name, length}) : std::nullopt)
+				api.pushnumber(L, *light);
+			else
+				api.pushnil(L);
+			return 1;
+		}
+#endif
+
 		int Start(lua_State* L)
 		{
 			const auto& api = Lua();
@@ -291,9 +317,15 @@ namespace gmx::air
 			api.settop(L, -2);
 			if (server)
 			{
+				if (auto started = lua::StartLightSensor(api, L, &SunHeight); !started)
+					Log::Error("the light sensor: {}", started.error());
 				if (auto started = lua::StartEditorPlay(api, L); !started)
 					Log::Error("the editor's play: {}", started.error());
 			}
+#if defined(_WIN32)
+			else if (auto started = lua::StartLightProxy(api, L, &LightNamed); !started)
+				Log::Error("the light proxy: {}", started.error());
+#endif
 			return 0;
 		}
 

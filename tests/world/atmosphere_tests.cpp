@@ -371,3 +371,31 @@ TEST(Atmosphere, IsFastToAsk)
 	EXPECT_GT(sum, 0.0);
 	EXPECT_LT(each, 5000.0);
 }
+
+TEST(Atmosphere, HowHighTheStarsAre)
+{
+	world::Heavens heavens;
+	EXPECT_FALSE(world::StarHeightAt(heavens, {}));
+	world::Star low, high;
+	low.direction = math::Normalized(Vector3d{1.0, 0.0, -1.0});
+	high.direction = math::Normalized(Vector3d{0.0, 2.0, 2.0});
+	heavens.stars = {low, high};
+	EXPECT_NEAR(*world::StarHeightAt(heavens, {5.0, 5.0, 5.0}), 45.0, 1e-9);
+	// one that's somewhere is seen from there
+	heavens.stars = {low};
+	heavens.stars[0].position = Vector3d{0.0, 0.0, 1000.0};
+	EXPECT_NEAR(*world::StarHeightAt(heavens, {1000.0, 0.0, 0.0}), 45.0, 1e-9);
+	// day on one side of a planet is night on the other
+	auto planet = world::EarthAtmosphere(Metre);
+	planet.shape = AirShape::Planet;
+	planet.seaLevel = 6360.0 * Kilometre;
+	planet.place = Turned(73.0, {3e7, -2e7, 1e6});
+	const auto middle = planet.place.Origin();
+	const double ground = planet.seaLevel + 10.0 * Metre;
+	heavens.atmospheres = {planet};
+	heavens.stars[0].position.reset();
+	heavens.stars[0].direction = {1.0, 0.0, 0.0};
+	EXPECT_NEAR(*world::StarHeightAt(heavens, middle + Vector3d{ground, 0.0, 0.0}), 90.0, 1e-3);
+	EXPECT_NEAR(*world::StarHeightAt(heavens, middle - Vector3d{ground, 0.0, 0.0}), -90.0, 1e-3);
+	EXPECT_NEAR(*world::StarHeightAt(heavens, middle + Vector3d{0.0, ground, 0.0}), 0.0, 1e-6);
+}

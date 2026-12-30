@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <expected>
 #include <map>
 #include <optional>
@@ -22,9 +23,13 @@ namespace gmx::world
 		std::map<std::string, std::string, std::less<>> parameters;
 		/// A patch's material, as written ("materials/x/y.vmt")
 		std::string include;
+		/// Something can change its parameters as it's drawn
+		bool proxies = false;
 
 		std::optional<std::string_view> Get(std::string_view key) const;
 		std::optional<double> Number(std::string_view key) const;
+		/// "[r g b]", or "{r g b}" from 0 to 255
+		std::optional<std::array<float, 3>> Colour(std::string_view key) const;
 		bool Flag(std::string_view key) const;
 	};
 

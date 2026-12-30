@@ -51,7 +51,14 @@ namespace gmx::client
 		plants->level_ = level;
 		std::vector<GmxPlantModel> models;
 		std::vector<GmxPlantPart> parts;
-		std::map<std::string, int> batches;
+		std::map<std::pair<std::string, std::vector<std::uint32_t>>, int> batches;
+		// by foliage model, what's on it
+		std::vector<std::vector<std::uint32_t>> lights(level->foliageModels.size());
+		for (const auto& place : level->lightPlaces)
+		{
+			if (place.on == gmxmap::LightOnFoliage)
+				lights[place.index].push_back(place.light);
+		}
 		std::vector<std::string> missing;
 		float highest = 0.0f, widest = 0.0f;
 		for (std::size_t m = 0; m < level->foliageModels.size(); ++m)
@@ -120,9 +127,9 @@ namespace gmx::client
 					}
 					if (material.empty())
 						continue;
-					auto [batch, added] = batches.emplace(material, static_cast<int>(plants->materials_.size()));
+					auto [batch, added] = batches.emplace(std::pair(material, lights[m]), static_cast<int>(plants->materials_.size()));
 					if (added)
-						plants->materials_.push_back(material);
+						plants->materials_.push_back({material, lights[m]});
 					parts.push_back({static_cast<int>(m), lod, batch->second, place.block, place.wide, place.vertexOffset, place.firstIndex, static_cast<unsigned>(indices.size())});
 				}
 				made = lod + 1;

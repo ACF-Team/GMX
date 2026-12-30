@@ -807,6 +807,7 @@ VsOut Vs(VsIn v)
 		// as the ground it's on is, all of it by its middle. The corners turn with the eye, and on a slope they're in the ground
 		const float3 up = float3(0, 0, 1);
 		light = sunTerms.z > 0.5 ? SkyLight(up) + SunLight(base + up * (v.extent.w * 0.5), up) : liveLight.rgb + liveLight.w;
+		light += LampLight(base + up * (v.extent.w * 0.5), up);
 	}
 	o.uvFog = float4(lerp(v.uv.x, v.uv.z, v.corner.x), lerp(v.uv.w, v.uv.y, v.corner.y), o.position.z, world.z);
 	// darker down among the rest
@@ -1156,6 +1157,8 @@ float4 Ps(VsOut i, float2 pixel : VPOS) : COLOR
 				{
 					bool cascades = api->SunForShaders(sun, SunFirstVertexSampler);
 					SunRegisters(sun, cascades, constants);
+					device.SetTexture(LampVertexSampler, nullptr);
+					api->LampsForShaders(LampVertexSampler);
 				}
 				device.SetVertexShaderConstantF(SunFirstRegister, constants[0], SunRegisterCount);
 			}
@@ -1207,7 +1210,10 @@ float4 Ps(VsOut i, float2 pixel : VPOS) : COLOR
 				device.DrawIndexedPrimitive(D3DPT_TRIANGLELIST, 0, 0, 4, 0, 2);
 			}
 			if (auto* api = HostNow().ShaderApi())
+			{
 				api->SetHazeByVertex(false);
+				api->LampsForShaders(-1);
+			}
 			device.SetStreamSourceFreq(0, 1);
 			device.SetStreamSourceFreq(1, 1);
 			device.SetStreamSource(1, nullptr, 0, 0);

@@ -25,6 +25,7 @@
 
 #include "vortwarp_vs20_helper.slang"
 #include "gmx_sun.slang"
+#include "gmx_lamps.slang"
 
 static const bool g_bSkinning		= SKINNING ? true : false;
 static const int  g_FogType			= DOWATERFOG;
@@ -133,6 +134,7 @@ VS_OUTPUT main( const VS_INPUT v )
 	}
 	if ( bDynamicLight )
 		o.vColor.xyz += GmxSunVertexLight( worldPos, worldNormal, g_bHalfLambert );
+	o.vColor.xyz += GmxLampVertexLight( worldPos, worldNormal, vProjPos.z );
 
 	// Texture 0 is the base texture
 	// Texture 1 is a planar projection used for the iris

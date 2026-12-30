@@ -113,7 +113,7 @@ struct VS_OUTPUT
 	float4 worldVertToEyeVector		: TEXCOORD3;		// Necessary for cubemaps
 
 	float4 worldSpaceNormal			: TEXCOORD4;		// Necessary for cubemaps and flashlight
-	float4 gmxSunTerm				: TEXCOORD5;		// x: GMX's sun's cosine term, y: N.L
+	float4 gmxSunTerm				: TEXCOORD5;		// x: GMX's sun's cosine term, y: N.L, z: 1 for what's lit
 
 	float4 vProjPos					: TEXCOORD6;
 	float4 worldPos_ProjPosZ		: TEXCOORD7;
@@ -226,6 +226,7 @@ VS_OUTPUT main( const VS_INPUT v )
 			}
 			o.gmxSunTerm.x = max( 0.0f, NDotL );
 			o.gmxSunTerm.y = dot( worldNormal, gmx_sunDirection.xyz );
+			o.gmxSunTerm.z = 1.0;
 		}
 	}
 

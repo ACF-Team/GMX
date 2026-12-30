@@ -4,6 +4,7 @@
 #include "gmx/client/detail_objects.h"
 #include "gmx/client/level_renderer.h"
 #include "gmx/client/level_renderer_sites.h"
+#include "gmx/client/light_above.h"
 #include "gmx/client/render_space.h"
 #include "gmx/client/sun_shadows.h"
 
@@ -197,7 +198,8 @@ namespace gmx::client
 			Virtual<void (*)(void*, bool, bool, bool)>(context, slots.clearBuffers)(context, false, true, false);
 			const auto eye = cascade.origin - frame;
 			const auto view = ViewOf({cascade.forward, cascade.right, cascade.up}, eye);
-			const auto projection = OrthoOf(cascade.extent, cascade.extent, cascade.zNear, cascade.zFar);
+			const auto projection = cascade.spread > 0.0 ? PerspectiveOf(cascade.spread, cascade.spread, cascade.zNear, cascade.zFar) :
+														   OrthoOf(cascade.extent, cascade.extent, cascade.zNear, cascade.zFar);
 			{
 				Matrices matrices(context, view, projection);
 				DrawLevel(ShadowDepthPass, eye, frame, FrustumOf(view, projection));
@@ -287,6 +289,7 @@ namespace gmx::client
 			Matrices matrices(context, space.view, space.projection);
 			TakeViewDetail(orthographic);
 			BeginAir(space.eye, space.frame);
+			BeginLitView();
 			SunView view{space.eye, space.frame, {static_cast<float>(camera.angles[0]), static_cast<float>(camera.angles[1]), static_cast<float>(camera.angles[2])},
 				1.0 / space.projection[0], 1.0 / space.projection[5]};
 			if (orthographic)
@@ -296,12 +299,22 @@ namespace gmx::client
 				view.tanAcross = view.tanUp * camera.aspect;
 			}
 			RenderSunShadows(*kept_->sun, &view, [&](const SunCascade& cascade, void* target, void* depth) { DrawCascade(context, cascade, space.frame, target, depth); });
+			if (!orthographic)
+			{
+				DrawLampShadows(view, [&](const SunCascade& from, bool moves, void* target, void* depth) -> std::uint64_t {
+					// nothing here does
+					if (!moves)
+						DrawCascade(context, from, space.frame, target, depth);
+					return 0;
+				});
+			}
 			SetDetailView(kept_->sun->id);
 			if (!orthographic)
 				DrawAirSky();
 			DrawLevel(WaterSurfacePass, space.eye, space.frame, space.frustum, orthographic);
 			if (!orthographic)
 				DrawClouds();
+			EndLitView();
 			EndAir();
 			if (over)
 				over(space);

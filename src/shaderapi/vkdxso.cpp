@@ -84,6 +84,106 @@ static std::string Float( float f )
 }
 
 
+static_assert( GMX_LAMP_SQUARES == 9 && GMX_LAMP_NEAR == 3 && GMX_LAMP_SHADOWS == 8 && GMX_LAMP_SHADOW_TEXELS == 1024,
+	"DXSO_LAMPS and gmx_lamps.slang have them written out" );
+static const char *DXSO_LAMPS = R"(
+layout(std140, set = 1, binding = 0) uniform Lamps
+{
+	vec4 lampSquares[9];
+	vec4 lampMiddle;
+	ivec4 lampFirst;
+	vec4 lampRound;
+	vec4 lampNear[8][6];
+};
+layout(set = 1, binding = 1) uniform sampler2DArray lampLight;
+layout(set = 1, binding = 2) uniform sampler2DArray lampFrom;
+layout(set = 1, binding = 3) uniform sampler2DArray lampHigh;
+layout(set = 1, binding = 4) uniform sampler2DArray lampShadow;
+
+// gmx_lamps.slang's GmxLampShadows, with fewer looks
+float lamp_open(int lamp, vec2 at, float nearer)
+{
+	vec2 place = at * 1024.0 - 0.5, corner = floor(place), share = place - corner;
+	vec4 found = step(vec4(nearer), textureGather(lampShadow, vec3((corner + 1.0) / 1024.0, float(lamp))));
+	return mix(mix(found.w, found.z, share.x), mix(found.x, found.y, share.x), share.y);
+}
+
+float lamp_shine(int lamp, vec2 away)
+{
+	vec4 place = lampNear[lamp][0], falls = lampNear[lamp][1], ends = lampNear[lamp][2], spot = lampNear[lamp][3], front = lampNear[lamp][4];
+	float d = sqrt(dot(away, away) + front.z * front.z), fall = min(d, falls.w), ahead = dot(away, front.xy) / d;
+	float left = clamp((ends.y - d) / (ends.y - ends.x), 0.0, 1.0);
+	float light = place.w * front.z / (d * max(falls.x + fall * (falls.y + fall * falls.z), 1e-6));
+	light *= left * left * left * (left * (left * 6.0 - 15.0) + 10.0) * mix(spot.w, 1.0, smoothstep(-0.6, 0.1, ahead));
+	if (ends.w > -1.5)
+	{
+		float cone = max(ahead * spot.y + front.z / d * spot.z, 0.0);
+		light *= cone * pow(clamp((cone - ends.w) / max(ends.z - ends.w, 1e-4), 0.0, 1.0), spot.x);
+	}
+	return light;
+}
+
+float lamp_shadows(vec3 position, vec3 normal, float ground)
+{
+	vec2 middle = position.xy - lampRound.xy;
+	if (lampFirst.z == 0 || dot(middle, middle) > lampRound.z || ground <= 1e-4)
+		return 1.0;
+	float hidden = 0.0, all = 0.0;
+	for (int i = 0; i < lampFirst.z; i++)
+	{
+		vec3 away = position - lampNear[i][0].xyz;
+		float down = -away.z;
+		if (down <= 1.0 || dot(away.xy, away.xy) >= lampNear[i][2].y * lampNear[i][2].y)
+			continue;
+		float light = lamp_shine(i, away.xy);
+		all += light;
+		float wide = down * lampNear[i][5].x, shows = light * lampNear[i][4].w;
+		vec2 at = 0.5 + 0.5 / 1024.0 - away.yx * (0.5 / wide);
+		shows *= clamp(9.0 - 18.0 * max(abs(at.x - 0.5), abs(at.y - 0.5)), 0.0, 1.0);
+		if (shows < 0.01 * ground)
+			continue;
+		float texel = wide / 512.0, farthest = lampNear[i][5].y;
+		vec2 slope = normal.yx * (2.0 * lampNear[i][5].x * farthest / max(-dot(normal, away), 0.05 * down));
+		float nearer = max(down - 1.0 - 0.3 * texel, 1.0) / farthest;
+		nearer /= 1.0 + nearer * dot(abs(slope), vec2(1.0 / 1024.0));
+		vec4 found = textureGather(lampShadow, vec3(at, float(i))), blocks = step(found, vec4(nearer));
+		float between = dot(blocks, vec4(1.0));
+		if (between == 0.0)
+			continue;
+		between = dot(found, blocks) / between;
+		float soft = clamp(lampNear[i][5].z * 0.5 * (nearer - between) / between / texel, 0.8, 7.0) * 0.7 / 1024.0;
+		float open = lamp_open(i, at + vec2(soft, soft), nearer) + lamp_open(i, at + vec2(-soft, soft), nearer) + lamp_open(i, at + vec2(soft, -soft), nearer) + lamp_open(i, at - soft, nearer);
+		hidden += shows * (1.0 - open * 0.25);
+	}
+	return 1.0 - clamp(hidden / max(all, ground), 0.0, 1.0);
+}
+
+// gmx_lamps.slang's GmxLampLight, for what's too small to be in two squares. at has a place in the frame, and w what it faces a
+// byte each
+vec4 lamps_at(vec4 at)
+{
+	vec2 away = abs(at.xy - lampMiddle.xy);
+	float far = max(away.x, away.y) * (1.09 / 13120.0);
+	int square = clamp((floatBitsToInt(far) >> 23) - 126, lampFirst.x, 9);
+	if (square > 8)
+		return vec4(0.0);
+	vec3 normal = vec3(floor(at.w / 65536.0), floor(mod(at.w, 65536.0) / 256.0), mod(at.w, 256.0)) / 127.5 - 1.0;
+	vec3 uv = vec3(at.xy * lampSquares[square].z + lampSquares[square].xy, float(square));
+	float high = at.z + lampMiddle.z;
+	vec4 light = textureLod(lampLight, uv, 0.0);
+	light.rgb *= 1.0 - 0.68 * clamp(float(square) * 0.2, 0.0, 1.0) * float(lampFirst.y);
+	if (square >= 3)
+		return vec4(light.rgb * (clamp((light.w - high) * (1.0 / 200.0), 0.0, 1.0) * (0.46 + 0.54 * clamp(normal.z, 0.0, 1.0))), 1.0);
+	vec2 lamp = textureLod(lampHigh, uv, 0.0).xy;
+	float level = 1.0 / (1.0 + light.w);
+	light.rgb *= lamp_shadows(at.xyz, normal, dot(light.rgb, vec3(0.2126, 0.7152, 0.0722)) * min(level, 8.0 * level * level));
+	float under = 1.0 - (high - lamp.x) * lamp.y, near = max(under, 0.65), falls = 1.0 / (near * near + light.w);
+	light.rgb *= min(falls, 8.0 * near * near * falls * falls) * clamp(min(under * 2.5, 4.0 - 2.5 * under), 0.0, 1.0);
+	float wall = dot(textureLod(lampFrom, uv, 0.0), max(vec4(normal.x, -normal.x, normal.y, -normal.y), 0.0)) / near;
+	return vec4(light.rgb * (max(normal.z, 0.1 * clamp((high - lamp.x) * (1.0 / 32.0) + 1.0, 0.0, 1.0)) + wall / (1.0 + 0.4 * wall * light.g)), 1.0);
+}
+)";
+
 // d3d9's math, where it differs from glsl's
 // dx9.slang's GmxAir
 static const char *DXSO_AIR = R"(
@@ -678,6 +778,8 @@ std::string CDxsoTranslator::Sample( const Instr_t &ins, int s, const std::strin
 {
 	DxsoSamplerType_t type = m_Info.samplers[s & 15];
 	bool bShadow = IsPixel() && type == DXSO_SAMPLER_2D && ( m_Variant.depthSamplers & ( 1 << s ) );
+	if ( m_Variant.lamps && s == (int)m_Variant.lamps - 1 )
+		return Fmt( "lamps_at(%s)", coord.c_str() );
 	std::string name = Fmt( "s%d", s );
 	if ( !IsPixel() )
 		name = Fmt( "vs%d", s );
@@ -1201,6 +1303,9 @@ bool CDxsoTranslator::Run( std::string &glsl, DxsoShaderInfo_t &info, std::strin
 		if ( IsPixel() )
 			g += DXSO_AIR_PIXEL;
 	}
+
+	if ( m_Variant.lamps )
+		g += DXSO_LAMPS;
 
 	for ( int l : m_Labels )
 		g += Fmt( "void L%d();\n", l );

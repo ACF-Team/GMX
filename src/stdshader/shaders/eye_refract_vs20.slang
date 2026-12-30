@@ -15,6 +15,7 @@
 
 #include "vortwarp_vs20_helper.slang"
 #include "gmx_sun.slang"
+#include "gmx_lamps.slang"
 
 static const bool g_bSkinning		= SKINNING ? true : false;
 static const int  g_iFogType		= DOWATERFOG;
@@ -155,6 +156,8 @@ VS_OUTPUT main( const VS_INPUT v )
 	o.cVertexLight.rgb = DoLightingUnrolled( vWorldPosition, vBentWorldNormal, float3(0.0f, 0.0f, 0.0f), bStaticLight, bDynamicLight, g_bHalfLambert, nNumLights );
 	if ( bDynamicLight && !FLASHLIGHT && !LIGHTWARPTEXTURE )
 		o.cVertexLight.rgb += GmxSunVertexLight( vWorldPosition, vBentWorldNormal, g_bHalfLambert );
+	if ( !FLASHLIGHT && !LIGHTWARPTEXTURE )
+		o.cVertexLight.rgb += GmxLampVertexLight( vWorldPosition, vBentWorldNormal, vProjPos.z );
 
 	// Only interpolate ambient light for TF NPR lighting
 	bool bDoDiffuseWarp = LIGHTWARPTEXTURE ? true : false;

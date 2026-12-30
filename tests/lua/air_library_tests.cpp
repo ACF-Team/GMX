@@ -113,6 +113,7 @@ ents.Create = make
 		api.pushcclosure(L, &EntityOf, 0);
 		api.setfield(L, lua::GlobalsIndex, "EntityOf");
 		error += harness->Run(realm == air::Realm::Server ? "SERVER, CLIENT = true, false" : "SERVER, CLIENT = false, true");
+		error += harness->Run(gmx::tests::EntityOwn);
 		error += harness->Run(Game);
 		if (auto started = air::StartAirLua(api, L); !started)
 			error += started.error();
@@ -135,6 +136,9 @@ TEST(AirLibrary, RegistersEveryClassInBothRealms)
 		EXPECT_NE(harness->Run("gmx.GetAirDensityAtPos( 5 )").find("Vector expected"), std::string::npos);
 		EXPECT_EQ(harness->Run("assert( gmx.GetTimeOfDay() == nil and gmx.GetDayLength() == 0 )"), "");
 		EXPECT_EQ(harness->Run("assert( ( gmx.SetTimeOfDay ~= nil ) == SERVER )"), "");
+		// none of theirs is hidden by the entity's own
+		for (auto kind : world::HeavenKinds)
+			EXPECT_EQ(harness->Run(("make( '" + std::string(world::ClassOf(kind)) + "' )").c_str()), "");
 	}
 	air::ForgetHeavens(air::Realm::Server);
 	air::ForgetHeavens(air::Realm::Client);
@@ -206,11 +210,7 @@ TEST(AirLibrary, TheServersSunGoesByTheHour)
 	if (!harness)
 		GTEST_SKIP() << "the game isn't installed";
 	ASSERT_EQ(error, "");
-	auto height = []
-	{
-		const auto heavens = air::HeavensNow(air::Realm::Server);
-		return heavens.stars.empty() ? -999.0 : std::asin(gmx::math::Normalized(heavens.stars.front().direction).z) * 180.0 / std::numbers::pi;
-	};
+	auto height = [] { return world::StarHeightAt(air::HeavensNow(air::Realm::Server), {}).value_or(-999.0); };
 	// overhead at noon, standing still
 	ASSERT_EQ(harness->Run("s = make( 'gmx_star' ) s.ang = Angle( 90, 0, 0 ) s:Describe() gmx.SetTimeOfDay( 12 ) gmx.SetDayLength( 0 ) gmx.SetDayRunning( false )"), "");
 	EXPECT_NEAR(height(), 90.0, 0.01);

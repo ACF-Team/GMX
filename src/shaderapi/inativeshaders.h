@@ -7,7 +7,7 @@
 #include <stdint.h>
 #include <stddef.h>
 
-#define NATIVE_SHADERS_INTERFACE_VERSION "NativeShaders003"
+#define NATIVE_SHADERS_INTERFACE_VERSION "NativeShaders004"
 
 enum NativeShaderTarget_t
 {
@@ -73,6 +73,7 @@ struct NativeShader_t
 	uint32_t depthSamplers;			// ps: the register a depth texture can be on, d3d9 compares there
 	const NativeShaderVariant_t *variants;
 	int nVariants;
+	bool bLamps;					// the lamps light it (gmx_lamps.slang)
 };
 
 // Where a piece of code starts in the blob a stdshader carries its code in, filled in when it loads

@@ -39,6 +39,7 @@
 #include "common_lightmappedgeneric_fxc.slang"
 #include "gmx_sun.slang"
 #include "gmx_ground.slang"
+#include "gmx_lamps.slang"
 
 #define USE_FAST_PATH ( SEAMLESS || FASTPATH )
 
@@ -316,7 +317,10 @@ float4 main( PS_INPUT i ) : SV_Target
 
 	if ( gmx_sky.w > 0.5 )
 		diffuseLighting = GmxSkyLight( i.worldPos_projPosZ.xyz, worldSpaceNormal, g_EyePos ) * g_TintValuesTimesLightmapScale.rgb * gmx_sunColour.w + cFlashlightScreenScale.xyz;
-	diffuseLighting += GmxSunLight( i.worldPos_projPosZ.xyz, worldSpaceNormal, g_EyePos ) * g_TintValuesTimesLightmapScale.rgb * gmx_sunColour.w;
+	float3 ownLight = GmxSunLight( i.worldPos_projPosZ.xyz, worldSpaceNormal, g_EyePos );
+	if ( GMX_LAMPS != 0 )
+		ownLight += GmxLampLight( i.worldPos_projPosZ.xyz, worldSpaceNormal, i.worldPos_projPosZ.w );
+	diffuseLighting += ownLight * g_TintValuesTimesLightmapScale.rgb * gmx_sunColour.w;
 
 	float3 diffuseComponent = albedo.xyz * diffuseLighting;
 	if ( SELFILLUM )

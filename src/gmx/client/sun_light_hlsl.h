@@ -1,7 +1,8 @@
 #pragma once
 
 // The sun and the sky's light for the shaders gmx.dll compiles itself, a literal to put among theirs. SunRegisters gives
-// c16 on, and GmxShaderApi's SunForShaders s8 on, or s0 on of a vertex shader's with SUN_BY_VERTEX
+// c16 on, and GmxShaderApi's SunForShaders s8 on, or s0 on of a vertex shader's with SUN_BY_VERTEX. That leaves the last
+// cascade out, which is for what's further away, for the lamps' light
 
 #include "shaderapi/gmx_shaderapi.h"
 
@@ -25,12 +26,13 @@ float4 groundLight : register(c33);
 sampler2D sunCascade0 : register(s0);
 sampler2D sunCascade1 : register(s1);
 sampler2D sunCascade2 : register(s2);
-sampler2D sunCascade3 : register(s3);
+sampler2D lampLight : register(s3);
 #else
 sampler2D sunCascade0 : register(s8);
 sampler2D sunCascade1 : register(s9);
 sampler2D sunCascade2 : register(s10);
 sampler2D sunCascade3 : register(s11);
+sampler2D lampLight : register(s12);
 #endif
 
 // Where a point is in a cascade, off its surface by a texel or two, and how much of its light is this one's to say. False
@@ -79,6 +81,19 @@ void SunCascade(int c, sampler2D map, float3 position, float3 normal, float faci
 	}
 }
 
+// The lamps' light and the windows', IGmxShaderApi's LampsForShaders
+float3 LampLight(float3 position, float3 normal)
+{
+	return tex2Dlod(lampLight, float4(position, dot(floor(saturate(normal * 0.5 + 0.5) * 255.0 + 0.5), float3(65536.0, 256.0, 1.0)))).rgb;
+}
+
+// On models, whose light parts would go white where the ground doesn't
+float3 LampModelLight(float3 position, float3 normal)
+{
+	float3 light = LampLight(position, normal);
+	return light / (1.0 + 0.4 * max(light.r, max(light.g, light.b)));
+}
+
 float3 SkyLight(float3 normal)
 {
 	return lerp(groundLight.rgb, skyLight.rgb, normal.z * 0.5 + 0.5);
@@ -100,7 +115,9 @@ float3 SunLight(float3 position, float3 normal)
 		SunCascade(0, sunCascade0, position, normal, facing, left, lit);
 		SunCascade(1, sunCascade1, position, normal, facing, left, lit);
 		SunCascade(2, sunCascade2, position, normal, facing, left, lit);
+#ifndef SUN_BY_VERTEX
 		SunCascade(3, sunCascade3, position, normal, facing, left, lit);
+#endif
 	}
 	return sunColour.rgb * (facing * lit);
 }
@@ -112,6 +129,8 @@ namespace gmx::client
 	inline constexpr unsigned SunRegisterCount = 18;
 	inline constexpr int SunFirstSampler = 8;
 	inline constexpr int SunFirstVertexSampler = D3DVERTEXTEXTURESAMPLER0;
+	inline constexpr int LampSampler = 12;
+	inline constexpr int LampVertexSampler = D3DVERTEXTEXTURESAMPLER3;
 
 	/// GMX_SUN_LIGHT_HLSL's registers. cascades: whether its shadow maps are there to read
 	inline void SunRegisters(const GmxSunConstants& sun, bool cascades, float (&constants)[SunRegisterCount][4])

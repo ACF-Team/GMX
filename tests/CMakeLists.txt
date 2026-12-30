@@ -31,6 +31,7 @@ add_executable(gmx_tests
 	mapbuild/gmxmap_tests.cpp
 	mapbuild/gmxrecipes_tests.cpp
 	mapbuild/gmxfoliage_tests.cpp
+	mapbuild/gmxlights_tests.cpp
 	mapbuild/gmxsweep_tests.cpp
 	math/agreement_tests.cpp
 	math/convention_tests.cpp
@@ -53,10 +54,13 @@ add_executable(gmx_tests
 	shaderapi/refresh_rate_tests.cpp
 	world/air_light_tests.cpp
 	world/atmosphere_tests.cpp
+	level/glow_walls_tests.cpp
+	world/glow_tests.cpp
 	world/ground_look_tests.cpp
 	world/heavens_tests.cpp
 	world/land_bend_tests.cpp
 	world/keyvalue_text_tests.cpp
+	world/lamp_light_tests.cpp
 	world/mesh_simplify_tests.cpp
 	world/model_lighting_tests.cpp
 	world/pakfile_tests.cpp
@@ -81,6 +85,8 @@ if(WIN32)
 		client/world_objects_tests.cpp
 		engine/partition_binary_tests.cpp
 		lua/air_library_tests.cpp
+		lua/light_proxy_tests.cpp
+		lua/light_sensor_tests.cpp
 		lua/editor_play_tests.cpp
 		lua/userdata_binary_tests.cpp
 		lua/vector_library_tests.cpp
@@ -113,7 +119,7 @@ target_link_libraries(gmx_tests PRIVATE gmx gmx_bsp gmx_editor gmx_recipe gmx_up
 target_sources(gmx_tests PRIVATE ${PROJECT_SOURCE_DIR}/src/gmx/world/mesh_simplify.cpp ${GMX_MESHOPT_DIR}/simplifier.cpp ${GMX_MESHOPT_DIR}/allocator.cpp)
 target_include_directories(gmx_tests PRIVATE ${GMX_MESHOPT_DIR})
 # gmxbsp's reading of the editor's maps
-target_sources(gmx_tests PRIVATE ${PROJECT_SOURCE_DIR}/tools/mapbuild/vbsp/gmxc_map.cpp ${PROJECT_SOURCE_DIR}/tools/mapbuild/vbsp/gmxc_convex.cpp)
+target_sources(gmx_tests PRIVATE ${PROJECT_SOURCE_DIR}/tools/mapbuild/vbsp/gmxc_map.cpp ${PROJECT_SOURCE_DIR}/tools/mapbuild/vbsp/gmxc_convex.cpp ${PROJECT_SOURCE_DIR}/tools/mapbuild/vbsp/gmxc_lights.cpp)
 target_include_directories(gmx_tests PRIVATE ${PROJECT_SOURCE_DIR}/tools/mapbuild/vbsp)
 # the mesh file the map tools share with the editor
 target_include_directories(gmx_tests SYSTEM PRIVATE ${PROJECT_SOURCE_DIR}/third_party/hammer-retooled/public ${GMX_ZSTD_DIR})
@@ -203,8 +209,9 @@ endif()
 
 # With gmx_draw alone, which has to link without the game's half of GMX
 if(WIN32)
-	add_executable(gmx_draw_tests client/level_view_tests.cpp client/sun_cascades_tests.cpp)
+	add_executable(gmx_draw_tests client/level_view_tests.cpp client/light_switches_tests.cpp client/near_lamps_tests.cpp client/sun_cascades_tests.cpp)
 	target_link_libraries(gmx_draw_tests PRIVATE gmx_draw GTest::gtest_main)
+	target_include_directories(gmx_draw_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 	gmx_configure_target(gmx_draw_tests)
 	gtest_discover_tests(gmx_draw_tests)
 endif()

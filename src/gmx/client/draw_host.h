@@ -48,13 +48,20 @@ namespace gmx::client
 
 		/// Seconds, for the day cycle. Nullopt for a sun that stays
 		virtual std::optional<double> Time() { return std::nullopt; }
+		/// The letters of one of Source's light styles, 0 to 63 (client/light_switches.h)
+		virtual std::string LightStyle(unsigned) { return "m"; }
 		/// The way to the sun as env_sun has it. Nullopt without one
 		virtual std::optional<math::Vector3d> EnvSun() { return std::nullopt; }
 		/// The atmospheres, stars and space there are in this frame. It stays good until the next one
 		virtual const world::Heavens& Heavens();
-		/// gmx_sun_quality and gmx_detail_distance
+		/// gmx_sun_quality, gmx_detail_distance, gmx_glow_amount, gmx_glow_light, gmx_lamp_amount and
+		/// gmx_lamp_heads
 		virtual int SunQuality();
 		virtual float DetailDistance();
+		virtual float GlowAmount();
+		virtual float GlowLight();
+		virtual float LampAmount();
+		virtual bool LampHeads();
 
 		/// A level with light of its own is about to be drawn for the first time
 		virtual void LitLevelDrawn() {}

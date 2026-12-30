@@ -376,9 +376,12 @@ def compile_variant(args, src, base, define, stage, combos, fixed):
     # the shadow depth sampler is declared twice on one binding, plain and comparing
     samplers = {}
     first = 3 if bPixel else 19
+    lamps = False
     for p in refl["parameters"]:
         b, t = p.get("binding", {}), p.get("type", {})
-        if b.get("kind") == "descriptorTableSlot" and t.get("kind") == "resource":
+        lamps = lamps or b.get("space") == 1
+        # those in another set aren't the game's
+        if b.get("kind") == "descriptorTableSlot" and not b.get("space") and t.get("kind") == "resource":
             samplers.setdefault(b["index"] - first, SAMPLER_TYPES[t["baseShape"]])
 
     spv = base + ".remapped.spv"
@@ -391,7 +394,7 @@ def compile_variant(args, src, base, define, stage, combos, fixed):
         code["glsl330"] = run([args.spirv_cross, spv, "--version", "330", "--no-es"])
     if "metal" in args.targets:
         code["metal"] = run([args.spirv_cross, spv, "--msl", "--msl-version", "30000"])
-    result = {"inputs": inputs, "samplers": sorted(samplers.items()), "varyings": mask, "code": code}
+    result = {"inputs": inputs, "samplers": sorted(samplers.items()), "varyings": mask, "lamps": lamps, "code": code}
     with open(cache, "w") as f:
         json.dump({"key": key, "result": result}, f)
     return result
@@ -429,6 +432,7 @@ def build(args, src, name, target, define, stage):
     return {
         "name": name, "pixel": stage == "fragment", "combos": [(c.name, c.lo, c.hi, scales[c.name]) for c in combos],
         "ndyn": ndyn, "total": total, "vcombos": vcombos, "variants": variants, "depth": depth,
+        "lamps": any(v["lamps"] for v in variants),
     }
 
 
@@ -507,8 +511,8 @@ def emit(shaders, blob=None):
         n = s["name"]
         combos = "%s_combos, %d" % (n, len(s["combos"])) if s["combos"] else "nullptr, 0"
         vcombos = "%s_vcombos, %d" % (n, len(s["vcombos"])) if s["vcombos"] else "nullptr, 0"
-        o.append('\t{ "%s", %s, %s, %d, %d, %s, 0x%x, %s_variants, %d },' % (
-            n, "true" if s["pixel"] else "false", combos, s["ndyn"], s["total"], vcombos, s["depth"], n, len(s["variants"])))
+        o.append('\t{ "%s", %s, %s, %d, %d, %s, 0x%x, %s_variants, %d, %s },' % (
+            n, "true" if s["pixel"] else "false", combos, s["ndyn"], s["total"], vcombos, s["depth"], n, len(s["variants"]), "true" if s["lamps"] else "false"))
     o.append("};")
     o.append("extern const int g_nNativeShaders = %d;" % len(shaders))
     if blob is not None:

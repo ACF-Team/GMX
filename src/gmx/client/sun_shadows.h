@@ -9,6 +9,8 @@
 #include <functional>
 #include <map>
 #include <optional>
+#include <string>
+#include <utility>
 
 struct IDirect3DTexture9;
 
@@ -64,7 +66,6 @@ namespace gmx::client
 		};
 		std::map<int, Targets> otherTargets;
 		bool noSunLogged = false;
-		std::optional<math::Vector3d> passEye;
 		std::optional<std::array<SunCascade, SunCascades>> cascades;
 		/// Counts RenderSunShadows
 		int frames = 0;
@@ -106,7 +107,22 @@ namespace gmx::client
 	/// without a pass there's the light and no shadows. Main thread
 	void RenderSunShadows(SunShadows& shadows, const SunView* view, const SunPass& pass);
 
-	/// While a cascade is rendering, the main view's eye in the frame: the world chooses its detail by it. Main thread
+	/// A depth texture of the material system's to draw shadows into, and the device's, with a reference. Nulls where there's none
+	/// to be had. Main thread
+	std::pair<void*, IDirect3DTexture9*> MakeDepthTarget(const std::string& name, int side);
+	/// A colour target to go with them, without memory. Main thread
+	void* MakeNoColour(const std::string& name, int side);
+
+	/// While it's there one of GMX's own shadow maps is rendering, for a main view with this eye in the frame. Main thread
+	class ShadowPass
+	{
+	public:
+		explicit ShadowPass(const math::Vector3d& eye);
+		~ShadowPass();
+		ShadowPass(const ShadowPass&) = delete;
+		ShadowPass& operator=(const ShadowPass&) = delete;
+	};
+	/// While one is, the main view's eye in the frame: the world chooses its detail by it. Main thread
 	std::optional<math::Vector3d> SunShadowPassEye();
 
 	/// The sky's light in the last main view, on a map that's lit live (level::Light::live). Main thread

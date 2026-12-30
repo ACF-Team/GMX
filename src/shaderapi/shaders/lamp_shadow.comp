@@ -1,0 +1,32 @@
+#version 460
+// How far under a lamp what it shines on first is, from its shadow map's depth. What stands still is drawn into one map and
+// what moves into another, and the nearer of the two counts
+
+layout( local_size_x = 8, local_size_y = 8 ) in;
+
+layout( set = 0, binding = 0 ) uniform sampler2D from;
+layout( set = 0, binding = 1, r16 ) uniform image2DArray still;
+layout( set = 0, binding = 2, r16 ) uniform writeonly image2DArray kept;
+
+layout( push_constant ) uniform Constants
+{
+	float nearest;		// the map's planes
+	float farthest;
+	int map;
+	int reversed;
+	int moves;			// from is what moves
+};
+
+void main()
+{
+	const ivec3 at = ivec3( gl_GlobalInvocationID.xy, map );
+	float depth = texelFetch( from, at.xy, 0 ).x;
+	if ( reversed != 0 )
+		depth = 1.0 - depth;
+	float down = depth < 1.0 ? nearest / ( farthest - depth * ( farthest - nearest ) ) : 1.0;
+	if ( moves != 0 )
+		down = min( down, imageLoad( still, at ).x );
+	else
+		imageStore( still, at, vec4( down ) );
+	imageStore( kept, at, vec4( down ) );
+}

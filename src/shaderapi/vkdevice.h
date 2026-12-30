@@ -348,14 +348,18 @@ public:
 	// combo values plus what's decided per draw, null for translated shaders
 	struct SpecData_t
 	{
-		VkSpecializationMapEntry entries[65];
-		int32_t values[65];
+		VkSpecializationMapEntry entries[67];
+		int32_t values[67];
 		VkSpecializationInfo info;
 	};
-	const VkSpecializationInfo *SpecInfo( SpecData_t &data, bool bAir ) const;
+	const VkSpecializationInfo *SpecInfo( SpecData_t &data, bool bAir, int nGlow = 0, int nLamps = 0 ) const;
 	uint32_t NativeReads() const;
 	const struct NativeShaderVariant_t *NativeVariant( uint32_t depthSamplers ) const;
 	const char *NativeName() const;
+	// LightmappedGeneric's, which gmx_glow.slang adds to
+	bool Glows() const { return m_bGlows; }
+	// The ones gmx_lamps.slang adds to
+	bool TakesLamps() const { return m_bLamps; }
 	// 1: it isn't hazed, what it reads already is or it isn't of the view's. 2: the same, but it goes by the air's light
 	int OwnAir() const;
 
@@ -387,6 +391,7 @@ private:
 	const struct NativeShaderVariant_t *m_pModuleOf = nullptr;	// what m_Module was made from
 	VkShaderModule m_Module = VK_NULL_HANDLE;
 	mutable int m_nOwnAir = -1;		// not known yet
+	bool m_bGlows = false, m_bLamps = false;
 };
 
 class CVkVertexDecl : public CVkResource
@@ -614,6 +619,18 @@ public:
 	bool GmxSunForShaders( GmxSun_t &sun, int nFirstSampler );
 	// What every draw gets at DXSO_BINDING_GMX_GROUND, null for none
 	void SetGmxGround( const GmxGroundConstants *pGround );
+	// What a LightmappedGeneric one gets there in its place, with the mask at GMX_GLOW_SAMPLER. Null for no glow
+	void SetGmxGlow( const GmxGlowConstants *pGlow, CVkTexture *pMask );
+	// The map's lamps, none until it's called. Then where a view is, for the draws after it, or null for no light of theirs
+	void SetLampList( const GmxLampKind *pKinds, int nKinds, const GmxLamp *pLamps, int nLamps, const GmxLampCell *pCells, int nCells );
+	void SetLamps( const GmxLampView *pView );
+	void SetLampAmounts( const GmxLampAmount *pAmounts, int nKinds, const GmxLightChange *pChanges, int nChanges );
+	void LampsForShaders( int nSampler ) { m_nLampSampler = nSampler; }
+	void SetStreet( bool bStreet ) { m_bStreet = bStreet; }
+	void BeginLampShadow( CVkTexture *pDepth ) { m_pLampDepth = pDepth; }
+	void EndLampShadow( int nMap, float flNearest, float flFarthest, bool bMoves );
+	void SetLampShadows( const GmxLampShadow *pLamps, int nLamps );
+	void SetGlowWalls( const GmxGlowLight *pLights, int nLights, const GmxGlowWalls *pWalls, int nWalls, const GmxLightChange *pChanges, int nChanges );
 	// whether the depth target is one of the sun's cascades
 	bool IsGmxCascadeTarget() const;
 	// whether a directional light going this way is the engine's sun, which the shaders draw themselves
@@ -870,7 +887,7 @@ private:
 	};
 	bool InitAir();
 	void ShutdownAir();
-	bool MakeAirImage( AirImage_t &image, VkImageViewType type, VkFormat format, uint32_t w, uint32_t h, uint32_t d, uint32_t layers );
+	bool MakeAirImage( AirImage_t &image, VkImageViewType type, VkFormat format, uint32_t w, uint32_t h, uint32_t d, uint32_t layers, VkImageUsageFlags moreUses = 0 );
 	void FreeAirImage( AirImage_t &image );
 	void PushAir( VkPipelineBindPoint point, const VkDescriptorBufferInfo *pConstants, bool bTables, const AirImage_t *const *ppMade, const AirImage_t *pSky );
 	void MakeAirTables( int nLayer );
@@ -969,6 +986,70 @@ private:
 	float m_ViewRow[12] = {};		// the view matrix, its rows
 	float m_Projection[4] = {};		// across, up, and where ahead is
 	float m_flViewAhead = -1.0f;	// 1 when it looks down its z
+	// vklamps.cpp
+	bool InitLampSet();
+	bool InitLamps();
+	VkPipeline LampPipeline( const uint32_t *pVertex, size_t nVertex, const uint32_t *pPixel, size_t nPixel, uint32_t nConstants, VkPipelineLayout &layout );
+	void ShutdownLamps();
+	void WriteLampSet( int nSet, const AirImage_t &light, const AirImage_t &from, const AirImage_t &high, const AirImage_t &shadows );
+	bool InitLampShadows();
+	void BindLampSet( VkCommandBuffer cmd );
+	void FillLampSquares( const GmxLampView &view );
+	// Part of a square, in its texels in the world
+	struct LampPart_t
+	{
+		int square;
+		int64_t from[2], to[2];
+	};
+	double LampsIn( const LampPart_t &part ) const;
+	void DrawLampsInto( const LampPart_t *pParts, int nParts );
+	VkDescriptorSetLayout m_LampSetLayout = VK_NULL_HANDLE;
+	VkDescriptorPool m_LampPool = VK_NULL_HANDLE;
+	VkDescriptorSet m_LampSets[2] = {};			// with no lamps, and with them
+	VkSampler m_LampSampler = VK_NULL_HANDLE;
+	VkBuffer m_LampViews = VK_NULL_HANDLE;		// a GmxLamps_t for each of the last views
+	VmaAllocation m_LampViewsAlloc = VK_NULL_HANDLE;
+	unsigned char *m_pLampViews = nullptr;
+	uint32_t m_nLampView = 0;
+	bool m_bLamps = false, m_bLampViewSet = true, m_bLampsTried = false;
+	int m_nLampSampler = -1;
+	AirImage_t m_LampShadowStill = {}, m_LampShadowMaps = {};	// of what stands still, and with what moves
+	VkPipeline m_LampShadowPipeline = VK_NULL_HANDLE;
+	VkPipelineLayout m_LampShadowLayout = VK_NULL_HANDLE;
+	VkDescriptorSetLayout m_LampShadowSetLayout = VK_NULL_HANDLE;
+	CVkTexture *m_pLampDepth = nullptr;			// what a lamp's shadow map is being drawn into
+	GmxLampShadow m_LampShadows[GMX_LAMP_SHADOWS] = {};
+	int m_nLampShadows = 0;
+	bool m_bStreet = false;
+	VkPipelineLayout m_LampPipelineLayout = VK_NULL_HANDLE, m_LampKeepLayout = VK_NULL_HANDLE;
+	VkDescriptorSetLayout m_LampKeepSetLayout = VK_NULL_HANDLE;
+	VkPipeline m_LampPipeline = VK_NULL_HANDLE, m_LampKeepPipeline = VK_NULL_HANDLE;
+	AirImage_t m_LampNone = {}, m_LampSums[3] = {}, m_LampLight = {}, m_LampFrom = {}, m_LampHigh = {};
+	CullBuffer_t m_LampBuffer = {};				// the kinds, then the lamps
+	VkDeviceSize m_nLampsAt = 0;
+	int m_nLamps = 0;
+	CUtlVector<GmxLampKind> m_LampKinds;
+	CUtlVector<GmxLampCell> m_LampCells;
+	float m_flLampReach = 0.0f, m_flLampBrightest = 4.0f;
+	bool m_bLampSquaresFilled = false;			// with m_flLampAmount of them, from these texels of the world on
+	float m_flLampAmount = 0.0f;
+	int64_t m_nLampCorners[GMX_LAMP_SQUARES][2] = {};
+	double m_LampEye[2] = {};					// they're round
+	int m_nLampFirst = 0;						// the finest one that's kept up with it
+	// Glowing walls, whose light is on it too
+	VkPipelineLayout m_GlowWallLayout = VK_NULL_HANDLE;
+	VkPipeline m_GlowWallPipeline = VK_NULL_HANDLE;
+	CUtlVector<GmxGlowWalls> m_GlowWalls;
+	CUtlVector<unsigned int> m_GlowWallFirsts;	// each one's GmxGlowWalls::first after the other's
+	CullBuffer_t m_GlowLights = {};
+	float m_flGlowLight = 1.0f;					// how strong it was made
+	// the squares' tiles that have to be made again, by their place in the world in LAMP_TILEs, going round
+	static const int LAMP_TILES = 32;
+	uint32_t m_nLampTileSince[GMX_LAMP_SQUARES][LAMP_TILES][LAMP_TILES] = {};	// the m_nLampFrame it changed in, 0 for one that hasn't
+	uint32_t m_nLampFrame = 1;
+	int m_nLampTiles = 0;
+	void ChangeLampTiles( const GmxLightChange &change );
+	int ChangedLampTiles( const GmxLampView &view, LampPart_t *pTiles );
 	bool InitPlants();
 	void DrawPlantBatch();
 	CVkShader *m_pPlantAlphaShader = nullptr;
@@ -1268,11 +1349,14 @@ private:
 	bool m_bVSConstsDirty, m_bPSConstsDirty;
 	GmxSun_t m_GmxSun;
 	GmxGroundConstants m_GmxGround;
+	GmxGlowConstants m_GmxGlow;
+	CVkTexture *m_pGmxGlowMask = nullptr;
+	int m_nGmxGlow = 0;					// GMX_GLOW_MASK or GMX_GLOW_FAR
 	CVkTexture *m_pGmxCascades[GMX_SUN_CASCADES];
 	CVkTexture *m_pGmxNoCascade;		// 1x1 depth 1.0, bound while the cascades aren't
 	CVkTexture *m_pGmxCascadeTargets[GMX_SUN_CASCADES];	// the cascades last bound, kept while they're drawn again
 	bool m_bGmxSunOnModel;
-	bool m_bGmxSunSet = true, m_bGmxGroundSet = true;	// since a draw last looked
+	bool m_bGmxSunSet = true, m_bGmxGroundSet = true, m_bGmxGlowSet = true;	// since a draw last looked
 	uint32_t m_nGmxRawCascades;		// pixel samplers that read a cascade's depth as it is, for gmx.dll's own shaders
 	VkSampler m_GmxCompareSampler;
 	UploadSlice_t m_VSConstSlice, m_PSConstSlice;
@@ -1302,6 +1386,8 @@ extern bool g_bOwnMesh;
 void GmxReflectionUsed();
 void GmxCommitViewport();
 void GmxTextureMade( CVkTexture *pTexture );
+// IGmxShaderApi::TextureNamed's
+CVkTexture *GmxFindTexture( const char *pName );
 
 // logs the first time each unimplemented call gets hit
 #define VK_TODO() VkTodo( __FUNCTION__ )

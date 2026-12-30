@@ -154,6 +154,10 @@ namespace gmx::world
 		double outside = 1.0;
 	};
 
+	/// How high the highest star is over the horizon at a place, in degrees. Around a planet that's by the way up there. Nullopt
+	/// without any
+	std::optional<double> StarHeightAt(const Heavens& heavens, const math::Vector3d& position);
+
 	/// Up from an atmosphere's sea level
 	double HeightIn(const Atmosphere& air, const math::Vector3d& position);
 	/// How much of a layer there is at a height, 0 to 1: its added air and makeup go by it

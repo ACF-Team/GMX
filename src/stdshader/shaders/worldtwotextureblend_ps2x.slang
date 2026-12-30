@@ -36,6 +36,7 @@
 #include "common_flashlight_fxc.slang"
 #include "common_ps_fxc.slang"
 #include "gmx_sun.slang"
+#include "gmx_lamps.slang"
 
 #define g_SelfIllumTint						c[7]
 static const HALF g_OverbrightFactor = 2.0f;
@@ -197,6 +198,8 @@ float4 main( PS_INPUT i ) : SV_Target
 		if ( gmx_sky.w > 0.5 )
 			diffuseLighting = GmxSkyLight( i.worldPos_projPosZ.xyz, worldSpaceNormal, g_EyePos ) * gmx_sunColour.w;
 		diffuseLighting += GmxSunLight( i.worldPos_projPosZ.xyz, worldSpaceNormal, g_EyePos ) * gmx_sunColour.w;
+		if ( GMX_LAMPS != 0 )
+			diffuseLighting += GmxLampLight( i.worldPos_projPosZ.xyz, worldSpaceNormal, i.worldPos_projPosZ.w ) * gmx_sunColour.w;
 
 		// Only scale here since the flashlight will already be scaled properly
 		diffuseLighting *= g_OverbrightFactor;

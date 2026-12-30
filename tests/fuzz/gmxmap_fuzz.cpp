@@ -1,14 +1,18 @@
 #include "gmx/level/level.h"
 #include "gmx/level/level_trace.h"
+#include "gmx/world/lamp_light.h"
 #include "gmxmaplib.h"
 
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <string>
 
 namespace level = gmx::level;
 
 // A GMX map as a client reads one it's joined on: the file, then the level, then some traces through it
+// and what its lamps give
 extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size)
 {
 	gmxmap::Map map;
@@ -34,6 +38,17 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
 		level::Trace(made, from, {0.0, 0.0, -16384.0}, {}, 0xFFFFFFFFu);
 		level::Trace(made, from, {tileSize * 0.3, -tileSize * 0.2, -16384.0}, {16.0, 16.0, 36.0}, 0xFFFFFFFFu);
 		level::PointContents(made, centre);
+	}
+	// what its lamps give goes to the shaders as it is
+	for (const auto& light : made.lights)
+	{
+		for (const float high : {8.0f, 500.0f, 16000.0f})
+		{
+			const auto shape = gmx::world::ShapeOf(light, 1.5f, high);
+			const auto flux = gmx::world::FluxOf(shape, high);
+			if (!std::isfinite(flux.ground) || !std::isfinite(flux.walls) || !(flux.ground >= 0.0f) || !(shape.fadeTo > shape.fadeFrom) || shape.fadeTo > 2.0f * gmx::world::LampReach)
+				std::abort();
+		}
 	}
 	return 0;
 }

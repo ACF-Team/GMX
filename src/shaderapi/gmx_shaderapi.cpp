@@ -750,6 +750,16 @@ static ConVar gmx_sun_quality( "gmx_sun_quality", "2", FCVAR_ARCHIVE,
 	"The sun's shadows on GMX maps with realtime lighting: 0 none, 1 low (1024, near cascades, 4 taps), 2 medium (2048, 12 taps, far ground shadows), 3 high (4096)",
 	true, 0.0f, true, 3.0f );
 
+static ConVar gmx_glow_amount( "gmx_glow_amount", "1", 0, "How many of the windows on GMX maps are lit, 0 to 1", true, 0.0f, true, 1.0f );
+
+static ConVar gmx_glow_light( "gmx_glow_light", "1", 0, "How bright the light of windows is on what's in front of them on GMX maps, 0 for none", true, 0.0f, true, 16.0f );
+
+static ConVar gmx_lamp_shadows( "gmx_lamp_shadows", "8", 0, "How many of the nearest lamps on GMX maps throw shadows, 0 for none", true, 0.0f, true, (float)GMX_LAMP_SHADOWS );
+
+static ConVar gmx_lamp_heads( "gmx_lamp_heads", "1", 0, "Draw the lamps of far lights on GMX maps" );
+
+static ConVar gmx_lamp_amount( "gmx_lamp_amount", "1", 0, "How many of the lamps that are on are lit on GMX maps, 0 to 1", true, 0.0f, true, 1.0f );
+
 static ConVar gmx_detail_distance( "gmx_detail_distance", "1", FCVAR_ARCHIVE,
 	"How far a GMX map's grass is drawn, times the map's own distance. 0 draws none", true, 0.0f, true, 4.0f );
 
@@ -819,6 +829,105 @@ public:
 	{
 		if ( s_pDevice )
 			s_pDevice->SetGmxGround( ground );
+	}
+
+	void SetGlow( const GmxGlowConstants *glow, void *mask ) override
+	{
+		if ( s_pDevice )
+			s_pDevice->SetGmxGlow( glow, mask ? VkTexture( static_cast<IDirect3DTexture9 *>( mask ) ) : nullptr );
+	}
+
+	void *TextureNamed( const char *name ) override
+	{
+		CVkTexture *pTexture = GmxFindTexture( name );
+		if ( !pTexture )
+			return nullptr;
+		pTexture->AddRef();
+		return static_cast<IDirect3DTexture9 *>( D3D9Texture::Wrap( pTexture ) );
+	}
+
+	float GlowAmount() override
+	{
+		return gmx_glow_amount.GetFloat();
+	}
+
+	void SetLampList( const GmxLampKind *kinds, int kindCount, const GmxLamp *lamps, int lampCount, const GmxLampCell *cells, int cellCount ) override
+	{
+		if ( s_pDevice )
+			s_pDevice->SetLampList( kinds, kindCount, lamps, lampCount, cells, cellCount );
+	}
+
+	void SetLamps( const GmxLampView *view ) override
+	{
+		if ( s_pDevice )
+			s_pDevice->SetLamps( view );
+	}
+
+	float LampAmount() override
+	{
+		return gmx_lamp_amount.GetFloat();
+	}
+
+	void SetGlowWalls( const GmxGlowLight *lights, int lightCount, const GmxGlowWalls *walls, int wallCount, const GmxLightChange *changes, int changeCount ) override
+	{
+		if ( s_pDevice )
+			s_pDevice->SetGlowWalls( lights, lightCount, walls, wallCount, changes, changeCount );
+	}
+
+	float GlowLight() override
+	{
+		return gmx_glow_light.GetFloat();
+	}
+
+	void SetStreet( bool street ) override
+	{
+		if ( s_pDevice )
+			s_pDevice->SetStreet( street );
+	}
+
+	bool LampHeads() override
+	{
+		return gmx_lamp_heads.GetBool();
+	}
+
+	void BeginLampShadow( void *depth ) override
+	{
+		if ( s_pDevice )
+			s_pDevice->BeginLampShadow( VkTexture( static_cast<IDirect3DTexture9 *>( depth ) ) );
+	}
+
+	void EndLampShadow( int map, float nearest, float farthest, bool moves ) override
+	{
+		if ( s_pDevice )
+			s_pDevice->EndLampShadow( map, nearest, farthest, moves );
+	}
+
+	int LampShadowSide() override
+	{
+		return GMX_LAMP_SHADOW_TEXELS;
+	}
+
+	void SetLampShadows( const GmxLampShadow *lamps, int count ) override
+	{
+		if ( s_pDevice )
+			s_pDevice->SetLampShadows( lamps, count );
+	}
+
+	void SetLampAmounts( const GmxLampAmount *amounts, int count, const GmxLightChange *changes, int changeCount ) override
+	{
+		if ( s_pDevice )
+			s_pDevice->SetLampAmounts( amounts, count, changes, changeCount );
+	}
+
+	int LampShadows() override
+	{
+		return gmx_lamp_shadows.GetInt();
+	}
+
+	void LampsForShaders( int sampler ) override
+	{
+		if ( s_pDevice )
+			s_pDevice->LampsForShaders( sampler );
 	}
 
 	float DetailDistance() override

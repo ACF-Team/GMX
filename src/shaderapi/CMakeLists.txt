@@ -121,6 +121,7 @@ add_library(gmx_shaderapi SHARED
 	vkrefresh.cpp
 	vkstretch.cpp
 	vkquery.cpp
+	vklamps.cpp
 	vkmarks.cpp
 	vkworld.cpp
 	vkcull.cpp
@@ -209,6 +210,16 @@ shaderapi_compute(clouds_keep_samples_comp clouds_keep.comp g_CloudsKeepSamplesC
 shaderapi_compute(clouds_shadow_comp clouds_shadow.comp g_CloudsShadowCS)
 shaderapi_compute(clouds_frag clouds.frag g_CloudsPS)
 shaderapi_compute(clouds_samples_frag clouds.frag g_CloudsSamplesPS -DSAMPLES)
+shaderapi_compute(lamps_vert lamps.vert g_LampsVS)
+shaderapi_compute(lamps_frag lamps.frag g_LampsPS)
+add_custom_command(OUTPUT ${SHADERAPI_GEN}/lamps_vert.h APPEND DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/shaders/lamps.glsl)
+add_custom_command(OUTPUT ${SHADERAPI_GEN}/lamps_frag.h APPEND DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/shaders/lamps.glsl)
+shaderapi_compute(lamps_keep_comp lamps_keep.comp g_LampsKeepCS)
+shaderapi_compute(lamp_shadow_comp lamp_shadow.comp g_LampShadowCS)
+shaderapi_compute(glow_walls_vert glow_walls.vert g_GlowWallsVS)
+shaderapi_compute(glow_walls_frag glow_walls.frag g_GlowWallsPS)
+add_custom_command(OUTPUT ${SHADERAPI_GEN}/glow_walls_vert.h APPEND DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/shaders/glow_walls.glsl)
+add_custom_command(OUTPUT ${SHADERAPI_GEN}/glow_walls_frag.h APPEND DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/shaders/glow_walls.glsl)
 foreach(kind FACES LINES DOTS)
 	shaderapi_compute(marks_${kind}_vert marks.vert g_Marks${kind}VS -D${kind})
 	shaderapi_compute(marks_${kind}_frag marks.frag g_Marks${kind}PS -D${kind})

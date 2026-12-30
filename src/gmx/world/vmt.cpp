@@ -125,6 +125,29 @@ namespace gmx::world
 		return value;
 	}
 
+	std::optional<std::array<float, 3>> Vmt::Colour(std::string_view key) const
+	{
+		auto value = Get(key);
+		if (!value)
+			return std::nullopt;
+		auto text = *value;
+		const float by = text.find('{') != std::string_view::npos ? 1.0f / 255.0f : 1.0f;
+		std::array<float, 3> read{};
+		for (auto& channel : read)
+		{
+			auto start = text.find_first_of("0123456789.");
+			if (start == std::string_view::npos)
+				return std::nullopt;
+			text.remove_prefix(start);
+			auto [end, error] = std::from_chars(text.data(), text.data() + text.size(), channel);
+			if (error != std::errc{})
+				return std::nullopt;
+			text.remove_prefix(static_cast<std::size_t>(end - text.data()));
+			channel *= by;
+		}
+		return read;
+	}
+
 	bool Vmt::Flag(std::string_view key) const
 	{
 		auto value = Number(key);
@@ -140,6 +163,7 @@ namespace gmx::world
 		out.shader = Lower(tokens[0]);
 		std::map<std::string, std::map<std::string, std::string, std::less<>>, std::less<>> blocks;
 		ReadBlock(tokens, 2, out.parameters, &blocks);
+		out.proxies = blocks.contains("proxies");
 		for (const auto& [name, block] : blocks)
 		{
 			if (!IsForThisDirectX(name))

@@ -15,6 +15,7 @@ add_library(gmx_level STATIC
 	gmx/level/plant_index.cpp
 	gmx/level/recipes.cpp
 	gmx/level/surface_patches.cpp
+	gmx/level/glow_walls.cpp
 	gmx/level/sweeps.cpp
 	gmx/log.cpp
 	gmx/math/transform.cpp
@@ -27,10 +28,12 @@ add_library(gmx_level STATIC
 	gmx/world/air_light.cpp
 	gmx/world/sky_cube.cpp
 	gmx/world/atmosphere.cpp
+	gmx/world/glow.cpp
 	gmx/world/ground_look.cpp
 	gmx/world/heavens.cpp
 	gmx/world/land_bend.cpp
 	gmx/world/keyvalue_text.cpp
+	gmx/world/lamp_light.cpp
 	gmx/world/mesh_trace.cpp
 	gmx/world/model_lighting.cpp
 	gmx/world/pakfile.cpp
@@ -81,6 +84,12 @@ if(WIN32)
 		gmx/client/land_look.cpp
 		gmx/client/level_renderer.cpp
 		gmx/client/level_view.cpp
+		gmx/client/lamp_heads.cpp
+		gmx/client/lamp_shadows.cpp
+		gmx/client/lamps.cpp
+		gmx/client/light_above.cpp
+		gmx/client/light_switches.cpp
+		gmx/client/near_lamps.cpp
 		gmx/client/plants.cpp
 		gmx/client/render_space.cpp
 		gmx/client/render_thread.cpp
@@ -121,6 +130,8 @@ add_library(gmx STATIC
 	gmx/lua/coordinate_enums_patch.cpp
 	gmx/lua/editor_play.cpp
 	gmx/lua/gmx_table.cpp
+	gmx/lua/light_proxy.cpp
+	gmx/lua/light_sensor.cpp
 	gmx/lua/lua_calls_patch.cpp
 	gmx/lua/matrix_library.cpp
 	gmx/lua/menu_status_patch.cpp

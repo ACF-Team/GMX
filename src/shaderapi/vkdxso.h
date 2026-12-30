@@ -42,6 +42,9 @@ struct DxsoVariant_t
 	uint32_t psReads = 0;				// vs: what a native ps reads that the vs doesn't write, written as zero
 	uint32_t air = 0;					// GMX_AIR_BY_PIXEL (ps) or GMX_AIR_BY_VERTEX (both) with an atmosphere's haze
 	uint32_t plants = 0;				// ps: the target's samples for plants, which blend from one level of detail into the next
+	uint32_t glow = 0;					// native ps: GMX_GLOW_MASK or GMX_GLOW_FAR for one that glows
+	uint32_t lamps = 0;					// native: 1 for one the lamps light, 2 for a street. Others: 1 + the sampler a lookup by a place in
+										// the frame gets their light there from
 };
 
 // Bindings and locations the translator and the pipeline code agree on
@@ -54,7 +57,7 @@ enum
 	DXSO_BINDING_VS_SAMPLERS = 19,		// 4 of them
 	DXSO_BINDING_GMX_SUN = 23,			// GmxSun_t
 	DXSO_BINDING_GMX_SUN_CASCADES = 24,	// GMX_SUN_CASCADES of them, depth compared
-	DXSO_BINDING_GMX_GROUND = 28,		// GmxGroundConstants
+	DXSO_BINDING_GMX_GROUND = 28,		// GmxGroundConstants, or GmxGlowConstants for what glows
 	DXSO_BINDING_GMX_AIR = 29,			// the light of the air in front of a place in the view, and what it leaves of what's behind
 	DXSO_BINDING_GMX_SKY = 31,			// the sky around the eye
 	DXSO_BINDING_COUNT = 32,
@@ -64,6 +67,21 @@ enum
 
 // Specialization constant of a native ps that's 1 with an atmosphere's haze
 #define DXSO_CONSTANT_AIR 100
+
+// Specialization constant of a native ps for how it glows
+#define DXSO_CONSTANT_GLOW 101
+
+// Specialization constant of a native shader that's 1 where lamps light it, 2 for a street
+#define DXSO_CONSTANT_LAMPS 102
+
+enum
+{
+	GMX_GLOW_MASK = 1,			// by the texture at GMX_GLOW_SAMPLER
+	GMX_GLOW_FAR,				// as gmx/lod_flat, by the materials in its texels
+};
+
+// Where the glow's mask is bound. LightmappedGeneric has nothing of its own there
+#define GMX_GLOW_SAMPLER 10
 
 // Where haze is looked up
 enum
@@ -96,6 +114,30 @@ struct GmxSun_t
 	float quality[4];			// x 1 / the cascades' resolution, y the taps each lookup takes, z the cascades drawn, w how much of one's side goes over into the next
 	float sky[4];				// rgb the sky's light on a surface facing up, w 1 where it's in place of the lightmaps
 	float ground[4];			// rgb the light on one facing down
+};
+
+// The first GMX_LAMP_NEAR of them know which way their light comes from
+#define GMX_LAMP_SQUARES 9
+#define GMX_LAMP_NEAR 3
+// Lamps with a shadow map, and how wide one is
+#define GMX_LAMP_SHADOWS 8
+#define GMX_LAMP_SHADOW_TEXELS 1024
+
+// Where the map of the lamps' light is, std140. gmx_lamps.slang's, in the second descriptor set
+struct GmxLamps_t
+{
+	float squares[GMX_LAMP_SQUARES][4];	// xy where the frame's middle is on the square, z 1 / how wide it is, w how wide the first is over that
+	float middle[4];			// xy what they're round, z the frame's height over the map's middle, w how wide a pixel is one unit ahead, in
+								// the first one's texels
+	int first[4];				// x the finest square that's up to date, y 1 while lamps along streets are lit, z how many of the lamps there are
+	float round[4];				// xy the middle of what those light, z how far from it, squared
+	float lamps[GMX_LAMP_SHADOWS][6][4];	// the ones with shadows, by GmxLampKind's names.
+								// xyz where its light is, w how bright it is.
+								// constant, linear, quadratic, cap.
+								// fadeFrom, fadeTo, inner, outer.
+								// exponent, ahead, down, behind.
+								// xy which way its front is, z how high it is over the ground, w how much its shadows show.
+								// x the tangent its map goes to, y how far down it goes, z how wide its light is
 };
 
 // Where a VS output / PS input with this semantic lives, so vs 2.0 and 3.0 link the same way

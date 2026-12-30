@@ -1,0 +1,81 @@
+#version 460
+// What lamps.frag added up, made into what gmx_lamps.slang reads, once for each place that comes into a square
+
+layout( local_size_x = 8, local_size_y = 8 ) in;
+
+layout( set = 0, binding = 0, rgba16f ) uniform readonly image2D light;
+layout( set = 0, binding = 1, rgba16f ) uniform readonly image2D from;
+layout( set = 0, binding = 2, rg32f ) uniform readonly image2D high;
+layout( set = 0, binding = 3, rgba16f ) uniform writeonly image2DArray keptLight;
+layout( set = 0, binding = 4, rgba16f ) uniform writeonly image2DArray keptFrom;
+layout( set = 0, binding = 5, rg32f ) uniform writeonly image2DArray keptHigh;
+
+layout( push_constant ) uniform Constants
+{
+	ivec2 to;		// where on the square, which goes round
+	ivec2 size;
+	ivec2 start;	// of its sums
+	int square;
+	int far;
+	float slack;	// how much higher than the lamps, for the hills in a texel
+	float brightest;	// lamp's light right under it
+};
+
+const vec3 LUMINANCE = vec3( 0.2126, 0.7152, 0.0722 );
+// gmx_lamps.slang's GMX_LAMP_HEIGHT
+const float HEIGHT = 64.0;
+
+void main()
+{
+	const ivec2 call = ivec2( gl_GlobalInvocationID.xy );
+	if ( any( greaterThanEqual( call, size ) ) )
+		return;
+	// a texel more on every side was drawn
+	const ivec2 at = start + call;
+	const ivec3 into = ivec3( ( to + call ) & ( imageSize( keptLight ).xy - 1 ), square );
+	vec4 here = imageLoad( light, at );
+	vec4 ways = imageLoad( from, at );
+	vec2 heights = imageLoad( high, at ).xy;
+	float bright = dot( here.rgb, LUMINANCE );
+	// many together aren't more than half again as bright as one
+	const float more = bright / brightest - 1.0;
+	if ( more > 0.0 )
+		here.rgb *= ( 1.5 - 0.5 * exp( -2.0 * more ) ) / ( 1.0 + more );
+	if ( bright < 1e-5 )
+	{
+		// dark, but its light and its neighbours' are read as one
+		vec4 all = vec4( 0.0 );
+		ways = vec4( 0.0 );
+		heights = vec2( 0.0 );
+		for ( int i = 0; i < 9; i++ )
+		{
+			const ivec2 beside = at + ivec2( i % 3, i / 3 ) - 1;
+			all += imageLoad( light, beside );
+			ways += imageLoad( from, beside );
+			heights += imageLoad( high, beside ).xy;
+		}
+		here.a = all.a;
+		bright = dot( all.rgb, LUMINANCE );
+	}
+	if ( bright < 1e-5 )
+	{
+		imageStore( keptLight, into, vec4( 0.0 ) );
+		if ( far == 0 )
+		{
+			imageStore( keptFrom, into, vec4( 0.0 ) );
+			imageStore( keptHigh, into, vec4( 0.0, 1.0, 0.0, 0.0 ) );
+		}
+		return;
+	}
+	const float foot = heights.x / bright, over = heights.y / bright, aside = here.a / bright;
+	if ( far != 0 )
+	{
+		imageStore( keptLight, into, vec4( here.rgb, ( foot + over + slack ) / HEIGHT ) );
+		return;
+	}
+	// without how it falls to the side, which goes by height
+	const float t = min( aside * aside, 500.0 ), falls = min( 1.0, 8.0 / ( 1.0 + t ) ) / ( 1.0 + t );
+	imageStore( keptLight, into, vec4( min( here.rgb / falls, vec3( 6e4 ) ), t ) );
+	imageStore( keptFrom, into, ways / bright );
+	imageStore( keptHigh, into, vec4( foot, 1.0 / over, 0.0, 0.0 ) );
+}

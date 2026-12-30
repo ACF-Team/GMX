@@ -1,5 +1,68 @@
 // Water's surface over what's under it (vkwater.cpp). In HLSL and not GLSL: glslang takes it too, and it's what shaders for the
-// game are written in
+// game are written in.
+// An artist's own look comes after the first part, which is all it knows of. What's in that part stays as it is: a map's shader is
+// compiled with it on each player's machine, years later too. More can be added
+
+#define GMX_WATER 1
+
+// What there is to know of the water at a pixel. Lengths are in units, colours are linear and 1 is as bright as the screen gets
+struct Water
+{
+	float3 toEye;		// one unit long, as the others here are
+	float3 up;
+	float3 normal;		// with its ripples
+	float3 surface;		// and without
+	float3 flow;		// which way it goes, units a second
+	float rough;		// how steep the slopes are that are too small to see here
+	float away;			// from the eye
+	float depth;		// straight down to what's under it, and 0 where that comes up through it
+	float edge;			// 0 there, 1 from $gmx_wateredge on
+	float foam;			// how much of it the usual foam covers
+	float time;			// in seconds
+	float2 pixel;		// on the screen
+	float2 screen;		// the same, 0 to 1 across the view
+	float3 sun;			// the way to it
+	float3 sunlight;	// on something that faces it, less in a shadow
+	float3 light;		// on something flat, the sky's too
+	float3 color;		// the material's
+	float3 clear;
+	float3 tint;
+	float3 foamColor;
+	float reflection;
+	float glint;
+};
+
+// What's under it, moved as that normal bends it, and how deep it is there
+float3 Behind( Water w, float3 normal );
+float DepthBehind( Water w, float3 normal );
+// What it mirrors with that normal: what's on the screen, else the sky
+float3 Mirrored( Water w, float3 normal );
+// How much of what gets to the eye it mirrors, and not lets through
+float Fresnel( Water w, float3 normal );
+float3 Sky( float3 way );
+// The air between the eye and the water, over a colour of its own. What's behind it and what it mirrors have it already
+float3 Hazed( Water w, float3 color );
+// Where a texture is that goes once over so many units, lying on the water. It stays where it is as the eye moves
+float2 Tile( Water w, float wide );
+// The usual look, for one that only changes some of it
+float4 Usual( Water w );
+
+// The material's $basetexture, $texture1 to $texture3, and $c0_x to $c3_w
+[[vk::binding( 15 )]] Texture2D basetexture;
+[[vk::binding( 16 )]] Texture2D texture1;
+[[vk::binding( 17 )]] Texture2D texture2;
+[[vk::binding( 18 )]] Texture2D texture3;
+static float4 c0, c1, c2, c3;
+[[vk::binding( 25 )]] SamplerState wrapped;
+
+float4 tex2D( Texture2D from, float2 at ) { return from.Sample( wrapped, at ); }
+float4 tex2Dlod( Texture2D from, float4 at ) { return from.SampleLevel( wrapped, at.xy, at.w ); }
+float4 tex2Dbias( Texture2D from, float4 at ) { return from.SampleBias( wrapped, at.xy, at.w ); }
+float4 tex2Dgrad( Texture2D from, float2 at, float2 x, float2 y ) { return from.SampleGrad( wrapped, at, x, y ); }
+
+#ifdef ARTIST
+//ARTIST
+#endif
 
 struct SunAt
 {
@@ -26,7 +89,7 @@ struct SunAt
 	float4 view_ground[3];	// two ways along flat water and up from it, w where the eye is in the frame
 	float4 view_surface;	// x how high the water is over the eye
 	float4 view_depthRow;
-	float4 view_quality;	// x how many steps the way to what it mirrors on the screen is gone in at most, 0 for none
+	float4 view_quality;	// x how many steps the way to what it mirrors on the screen is gone in at most, 0 for none, y what the engine's mirror is to be multiplied by
 	float4 view_air, view_airPixel, view_airRay, view_airVolume;	// vkdxso.h's DxsoState_t's
 	float4 view_airShell[2], view_airLand[2], view_airSky[3], view_airWorld[3];
 	float4 view_bend[5];
@@ -45,6 +108,8 @@ struct SunAt
 	float4 water_ripple[4];	// a size of ripples: from units to its texture turned, and where the view's origin is in it
 	float4 water_foamAt;
 	int4 water_has;			// what of its textures there is
+	float4 water_numbers[4];	// $c0_x to $c3_w
+	float4 water_places;	// which of the ground's squares, SQUARE wide, the view's origin is in, and where in it
 };
 
 #ifdef VERTEX
@@ -93,7 +158,7 @@ Out main( uint vertex : SV_VertexID, [[vk::location( 0 )]] float4 square : TEXCO
 // Foam, once, and it repeats: threads of it around holes of a few sizes. There's foam where it's over a number, less the higher
 // that is. g is a slow noise for how much there is
 
-[[vk::binding( 18 )]] [[spv::format_rgba8]] RWTexture2D<float4> foamMade;
+[[vk::binding( 23 )]] [[spv::format_rgba8]] RWTexture2D<float4> foamMade;
 
 float2 Random( int2 cell, int cells, uint seed )
 {
@@ -169,19 +234,20 @@ void main( uint3 at : SV_DispatchThreadID )
 [[vk::binding( 11 )]] Texture2D normals;
 [[vk::binding( 12 )]] Texture2D moreNormals;
 [[vk::binding( 13 )]] Texture2D foams;
+[[vk::binding( 14 )]] Texture2D mirrorView;		// the engine's, upside down
 // Half as big: what's drawn over the water times how much of it there is where that isn't the sky, w that much, and the nearest of it
-[[vk::binding( 14 )]] Texture2D mirror;
-[[vk::binding( 15 )]] Texture2D<float> mirrorNearness;
+[[vk::binding( 19 )]] Texture2D mirror;
+[[vk::binding( 20 )]] Texture2D<float> mirrorNearness;
 // And all that isn't the sky, the same way
-[[vk::binding( 16 )]] Texture2D soft;
-[[vk::binding( 20 )]] SamplerState wrapped;
-[[vk::binding( 21 )]] SamplerState clamped;
-[[vk::binding( 22 )]] SamplerState aroundOnce;
-[[vk::binding( 23 )]] SamplerComparisonState compared;
+[[vk::binding( 21 )]] Texture2D soft;
+[[vk::binding( 26 )]] SamplerState clamped;
+[[vk::binding( 27 )]] SamplerState aroundOnce;
+[[vk::binding( 28 )]] SamplerComparisonState compared;
 
 static const float PI = 3.14159265;
 // How wide a unit of water blurs what's under it
 static const float SOFTENS = 0.03;
+static const float SQUARE = 4096.0;
 
 float Grain( float2 pixel )
 {
@@ -210,7 +276,7 @@ float2 WayAhead( float2 pixel )
 
 #ifdef MIRROR_LESS
 
-[[vk::binding( 17 )]] [[spv::format_r32f]] RWTexture2D<float> mirrorNearnessMade;
+[[vk::binding( 22 )]] [[spv::format_r32f]] RWTexture2D<float> mirrorNearnessMade;
 
 // The nearest of four, and of what's left over at an odd edge
 [numthreads( 8, 8, 1 )]
@@ -233,9 +299,9 @@ void main( uint3 at : SV_DispatchThreadID )
 
 #elif defined( MIRROR )
 
-[[vk::binding( 17 )]] [[spv::format_r32f]] RWTexture2D<float> mirrorNearnessMade;
-[[vk::binding( 18 )]] [[spv::format_rgba16f]] RWTexture2D<float4> mirrorMade;
-[[vk::binding( 19 )]] [[spv::format_rgba16f]] RWTexture2D<float4> softMade;
+[[vk::binding( 22 )]] [[spv::format_r32f]] RWTexture2D<float> mirrorNearnessMade;
+[[vk::binding( 23 )]] [[spv::format_rgba16f]] RWTexture2D<float4> mirrorMade;
+[[vk::binding( 24 )]] [[spv::format_rgba16f]] RWTexture2D<float4> softMade;
 
 [numthreads( 8, 8, 1 )]
 void main( uint3 at : SV_DispatchThreadID )
@@ -293,7 +359,7 @@ float3 BehindAt( float2 pixel, float blur )
 		const float4 blurred = soft.SampleLevel( clamped, at, level - 1.0 );
 		color = lerp( color, blurred.rgb / max( blurred.a, 1e-3 ), min( level, 1.0 ) );
 	}
-	return color;
+	return color / view_light.x;
 }
 
 //-----------------------------------------------------------------------------
@@ -362,7 +428,7 @@ Air AirTo( float2 pixel, float ahead )
 	uint w, h, d;
 	airLights.GetDimensions( w, h, d );
 	const float3 size = float3( w, h, d ), at = ( float3( saturate( ray * view_airRay.xy + view_airRay.zw ) * ( size.xy - 1.0 ), i + f ) + 0.5 ) / size;
-	air.light = airLights.SampleLevel( clamped, at, 0.0 ).rgb * view_light.x;
+	air.light = airLights.SampleLevel( clamped, at, 0.0 ).rgb;
 	air.left = airLefts.SampleLevel( clamped, at, 0.0 ).rgb;
 	const float3 way = float3( ray, 1.0 ) * ahead;
 	air.share = smoothstep( 0.7, 1.0, way.z * view_airSky[0].w );
@@ -374,7 +440,7 @@ Air AirTo( float2 pixel, float ahead )
 	if ( air.share > 0.0 )
 	{
 		const float3 on = normalize( way );
-		air.gone = AirAround( dot( view_airSky[0].xyz, on ), dot( view_airSky[1].xyz, on ), dot( view_airSky[2].xyz, on ) ) * view_light.x;
+		air.gone = AirAround( dot( view_airSky[0].xyz, on ), dot( view_airSky[1].xyz, on ), dot( view_airSky[2].xyz, on ) );
 	}
 	return air;
 }
@@ -516,8 +582,8 @@ float FoamAt( float2 place, float deep )
 float3 SkyAt( float3 way )
 {
 	if ( !HasAir() )
-		return lerp( float3( 0.45, 0.58, 0.72 ), float3( 0.16, 0.3, 0.55 ), saturate( dot( way, view_ground[2].xyz ) ) ) * view_light.x;
-	return AirAround( dot( view_airWorld[0].xyz, way ), dot( view_airWorld[1].xyz, way ), max( dot( view_airWorld[2].xyz, way ), 0.01 ) ) * view_light.x;
+		return lerp( float3( 0.45, 0.58, 0.72 ), float3( 0.16, 0.3, 0.55 ), saturate( dot( way, view_ground[2].xyz ) ) );
+	return AirAround( dot( view_airWorld[0].xyz, way ), dot( view_airWorld[1].xyz, way ), max( dot( view_airWorld[2].xyz, way ), 0.01 ) );
 }
 
 // How far along the way from start to stop, both pixels, the screen has something. Nearness goes evenly from one to the other's.
@@ -584,7 +650,110 @@ float4 ScreenAt( float3 from, float3 way, float rough )
 	// the further from the water, the more blurred by slopes that aren't seen
 	const float far = ( ray - from.z ) / ray, blur = max( rough * far / view_up.w * view_port.w, apart * s );
 	const float2 inward = min( at - low, high - at ) / view_port.zw;
-	return mirror.SampleLevel( clamped, ( at - low ) * view_middle.zw, log2( max( blur * 0.5, 1.0 ) ) ) * ( close * saturate( inward.x * 12.0 ) * saturate( inward.y * 12.0 ) );
+	return mirror.SampleLevel( clamped, ( at - low ) * view_middle.zw, log2( max( blur * 0.5, 1.0 ) ) ) * ( close * saturate( inward.x * 12.0 ) * saturate( inward.y * 12.0 ) / float4( view_light.xxx, 1.0 ) );
+}
+
+//-----------------------------------------------------------------------------
+// What an artist's look can ask
+//-----------------------------------------------------------------------------
+// The pixel's own, for what doesn't take a place
+static float3 its_place;
+static float its_ahead;
+static Air its_air;
+
+// How deep something is under the water's surface at the pixel, when it's seen through another one
+float DepthAt( float2 pixel, float nearness, float grazing )
+{
+	return max( ( 1.0 / max( nearness, 1e-7 ) / its_ahead - 1.0 ) * length( its_place ) * grazing, 0.0 );
+}
+
+// Where what's under it is seen, with that normal
+float2 Bent( Water w, float3 normal )
+{
+	const float pixels = 0.5 * view_port.w / view_up.w / its_ahead;
+	const float2 bend = InView( normal - w.up ).xy * float2( 1.0, -1.0 ) * ( pixels * water_ripples.w * min( w.depth, 96.0 ) * 0.25 );
+	// not something in front of the water
+	return NearnessAt( int2( w.pixel + bend ), 0 ) * its_ahead < 1.0 && dot( bend, bend ) > 0.25 ? w.pixel + bend : w.pixel;
+}
+
+float DepthBehind( Water w, float3 normal )
+{
+	const float2 at = Bent( w, normal );
+	return all( at == w.pixel ) ? w.depth : DepthAt( at, NearnessAt( int2( at ), 0 ), saturate( dot( w.toEye, w.up ) ) );
+}
+
+float3 Behind( Water w, float3 normal )
+{
+	return BehindAt( Bent( w, normal ), DepthBehind( w, normal ) * SOFTENS * 0.5 * view_port.w / view_up.w / its_ahead );
+}
+
+float Fresnel( Water w, float3 normal )
+{
+	// slopes too small to see make it less even at a flat angle: E. Bruneton, 2010
+	return 0.02 + 0.98 * pow( 1.0 - saturate( dot( w.toEye, normal ) ), 5.0 * exp( -2.69 * w.rough ) ) / ( 1.0 + 10.0 * pow( w.rough, 1.5 ) );
+}
+
+float3 Sky( float3 way )
+{
+	return SkyAt( normalize( way ) );
+}
+
+float3 Hazed( Water w, float3 color )
+{
+	return Over( its_air, color );
+}
+
+float3 Mirrored( Water w, float3 normal )
+{
+	// the engine's is hazed, and has the sky in it
+	if ( water_has.w != 0 )
+	{
+		const float2 at = w.screen + InView( normal - w.up ).xy * 0.5 / float2( view_across.w, view_up.w ) * float2( 1.0, -1.0 );
+		return mirrorView.SampleLevel( clamped, float2( at.x, 1.0 - at.y ), 0.0 ).rgb * view_quality.y / view_light.x;
+	}
+	// slopes that aren't seen face the eye more often than not
+	float3 way = reflect( -w.toEye, normalize( normal + w.toEye * w.rough * 0.3 ) );
+	way = normalize( way + w.up * max( 0.02 - dot( way, w.up ), 0.0 ) );
+	const float3 sky = Over( its_air, 0.5 * ( SkyAt( normalize( way + w.up * w.rough ) ) + SkyAt( normalize( way - w.up * min( w.rough, dot( way, w.up ) * 0.8 ) ) ) ) );
+	if ( view_quality.x <= 0.0 )
+		return sky;
+	const float4 screen = ScreenAt( InView( its_place ), InView( way ), w.rough );
+	return sky * ( 1.0 - screen.w ) + screen.rgb;
+}
+
+float2 Tile( Water w, float wide )
+{
+	// what's lost in dividing, or it would be a little off a long way from the origin, by another little in each square
+	const float squares = SQUARE / wide, lost = mad( -squares, wide, SQUARE ) / wide;
+	const float2 ground = float2( dot( its_place, view_ground[0].xyz ), dot( its_place, view_ground[1].xyz ) );
+	return frac( water_places.xy * frac( squares ) ) + water_places.xy * lost + ( water_places.zw + ground ) / wide;
+}
+
+// The sun in the ripples, seen and not: C. Cox and W. Munk
+float3 Glint( Water w )
+{
+	const float steepness = 0.0006 + w.rough * w.rough * 2.0;
+	const float3 half_ = normalize( w.toEye + w.sun );
+	const float upward = max( dot( half_, w.normal ), 0.05 );
+	const float share = exp( ( 1.0 - 1.0 / ( upward * upward ) ) / steepness ) / ( 4.0 * PI * steepness * max( dot( w.toEye, w.up ), 0.12 ) );
+	const float3 bright = w.sunlight * ( share * w.glint * ( 0.02 + 0.98 * pow( 1.0 - saturate( dot( half_, w.toEye ) ), 5.0 ) ) );
+	return its_air.left * bright / ( 1.0 + bright );
+}
+
+float4 Usual( Water w )
+{
+	// light goes down and comes back up on a way that's bent by the surface, the steeper one of the two
+	const float grazing = saturate( dot( w.toEye, w.up ) ), steep = sqrt( 1.0 - ( 1.0 - grazing * grazing ) / 1.777 );
+	const float2 at = Bent( w, w.normal );
+	const float deep = all( at == w.pixel ) ? w.depth : DepthAt( at, NearnessAt( int2( at ), 0 ), grazing );
+	const float3 through = exp( -deep * ( 1.0 / steep + 0.6 ) / max( w.clear, 1e-3 ) );
+	float3 color = BehindAt( at, deep * SOFTENS * 0.5 * view_port.w / view_up.w / its_ahead ) * through + Over( its_air, w.color * w.light ) * ( 1.0 - through );
+	if ( w.reflection > 0.0 )
+		color = lerp( color, Mirrored( w, w.normal ) * w.tint, saturate( Fresnel( w, w.normal ) * w.reflection ) );
+	if ( w.glint > 0.0 )
+		color += Glint( w ) * max( 1.0 - color, 0.0 );
+	color = lerp( color, Over( its_air, w.foamColor * w.light ), w.foam );
+	return float4( color, max( w.edge, w.foam * smoothstep( 0.0, 0.5, w.depth ) ) );
 }
 
 //-----------------------------------------------------------------------------
@@ -592,85 +761,62 @@ float4 ScreenAt( float3 from, float3 way, float rough )
 //-----------------------------------------------------------------------------
 float4 main( float4 at : SV_Position, float3 place : TEXCOORD0 ) : SV_Target
 {
-	const float2 pixel = at.xy;
-	const float ahead = 1.0 / at.w, away = length( place );
-	const float3 toEye = -place / away, up = view_ground[2].xyz;
-	const float grazing = saturate( dot( toEye, up ) );
+	its_place = place;
+	its_ahead = 1.0 / at.w;
+	its_air = AirTo( at.xy, its_ahead );
+	c0 = water_numbers[0];
+	c1 = water_numbers[1];
+	c2 = water_numbers[2];
+	c3 = water_numbers[3];
 
-	// how much water there is, straight down. Of a pixel with something in front of the water too, what's behind it
-	float nearness = NearnessAt( int2( pixel ), 0 );
+	Water w;
+	w.away = length( place );
+	w.toEye = -place / w.away;
+	w.up = w.surface = view_ground[2].xyz;
+	w.flow = 0.0;
+	w.time = view_light.w;
+	w.pixel = at.xy;
+	w.screen = ( at.xy - view_port.xy ) / view_port.zw;
+	const float grazing = saturate( dot( w.toEye, w.up ) );
+
+	// of a pixel with something in front of the water too, what's behind it
+	float nearness = NearnessAt( int2( at.xy ), 0 );
 #ifdef SAMPLES
 	for ( int k = 1; k < int( view_depths.w ); k++ )
 	{
-		const float other = NearnessAt( int2( pixel ), k );
-		nearness = nearness * ahead > 1.0 || ( other * ahead <= 1.0 && other > nearness ) ? other : nearness;
+		const float other = NearnessAt( int2( at.xy ), k );
+		nearness = nearness * its_ahead > 1.0 || ( other * its_ahead <= 1.0 && other > nearness ) ? other : nearness;
 	}
 #endif
-	const float straight = max( ( 1.0 / max( nearness, 1e-7 ) / ahead - 1.0 ) * away * grazing, 0.0 );
+	w.depth = DepthAt( at.xy, nearness, grazing );
+	w.edge = smoothstep( 0.0, max( water_clear.w, 1e-3 ), w.depth );
 
 	const float2 ground = float2( dot( place, view_ground[0].xyz ), dot( place, view_ground[1].xyz ) );
-	const Ripples ripples = RipplesAt( ground, away, grazing );
-	const float3 normal = normalize( up - view_ground[0].xyz * ripples.slope.x - view_ground[1].xyz * ripples.slope.y );
-	const Air air = AirTo( pixel, ahead );
+	const Ripples ripples = RipplesAt( ground, w.away, grazing );
+	w.normal = normalize( w.up - view_ground[0].xyz * ripples.slope.x - view_ground[1].xyz * ripples.slope.y );
+	w.rough = sqrt( max( ripples.lost, 1e-8 ) );
+	w.foam = FoamAt( ground, w.depth );
 
-	// what's under it, bent by them, and less where there's little water
-	float down = straight;
-	const float pixels = 0.5 * view_port.w / view_up.w / ahead;
-	const float3 whole = BehindAt( pixel, 0.0 );
-	float3 under = BehindAt( pixel, straight * SOFTENS * pixels );
-	const float2 bend = InView( normal - up ).xy * float2( 1.0, -1.0 ) * ( pixels * water_ripples.w * min( straight, 96.0 ) * 0.25 );
-	if ( dot( bend, bend ) > 0.25 )
-	{
-		const float other = NearnessAt( int2( pixel + bend ), 0 );
-		// not something in front of the water
-		if ( other * ahead < 1.0 )
-		{
-			const float2 way = WayAhead( pixel + bend );
-			down = max( ( 1.0 / max( other, 1e-7 ) / ahead - 1.0 ) * away * grazing, 0.0 );
-			under = BehindAt( pixel + bend, down * SOFTENS * pixels );
-		}
-	}
-	const float seen = SunSeen( place + float3( view_ground[0].w, view_ground[1].w, view_ground[2].w ), up, pixel );
-	const float3 light = LightOn( seen ) * view_light.x;
-	// light goes down and comes back up on a way that's bent by the surface, the steeper one of the two
-	const float steep = sqrt( 1.0 - ( 1.0 - grazing * grazing ) / 1.777 );
-	const float3 through = exp( -down * ( 1.0 / steep + 0.6 ) / water_clear.rgb );
-	float3 color = under * through + Over( air, water_color.rgb * light ) * ( 1.0 - through );
+	const float seen = SunSeen( place + float3( view_ground[0].w, view_ground[1].w, view_ground[2].w ), w.up, at.xy );
+	w.sun = sun.direction.xyz;
+	w.sunlight = sun.sky.w == 0.0 ? 0.0 : sun.color.rgb * ( seen * Day( dot( w.up, w.sun ) ).x );
+	w.light = LightOn( seen );
+	w.color = water_color.rgb;
+	w.clear = water_clear.rgb;
+	w.tint = water_tint.rgb;
+	w.foamColor = water_foamColor.rgb;
+	w.reflection = water_color.w;
+	w.glint = water_tint.w;
 
-	// what it mirrors. Slopes too small to see make it less even at a flat angle: E. Bruneton, 2010
-	const float rough = sqrt( max( ripples.lost, 1e-8 ) );
-	const float facing = saturate( dot( toEye, normal ) );
-	const float fresnel = 0.02 + 0.98 * pow( 1.0 - facing, 5.0 * exp( -2.69 * rough ) ) / ( 1.0 + 10.0 * pow( rough, 1.5 ) );
-	float3 way = reflect( -toEye, normalize( normal + toEye * rough * 0.3 ) );
-	way = normalize( way + up * max( 0.02 - dot( way, up ), 0.0 ) );
-	float3 mirrored = Over( air, 0.5 * ( SkyAt( normalize( way + up * rough ) ) + SkyAt( normalize( way - up * min( rough, dot( way, up ) * 0.8 ) ) ) ) );
-	if ( view_quality.x > 0.0 )
-	{
-		const float4 screen = ScreenAt( InView( place ), InView( way ), rough );
-		mirrored = mirrored * ( 1.0 - screen.w ) + screen.rgb;
-	}
-	color = lerp( color, mirrored * water_tint.rgb, saturate( fresnel * water_color.w ) );
-
-	// the sun in the ripples, seen and not: C. Cox and W. Munk
-	if ( sun.sky.w != 0.0 && water_tint.w > 0.0 )
-	{
-		const float steepness = 0.0006 + ripples.lost * 2.0;
-		const float3 half_ = normalize( toEye + sun.direction.xyz );
-		const float upward = max( dot( half_, normal ), 0.05 );
-		const float share = exp( ( 1.0 - 1.0 / ( upward * upward ) ) / steepness ) / ( 4.0 * PI * steepness * max( grazing, 0.12 ) );
-		const float glint = 0.02 + 0.98 * pow( 1.0 - saturate( dot( half_, toEye ) ), 5.0 );
-		const float3 bright = sun.color.rgb * ( share * glint * seen * water_tint.w * Day( sun.direction.z ).x );
-		color += air.left * ( bright / ( 1.0 + bright ) ) * view_light.x * max( 1.0 - color, 0.0 );
-	}
-
-	const float foam = FoamAt( ground, straight );
-	if ( foam > 0.0 )
-		color = lerp( color, Over( air, water_foamColor.rgb * light ), foam );
-
-	// nothing of it where it ends
-	color = lerp( whole, color, max( smoothstep( 0.0, max( water_clear.w, 1e-3 ), straight ), foam * smoothstep( 0.0, 0.5, straight ) ) );
-	color = max( color + ( Grain( pixel ) - 0.5 ) * view_light.z * max( 2.2 * pow( max( color, 0.0 ), 0.545 ), 0.0774 ), 0.0 );
-	return float4( color, 1.0 );
+#ifdef ARTIST
+	const float4 look = Look( w );
+#else
+	const float4 look = Usual( w );
+#endif
+	float3 color = lerp( BehindAt( at.xy, 0.0 ), look.rgb, saturate( look.a ) ) * view_light.x;
+	color += ( Grain( at.xy ) - 0.5 ) * view_light.z * max( 2.2 * pow( max( color, 0.0 ), 0.545 ), 0.0774 );
+	// what isn't a number would stay in the picture
+	return float4( color.r >= 0.0 || color.r < 0.0 ? max( color, 0.0 ) : 0.0, 1.0 );
 }
 
 #endif

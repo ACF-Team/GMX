@@ -973,6 +973,7 @@ private:
 	{
 		VkFormat color, depth;		// no colour for what only goes into the depth buffer
 		uint32_t samples;
+		int shader;
 		VkPipeline pipeline;
 	};
 	static const uint32_t WATER_NEARNESS_LEVELS = 6;
@@ -999,8 +1000,9 @@ private:
 	void ShutdownWater();
 	WaterBehind_t *WaterBehind( const VkFormatInfo_t *pInfo, uint32_t w, uint32_t h );
 	void FreeWaterBehind( WaterBehind_t &behind );
-	VkPipeline WaterPipeline( VkFormat color, VkFormat depth, bool bStencil, uint32_t nSamples );
-	void PushWater( const VkDescriptorBufferInfo &view, const VkDescriptorBufferInfo &material, const WaterBehind_t &behind, bool bAir, CVkTexture *const *ppCascades, CVkTexture *const *ppTextures );
+	VkPipeline WaterPipeline( VkFormat color, VkFormat depth, uint32_t nSamples, int nShader );
+	VkPipeline MakeWaterPipeline( VkFormat color, VkFormat depth, uint32_t nSamples, const uint32_t *pCode, size_t nSize );
+	void PushWater( const VkDescriptorBufferInfo &view, const VkDescriptorBufferInfo &material, const WaterBehind_t &behind, bool bAir, CVkTexture *const *ppCascades, CVkTexture *const *ppTextures, uint32_t nAsTheyAre );
 	void PushWaterMirror( const VkDescriptorBufferInfo &view, const WaterBehind_t &behind, uint32_t nLevel );
 	bool m_bWaterTried = false;
 	AirImage_t m_WaterFoam = {};
@@ -1009,6 +1011,7 @@ private:
 	VkPipelineLayout m_WaterLayout = VK_NULL_HANDLE;
 	VkSampler m_WaterSampler[2] = {};		// going on past its edges, and not
 	CUtlVector<WaterPipeline_t> m_WaterPipelines;
+	std::mutex m_WaterPipelineMutex;		// what their pipelines are, and adding one
 	WaterBehind_t m_WaterBehind[4] = {};
 	bool m_bViewRow = false;
 	float m_ViewRow[12] = {};		// the view matrix, its rows

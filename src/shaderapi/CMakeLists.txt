@@ -128,6 +128,8 @@ add_library(gmx_shaderapi SHARED
 	vkair.cpp
 	vkclouds.cpp
 	vkwater.cpp
+	vkwatershader.cpp
+	watertext.cpp
 	vkcache.cpp
 	vknative.cpp
 	vkdxso.cpp
@@ -210,7 +212,12 @@ shaderapi_compute(clouds_keep_samples_comp clouds_keep.comp g_CloudsKeepSamplesC
 shaderapi_compute(clouds_shadow_comp clouds_shadow.comp g_CloudsShadowCS)
 shaderapi_compute(clouds_frag clouds.frag g_CloudsPS)
 shaderapi_compute(clouds_samples_frag clouds.frag g_CloudsSamplesPS -DSAMPLES)
-# HLSL
+# HLSL, and its text for the looks artists make
+add_custom_command(OUTPUT ${SHADERAPI_GEN}/water_text.h
+	COMMAND ${CMAKE_COMMAND} "-DOUT=${SHADERAPI_GEN}/water_text.h" "-DFILES=${CMAKE_CURRENT_SOURCE_DIR}/shaders/water.hlsl" -DNAMESPACE=gmx::water -P ${PROJECT_SOURCE_DIR}/cmake/Embed.cmake
+	DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/shaders/water.hlsl ${PROJECT_SOURCE_DIR}/cmake/Embed.cmake
+	VERBATIM)
+target_sources(gmx_shaderapi PRIVATE ${SHADERAPI_GEN}/water_text.h)
 function(shaderapi_water name stage variable)
 	set(shader ${CMAKE_CURRENT_SOURCE_DIR}/shaders/water.hlsl)
 	add_custom_command(OUTPUT ${SHADERAPI_GEN}/${name}.h

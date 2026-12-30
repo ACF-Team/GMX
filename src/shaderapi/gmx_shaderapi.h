@@ -311,6 +311,11 @@ enum GmxWaterTexture
 	GMX_WATER_NORMALS,
 	GMX_WATER_MORE_NORMALS,
 	GMX_WATER_FOAM,
+	GMX_WATER_MIRROR,			// what the engine draws of what it mirrors, for one that's to have that and not the screen's
+	GMX_WATER_BASE,				// an artist's look's
+	GMX_WATER_TEXTURE1,
+	GMX_WATER_TEXTURE2,
+	GMX_WATER_TEXTURE3,
 	GMX_WATER_TEXTURES
 };
 
@@ -329,6 +334,9 @@ struct GmxWaterLook
 	float foamMore[4];			// how deep it is where that ends, how many units wide its texture is
 	float spare[2][4];
 	long long textures[GMX_WATER_TEXTURES];	// the material system's handles, 0 for none
+	float constants[4][4];		// an artist's look's, $c0_x to $c3_w
+	unsigned int asTheyAre;		// a bit for each texture that isn't of colours
+	int shader;					// MakeWaterShader's, 0 for the usual look
 };
 static_assert( offsetof( GmxWaterLook, textures ) == GMX_WATER_NUMBERS * 16, "water.hlsl's Material" );
 
@@ -478,6 +486,10 @@ public:
 
 	// gmx_water_quality, the player's choice: 0 the game's own, 1 it mirrors the sky alone, 2 and what's on the screen
 	virtual int WaterQuality() = 0;
+	// Main thread: an artist's own look for water from its text, name is what errors call it. The same number for the same text.
+	// It's compiled aside, and until that's done, or when it can't be, water has the usual look. What's wrong with it goes to
+	// the console
+	virtual int MakeWaterShader( const char *name, const char *text ) = 0;
 	// Render thread, in order with the drawing, once all that isn't see-through is drawn and before the clouds: water's
 	// surface, seen from over it. The rest as for DrawAirSky
 	virtual void DrawWater( const GmxWater &water, const float *view, const float *projection, float scale ) = 0;

@@ -22,6 +22,9 @@ namespace gmx::client
 		constexpr int FogLinear = 1;
 		constexpr int FogLinearBelowFogZ = 2;
 
+		/// The game's own that has $reflecttexture and no $refracttexture: the engine draws a reflection for it and nothing else
+		constexpr const char* MirrorMaterial = "dev/ocean";
+
 		template <class Fn>
 		Fn Virtual(void* object, int slot)
 		{
@@ -94,6 +97,8 @@ namespace gmx::client
 			Slots slots;
 			void* materials = nullptr;
 			std::map<std::string, WaterMaterial, std::less<>> known;
+			/// The view's water is one GMX draws, the engine only draws what it mirrors
+			bool onlyMirrored = false;
 		};
 
 		State& Current()
@@ -141,9 +146,16 @@ namespace gmx::client
 		bool SeenFrom(const math::Vector3d& eye, engine::ViewWater& out)
 		{
 			auto water = SeaSeenFrom(eye, Frame());
-			// drawn without the engine's help from over it
-			if (water && !water->eyeIn && DrawsWater())
-				return false;
+			Current().onlyMirrored = false;
+			if (void* top = water && !water->eyeIn ? Material(water->material, "World textures").material : nullptr; DrawsWater(top))
+			{
+				// drawn without the engine's help from over it, but for a mirror
+				void* mirror = MirrorsExactly(top) && SeaMaybeInView(eye, Frame()) ? Material(MirrorMaterial, "Other textures").material : nullptr;
+				Current().onlyMirrored = mirror != nullptr;
+				// the eye is always near enough to it
+				out = {water->id, false, 0.0f, static_cast<float>(water->height), mirror};
+				return mirror != nullptr;
+			}
 			// the engine draws a reflection for any water it's told of that's near enough or $forceexpensive
 			if (!water || (!water->eyeIn && (!SeaMaybeInView(eye, Frame()) || (HasAir() && SeaMirrorsSky(eye, Frame()) >= 1.0))))
 				return false;
@@ -164,7 +176,7 @@ namespace gmx::client
 				return;
 			Virtual<void (*)(void*)>(context, slots.beginRender)(context);
 			const auto* material = water ? &Seen(water->material, !eyeAbove) : nullptr;
-			if (material && material->fog.enabled)
+			if (material && material->fog.enabled && !(eyeAbove && state.onlyMirrored))
 			{
 				Virtual<void (*)(void*, float)>(context, slots.setFogZ)(context, static_cast<float>(water->height));
 				Virtual<void (*)(void*, int)>(context, slots.fogMode)(context, eyeAbove ? FogLinearBelowFogZ : FogLinear);
@@ -180,7 +192,8 @@ namespace gmx::client
 
 		bool BoxIn(int id, const math::Vector3d& mins, const math::Vector3d& maxs)
 		{
-			return BoxInSea(id, mins, maxs, Frame());
+			// what's under it is drawn with the rest
+			return !Current().onlyMirrored && BoxInSea(id, mins, maxs, Frame());
 		}
 	}
 

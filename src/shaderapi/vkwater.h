@@ -26,6 +26,8 @@ struct WaterMaterial_t
 	float ripples[GMX_WATER_RIPPLES][4];
 	float foam[4];
 	int has[4];
+	float constants[4][4];
+	float places[4];
 };
 
 // A corner of a square of it

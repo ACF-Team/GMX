@@ -2666,7 +2666,7 @@ namespace gmx::client
 		/// Leaves the water over the nodes drawn in this view to DrawWater, for an eye over it. False for one that isn't
 		bool LeaveWaters(State& state, const math::Vector3d& frame, const math::Vector3d& eye)
 		{
-			if (!DrawsWater() || state.graphics->orthographic)
+			if (state.graphics->orthographic)
 				return false;
 			std::vector<WaterSquare> squares;
 			const auto& ground = state.graphics->ground;
@@ -2674,7 +2674,7 @@ namespace gmx::client
 			{
 				for (const auto& water : ground.nodes[static_cast<std::size_t>(n)].waters)
 				{
-					if (eye.z < water.surface)
+					if (eye.z < water.surface || (!water.underside && !DrawsWater(water.material)))
 						return false;
 					for (const auto& s : water.squares)
 					{
@@ -4728,8 +4728,16 @@ namespace gmx::client
 		std::optional<WaterSide> side;
 		if (((flags & AboveWater) != 0) != ((flags & UnderWater) != 0))
 		{
-			if (auto water = SeaSeenFrom(view, frame))
+			const auto water = SeaSeenFrom(view, frame);
+			if (water)
 				side = WaterSide{water->height, (flags & AboveWater) != 0};
+			// GMX draws the water over what's under it, in the same view
+			if (side && side->above && !(flags & (ReflectionPass | RefractionPass)))
+			{
+				auto* material = WorldMaterial(state, water->material);
+				if (DrawsWater(material) && MirrorsExactly(material))
+					side.reset();
+			}
 		}
 		bool waterView = (flags & (ReflectionPass | RefractionPass)) != 0;
 		// in the water's reflection and refraction, what shows through the seas the view saw. A reflection's eye is under

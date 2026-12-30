@@ -6,6 +6,7 @@
 
 #include "gmx_shaderapi.h"
 #include "vkdevice.h"
+#include "vkwatershader.h"
 #include "hardwareconfig.h"
 #include "vk_mem_alloc.h"
 
@@ -757,6 +758,8 @@ static ConVar gmx_sky_quality( "gmx_sky_quality", "2", FCVAR_ARCHIVE, "Atmospher
 
 static ConVar gmx_water_quality( "gmx_water_quality", "2", FCVAR_ARCHIVE, "Water on GMX maps: 0 the game's own, 1 mirrors the sky, 2 mirrors what's on the screen", true, 0.0f, true, 2.0f );
 
+static ConVar gmx_water_shaders( "gmx_water_shaders", "1", FCVAR_ARCHIVE, "Water can have a map's or an addon's own shader", true, 0.0f, true, 1.0f );
+
 static ConVar gmx_narrow_reflections( "gmx_narrow_reflections", "1", 0, "Only draw the part of a reflection the water shows" );
 
 // How long after something else was drawn with a reflection it can come back in, in seconds
@@ -910,6 +913,11 @@ public:
 	int WaterQuality() override
 	{
 		return gmx_water_quality.GetInt();
+	}
+
+	int MakeWaterShader( const char *name, const char *text ) override
+	{
+		return gmx_water_shaders.GetBool() ? WaterShaderNumber( name, text ) : 0;
 	}
 
 	void DrawWater( const GmxWater &water, const float *view, const float *projection, float scale ) override

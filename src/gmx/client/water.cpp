@@ -79,12 +79,25 @@ namespace gmx::client
 			return slots;
 		}
 
+		/// An artist's own look: $gmx_watershader "x" is data_static/x.txt, a kind of file the game takes from a map and an
+		/// addon
+		struct Shader
+		{
+			std::string text;
+			/// The shader API's number, 0 without one
+			int number = 0;
+			std::chrono::steady_clock::time_point looked;
+		};
+		/// How long until a shader's file is looked at again: what's saved in it shows
+		constexpr auto ShaderLook = std::chrono::milliseconds(500);
+
 		struct State
 		{
 			std::vector<WaterSquare> squares;
 			math::Vector3d frame;
 			/// By name, ITextures a material names in a key the game's shader doesn't know. Null for one that isn't there
 			std::map<std::string, void*, std::less<>> textures;
+			std::map<std::string, Shader, std::less<>> shaders;
 		};
 
 		State& Current()
@@ -115,6 +128,13 @@ namespace gmx::client
 				return value;
 			}
 
+			std::string Text(const char* key) const
+			{
+				auto* var = Find(key);
+				const char* text = var && TypeOf(var) == VarString ? Virtual<const char* (*)(void*)>(var, KnownSlots().varString)(var) : nullptr;
+				return text ? text : "";
+			}
+
 			/// The shader API's handle of the texture's frame, 0 for none
 			long long Texture(const char* key, int frame = 0) const
 			{
@@ -127,19 +147,15 @@ namespace gmx::client
 					texture = Virtual<void* (*)(void*)>(var, slots.varTexture)(var);
 				else if (type == VarString)
 					texture = Named(Virtual<const char* (*)(void*)>(var, slots.varString)(var));
+				return HandleOf(texture, frame);
+			}
+
+			static long long HandleOf(void* texture, int frame = 0)
+			{
+				const auto& slots = KnownSlots();
 				if (!texture || Virtual<bool (*)(void*)>(texture, slots.textureIsError)(texture))
 					return 0;
 				return Virtual<long long (*)(void*, int, int)>(texture, slots.textureHandle)(texture, frame, 0);
-			}
-
-		private:
-			static int TypeOf(void* var) { return *(static_cast<const unsigned char*>(var) + KnownSlots().varType) & 15; }
-
-			void* Find(const char* key) const
-			{
-				bool found = false;
-				auto* var = Virtual<void* (*)(void*, const char*, bool*, bool)>(material_, KnownSlots().findVar)(material_, key, &found, false);
-				return var && found && TypeOf(var) != VarUndefined ? var : nullptr;
 			}
 
 			static void* Named(const char* name)
@@ -157,8 +173,43 @@ namespace gmx::client
 				return known.emplace(name, texture).first->second;
 			}
 
+		private:
+			static int TypeOf(void* var) { return *(static_cast<const unsigned char*>(var) + KnownSlots().varType) & 15; }
+
+			void* Find(const char* key) const
+			{
+				bool found = false;
+				auto* var = Virtual<void* (*)(void*, const char*, bool*, bool)>(material_, KnownSlots().findVar)(material_, key, &found, false);
+				return var && found && TypeOf(var) != VarUndefined ? var : nullptr;
+			}
+
 			void* material_;
 		};
+
+		int ShaderNamed(const std::string& name)
+		{
+			auto& shader = Current().shaders[name];
+			const auto now = std::chrono::steady_clock::now();
+			if (now - shader.looked < ShaderLook)
+				return shader.number;
+			const bool first = shader.looked == std::chrono::steady_clock::time_point{};
+			shader.looked = now;
+			const auto file = HostNow().ReadFile("data_static/" + name + ".txt");
+			// one that's being saved can't be read, or is still empty
+			if (!file || file->empty())
+			{
+				if (first)
+					Log::Warning("water {}, the usual look instead: no data_static/{}.txt", name, name);
+				return shader.number;
+			}
+			std::string text(file->begin(), file->end());
+			if (first || text != shader.text)
+			{
+				shader.text = std::move(text);
+				shader.number = HostNow().ShaderApi()->MakeWaterShader(name.c_str(), shader.text.c_str());
+			}
+			return shader.number;
+		}
 
 		float Linear(float shown) { return std::pow(std::max(shown, 0.0f), 2.2f); }
 
@@ -177,7 +228,11 @@ namespace gmx::client
 					return *value;
 				return keys.Three(games).value_or(usual);
 			};
-			const auto color = either("$gmx_watercolor", "$fogcolor", {0.08f, 0.19f, 0.2f});
+			constexpr std::array Usual{0.08f, 0.19f, 0.2f};
+			auto color = either("$gmx_watercolor", "$fogcolor", Usual);
+			// the game's shader puts red in for one that isn't there
+			if (color == std::array{1.0f, 0.0f, 0.0f} && !keys.Three("$gmx_watercolor"))
+				color = Usual;
 			put(look.color, linear(color));
 			look.color[3] = keys.Number("$gmx_reflect").value_or(1.0f);
 			if (auto clear = keys.Three("$gmx_waterclear"))
@@ -198,12 +253,34 @@ namespace gmx::client
 			look.tint[3] = keys.Number("$gmx_glint").value_or(1.0f);
 			put(look.foam, linear(keys.Three("$gmx_foamcolor").value_or(std::array{0.9f, 0.95f, 1.0f})));
 			look.foam[3] = keys.Number("$gmx_foam").value_or(1.0f);
-			look.foamMore[0] = 32.0f;
+			look.foamMore[0] = keys.Number("$gmx_foamdepth").value_or(32.0f);
 			look.foamMore[1] = 128.0f * keys.Number("$gmx_foamscale").value_or(1.0f);
 			std::fill(std::begin(look.textures), std::end(look.textures), 0ll);
 			look.textures[GMX_WATER_NORMALS] = keys.Texture("$normalmap", static_cast<int>(keys.Number("$bumpframe").value_or(0.0f)));
 			look.textures[GMX_WATER_MORE_NORMALS] = keys.Texture("$gmx_normalmap2");
 			look.textures[GMX_WATER_FOAM] = keys.Texture("$gmx_foamtexture");
+			if (const auto shader = keys.Text("$gmx_watershader"); !shader.empty())
+			{
+				look.shader = ShaderNamed(shader);
+				constexpr std::array Textures{"$basetexture", "$texture1", "$texture2", "$texture3"}, Read{"$linearread_basetexture", "$linearread_texture1", "$linearread_texture2", "$linearread_texture3"};
+				for (std::size_t i = 0; i < Textures.size(); ++i)
+				{
+					look.textures[GMX_WATER_BASE + i] = keys.Texture(Textures[i]);
+					// screenspace_general's own: 1 for one that's to be read as it is
+					if (keys.Number(Read[i]).value_or(0.0f) != 0.0f)
+						look.asTheyAre |= 1u << (GMX_WATER_BASE + i);
+				}
+				for (int c = 0; c < 4; ++c)
+				{
+					for (int k = 0; k < 4; ++k)
+					{
+						const char key[] = {'$', 'c', static_cast<char>('0' + c), '_', "xyzw"[k], '\0'};
+						look.constants[c][k] = keys.Number(key).value_or(0.0f);
+					}
+				}
+			}
+			if (MirrorsExactly(material))
+				look.textures[GMX_WATER_MIRROR] = Keys::HandleOf(Keys::Named("_rt_WaterReflection"));
 			return look;
 		}
 
@@ -217,10 +294,15 @@ namespace gmx::client
 		}
 	}
 
-	bool DrawsWater()
+	bool DrawsWater(void* material)
 	{
 		auto* api = HostNow().ShaderApi();
-		return api && api->WaterQuality() > 0 && KnownSlots().known;
+		return api && api->WaterQuality() > 0 && KnownSlots().known && material && Keys(material).Number("$gmx_oldwater").value_or(0.0f) == 0.0f;
+	}
+
+	bool MirrorsExactly(void* material)
+	{
+		return Keys(material).Number("$gmx_mirror").value_or(0.0f) != 0.0f;
 	}
 
 	void KeepWater(std::vector<WaterSquare> squares, const math::Vector3d& frame)

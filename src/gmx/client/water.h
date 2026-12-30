@@ -22,8 +22,10 @@ namespace gmx::client
 		double surface = 0.0;
 	};
 
-	/// Whether it does: with its shader API, and gmx_water_quality over 0. Main thread
-	bool DrawsWater();
+	/// Whether it draws a material's: with its shader API, gmx_water_quality over 0 and no $gmx_oldwater. Main thread
+	bool DrawsWater(void* material);
+	/// $gmx_mirror: it's to have the engine's own drawing of what it mirrors, from over it. Main thread
+	bool MirrorsExactly(void* material);
 
 	/// The water the view being drawn has, until DrawWater. frame is where the view's own coordinates start
 	void KeepWater(std::vector<WaterSquare> squares, const math::Vector3d& frame);

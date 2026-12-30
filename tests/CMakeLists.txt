@@ -52,6 +52,7 @@ add_executable(gmx_tests
 	shaderapi/refresh_rate_tests.cpp
 	world/air_light_tests.cpp
 	world/atmosphere_tests.cpp
+	world/glow_tests.cpp
 	world/ground_look_tests.cpp
 	world/heavens_tests.cpp
 	world/land_bend_tests.cpp

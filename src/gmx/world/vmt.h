@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <expected>
 #include <map>
 #include <optional>
@@ -25,6 +26,8 @@ namespace gmx::world
 
 		std::optional<std::string_view> Get(std::string_view key) const;
 		std::optional<double> Number(std::string_view key) const;
+		/// "[r g b]", or "{r g b}" from 0 to 255
+		std::optional<std::array<float, 3>> Colour(std::string_view key) const;
 		bool Flag(std::string_view key) const;
 	};
 

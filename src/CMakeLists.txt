@@ -27,6 +27,7 @@ add_library(gmx_level STATIC
 	gmx/world/air_light.cpp
 	gmx/world/sky_cube.cpp
 	gmx/world/atmosphere.cpp
+	gmx/world/glow.cpp
 	gmx/world/ground_look.cpp
 	gmx/world/heavens.cpp
 	gmx/world/land_bend.cpp

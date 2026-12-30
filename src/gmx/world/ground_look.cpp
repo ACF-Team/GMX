@@ -1,7 +1,6 @@
 #include "gmx/world/ground_look.h"
 
 #include <algorithm>
-#include <charconv>
 #include <cmath>
 #include <string_view>
 
@@ -9,29 +8,6 @@ namespace gmx::world
 {
 	namespace
 	{
-		void ReadColour(const Vmt& vmt, std::string_view key, std::array<float, 3>& colour)
-		{
-			auto value = vmt.Get(key);
-			if (!value)
-				return;
-			auto text = *value;
-			const float by = text.find('{') != std::string_view::npos ? 1.0f / 255.0f : 1.0f;
-			std::array<float, 3> read{};
-			for (auto& channel : read)
-			{
-				auto start = text.find_first_of("0123456789.");
-				if (start == std::string_view::npos)
-					return;
-				text.remove_prefix(start);
-				auto [end, error] = std::from_chars(text.data(), text.data() + text.size(), channel);
-				if (error != std::errc{})
-					return;
-				text.remove_prefix(static_cast<std::size_t>(end - text.data()));
-				channel *= by;
-			}
-			colour = read;
-		}
-
 		float Hash(std::uint32_t x, std::uint32_t y, std::uint32_t seed)
 		{
 			std::uint32_t h = x * 0x1F123BB5u ^ y * 0x5F356495u ^ seed * 0x9E3779B9u;
@@ -69,10 +45,9 @@ namespace gmx::world
 		number("%detailsize", look.detailSize, 0.05, 20.0);
 		if (auto n = vmt.Number("%groundbreakup"))
 			look.breakup = *n != 0.0;
-		ReadColour(vmt, "%groundtint1", look.tints[0]);
-		look.tints[1] = look.tints[0];
-		ReadColour(vmt, "%groundtint2", look.tints[1]);
-		ReadColour(vmt, "%detailtint", look.detailTint);
+		look.tints[0] = vmt.Colour("%groundtint1").value_or(look.tints[0]);
+		look.tints[1] = vmt.Colour("%groundtint2").value_or(look.tints[0]);
+		look.detailTint = vmt.Colour("%detailtint").value_or(look.detailTint);
 		return look;
 	}
 

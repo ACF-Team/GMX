@@ -52,7 +52,7 @@ namespace gmx::client
 			/// Level::liquidSeams'
 			bool seam = false;
 		};
-		static Mesh Make(IGmxShaderApi* api, const level::Level& level, const liquid::Surface& surface, const recipe::LiquidSurface& made);
+		static Mesh Make(IGmxShaderApi* api, const level::Level& level, const liquid::Surface& surface, const recipe::LiquidSurface& made, bool seam);
 		std::shared_ptr<const level::Level> level_;
 		std::vector<Square> squares_;
 	};

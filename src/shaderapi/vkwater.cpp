@@ -367,6 +367,10 @@ VkPipeline CVkDevice::MakeWaterPipeline( VkFormat color, VkFormat depth, uint32_
 		shaders[0] = { g_WaterMeshVS, sizeof( g_WaterMeshVS ) };
 	if ( pCode )
 		shaders[1] = shaders[2] = { pCode, nSize };
+	// water.hlsl's flows
+	const VkBool32 bFlows = bMesh;
+	const VkSpecializationMapEntry flows = { 0, 0, sizeof( bFlows ) };
+	const VkSpecializationInfo special = { 1, &flows, sizeof( bFlows ), &bFlows };
 	const uint32_t nStages = color ? 2 : 1;
 	VkPipelineShaderStageCreateInfo stages[2] = {};
 	bool bMade = true;
@@ -379,14 +383,16 @@ VkPipeline CVkDevice::MakeWaterPipeline( VkFormat color, VkFormat depth, uint32_
 		stages[i].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
 		stages[i].stage = i ? VK_SHADER_STAGE_FRAGMENT_BIT : VK_SHADER_STAGE_VERTEX_BIT;
 		stages[i].pName = "main";
+		stages[i].pSpecializationInfo = i ? &special : nullptr;
 		bMade = vkCreateShaderModule( m_Device, &ci, nullptr, &stages[i].module ) == VK_SUCCESS && bMade;
 	}
 	const VkVertexInputBindingDescription binding = { 0, sizeof( WaterPiece_t ), VK_VERTEX_INPUT_RATE_INSTANCE };
 	const VkVertexInputAttributeDescription attributes[3] = { { 0, 0, VK_FORMAT_R32G32B32A32_SFLOAT, 0 }, { 1, 0, VK_FORMAT_R32G32B32A32_SFLOAT, 16 },
 		{ 2, 0, VK_FORMAT_R32G32_SFLOAT, offsetof( WaterPiece_t, height ) } };
 	const VkVertexInputBindingDescription meshBindings[2] = { { 0, sizeof( GmxWaterCorner ), VK_VERTEX_INPUT_RATE_VERTEX }, { 1, sizeof( float ) * 5, VK_VERTEX_INPUT_RATE_INSTANCE } };
-	const VkVertexInputAttributeDescription meshAttributes[5] = { { 0, 0, VK_FORMAT_R32G32B32A32_SFLOAT, 0 }, { 1, 0, VK_FORMAT_R32G32B32_SFLOAT, offsetof( GmxWaterCorner, flow ) },
-		{ 2, 0, VK_FORMAT_R32G32B32_SFLOAT, offsetof( GmxWaterCorner, slope ) }, { 3, 1, VK_FORMAT_R32G32B32A32_SFLOAT, 0 }, { 4, 1, VK_FORMAT_R32_SFLOAT, 16 } };
+	const VkVertexInputAttributeDescription meshAttributes[6] = { { 0, 0, VK_FORMAT_R32G32B32A32_SFLOAT, 0 }, { 1, 0, VK_FORMAT_R32G32B32_SFLOAT, offsetof( GmxWaterCorner, flow ) },
+		{ 2, 0, VK_FORMAT_R32G32B32_SFLOAT, offsetof( GmxWaterCorner, slope ) }, { 3, 1, VK_FORMAT_R32G32B32A32_SFLOAT, 0 }, { 4, 1, VK_FORMAT_R32_SFLOAT, 16 },
+		{ 5, 0, VK_FORMAT_R32_SFLOAT, offsetof( GmxWaterCorner, shown ) } };
 	VkPipelineVertexInputStateCreateInfo vi = { VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO };
 	vi.vertexBindingDescriptionCount = bMesh ? ARRAYSIZE( meshBindings ) : 1;
 	vi.pVertexBindingDescriptions = bMesh ? meshBindings : &binding;
@@ -599,6 +605,11 @@ void CVkDevice::DrawWater( const GmxWater &water, const float *pView, const floa
 		memcpy( m.numbers, &look, sizeof( m.numbers ) );
 		memcpy( m.constants, look.constants, sizeof( m.constants ) );
 		m.places = WaterPlaces( origin, water.time, look.ripples[1], look.ripples[2], look.foamMore[1] );
+		bool bFlows = false;
+		for ( int d = 0; d < water.drawCount && !bFlows; d++ )
+			bFlows = water.draws[d].look == i;
+		if ( bFlows )
+			WaterFlows( origin, water.time, look.ripples[1], look.ripples[2], look.foamMore[1], m.flows );
 		for ( int k = 0; k < GMX_WATER_TEXTURES; k++ )
 		{
 			CVkTexture *pTexture = GmxTextureOf( look.textures[k] );

@@ -28,6 +28,7 @@ struct WaterMaterial_t
 	WaterPlaces_t places;
 	int has[4];
 	float constants[4][4];
+	WaterFlows_t flows;	// for what flows alone
 };
 
 // A piece of it

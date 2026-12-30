@@ -45,9 +45,16 @@ namespace gmx::client
 			constexpr double None = -4096.0;
 			return corner.other ? static_cast<float>(std::max(corner.otherHeight - base - corner.z, None)) : static_cast<float>(None);
 		}
+
+		/// All of it until its ripples are the other's
+		float ShownOf(float share)
+		{
+			const float over = std::clamp(share * 2.0f - 1.0f, 0.0f, 1.0f);
+			return 1.0f - over * over * (3.0f - 2.0f * over);
+		}
 	}
 
-	Rivers::Mesh Rivers::Make(IGmxShaderApi* api, const level::Level& level, const liquid::Surface& surface, const recipe::LiquidSurface& made)
+	Rivers::Mesh Rivers::Make(IGmxShaderApi* api, const level::Level& level, const liquid::Surface& surface, const recipe::LiquidSurface& made, bool seam)
 	{
 		std::vector<Corner> corners(made.corners.size());
 		std::vector<std::uint32_t> indices;
@@ -66,7 +73,7 @@ namespace gmx::client
 		for (std::size_t i = 0; i < corners.size(); ++i)
 		{
 			const auto& c = made.corners[i];
-			corners[i] = {{c.x, c.y, c.z}, c.depth, {c.flow[0], c.flow[1]}, c.share, {0.0f, 0.0f}, OverOf(c, surface.Corner()[2])};
+			corners[i] = {{c.x, c.y, c.z}, c.depth, {c.ripples[0], c.ripples[1]}, c.share, {0.0f, 0.0f}, OverOf(c, surface.Corner()[2]), seam ? 1.0f - c.share : ShownOf(c.share)};
 		}
 		for (const auto& triangle : made.triangles)
 		{
@@ -116,6 +123,7 @@ namespace gmx::client
 						c.flow[1] = static_cast<float>(seconds);
 						c.share = -1.0f;
 						c.otherOver = -1.0f;
+						c.shown = 1.0f;
 						const double steep = -2.0 * fall * t / std::max(along, 1.0);
 						c.slope[0] = static_cast<float>(lip.way[0] * steep);
 						c.slope[1] = static_cast<float>(lip.way[1] * steep);
@@ -155,8 +163,9 @@ namespace gmx::client
 		{
 			const auto& corner = surface->Corner();
 			const auto& bounds = surface->Bounds();
+			const bool seam = rivers->squares_.size() >= level->rivers.All().size();
 			rivers->squares_.push_back({{corner[0], corner[1], corner[2]}, {{bounds.min[0], bounds.min[1], bounds.min[2]}, {bounds.max[0], bounds.max[1], bounds.max[2]}},
-				Make(api, *level, *surface, surface->Made()), Make(api, *level, *surface, surface->far), rivers->squares_.size() >= level->rivers.All().size()});
+				Make(api, *level, *surface, surface->Made(), seam), Make(api, *level, *surface, surface->far, seam), seam});
 		}
 		return rivers;
 	}

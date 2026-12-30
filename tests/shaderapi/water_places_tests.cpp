@@ -78,3 +78,56 @@ TEST(WaterPlaces, StayWithinOnceAround)
 	for (const float patch : p.patches)
 		EXPECT_TRUE(patch >= 0.0f && patch <= 256.0f);
 }
+
+namespace
+{
+	/// Where water.hlsl reads one of the patterns that go along with a flow
+	std::array<double, 2> InFlow(const double (&place)[2], const double (&eye)[3], double time, int way, int pace, int which)
+	{
+		WaterFlows_t flows;
+		WaterFlows(eye, time, 40.0, 9.0, 128.0, flows);
+		static const double sizes[] = {40.0, 40.0 * 2.618, 40.0 * 7.93, 128.0};
+		const int kind = (way + pace) % 3;
+		const double turn = way * 6.283185307179586 / GMX_WATER_WAYS, x = place[0] - eye[0], y = place[1] - eye[1], size = sizes[which] * (kind == 2 ? 1.13 : 1.0);
+		const unsigned int from = flows.at[way][pace][which];
+		return {(std::cos(turn) * x + std::sin(turn) * y) / size / (which < 3 ? 1.25 + 0.125 * pace : 8.0) + (from & 0xffffu) / 65536.0,
+			(kind == 1 ? -1.0 : 1.0) * (std::cos(turn) * y - std::sin(turn) * x) / size + (from >> 16) / 65536.0};
+	}
+}
+
+TEST(WaterPlaces, FlowingOnesStayWhereTheyAreAsTheEyeMoves)
+{
+	for (const double far : {0.0, 1e6, -7.3e7, 8.5e9})
+	{
+		for (int way = 0; way < GMX_WATER_WAYS; ++way)
+		{
+			for (int pace = 0; pace < GMX_WATER_PACES; ++pace)
+			{
+				const double place[2]{far + 90.0, 210.0 - far}, before[3]{far, -far, 100.0}, after[3]{far + 371.3, -far - 85.1, 100.0};
+				for (int which = 0; which < 4; ++which)
+				{
+					const auto a = InFlow(place, before, 5000.0, way, pace, which), b = InFlow(place, after, 5000.0, way, pace, which);
+					EXPECT_LT(Apart(a[0], b[0]), 4e-5) << way << " " << pace << " " << which << " at " << far;
+					EXPECT_LT(Apart(a[1], b[1]), 4e-5) << way << " " << pace << " " << which << " at " << far;
+				}
+			}
+		}
+	}
+}
+
+TEST(WaterPlaces, FlowingOnesGoAlongAtTheirSpeed)
+{
+	const double eye[3]{3000.0, -500.0, 100.0};
+	for (int way = 0; way < GMX_WATER_WAYS; ++way)
+	{
+		double fast = 16.0;
+		for (int pace = 0; pace < GMX_WATER_PACES; ++pace, fast *= 1.25)
+		{
+			// what's there now was that far up the flow a second ago
+			const double turn = way * 6.283185307179586 / GMX_WATER_WAYS, now[2]{3100.0, -900.0}, ago[2]{now[0] - fast * std::cos(turn), now[1] - fast * std::sin(turn)};
+			const auto a = InFlow(ago, eye, 7199.5, way, pace, 3), b = InFlow(now, eye, 7200.5, way, pace, 3);
+			EXPECT_LT(Apart(a[0], b[0]), 4e-5) << way << " " << pace;
+			EXPECT_LT(Apart(a[1], b[1]), 4e-5) << way << " " << pace;
+		}
+	}
+}

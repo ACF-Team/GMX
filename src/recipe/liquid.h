@@ -52,6 +52,8 @@ namespace gmx::recipe
 		double otherHeight;
 		/// Whether the other is there. The game's to find out
 		bool other = false;
+		/// The flow its ripples go by, the game's too: they have turned into the other's when it's half that one
+		float ripples[2] = {0.0f, 0.0f};
 	};
 
 	inline constexpr std::uint32_t NoLiquid = 0xFFFFFFFF;

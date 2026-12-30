@@ -17,3 +17,17 @@ struct WaterPlaces_t
 
 // origin: the view's, in the world. ripplesWide and foamWide: how many units their textures go over once
 WaterPlaces_t WaterPlaces( const double ( &origin )[3], double time, double ripplesWide, double ripplesSpeed, double foamWide );
+
+// What flows has patterns that lie along one of a few ways and slide that way, each at one speed for good. A place shows the three
+// nearest to its own flow. None is ever bent, and two waters that flow alike there look alike
+static const int GMX_WATER_WAYS = 24;
+static const int GMX_WATER_PACES = 18;	// from 16 units a second on, each a quarter faster
+
+struct WaterFlows_t
+{
+	// where the origin is in each: three sizes of ripples and the foam, how far along in the low half and how far across in the high
+	// one, in 65536ths of its texture
+	unsigned int at[GMX_WATER_WAYS][GMX_WATER_PACES][4];
+};
+
+void WaterFlows( const double ( &origin )[3], double time, double ripplesWide, double ripplesSpeed, double foamWide, WaterFlows_t &flows );

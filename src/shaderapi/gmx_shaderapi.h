@@ -357,6 +357,7 @@ struct GmxWaterCorner
 	float share;				// how much of another water it is there, drawn before it. -1 where it falls
 	float slope[2];				// how it rises along x and y
 	float otherOver;			// how far that other one's surface is over it, under 0 as a rule
+	float shown;				// how much of it is drawn over that one
 };
 
 // A run of the triangles of one (MakeWaterMesh), anticlockwise from above, and where it is from the origin of the view's matrix

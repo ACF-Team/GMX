@@ -114,6 +114,7 @@ struct SunAt
 	float4 water_patches;
 	int4 water_has;			// what of its textures there is
 	float4 water_numbers[4];	// $c0_x to $c3_w
+	uint4 water_flows[432];	// waterplaces.h's WaterFlows_t
 };
 
 #ifdef VERTEX
@@ -122,7 +123,7 @@ struct Out
 {
 	float4 at : SV_Position;
 	float3 place : TEXCOORD0;
-	float3 flow : TEXCOORD1;	// GmxWaterCorner's, and its share
+	float4 flow : TEXCOORD1;	// GmxWaterCorner's, its share, and how much of it is drawn over another water
 	float3 slope : TEXCOORD2;	// and how far another water's surface is over it
 };
 
@@ -153,10 +154,10 @@ void Put( inout Out o, float3 place )
 
 #ifdef MESH
 
-Out main( [[vk::location( 0 )]] float4 place : TEXCOORD0, [[vk::location( 1 )]] float3 flow : TEXCOORD1, [[vk::location( 2 )]] float3 slope : TEXCOORD2, [[vk::location( 3 )]] float4 offset : TEXCOORD3, [[vk::location( 4 )]] float faster : TEXCOORD4 )
+Out main( [[vk::location( 0 )]] float4 place : TEXCOORD0, [[vk::location( 1 )]] float3 flow : TEXCOORD1, [[vk::location( 2 )]] float3 slope : TEXCOORD2, [[vk::location( 3 )]] float4 offset : TEXCOORD3, [[vk::location( 4 )]] float faster : TEXCOORD4, [[vk::location( 5 )]] float shown : TEXCOORD5 )
 {
 	Out o;
-	o.flow = flow.z < -0.5 ? flow : float3( flow.xy * faster, flow.z );
+	o.flow = float4( flow.z < -0.5 ? flow.xy : flow.xy * faster, flow.z, shown );
 	o.slope = float3( slope.xy, slope.z + offset.w * ( 1.0 - saturate( flow.z ) ) );
 	Put( o, place.xyz + offset.xyz + float3( 0.0, 0.0, max( flow.z, 0.0 ) * offset.w ) );
 	return o;
@@ -177,7 +178,7 @@ Out main( uint vertex : SV_VertexID, [[vk::location( 0 )]] float4 corners01 : TE
 	const float2 from = float2( part % parts, part / parts );
 	const float2 share = ( from + float2( corner == 1 || corner == 2 || corner == 4 ? 1.0 : 0.0, corner == 2 || corner == 4 || corner == 5 ? 1.0 : 0.0 ) ) / float( parts );
 	Out o;
-	o.flow = 0.0;
+	o.flow = float4( 0.0, 0.0, 0.0, 1.0 );
 	o.slope = float3( 0.0, 0.0, -1.0 );
 	Put( o, float3( Between( Between( corners01.xy, corners01.zw, share.x ), Between( corners23.zw, corners23.xy, share.x ), share.y ), more.x ) );
 	return o;
@@ -295,6 +296,9 @@ void main( uint3 at : SV_DispatchThreadID )
 [[vk::binding( 27 )]] SamplerState clamped;
 [[vk::binding( 28 )]] SamplerState aroundOnce;
 [[vk::binding( 29 )]] SamplerComparisonState compared;
+
+// False for level water in pieces, whose shader has nothing for this in it
+[[vk::constant_id( 0 )]] const bool flows = true;
 
 static const float PI = 3.14159265;
 // How wide a unit of water blurs what's under it
@@ -644,41 +648,115 @@ Ripples RipplesAt( float2 place, float away, float grazing, float high_ )
 	return r;
 }
 
-// What lies on flowing water goes along with it, and there's two of it: each starts over while only the other shows. One alone
-// would be pulled apart in time, one place is faster than the next
-static const float ALONG = 3.0;
-struct Along_
+// What lies on flowing water goes along with it: waterplaces.h's patterns, each along a way and at a speed of its own. A place shows
+// the three nearest to its flow, by how near they are
+static const int WAYS = 24;
+static const int PACES = 18;
+static const float SLOWEST = 16.0;		// slower ones have less and less of it, and more of what still water has
+static const float FASTER = 1.25;
+
+struct Flowing
 {
-	float2 first, second;	// how far they've come
-	float share;			// how much of the second shows
+	int pattern[3];		// one that's near in two places is in the same one of the three there. Its texture's place goes on evenly
+	float2 way[3];
+	float share[3];
+	float longer[3];	// how much it's drawn out along the flow
+	float larger[3];
+	float side[3];		// -1 for a mirrored one
+	float steeper;		// for what's lost where some lie over each other
 };
 
-Along_ AlongFlow( float2 flow )
+Flowing FlowingAt( float2 flow )
 {
-	Along_ a;
-	const float t = view_light.w / ALONG, one = frac( t ), other = frac( t + 0.5 );
-	a.first = flow * ( ( one - 0.5 ) * ALONG );
-	// not over each other when both have started over
-	a.second = flow * ( ( other - 0.5 ) * ALONG ) + float2( 137.0, 59.0 );
-	a.share = abs( 2.0 * one - 1.0 );
-	return a;
+	Flowing f;
+	float turn = atan2( flow.y, flow.x ) / ( 2.0 * PI ) * float( WAYS );
+	turn += turn < 0.0 ? float( WAYS ) : 0.0;
+	const float pace = clamp( log2( max( length( flow ), SLOWEST ) / SLOWEST ) / log2( FASTER ), 0.0, float( PACES - 1 ) );
+	const int i = min( int( turn ), WAYS - 1 ), j = min( int( pace ), PACES - 2 );
+	const float x = turn - float( i ), y = pace - float( j );
+	float squares = 0.0;
+	for ( int k = 0; k < 3; k++ )
+	{
+		const int its = j + ( k == 2 || ( k == 1 && x <= y ) ? 1 : 0 ), way = ( i + ( k == 2 || ( k == 1 && x > y ) ? 1 : 0 ) ) % WAYS, kind = ( i + j + k ) % 3;
+		const float share = k == 0 ? 1.0 - max( x, y ) : k == 1 ? abs( x - y ) : min( x, y ), angle = float( way ) * 2.0 * PI / float( WAYS );
+		f.pattern[kind] = way * PACES + its;
+		f.way[kind] = float2( cos( angle ), sin( angle ) );
+		f.share[kind] = share;
+		f.longer[kind] = 1.25 + 0.125 * float( its );
+		f.larger[kind] = kind == 2 ? 1.13 : 1.0;
+		f.side[kind] = kind == 1 ? -1.0 : 1.0;
+		squares += share * share;
+	}
+	f.steeper = 1.0 / sqrt( squares );
+	return f;
+}
+
+// Where one of them is in its texture. which: a size of ripples, or 3 for the foam. small: 1 / how wide that is
+float2 InFlow( Flowing f, int kind, int which, float2 place, float small_, float longer )
+{
+	const uint from = water_flows[f.pattern[kind]][which];
+	const float2 way = f.way[kind], at = float2( dot( place, way ) / longer, f.side[kind] * ( way.x * place.y - way.y * place.x ) );
+	return at * ( small_ / f.larger[kind] ) + float2( float( from & 0xffffu ), float( from >> 16 ) ) / 65536.0;
+}
+
+// The same as RipplesAt for water that flows, without the swell
+Ripples RipplesAlong( Flowing f, float2 place, float away, float grazing, float steep )
+{
+	Ripples r;
+	r.slope = 0.0;
+	r.lost = 0.0003 * water_ripples.x * water_ripples.x;
+	const float wide = away * 2.0 * view_up.w / view_port.w / max( grazing, 0.01 );
+	for ( int i = 0; i < 3; i++ )
+	{
+		const float small_ = length( water_ripple[i].xy ), all = SPREAD * STEEP[i] * water_ripples.x * steep;
+		const float gone = saturate( ( log2( max( wide * small_, 1e-6 ) ) + 5.5 ) / 4.0 ), share = STEEP[i] * saturate( 3.0 - 3.0 * gone );
+		r.lost += all * all * gone * ( 2.0 - gone );
+		if ( share <= 0.0 )
+			continue;
+		const bool more = i == 1 && water_has.y != 0;
+		for ( int k = 0; k < 3; k++ )
+		{
+			const float2 at = InFlow( f, k, i, place, small_, f.longer[k] );
+			const float3 n = ( more ? moreNormals.Sample( wrapped, at ).xyz : normals.Sample( wrapped, at ).xyz ) * 2.0 - 1.0;
+			// less steep the way it's drawn out, and as steep in all
+			const float2 s = n.xy / max( n.z, 0.2 ) * float2( 1.0 / f.longer[k], f.side[k] ) * sqrt( 2.0 / ( 1.0 + 1.0 / ( f.longer[k] * f.longer[k] ) ) );
+			r.slope += ( f.way[k] * s.x + float2( -f.way[k].y, f.way[k].x ) * s.y ) * ( share * f.share[k] );
+		}
+	}
+	r.slope *= water_ripples.x * f.steeper * steep;
+	return r;
 }
 
 //-----------------------------------------------------------------------------
 // Foam
 //-----------------------------------------------------------------------------
-// How much of a place it covers, where the water's that deep and that rough. still: 0 where it flows, which has no lines coming in
-float FoamAt( float2 place, float deep, float still, float rough )
+// How much of a place it covers, where the water's that deep
+float FoamAt( float2 place, float deep )
 {
 	const float reach = water_foam.x;
-	if ( water_foamColor.w <= 0.0 || ( deep >= reach && rough <= 0.0 ) || water_has.z == 0 )
+	if ( water_foamColor.w <= 0.0 || deep >= reach || water_has.z == 0 )
 		return 0.0;
 	const float slow = foams.Sample( wrapped, place * water_foamAt[1].x + water_foamAt[1].yz ).g, near = saturate( 1.0 - deep / reach );
 	// lines of it come in one after another, not everywhere at once. Sharp to the shore, and breaking up behind
 	const float wash = frac( view_light.w * 0.08 - near * 1.1 + slow * 1.3 ), line_ = smoothstep( 0.0, 0.04, wash ) * pow( 1.0 - wash, 2.5 );
-	const float much = saturate( near * ( 0.18 + 0.75 * line_ * still ) + 0.25 * smoothstep( 0.85, 1.0, near ) * still + rough * ( 0.35 + 0.65 * slow ) ) * water_foamColor.w;
+	const float much = saturate( near * ( 0.18 + 0.75 * line_ ) + 0.25 * smoothstep( 0.85, 1.0, near ) ) * water_foamColor.w;
 	const float threads = max( foams.Sample( wrapped, place * water_foamAt[0].x + water_foamAt[0].yz ).r, 0.85 * foams.Sample( wrapped, place.yx * water_foamAt[2].x + water_foamAt[2].yz ).r );
 	return 0.9 * smoothstep( 1.0 - much, 1.5 - much, threads ) * smoothstep( 0.0, 0.1, much );
+}
+
+// On water that flows: in streaks along it, thin ones where it's fast and more of it the rougher that is
+float FoamAlong( Flowing f, float2 place, float deep, float rough, float thin )
+{
+	const float near = saturate( 1.0 - deep / water_foam.x );
+	if ( water_foamColor.w <= 0.0 || ( near <= 0.0 && rough + thin <= 0.0 ) || water_has.z == 0 )
+		return 0.0;
+	const float slow = foams.Sample( wrapped, place * water_foamAt[1].x + water_foamAt[1].yz ).g;
+	const float much = saturate( near * 0.18 + rough * ( 0.35 + 0.65 * slow ) ) * water_foamColor.w;
+	float threads = 0.0;
+	for ( int k = 0; k < 3; k++ )
+		threads += f.share[k] * foams.Sample( wrapped, InFlow( f, k, 3, place, water_foamAt[0].x, 8.0 ) ).r;
+	threads *= lerp( 1.0, f.steeper, 0.5 );
+	return max( 0.9 * smoothstep( 1.0 - much, 1.5 - much, threads ) * smoothstep( 0.0, 0.1, much ), thin * water_foamColor.w * smoothstep( 0.35, 0.8, threads - 0.3 * slow ) * smoothstep( 0.35, 0.7, slow ) );
 }
 
 //-----------------------------------------------------------------------------
@@ -889,7 +967,7 @@ float4 Falling( Water w, float2 fallen )
 	return float4( Over( its_air, w.foamColor * w.light ), 0.55 + 0.45 * threads );
 }
 
-float4 main( float4 at : SV_Position, float3 place : TEXCOORD0, float3 flow : TEXCOORD1, float3 slope : TEXCOORD2 ) : SV_Target
+float4 main( float4 at : SV_Position, float3 place : TEXCOORD0, float4 flow : TEXCOORD1, float3 slope : TEXCOORD2 ) : SV_Target
 {
 	// the higher of two waters is the one that's seen
 	if ( slope.z > 0.5 )
@@ -907,7 +985,7 @@ float4 main( float4 at : SV_Position, float3 place : TEXCOORD0, float3 flow : TE
 	w.toEye = -place / w.away;
 	w.up = view_ground[2].xyz;
 	w.surface = normalize( w.up - view_ground[0].xyz * slope.x - view_ground[1].xyz * slope.y );
-	const bool falls = flow.z < -0.5;
+	const bool falls = flows && flow.z < -0.5;
 	w.flow = falls ? 0.0 : view_ground[0].xyz * flow.x + view_ground[1].xyz * flow.y + w.up * dot( flow.xy, slope.xy );
 	w.time = view_light.w;
 	w.pixel = at.xy;
@@ -930,20 +1008,25 @@ float4 main( float4 at : SV_Position, float3 place : TEXCOORD0, float3 flow : TE
 	const float2 ground = float2( dot( place, view_ground[0].xyz ), dot( place, view_ground[1].xyz ) );
 	const float over = -dot( place, w.up );
 	Ripples ripples;
-	if ( falls || dot( flow.xy, flow.xy ) < 1.0 )
+	if ( !flows || falls || dot( flow.xy, flow.xy ) < 1.0 )
 	{
 		ripples = RipplesAt( ground, w.away, grazing, over );
-		w.foam = falls ? 0.0 : FoamAt( ground, w.depth, 1.0, 0.0 );
+		w.foam = falls ? 0.0 : FoamAt( ground, w.depth );
 	}
 	else
 	{
-		const Along_ a = AlongFlow( flow.xy );
-		const float fast = length( flow.xy ), rough = saturate( fast * 0.002 - 0.35 ) + saturate( length( slope.xy ) * 2.5 - 0.3 ), still = saturate( 1.0 - fast * 0.02 );
-		ripples = RipplesAt( ground - a.first, w.away, grazing, over );
-		const Ripples other = RipplesAt( ground - a.second, w.away, grazing, over );
-		// as steep where they're mixed as where they aren't
-		ripples.slope = lerp( ripples.slope, other.slope, a.share ) / sqrt( 1.0 - 2.0 * a.share * ( 1.0 - a.share ) );
-		w.foam = lerp( FoamAt( ground - a.first, w.depth, still, rough ), FoamAt( ground - a.second, w.depth, still, rough ), a.share );
+		const float fast = length( flow.xy ), falling = length( slope.xy ), still = 1.0 - smoothstep( 0.0, SLOWEST, fast );
+		const Flowing f = FlowingAt( flow.xy );
+		ripples = RipplesAlong( f, ground, w.away, grazing, lerp( 0.45, 1.25, smoothstep( 40.0, 320.0, fast ) ) + saturate( falling * 2.0 - 0.1 ) );
+		w.foam = FoamAlong( f, ground, w.depth, saturate( fast * 0.002 - 0.35 ) + saturate( falling * 2.5 - 0.3 ), 0.35 * smoothstep( 120.0, 320.0, fast ) );
+		if ( still > 0.0 )
+		{
+			const Ripples other = RipplesAt( ground, w.away, grazing, over );
+			// as steep where they're mixed as where they aren't
+			ripples.slope = lerp( ripples.slope, other.slope, still ) / sqrt( 1.0 - 2.0 * still * ( 1.0 - still ) );
+			ripples.lost = lerp( ripples.lost, other.lost, still );
+			w.foam = lerp( w.foam, FoamAt( ground, w.depth ), still );
+		}
 	}
 	w.normal = normalize( w.surface - view_ground[0].xyz * ripples.slope.x - view_ground[1].xyz * ripples.slope.y );
 	w.rough = sqrt( max( ripples.lost, 1e-8 ) );
@@ -967,7 +1050,7 @@ float4 main( float4 at : SV_Position, float3 place : TEXCOORD0, float3 flow : TE
 	float3 color = lerp( BehindAt( at.xy, 0.0 ), look.rgb, saturate( look.a ) ) * view_light.x;
 	color += ( Grain( at.xy ) - 0.5 ) * view_light.z * max( 2.2 * pow( max( color, 0.0 ), 0.545 ), 0.0774 );
 	// what isn't a number would stay in the picture
-	return float4( color.r >= 0.0 || color.r < 0.0 ? max( color, 0.0 ) : 0.0, falls ? 1.0 : 1.0 - saturate( flow.z ) );
+	return float4( color.r >= 0.0 || color.r < 0.0 ? max( color, 0.0 ) : 0.0, falls ? 1.0 : flow.w );
 }
 
 #endif

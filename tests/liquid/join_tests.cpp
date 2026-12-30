@@ -84,6 +84,13 @@ TEST(LiquidJoin, ARiverBecomesTheLakeItRunsInto)
 		if (side)
 			EXPECT_EQ(corner.share, corner.x < 2000.0f ? 0.0f : 1.0f) << corner.x;
 		EXPECT_NEAR(corner.flow[0], 100.0 * (1.0 - corner.share), 1e-3);
+		// its ripples are the lake's by half way
+		if (corner.share >= 0.5f)
+			EXPECT_EQ(corner.ripples[0], 0.0f);
+		else
+			EXPECT_LE(corner.ripples[0], corner.flow[0]);
+		if (corner.share == 0.0f)
+			EXPECT_EQ(corner.ripples[0], corner.flow[0]);
 		if (corner.x >= 2000.0f)
 			EXPECT_GE(corner.z, 0.0f) << corner.x;
 		if (corner.share == 1.0f)
@@ -117,6 +124,7 @@ TEST(LiquidJoin, AStreamBecomesTheRiver)
 	EXPECT_EQ(end.share, 1.0f);
 	EXPECT_NEAR(end.z, 70.0, 0.01);
 	EXPECT_NEAR(end.flow[0], 250.0, 0.01);
+	EXPECT_NEAR(end.ripples[0], 250.0, 0.01);
 	EXPECT_EQ(parts[1].near.triangles.back().other, 0u);
 }
 

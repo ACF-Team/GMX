@@ -121,6 +121,7 @@ namespace gmx::liquid
 				for (std::size_t c = 0; c < made.corners.size(); ++c)
 				{
 					auto& at = made.corners[c];
+					std::ranges::copy(at.flow, at.ripples);
 					const double x = corner[0] + at.x, y = corner[1] + at.y, z = corner[2] + at.z;
 					auto& other = others[c];
 					const auto nearer = [&](double surface) { return std::abs(surface - z) <= Reach && (!other || std::abs(surface - z) < std::abs(other->surface - z)); };
@@ -156,8 +157,13 @@ namespace gmx::liquid
 					// the higher of the two, and the other's where it's all of it
 					const double share = at.share;
 					at.z = static_cast<float>(std::lerp(std::max(z, other->surface), other->surface, share) - corner[2]);
+					// even in how many times slower it gets where the other's still
+					const double left = 1.0 - std::min(share * 2.0, 1.0), turned = 1.0 - left * left;
 					for (int axis = 0; axis < 2; ++axis)
+					{
+						at.ripples[axis] = static_cast<float>(std::lerp(double{at.flow[axis]}, other->flow[axis], turned));
 						at.flow[axis] = static_cast<float>(std::lerp(double{at.flow[axis]}, other->flow[axis], share));
+					}
 					at.otherHeight = other->surface;
 					at.other = true;
 				}

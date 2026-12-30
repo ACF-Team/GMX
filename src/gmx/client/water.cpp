@@ -263,7 +263,7 @@ namespace gmx::client
 					look.clear[i] = 0.5f * sees * (0.3f + 0.7f * color[i] / most);
 			}
 			look.clear[3] = keys.Number("$gmx_wateredge").value_or(6.0f);
-			look.ripples[0] = keys.Number("$gmx_ripple").value_or(1.0f);
+			look.ripples[0] = keys.Number("$gmx_ripple").value_or(0.5f);
 			look.ripples[1] = static_cast<float>(std::max(1, Virtual<int (*)(void*)>(material, KnownSlots().mappingWidth)(material))) * 0.25f * keys.Number("$gmx_ripplescale").value_or(1.0f);
 			look.ripples[2] = WaveSpeed * keys.Number("$gmx_ripplespeed").value_or(1.0f);
 			look.ripples[3] = keys.Number("$gmx_refract").value_or(1.0f);

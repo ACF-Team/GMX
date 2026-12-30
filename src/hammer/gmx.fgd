@@ -6,7 +6,7 @@
 [
 	tilesize(integer) : "Tile Size" : 8192 : "The size of the world's tiles in units. A power of two, 1024 or more."
 
-	lighting(choices) : "Lighting" : "realtime" : "Realtime: light_environment's sun, its shadows and the sky's light are drawn live and can change, with no lightmaps. Baked: everything is in the lightmaps, as in any Source map." =
+	lighting(choices) : "Lighting" : "realtime" : "Realtime: light_environment's sun, its shadows, the sky's light and the map's lights are drawn live and can change, with no lightmaps. Baked: everything is in the lightmaps, as in any Source map." =
 	[
 		"realtime" : "Realtime"
 		"baked" : "Baked"
@@ -35,6 +35,36 @@
 		0 : "No"
 		1 : "Yes"
 	]
+	lights(string) : "Lights" : "" : "The lights each of them has, by name: a, b."
+]
+
+@BaseClass = GMXLight
+[
+	gmx_offset(vector) : "Offset on Models" : "" : "From the model's foot, where a gmx_foliage has it. On top of it without one."
+	gmx_behind(float) : "Light Behind" : "1" : "How much goes behind the model, 1 for as much as to its front."
+	gmx_size(float) : "Lamp Size" : "0" : "How big its lamp is from afar. 0 for none to be seen."
+	gmx_above(float) : "Seen From Above" : "1" : "How much of the lamp shows from above."
+	gmx_seconds(float) : "Seconds" : "0" : "How long it takes to come on or go off."
+]
+
+@PointClass light() iconsprite("editor/light.vmt") base(Targetname, Light, GMXLight) sphere(_fifty_percent_distance) sphere(_zero_percent_distance) = light :
+	"An invisible omnidirectional lightsource."
+[
+	target(target_destination) : "Entity To Point At" : : "The name of an entity in the map that the spotlight will point at. This will override the spotlight's angles."
+	spawnflags(Flags) = [ 1 : "Initially dark" : 0 ]
+	_distance(integer) : "Maximum Distance" : 0 : "This is the distance that light is allowed to cast, in inches."
+]
+
+@PointClass base(Targetname, Angles, Light, GMXLight) lightprop("models/editor/spot.mdl") lightcone() sphere(_fifty_percent_distance) sphere(_zero_percent_distance) = light_spot :
+	"An invisible and directional spotlight."
+[
+	target(target_destination) : "Entity to point at" : : "The name of an entity in the map that the spotlight will point at. This will override the spotlight's angles."
+	_inner_cone(integer) : "Inner (bright) angle" : 30
+	_cone(integer) : "Outer (fading) angle" : 45
+	_exponent(integer) : "Focus" : 1
+	_distance(integer) : "Maximum distance" : 0 : "This is the distance that light is allowed to cast, in inches."
+	pitch(angle_negative_pitch) : "Pitch" : -90
+	spawnflags(Flags) = [ 1 : "Initially dark" : 0 ]
 ]
 
 @PointClass color(190 160 110) = gmx_building_style : "How a mesh's buildings look. A mesh with buildings has an outline a face, and names a style for each. Compiled into the map."

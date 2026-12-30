@@ -15,6 +15,7 @@
 #include "gmxc_triangles.h"
 #include "gmxc_heightmaps.h"
 #include "gmxc_curves.h"
+#include "gmxc_lights.h"
 #include "gmxc_buildings.h"
 #include "gmxc_source.h"
 #include "gmxc_sweeps.h"
@@ -243,6 +244,10 @@ namespace
 		std::vector<gmxmap::Model> models;
 		std::map<std::string, std::uint32_t> modelIndex;
 		std::vector<gmxmap::FoliageModel> foliageModels;
+		/// By FOLIAGE_MODEL, the names of the lights on it
+		std::vector<std::vector<std::string>> foliageLights;
+		std::vector<gmxmap::Light> lights;
+		std::vector<gmxmap::LightPlace> lightPlaces;
 		/// By square, y then x
 		std::map<std::pair<std::int32_t, std::int32_t>, std::vector<PendingPlant>> foliage;
 		std::map<TileKey, TileBuild> tiles;
@@ -2443,11 +2448,12 @@ namespace
 					KeyValues *file = new KeyValues( "vmt" );
 					if ( file->LoadFromFile( g_pFullFileSystem, ( "materials/" + name + ".vmt" ).c_str(), "GAME" ) )
 					{
-						for ( const char *key : { "$alphatest", "$nocull", "$alphatestreference", "$surfaceprop" } )
+						for ( KeyValues *entry = file->GetFirstValue(); entry; entry = entry->GetNextValue() )
 						{
-							const char *value = file->GetString( key );
-							if ( *value )
-								text += "\t\"" + std::string( key ) + "\" \"" + value + "\"\n";
+							const char *key = entry->GetName();
+							static const char *const taken[] = { "$alphatest", "$nocull", "$alphatestreference", "$surfaceprop", "$selfillummask", "$selfillumtint" };
+							if ( *entry->GetString() && ( !V_strnicmp( key, "$gmx_glow", 9 ) || std::any_of( std::begin( taken ), std::end( taken ), [&]( const char *name ) { return !V_stricmp( key, name ); } ) ) )
+								text += "\t\"" + std::string( key ) + "\" \"" + entry->GetString() + "\"\n";
 						}
 					}
 					file->deleteThis();
@@ -2457,6 +2463,32 @@ namespace
 				break;
 			}
 		}
+	}
+
+	/// The names in a list of them, commas in between
+	std::vector<std::string> NamesIn( const std::string &list )
+	{
+		std::vector<std::string> names;
+		for ( std::size_t at = 0; ( at = list.find_first_not_of( ", ", at ) ) != std::string::npos; )
+		{
+			const std::size_t end = std::min( list.find( ',', at ), list.size() );
+			names.push_back( list.substr( at, list.find_last_not_of( ' ', end - 1 ) + 1 - at ) );
+			at = end;
+		}
+		return names;
+	}
+
+	/// What a gmx_foliage has on its models, none on a map with lightmaps
+	std::vector<std::string> LightsOf( entity_t *foliage )
+	{
+		std::vector<std::string> names = NamesIn( ValueForKey( foliage, "lights" ) );
+		if ( g_Builder->lighting != gmxmap::Realtime )
+		{
+			if ( !names.empty() )
+				Warning( "gmxbsp: gmx_foliage %s: only a map with live lighting has lights on its foliage\n", ValueForKey( foliage, "targetname" ) );
+			names.clear();
+		}
+		return names;
 	}
 
 	/// The map's gmx_foliage entities taken out of it: each name's FOLIAGE_MODELS
@@ -2475,22 +2507,22 @@ namespace
 				flags |= gmxmap::InstanceSolid;
 			if ( !IntForKey( entity, "disableshadows" ) )
 				flags |= gmxmap::InstanceCastsShadows;
-			const std::string list = ValueForKey( entity, "models" );
-			for ( std::size_t at = 0; ( at = list.find_first_not_of( ", ", at ) ) != std::string::npos; )
+			const std::vector<std::string> lights = LightsOf( entity );
+			auto &lit = g_Builder->foliageLights;
+			for ( const std::string &name : NamesIn( ValueForKey( entity, "models" ) ) )
 			{
-				const std::size_t end = std::min( list.find( ',', at ), list.size() );
-				const std::string path = NormalizedPath( list.substr( at, end - at ).c_str() );
+				const std::string path = NormalizedPath( name.c_str() );
 				const gmxmap::FoliageModel model{ StudioModelOf( path ), flags };
 				PackFoliageMaterials( path );
-				at = end;
 				std::size_t place = 0;
-				while ( place < models.size() && memcmp( &models[place], &model, sizeof( model ) ) )
+				while ( place < models.size() && ( memcmp( &models[place], &model, sizeof( model ) ) || lit[place] != lights ) )
 					++place;
 				if ( place == models.size() )
 				{
 					if ( place == 256 )
 						Error( "gmxbsp: the map's gmx_foliages have over 256 models\n" );
 					models.push_back( model );
+					lit.push_back( lights );
 				}
 				kind.push_back( (std::uint8_t)place );
 			}
@@ -2751,6 +2783,62 @@ void GmxcPackDetails()
 	AddBufferToPak( GetPakFile(), packed.c_str(), buffer.Base(), buffer.TellPut(), false );
 	SetKeyValue( &entities[0], "detailvbsp", packed.c_str() );
 	Msg( "gmxbsp: %s packed as %s\n", name.c_str(), packed.c_str() );
+}
+
+// The light and light_spot entities of a map with live lighting go into its LIGHTS, once they have their styles. One of each name
+// stays, for what's fired at it
+void GmxcCollectLights()
+{
+	auto &builder = *g_Builder;
+	if ( builder.lighting != gmxmap::Realtime )
+		return;
+	std::map<std::string, entity_t *> targets;
+	gmxlights::Map map;
+	for ( int i = 1; i < num_entities; ++i )
+	{
+		entity_t *entity = &entities[i];
+		const char *name = ValueForKey( entity, "targetname" );
+		if ( *name )
+			targets.emplace( name, entity );
+		const char *className = ValueForKey( entity, "classname" );
+		if ( !strcmp( className, "gmx_foliage" ) )
+		{
+			for ( std::string &light : LightsOf( entity ) )
+				map.unused.push_back( std::move( light ) );
+		}
+		if ( strcmp( className, "light" ) && strcmp( className, "light_spot" ) )
+			continue;
+		DVector origin;
+		GetDVectorForKey( entity, "origin", origin );
+		map.lights.push_back( { (std::size_t)i, { origin.x, origin.y, origin.z }, [entity]( const char *key ) { return ValueForKey( entity, (char *)key ); } } );
+	}
+	map.target = [&]( const char *name, double ( &origin )[3] ) {
+		const auto target = targets.find( name );
+		if ( target == targets.end() )
+		{
+			Warning( "gmxbsp: no entity is named %s, the target of a light\n", name );
+			return false;
+		}
+		DVector at;
+		GetDVectorForKey( target->second, "origin", at );
+		std::copy_n( &at.x, 3, origin );
+		return true;
+	};
+	map.string = [&]( const std::string &text ) { return builder.strings.Add( text ); };
+	for ( std::size_t m = 0; m < builder.foliageModels.size(); ++m )
+		map.models.push_back( { builder.foliageLights[m], builder.models[builder.foliageModels[m].model].boundsMax[2] } );
+
+	gmxlights::Lights lights = gmxlights::Collect( map );
+	for ( const std::string &name : lights.missing )
+		Warning( "gmxbsp: no light is named %s, a gmx_foliage has it\n", name.c_str() );
+	for ( std::size_t i : lights.gone )
+		entities[i].epairs = NULL;
+	for ( std::size_t i : lights.kept )
+		SetKeyValue( &entities[i], "classname", "light" );
+	if ( !map.lights.empty() )
+		Msg( "gmxbsp: %zu lights, %zu different ones, %zu for outputs\n", map.lights.size(), lights.lights.size(), lights.kept.size() );
+	builder.lights = std::move( lights.lights );
+	builder.lightPlaces = std::move( lights.places );
 }
 
 // What the map's own list says to pack
@@ -3521,14 +3609,10 @@ namespace
 	/// the key
 	bool LightKey( entity_t *entity, const char *key, bool hdr, Vector &light )
 	{
-		double v[8] = {};
-		int count = sscanf( ValueForKey( entity, (char *)key ), "%lf %lf %lf %lf %lf %lf %lf %lf", &v[0], &v[1], &v[2], &v[3], &v[4], &v[5], &v[6], &v[7] );
-		const double *from = count == 8 && hdr ? v + 4 : v;
-		if ( ( count != 1 && count != 3 && count != 4 && count != 8 ) || from[0] < 0.0 || from[1] < 0.0 || from[2] < 0.0 || from[3] < 0.0 )
+		float colour[3];
+		if ( !gmxlights::ColourOf( ValueForKey( entity, (char *)key ), hdr, colour ) )
 			return false;
-		const double scale = count >= 4 ? from[3] / 255.0 : 1.0;
-		for ( int i = 0; i < 3; i++ )
-			light[i] = (float)( pow( from[count == 1 ? 0 : i] / 255.0, 2.2 ) * scale );
+		light.Init( colour[0], colour[1], colour[2] );
 		return true;
 	}
 
@@ -3536,12 +3620,12 @@ namespace
 	std::vector<gmxmap::WorldLight> LiveLights( bool hdr )
 	{
 		std::vector<gmxmap::WorldLight> lights;
-		int others = 0;
+		int directional = 0;
 		for ( int e = 0; e < num_entities; e++ )
 		{
 			entity_t *entity = &entities[e];
 			const char *name = ValueForKey( entity, "classname" );
-			others += !stricmp( name, "light" ) || !stricmp( name, "light_spot" ) || !stricmp( name, "light_point" ) || !stricmp( name, "light_directional" );
+			directional += !stricmp( name, "light_directional" );
 			if ( stricmp( name, "light_environment" ) || !lights.empty() )
 				continue;
 			Vector sun( 0, 0, 0 ), sky( 0, 0, 0 );
@@ -3579,8 +3663,8 @@ namespace
 		}
 		if ( lights.empty() )
 			Warning( "gmxbsp: no light_environment, a Realtime map without one is drawn fullbright\n" );
-		if ( others && !hdr )
-			Warning( "gmxbsp: %d lights besides light_environment: Realtime lighting only has the sun and the sky\n", others );
+		if ( directional && !hdr )
+			Warning( "gmxbsp: %d light_directionals, which only shine on a map with lightmaps\n", directional );
 		return lights;
 	}
 }
@@ -3744,6 +3828,8 @@ void GmxcWrite()
 	{
 		lumps[gmxmap::WorldLightsLump].data = gmxmap::BytesOf( LiveLights( false ) );
 		lumps[gmxmap::WorldLightsHdrLump].data = gmxmap::BytesOf( LiveLights( true ) );
+		lumps[gmxmap::LightsLump].data = gmxmap::BytesOf( builder.lights );
+		lumps[gmxmap::LightPlacesLump].data = gmxmap::BytesOf( builder.lightPlaces );
 	}
 	// last: MaterialOf adds strings
 	lumps[gmxmap::StringsLump].data = builder.strings.Write();

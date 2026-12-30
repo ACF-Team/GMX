@@ -89,10 +89,14 @@ namespace gmxmap
 		RecipeCellsLump = 46,
 		/// The lists' numbers, each stretch read when it's needed
 		RecipeDataLump = 47,
+		/// What a light is like, a Light each. Realtime maps only: vrad bakes the others'
+		LightsLump = 48,
+		/// Where they are, a LightPlace each
+		LightPlacesLump = 49,
 	};
 
 	/// Lumps from here on aren't any this knows
-	inline constexpr int KnownLumps = 48;
+	inline constexpr int KnownLumps = 50;
 
 	/// The stock lump_t of version 20
 	struct StockLump
@@ -804,6 +808,60 @@ namespace gmxmap
 		origin[1] = cell.index[1] * FoliageCellSize + static_cast<double>(plant.y) + 0.5;
 		origin[2] = static_cast<double>(cell.low) + static_cast<double>(plant.z) * static_cast<double>(cell.step);
 	}
+
+	/// LIGHTS: Source's light and light_spot, with vrad's falloff 1 / (constant + linear d + quadratic d^2)
+	struct Light
+	{
+		/// Linear, where its falloff is 1
+		float color[3];
+		float constant, linear, quadratic;
+		/// How far it goes, 0 for no end of its own
+		float distance;
+		/// It fades out from one to the other. Not at all where fadeTo isn't over fadeFrom
+		float fadeFrom, fadeTo;
+		/// The cosines of a spot's angles, and how it falls in between
+		float inner, outer, exponent;
+		/// The way a spot points and any light's front is: in the world, or on a model that faces x
+		float normal[3];
+		/// How much goes behind it, of what goes to its front
+		float behind;
+		/// How big its lamp is from afar, 0 for none to be seen, and how much of it shows from above
+		float size, above;
+		/// How long it takes to come on or go off
+		float seconds;
+		/// Source's light style
+		std::uint32_t style;
+		/// STRINGS, NoIndex without one
+		std::uint32_t name;
+		std::uint32_t flags;
+	};
+	static_assert(sizeof(Light) == 88);
+
+	/// Light::flags
+	inline constexpr std::uint32_t LightIsSpot = 1u << 0;
+	inline constexpr std::uint32_t LightStyles = 64;
+
+	/// LightPlace::on
+	enum LightOn : std::uint32_t
+	{
+		LightInWorld = 0,
+		/// On every one of a FOLIAGE_MODEL's plants, turned and as big as they are
+		LightOnFoliage = 1,
+	};
+
+	/// LIGHT_PLACES
+	struct LightPlace
+	{
+		/// In the world, or from the model's foot
+		double origin[3];
+		/// LIGHTS
+		std::uint32_t light;
+		std::uint32_t on;
+		/// FOLIAGE_MODELS, 0 in the world
+		std::uint32_t index;
+		std::uint32_t reserved;
+	};
+	static_assert(sizeof(LightPlace) == 40);
 
 	/// Material::flags
 	inline constexpr std::uint32_t MaterialTranslucent = 1u << 0;

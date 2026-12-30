@@ -399,6 +399,24 @@ namespace gmx::level
 			if (plant.model >= level->foliageModels.size())
 				return std::unexpected("a plant's model is past FOLIAGE_MODELS");
 		}
+		if (!Read(map, gmxmap::LightsLump, level->lights, error) || !Read(map, gmxmap::LightPlacesLump, level->lightPlaces, error))
+			return std::unexpected(error);
+		for (const auto& light : level->lights)
+		{
+			// everything before the style is a float
+			std::array<float, offsetof(gmxmap::Light, style) / sizeof(float)> numbers;
+			std::memcpy(numbers.data(), &light, sizeof(numbers));
+			if (!std::ranges::all_of(numbers, [](float number) { return std::isfinite(number); }) || std::ranges::any_of(light.color, [](float part) { return part < 0.0f; }))
+				return std::unexpected("a light has a number that isn't finite, or less than no colour");
+			if (light.style >= gmxmap::LightStyles || (light.name != gmxmap::NoIndex && light.name >= level->strings.size()))
+				return std::unexpected("a light's style or name isn't one");
+		}
+		for (const auto& place : level->lightPlaces)
+		{
+			if (place.light >= level->lights.size() || (place.on == gmxmap::LightOnFoliage && place.index >= level->foliageModels.size()) ||
+				!std::ranges::all_of(place.origin, [](double at) { return std::isfinite(at); }))
+				return std::unexpected("a light's place isn't one");
+		}
 		if (!level->sweeps.recipes.Load(std::move(recipes), level->strings, static_cast<std::uint32_t>(level->materials.size()), error) ||
 			!level->sweeps.Load(std::move(sweeps), level->materials.size(), error))
 			return std::unexpected(error);

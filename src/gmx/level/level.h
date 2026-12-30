@@ -172,6 +172,9 @@ namespace gmx::level
 		std::vector<gmxmap::FoliageModel> foliageModels;
 		std::vector<gmxmap::FoliageCell> foliageCells;
 		std::vector<gmxmap::Foliage> foliage;
+		/// Its lamps. None on a map with lightmaps
+		std::vector<gmxmap::Light> lights;
+		std::vector<gmxmap::LightPlace> lightPlaces;
 		Light light;
 		/// Each hull's bounds, in its own coordinates
 		std::vector<partition::Bounds> hullBounds;

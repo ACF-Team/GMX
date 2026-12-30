@@ -86,11 +86,11 @@ namespace
 	{
 		WaterFlows_t flows;
 		WaterFlows(eye, time, 40.0, 9.0, 128.0, flows);
-		static const double sizes[] = {40.0, 40.0 * 2.618, 40.0 * 7.93, 128.0};
+		static const double sizes[] = {40.0, 40.0 * 2.618, 40.0 * 7.93, 128.0 * 6.0};
 		const int kind = (way + pace) % 3;
 		const double turn = way * 6.283185307179586 / GMX_WATER_WAYS, x = place[0] - eye[0], y = place[1] - eye[1], size = sizes[which] * (kind == 2 ? 1.13 : 1.0);
 		const unsigned int from = flows.at[way][pace][which];
-		return {(std::cos(turn) * x + std::sin(turn) * y) / size / (which < 3 ? 1.25 + 0.125 * pace : 8.0) + (from & 0xffffu) / 65536.0,
+		return {(std::cos(turn) * x + std::sin(turn) * y) / size / (which < 3 ? 1.25 + 0.125 * pace : 4.0) + (from & 0xffffu) / 65536.0,
 			(kind == 1 ? -1.0 : 1.0) * (std::cos(turn) * y - std::sin(turn) * x) / size + (from >> 16) / 65536.0};
 	}
 }

@@ -744,19 +744,27 @@ float FoamAt( float2 place, float deep )
 	return 0.9 * smoothstep( 1.0 - much, 1.5 - much, threads ) * smoothstep( 0.0, 0.1, much );
 }
 
-// On water that flows: in streaks along it, thin ones where it's fast and more of it the rougher that is
-float FoamAlong( Flowing f, float2 place, float deep, float rough, float thin )
+// On water that flows: lines of it, broken up, in loose groups that go along, with clear water between them. swift: how much of
+// that there is, up to 1
+float FoamAlong( Flowing f, float2 place, float deep, float rough, float swift )
 {
 	const float near = saturate( 1.0 - deep / water_foam.x );
-	if ( water_foamColor.w <= 0.0 || ( near <= 0.0 && rough + thin <= 0.0 ) || water_has.z == 0 )
+	if ( water_foamColor.w <= 0.0 || ( near <= 0.0 && rough + swift <= 0.0 ) || water_has.z == 0 )
 		return 0.0;
-	const float slow = foams.Sample( wrapped, place * water_foamAt[1].x + water_foamAt[1].yz ).g;
-	const float much = saturate( near * 0.18 + rough * ( 0.35 + 0.65 * slow ) ) * water_foamColor.w;
-	float threads = 0.0;
+	// large ones and where the groups are, then small ones six times in each of those
+	float4 seen = 0.0;
 	for ( int k = 0; k < 3; k++ )
-		threads += f.share[k] * foams.Sample( wrapped, InFlow( f, k, 3, place, water_foamAt[0].x, 8.0 ) ).r;
-	threads *= lerp( 1.0, f.steeper, 0.5 );
-	return max( 0.9 * smoothstep( 1.0 - much, 1.5 - much, threads ) * smoothstep( 0.0, 0.1, much ), thin * water_foamColor.w * smoothstep( 0.35, 0.8, threads - 0.3 * slow ) * smoothstep( 0.35, 0.7, slow ) );
+	{
+		const float2 at = InFlow( f, k, 3, place, water_foamAt[0].x / 6.0, 4.0 );
+		seen += f.share[k] * float4( foams.Sample( wrapped, at ).rg, foams.Sample( wrapped, at * 6.0 ).rg );
+	}
+	// as far apart as in one of them
+	const float4 mean = float4( 0.35, 0.5, 0.35, 0.5 );
+	seen = mean + ( seen - mean ) * f.steeper;
+	const float group = smoothstep( 0.0, 0.35, seen.y - lerp( 0.55, 0.3, swift ) ), broken = smoothstep( 0.38, 0.62, seen.w );
+	const float lines = max( smoothstep( 0.32, 0.85, seen.z - 0.3 * seen.w ) * broken, 0.4 * smoothstep( 0.15, 0.75, seen.x - 0.3 * seen.y ) * saturate( 0.3 + seen.z ) );
+	const float much = saturate( near * 0.18 + rough * ( 0.35 + 0.65 * seen.y ) ) * water_foamColor.w;
+	return max( 0.9 * smoothstep( 1.0 - much, 1.5 - much, seen.z ) * smoothstep( 0.0, 0.1, much ), smoothstep( 0.0, 0.2, swift ) * lerp( 0.36, 0.75, swift ) * water_foamColor.w * group * lines );
 }
 
 //-----------------------------------------------------------------------------
@@ -1018,7 +1026,7 @@ float4 main( float4 at : SV_Position, float3 place : TEXCOORD0, float4 flow : TE
 		const float fast = length( flow.xy ), falling = length( slope.xy ), still = 1.0 - smoothstep( 0.0, SLOWEST, fast );
 		const Flowing f = FlowingAt( flow.xy );
 		ripples = RipplesAlong( f, ground, w.away, grazing, lerp( 0.45, 1.25, smoothstep( 40.0, 320.0, fast ) ) + saturate( falling * 2.0 - 0.1 ) );
-		w.foam = FoamAlong( f, ground, w.depth, saturate( fast * 0.002 - 0.35 ) + saturate( falling * 2.5 - 0.3 ), 0.35 * smoothstep( 120.0, 320.0, fast ) );
+		w.foam = FoamAlong( f, ground, w.depth, saturate( fast * 0.002 - 0.5 ) + saturate( falling * 2.5 - 0.3 ), saturate( smoothstep( 120.0, 520.0, fast ) + falling * 1.5 ) );
 		if ( still > 0.0 )
 		{
 			const Ripples other = RipplesAt( ground, w.away, grazing, over );

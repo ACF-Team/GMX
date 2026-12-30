@@ -25,7 +25,7 @@ static const int GMX_WATER_PACES = 18;	// from 16 units a second on, each a quar
 
 struct WaterFlows_t
 {
-	// where the origin is in each: three sizes of ripples and the foam, how far along in the low half and how far across in the high
+	// where the origin is in each: three sizes of ripples and the foam's groups, how far along in the low half and how far across in the high
 	// one, in 65536ths of its texture
 	unsigned int at[GMX_WATER_WAYS][GMX_WATER_PACES][4];
 };

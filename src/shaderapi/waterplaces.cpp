@@ -78,7 +78,7 @@ void WaterFlows( const double ( &origin )[3], double time, double ripplesWide, d
 			const double larger = kind == 2 ? 1.13 : 1.0, longer = 1.25 + 0.125 * pace, side = kind == 1 ? -1.0 : 1.0;
 			for ( int i = 0; i < 4; i++ )
 			{
-				const double size = larger * ( i < 3 ? wide * sizes[i] : foam ), length_ = size * ( i < 3 ? longer : 8.0 );
+				const double size = larger * ( i < 3 ? wide * sizes[i] : foam * 6.0 ), length_ = size * ( i < 3 ? longer : 4.0 );
 				const double speed = fast + ( i < 3 ? ahead[i] * ripplesSpeed * std::sqrt( size ) : 0.0 );
 				const double own = way * 0.377 + pace * 0.619 + i * 0.211;
 				flows.at[way][pace][i] = Part( ( along - speed * time ) / length_ + own ) | Part( side * across / size + own * 1.7 ) << 16;

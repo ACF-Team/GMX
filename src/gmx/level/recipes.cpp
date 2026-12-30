@@ -3,26 +3,87 @@
 #include "gmx/log.h"
 
 #include <algorithm>
+#include <array>
+#include <iterator>
+#include <thread>
 
 namespace gmx::level
 {
-	bool Recipes::Load(Lumps lumps, const std::vector<std::string>& strings, std::uint32_t materials, std::string& error)
+	bool Recipes::Load(Lumps lumps, const std::vector<std::string>& strings, const std::vector<gmxmap::Material>& materials, std::string& error)
 	{
+		const auto count = static_cast<std::uint32_t>(materials.size());
 		std::vector<gmxrecipes::Recipe> recipes;
-		if (!gmxrecipes::Read(lumps.recipes, lumps.text, lumps.lists, lumps.cells, strings, materials, lumps.read, recipes, error))
+		if (!gmxrecipes::Read(lumps.recipes, lumps.text, lumps.lists, lumps.cells, strings, count, lumps.read, recipes, error))
 			return false;
 		recipes_.clear();
 		materials_.clear();
 		for (auto& recipe : recipes)
 		{
-			One& one = recipes_.emplace_back(std::make_unique<recipe::Builder>(std::move(recipe), materials), std::make_unique<std::atomic<bool>>(false));
-			materials_.insert(materials_.end(), one.builder->Materials().begin(), one.builder->Materials().end());
+			One& one = recipes_.emplace_back(std::make_unique<recipe::Builder>(std::move(recipe), count), std::make_unique<std::atomic<bool>>(false));
+			std::ranges::copy_if(one.builder->Materials(), std::back_inserter(materials_), [&](std::uint32_t m) { return !(materials[m].flags & gmxmap::MaterialWater); });
 		}
 		std::ranges::sort(materials_);
 		materials_.erase(std::ranges::unique(materials_).begin(), materials_.end());
 		cells_ = std::move(lumps.cells);
 		read_ = std::move(lumps.read);
 		return true;
+	}
+
+	void Recipes::Whole(recipe::Liquids& out)
+	{
+		for (auto& one : recipes_)
+		{
+			one.bodyFirst = static_cast<std::uint32_t>(out.bodies.size());
+			if (std::string error; !one.builder->Whole(out, error))
+				Log::Warning("recipe {}: nothing made for the whole map: {}", one.builder->Name(), error);
+			one.bodyCount = static_cast<std::uint32_t>(out.bodies.size()) - one.bodyFirst;
+		}
+	}
+
+	std::vector<Recipes::Square> Recipes::Surfaces() const
+	{
+		std::vector<const gmxmap::RecipeCell*> cells;
+		for (const auto& cell : cells_)
+		{
+			if (cell.level == 0 && recipes_[cell.recipe].bodyCount)
+				cells.push_back(&cell);
+		}
+		std::vector<Square> made(cells.size());
+		std::atomic<std::size_t> next{0};
+		const auto work = [&] {
+			for (std::size_t n; (n = next++) < cells.size();)
+			{
+				const auto& cell = *cells[n];
+				const One& one = recipes_[cell.recipe];
+				std::vector<std::uint8_t> block;
+				std::string error = "its numbers can't be read";
+				recipe::LiquidSurface near_, far;
+				const auto own = [&](recipe::LiquidSurface& surface) {
+					const auto body = [&](std::uint32_t& b) {
+						b += one.bodyFirst;
+						return b - one.bodyFirst < one.bodyCount;
+					};
+					return std::ranges::all_of(surface.triangles, [&](auto& t) { return body(t.body) && (t.other == recipe::NoLiquid || body(t.other)); }) &&
+						std::ranges::all_of(surface.drops, [&](auto& d) { return body(d.body); });
+				};
+				if (!gmxrecipes::ReadBlock(read_, cell.data, cell.dataLength, cell.dataFull, block) || !one.builder->Surface(block, recipe::Detail::Near, near_, error) ||
+					!one.builder->Surface(block, recipe::Detail::Far, far, error) || !(error = "it has a liquid that isn't there", own(near_) && own(far)))
+				{
+					if (!one.said->exchange(true))
+						Log::Warning("recipe {}: no liquid at {} {}: {}", one.builder->Name(), cell.index[0], cell.index[1], error);
+					continue;
+				}
+				made[n] = {cell.index[0], cell.index[1], {{cell.index[0] * gmxmap::SweepCellSize, cell.index[1] * gmxmap::SweepCellSize, cell.base}, std::move(near_), std::move(far)}};
+			}
+		};
+		std::vector<std::thread> pool;
+		for (std::size_t t = 1; t < std::min<std::size_t>(std::thread::hardware_concurrency(), cells.size()); ++t)
+			pool.emplace_back(work);
+		work();
+		for (auto& thread : pool)
+			thread.join();
+		std::erase_if(made, [](const Square& square) { return square.surface.near.triangles.empty() && square.surface.near.drops.empty(); });
+		return made;
 	}
 
 	std::vector<std::tuple<std::uint32_t, std::int32_t, std::int32_t>> Recipes::FarSquares() const

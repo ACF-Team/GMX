@@ -1,6 +1,7 @@
 #pragma once
 
 #include "recipe/state.h"
+#include "recipe/liquid.h"
 
 #include "gmxrecipes.h"
 #include "gmxsweep.h"
@@ -41,9 +42,17 @@ namespace gmx::recipe
 		/// too small to see from where it's drawn. False with why, out as it was then
 		bool Build(const std::vector<std::uint8_t>& block, std::uint32_t sweeps, Detail detail, gmxsweep::Cell& out, std::string& error, double finest = 0.0);
 
+		/// A block's liquids, the same way. Their bodies are those of the recipe's own Whole, from 0
+		bool Surface(const std::vector<std::uint8_t>& block, Detail detail, LiquidSurface& out, std::string& error, double finest = 0.0);
+
+		/// What it has for the whole map, added to out. False with why, out as it was then
+		bool Whole(Liquids& out, std::string& error);
+
 		/// The materials it can draw with
 		const std::vector<std::uint32_t>& Materials() const { return drawn_; }
 		const std::string& Name() const { return recipe_.name; }
+		/// Whether it can have liquids
+		bool Liquid() const { return recipe_.steps >= 2; }
 		/// gmxmap::Recipe's
 		std::uint32_t FarLevels() const { return recipe_.farLevels; }
 
@@ -54,6 +63,8 @@ namespace gmx::recipe
 		class Worker;
 
 		std::unique_ptr<Worker> Take(std::string& error);
+		/// Into one of mesh and surface. What's in it afterwards is no good when it's false
+		bool Make(const std::vector<std::uint8_t>& block, std::uint32_t sweeps, Detail detail, double finest, gmxsweep::Cell* mesh, LiquidSurface* surface, std::string& error);
 
 		gmxrecipes::Recipe recipe_;
 		std::uint32_t materials_;

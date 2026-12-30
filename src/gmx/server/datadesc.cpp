@@ -203,24 +203,70 @@ namespace gmx::server
 			}
 			return entries;
 		}
+
+		/// What the data descriptions say of a name, whichever class they're for
+		std::expected<std::vector<Entry>, std::string> DataDescEntries(const ModuleImage& image, std::string_view fieldName)
+		{
+			auto name = FindName(image, fieldName);
+			if (!name)
+				return std::unexpected(std::format("no unique string \"{}\"", fieldName));
+
+			auto typeFromName = sites::TypeFromName.Get();
+			auto offsetFromName = sites::OffsetFromName.Get();
+			if (!typeFromName || !offsetFromName)
+				return std::unexpected(!typeFromName ? typeFromName.error() : offsetFromName.error());
+			Layout layout{.typeFromName = *typeFromName, .offsetFromName = *offsetFromName};
+
+			auto entries = FromInitializers(image, *name, layout);
+			auto statics = FromStaticTables(image, *name, layout);
+			entries.insert(entries.end(), statics.begin(), statics.end());
+			return entries;
+		}
+
+		/// Each offset SendProps of a name have, once
+		std::expected<std::vector<std::int32_t>, std::string> SendPropOffsets(const ModuleImage& image, std::string_view fieldName)
+		{
+			const auto name = FindName(image, fieldName);
+			if (!name)
+				return std::unexpected(std::format("no unique string \"{}\"", fieldName));
+			// where the SendProp goes is the first argument, then its name and the offset: lea rdx, name and mov r8d, offset for
+			// MSVC, rsi and edx for GCC. In either order, with other arguments between
+			constexpr std::size_t Lea = 7, Reach = 48;
+			const auto code = CodeOf(image);
+			std::vector<std::int32_t> found;
+			for (std::size_t at = Reach; at + Lea + Reach <= code.span.size(); ++at)
+			{
+#if defined(_WIN32)
+				constexpr std::uint8_t Name = 0x15;
+				const auto offsetAt = [&](std::size_t i) { return code.U8(i) == 0x41 && code.U8(i + 1) == 0xB8 ? std::optional(code.I32(i + 2)) : std::nullopt; };
+#else
+				constexpr std::uint8_t Name = 0x35;
+				const auto offsetAt = [&](std::size_t i) { return code.U8(i) == 0xBA ? std::optional(code.I32(i + 1)) : std::nullopt; };
+#endif
+				if (code.U8(at) != 0x48 || code.U8(at + 1) != 0x8D || code.U8(at + 2) != Name || code.Target(at + 3, at + Lea) != *name)
+					continue;
+				// up to the call it's for, then back to the one before
+				std::optional<std::int32_t> offset;
+				for (std::size_t i = at + Lea; !offset && i < at + Lea + Reach && code.U8(i) != 0xE8; ++i)
+					offset = offsetAt(i);
+				for (std::size_t i = at - 5; !offset && i > at - Reach && code.U8(i) != 0xE8; --i)
+					offset = offsetAt(i);
+				if (offset && *offset > 0 && *offset <= 0x10000 && !std::ranges::contains(found, *offset))
+					found.push_back(*offset);
+			}
+			if (found.empty())
+				return std::unexpected(std::format("no SendProp for {}", fieldName));
+			return found;
+		}
 	}
 
 	std::expected<std::ptrdiff_t, std::string> FindDataDescOffset(const ModuleImage& image, std::string_view fieldName,
 		FieldType type)
 	{
-		auto name = FindName(image, fieldName);
-		if (!name)
-			return std::unexpected(std::format("no unique string \"{}\"", fieldName));
-
-		auto typeFromName = sites::TypeFromName.Get();
-		auto offsetFromName = sites::OffsetFromName.Get();
-		if (!typeFromName || !offsetFromName)
-			return std::unexpected(!typeFromName ? typeFromName.error() : offsetFromName.error());
-		Layout layout{.typeFromName = *typeFromName, .offsetFromName = *offsetFromName};
-
-		auto entries = FromInitializers(image, *name, layout);
-		auto statics = FromStaticTables(image, *name, layout);
-		entries.insert(entries.end(), statics.begin(), statics.end());
+		auto found = DataDescEntries(image, fieldName);
+		if (!found)
+			return std::unexpected(found.error());
+		auto& entries = *found;
 		if (type != FieldType::Unchecked)
 			std::erase_if(entries, [type](const Entry& entry) { return entry.type != static_cast<int>(type); });
 		// a class can list its base's field again (GCC's server_srv.so has CBaseEntity::m_vecOrigin twice): one answer
@@ -233,5 +279,27 @@ namespace gmx::server
 			return std::unexpected(std::format("{} datadesc entries for {} of type {}, expected one", entries.size(),
 				fieldName, static_cast<int>(type)));
 		return entries.front().offset;
+	}
+
+	std::expected<std::ptrdiff_t, std::string> FindSendPropOffset(const ModuleImage& image, std::string_view fieldName)
+	{
+		const auto found = SendPropOffsets(image, fieldName);
+		if (!found)
+			return std::unexpected(found.error());
+		if (found->size() != 1)
+			return std::unexpected(std::format("SendProps for {} at {:#x} and {:#x}", fieldName, (*found)[0], (*found)[1]));
+		return found->front();
+	}
+
+	std::expected<std::ptrdiff_t, std::string> FindSavedAndSentOffset(const ModuleImage& image, std::string_view fieldName)
+	{
+		const auto saved = DataDescEntries(image, fieldName);
+		auto sent = SendPropOffsets(image, fieldName);
+		if (!saved || !sent)
+			return std::unexpected(!saved ? saved.error() : sent.error());
+		std::erase_if(*sent, [&](std::int32_t offset) { return !std::ranges::contains(*saved, offset, &Entry::offset); });
+		if (sent->size() != 1)
+			return std::unexpected(std::format("{} offsets for {} are both saved and sent, expected one", sent->size(), fieldName));
+		return sent->front();
 	}
 }

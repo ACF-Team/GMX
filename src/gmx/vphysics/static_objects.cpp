@@ -41,6 +41,8 @@ namespace gmx::vphysics
 			take(sites::IsStaticSlot, taken.isStatic);
 			take(sites::IsAsleepSlot, taken.isAsleep);
 			take(sites::SleepSlot, taken.sleep);
+			take(sites::EnableCollisionsSlot, taken.enableCollisions);
+			take(sites::WakeObjectSlot, taken.wake);
 			take(sites::GetGameDataSlot, taken.getGameData);
 			take(sites::SetCallbackFlagsSlot, taken.setCallbackFlags);
 			take(sites::GetCallbackFlagsSlot, taken.getCallbackFlags);

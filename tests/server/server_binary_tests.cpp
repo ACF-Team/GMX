@@ -147,6 +147,12 @@ TEST_F(ShippedServer, FindsWhereMovementRuns)
 	EXPECT_EQ(sites->processMovement - image_.base, 0x37C550u);
 	EXPECT_EQ(sites->moveOrigin, 0x98);
 	EXPECT_EQ(sites->playStepSound - image_.base, 0x3012E0u);
+	ASSERT_TRUE(sites->player);
+	EXPECT_EQ(sites->player->flags, 0x194);
+	EXPECT_EQ(sites->player->baseVelocity, 0x2C8);
+	EXPECT_EQ(sites->player->waterLevel, 0x2AB);
+	// other classes have one too
+	EXPECT_EQ(gmx::server::FindSavedAndSentOffset(image_, "m_fFlags").value_or(0), 0x194);
 }
 
 TEST_F(ShippedServer, FindsHowNetworkedVarsAreSent)

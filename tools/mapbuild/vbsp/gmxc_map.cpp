@@ -343,6 +343,9 @@ namespace gmxc
 		}
 		bool NamesFaces(std::string_view key) { return Same(key, "sides") || Same(key, "sides2"); }
 
+		/// A curve that's tied to Source's entity for water that moves. What it's of is gmxbsp's to look at
+		bool MovesLiquid(const Object& object) { return object.entity && Same(object.entity->classname.Str(), "func_water_analog"); }
+
 		class Source : public MapSource
 		{
 		public:
@@ -510,6 +513,8 @@ namespace gmxc
 				if (isCurve)
 				{
 					curves_.push_back(object);
+					if (!isHidden && MovesLiquid(*object))
+						entities_.push_back(object);
 					if (isHidden)
 						hiddenCurves_.insert(object->id), ++hidden;
 					else if (object->settings)
@@ -830,7 +835,9 @@ namespace gmxc
 					keys.emplace_back("angles", TextOf(placement.angles));
 				if (const double size = SizeOf(placement); size != 1.0 && !Value(from.settings, "modelscale"))
 					keys.emplace_back("modelscale", TextOf(size));
-				if (!std::holds_alternative<std::monostate>(object->shape))
+				if (const auto curve = std::ranges::find(curves_, object); curve != curves_.end())
+					keys.emplace_back("gmx_liquid", std::to_string(curve - curves_.begin() + 1));
+				else if (!std::holds_alternative<std::monostate>(object->shape))
 					Note(std::format("a {} can only have a mesh", entity.classname), *object);
 			}
 			if (!Value(*object, "noorigin"))

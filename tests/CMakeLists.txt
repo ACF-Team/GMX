@@ -22,6 +22,7 @@ add_executable(gmx_tests
 	engine/ear_checks_tests.cpp
 	engine/trace_memo_tests.cpp
 	level/level_trace_tests.cpp
+	level/liquid_map_tests.cpp
 	level/plant_index_tests.cpp
 	level/trace_reference_tests.cpp
 	level/surface_patches_tests.cpp
@@ -42,6 +43,7 @@ add_executable(gmx_tests
 	recipe/recipe_tests.cpp
 	recipe/stop_tests.cpp
 	recipe/surface_tests.cpp
+	recipe/liquid_tests.cpp
 	update/update_fuzz_tests.cpp
 	update/update_tests.cpp
 	server/lua_json_tests.cpp
@@ -52,6 +54,14 @@ add_executable(gmx_tests
 	vphysics/placement_cells_tests.cpp
 	vphysics/speedup_tests.cpp
 	shaderapi/refresh_rate_tests.cpp
+	shaderapi/water_places_tests.cpp
+	${PROJECT_SOURCE_DIR}/src/shaderapi/waterplaces.cpp
+	shaderapi/water_text_tests.cpp
+	${PROJECT_SOURCE_DIR}/src/shaderapi/watertext.cpp
+	liquid/area_tests.cpp
+	liquid/join_tests.cpp
+	liquid/river_tests.cpp
+	liquid/surface_tests.cpp
 	world/air_light_tests.cpp
 	world/atmosphere_tests.cpp
 	level/glow_walls_tests.cpp
@@ -87,12 +97,14 @@ if(WIN32)
 		lua/air_library_tests.cpp
 		lua/light_proxy_tests.cpp
 		lua/light_sensor_tests.cpp
+		lua/liquid_entities_tests.cpp
 		lua/editor_play_tests.cpp
 		lua/userdata_binary_tests.cpp
 		lua/vector_library_tests.cpp
 		server/server_binary_tests.cpp
 		vphysics/level_physics_tests.cpp
 		vphysics/level_physics_workers_tests.cpp
+		vphysics/liquid_fluids_tests.cpp
 		vphysics/polysoup_tests.cpp
 		vphysics/vphysics_binary_tests.cpp
 	)

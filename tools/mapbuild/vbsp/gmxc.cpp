@@ -14,6 +14,7 @@
 #include "gmxbsplib.h"
 #include "gmxc_triangles.h"
 #include "gmxc_heightmaps.h"
+#include "gmxc_liquids.h"
 #include "gmxc_curves.h"
 #include "gmxc_lights.h"
 #include "gmxc_buildings.h"
@@ -345,7 +346,8 @@ namespace
 			const char *shader = GetMaterialShaderName( handle );
 			if ( Equals( shader, "Lightmapped_4WayBlend" ) )
 				material.flags |= gmxmap::MaterialFourWayBlend;
-			if ( Equals( shader, "Water" ) )
+			// the one it falls back to: Water_DX90
+			if ( !V_strnicmp( shader, "Water", 5 ) )
 				material.flags |= gmxmap::MaterialWater;
 			if ( True( GetMaterialVar( handle, "$translucent" ) ) )
 				material.flags |= gmxmap::MaterialTranslucent;
@@ -564,6 +566,15 @@ namespace
 			tile.solid = true;
 	}
 
+	/// MATERIALS' index of a water material's $bottommaterial, or none
+	std::uint32_t BottomOf( const std::string &name )
+	{
+		bool exists = false;
+		MaterialSystemMaterial_t handle = FindMaterial( NormalizedPath( name.c_str() ).c_str(), &exists, false );
+		const char *bottom = exists ? GetMaterialVar( handle, "$bottommaterial" ) : nullptr;
+		return bottom && *bottom ? MaterialOf( bottom ).index : gmxmap::NoIndex;
+	}
+
 	/// A water brush that's a box as a sea: its top face's material, and that material's $bottommaterial seen from under it.
 	/// False for any other brush
 	bool CollectWaterBox( mapbrush_t *b )
@@ -599,12 +610,7 @@ namespace
 			sea.areaMax[axis] = b->maxs[axis];
 		}
 		sea.surfaceMaterial = MaterialOf( top ).index;
-		sea.undersideMaterial = gmxmap::NoIndex;
-		bool exists = false;
-		MaterialSystemMaterial_t handle = FindMaterial( NormalizedPath( top ).c_str(), &exists, false );
-		const char *bottom = exists ? GetMaterialVar( handle, "$bottommaterial" ) : nullptr;
-		if ( bottom && *bottom )
-			sea.undersideMaterial = MaterialOf( bottom ).index;
+		sea.undersideMaterial = BottomOf( top );
 		sea.contents = ( b->contents & CONTENTS_SLIME ) ? CONTENTS_SLIME : CONTENTS_WATER;
 		g_Builder->waterBoxes.push_back( sea );
 		return true;
@@ -2643,6 +2649,72 @@ namespace
 		return styles;
 	}
 
+	/// SEAS: gmx_map's own, then the water brushes that are boxes
+	std::vector<gmxmap::Sea> MapSeas()
+	{
+		const auto &builder = *g_Builder;
+		std::vector<gmxmap::Sea> seas;
+		if ( builder.sea.on )
+		{
+			gmxmap::Sea sea{};
+			sea.surface = builder.sea.surface;
+			sea.bottom = builder.sea.surface - builder.sea.depth;
+			// the whole map, and more
+			sea.areaMin[0] = sea.areaMin[1] = -GMX_MAX_COORD;
+			sea.areaMax[0] = sea.areaMax[1] = GMX_MAX_COORD;
+			sea.surfaceMaterial = MaterialOf( builder.sea.material ).index;
+			sea.undersideMaterial = builder.sea.underside.empty() ? gmxmap::NoIndex : MaterialOf( builder.sea.underside ).index;
+			sea.contents = CONTENTS_WATER;
+			seas.push_back( sea );
+		}
+		seas.insert( seas.end(), builder.waterBoxes.begin(), builder.waterBoxes.end() );
+		return seas;
+	}
+
+	/// The key a func_water_analog has the id of the curve it's tied to in, and those entities by it
+	char LiquidKey[] = "gmx_liquid";
+	std::map<int, int> &LiquidEntities()
+	{
+		static std::map<int, int> s_Entities;
+		return s_Entities;
+	}
+
+	/// How far an entity takes its liquid. One that doesn't say has Open full, as it's drawn, and Close as far down as it takes to
+	/// be gone. Full or empty at the start is startposition, 1 or 0
+	void MoveLiquid( entity_t *entity, double deepest, double &low, double &high )
+	{
+		const auto has = [&]( const char *key ) { return *ValueForKey( entity, (char *)key ) != 0; };
+		const double start = has( "startposition" ) ? std::clamp( atof( ValueForKey( entity, "startposition" ) ), 0.0, 1.0 ) : has( "movedir" ) || has( "movedistance" ) ? 0.0 : 1.0;
+		char value[128];
+		if ( !has( "movedir" ) && !has( "movedistance" ) )
+		{
+			low = deepest;
+			high = 0.0;
+			double origin[3] = {};
+			sscanf( ValueForKey( entity, "origin" ), "%lf %lf %lf", &origin[0], &origin[1], &origin[2] );
+			SetKeyValue( entity, "movedir", "-90 0 0" );
+			snprintf( value, sizeof( value ), "%.12g", deepest );
+			SetKeyValue( entity, "movedistance", value );
+			snprintf( value, sizeof( value ), "%.12g %.12g %.12g", origin[0], origin[1], origin[2] - deepest * ( 1.0 - start ) );
+			SetKeyValue( entity, "origin", value );
+			snprintf( value, sizeof( value ), "%.12g", start );
+			SetKeyValue( entity, "startposition", value );
+			return;
+		}
+		// Source's own then: it's drawn where startposition says it is
+		double angles[3] = {};
+		sscanf( ValueForKey( entity, "movedir" ), "%lf %lf %lf", &angles[0], &angles[1], &angles[2] );
+		const double up = -sin( angles[0] * M_PI / 180.0 ), distance = atof( ValueForKey( entity, "movedistance" ) );
+		if ( fabs( up ) < 0.999 )
+		{
+			Warning( "gmxbsp: a func_water_analog only moves its water up and down, %s doesn't\n", ValueForKey( entity, "targetname" ) );
+			return;
+		}
+		const double closed = ( up > 0.0 ? -distance : distance ) * start, open = closed + ( up > 0.0 ? distance : -distance );
+		low = std::max( -std::min( closed, open ), 0.0 );
+		high = std::max( std::max( closed, open ), 0.0 );
+	}
+
 	/// Hammer's mesh and curve objects, from the .meshes file beside the VMF. Meshes compile (modifiers applied) to
 	/// lightmapped meshes, with what they collide as; one that places a model becomes its instances. A curve's geometry
 	/// lying on the ground is left for the game to make (gmxc_sweeps.h), the rest of it compiles as a mesh does
@@ -2698,8 +2770,27 @@ namespace
 		int bakedCurves = 0;
 		// the heightmaps first: read, they're smaller than in the file's objects
 		GmxcLoadHeightmaps( g_szInput );
+		GmxcTakeLiquids( objects, []( const std::string &name, GmxcLiquidMaterial &out ) {
+			const int contents = textureref[FindMiptex( NormalizedPath( name.c_str() ).c_str() )].contents & ( CONTENTS_WATER | CONTENTS_SLIME );
+			if ( !contents )
+			{
+				bool found = false;
+				const MaterialSystemMaterial_t handle = FindMaterial( NormalizedPath( name.c_str() ).c_str(), &found, false );
+				out.water = found && !V_strnicmp( GetMaterialShaderName( handle ), "Water", 5 );
+				return false;
+			}
+			out = { MaterialOf( name ).index, BottomOf( name ), contents & CONTENTS_SLIME ? (std::uint32_t)CONTENTS_SLIME : (std::uint32_t)CONTENTS_WATER };
+			return true;
+		}, []( int curve ) {
+			const auto found = LiquidEntities().find( curve );
+			if ( found == LiquidEntities().end() )
+				return -1;
+			AddLiquidEntity( found->second );
+			return found->second;
+		} );
 		GmxcResolveCurves( objects );
 		GmxcShapeHeightmaps( g_szInput );
+		GmxcGroundLiquids( MapSeas(), []( int entity, double deepest, double &low, double &high ) { MoveLiquid( &entities[entity], deepest, low, high ); } );
 		for ( const hammermesh::MeshFoliage &plants : foliage )
 			AddFoliage( plants );
 		std::vector<hammermesh::MeshFoliage>().swap( foliage );
@@ -2961,6 +3052,12 @@ void GmxcCollect()
 	{
 		entity_t *entity = &entities[i];
 		const char *className = ValueForKey( entity, "classname" );
+		if ( const char *curve = ValueForKey( entity, LiquidKey ); *curve )
+		{
+			LiquidEntities()[atoi( curve )] = i;
+			for ( epair_t **pair = &entity->epairs; *pair; )
+				stricmp( ( *pair )->key, LiquidKey ) ? (void)( pair = &( *pair )->next ) : (void)( *pair = ( *pair )->next );
+		}
 		if ( !strcmp( className, "prop_static" ) )
 		{
 			CollectStaticProp( entity );
@@ -3735,21 +3832,7 @@ void GmxcWrite()
 	world.heightmapCount = (std::uint32_t)heightmaps.heightmaps.size();
 	world.chunkCount = (std::uint32_t)heightmaps.chunks.size();
 
-	std::vector<gmxmap::Sea> seas;
-	if ( builder.sea.on )
-	{
-		gmxmap::Sea sea{};
-		sea.surface = builder.sea.surface;
-		sea.bottom = builder.sea.surface - builder.sea.depth;
-		// the whole map, and more
-		sea.areaMin[0] = sea.areaMin[1] = -GMX_MAX_COORD;
-		sea.areaMax[0] = sea.areaMax[1] = GMX_MAX_COORD;
-		sea.surfaceMaterial = MaterialOf( builder.sea.material ).index;
-		sea.undersideMaterial = builder.sea.underside.empty() ? gmxmap::NoIndex : MaterialOf( builder.sea.underside ).index;
-		sea.contents = CONTENTS_WATER;
-		seas.push_back( sea );
-	}
-	seas.insert( seas.end(), builder.waterBoxes.begin(), builder.waterBoxes.end() );
+	const std::vector<gmxmap::Sea> seas = MapSeas();
 	world.seaCount = (std::uint32_t)seas.size();
 
 	lumps[gmxmap::WorldLump].data = gmxmap::BytesOf( std::vector<gmxmap::World>{ world } );
@@ -3772,6 +3855,7 @@ void GmxcWrite()
 		gmxrecipes::Writer writer( [&]( const std::string &text ) { return builder.strings.Add( text ); }, g_bGMXFast ? 1 : 9 );
 		sweeps = GmxcTakeSweeps( writer );
 		GmxcWriteBuildings( writer, sweeps );
+		GmxcWriteLiquids( writer, seas, []( int entity ) { return atoi( ValueForKey( &entities[entity], "model" ) + 1 ); } );
 		gmxrecipes::Lumps recipes = writer.Take();
 		const std::pair<int, gmxmap::Bytes *> parts[] = { { gmxmap::RecipesLump, &recipes.recipes }, { gmxmap::RecipeTextLump, &recipes.text },
 			{ gmxmap::RecipeListsLump, &recipes.lists }, { gmxmap::RecipeCellsLump, &recipes.cells }, { gmxmap::RecipeDataLump, &recipes.data } };

@@ -4,6 +4,8 @@
 #include "gmx/client/sun_shadow_sites.h"
 #include "gmx/lua/networked_vectors_patch.h"
 #include "gmx/platform/windows/pe_image.h"
+#include "gmx/server/movement_patch.h"
+#include "gmx/server/movement_sites.h"
 
 #include <gtest/gtest.h>
 
@@ -54,6 +56,20 @@ namespace
 	protected:
 		ShippedClientEngine() : ShippedModule(std::filesystem::path(GMX_CLIENT_GAME_BIN_DIR) / "../../../bin/win64/engine.dll") {}
 	};
+}
+
+TEST_F(ShippedClient, FindsWhereItRunsMovement)
+{
+	const auto processMovement = gmx::server::sites::ProcessMovement.Resolve(image_);
+	ASSERT_TRUE(processMovement) << processMovement.error();
+	const auto origin = gmx::server::FindMoveOrigin(image_);
+	ASSERT_TRUE(origin) << origin.error();
+	EXPECT_EQ(*origin, 0x98);
+	const auto fields = gmx::engine::PlayerMoveFields::Locate(image_);
+	ASSERT_TRUE(fields) << fields.error();
+	EXPECT_EQ(fields->baseVelocity, 0x1D8);
+	EXPECT_EQ(fields->flags, 0x450);
+	EXPECT_EQ(fields->waterLevel, 0x200);
 }
 
 TEST_F(ShippedClient, FindsHowNetworkedVarsAreRead)

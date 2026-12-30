@@ -18,7 +18,9 @@
 #include "gmx/client/sky_cubemap_sites.h"
 #include "gmx/client/sun_shadows.h"
 #include "gmx/client/plants.h"
+#include "gmx/client/rivers.h"
 #include "gmx/client/static_props.h"
+#include "gmx/client/water.h"
 #include "gmx/client/world_overlays.h"
 #include "gmx/client/world_overlays_sites.h"
 #include "gmx/level/level.h"
@@ -579,11 +581,21 @@ namespace gmx::client
 			partition::Bounds bounds;
 		};
 
+		/// A square seen from above
+		struct Square
+		{
+			double x0, y0, x1, y1;
+		};
+
 		struct WaterMesh
 		{
 			void* mesh = nullptr;
 			void* material = nullptr;
 			double surface = 0.0;
+			/// Level::liquidBodies'
+			std::uint32_t body = 0;
+			/// What it covers, for GMX's own drawing of it (client/water.h)
+			std::vector<liquid::Piece> pieces;
 			/// Seen from under the surface, with the sea's underside material
 			bool underside = false;
 		};
@@ -681,6 +693,15 @@ namespace gmx::client
 			std::vector<const GlowLook*> farGlows;
 			/// Its trees and bushes, what they are drawn with by Plants::Materials, and how high a unit was in the last view
 			std::unique_ptr<Plants> plants;
+			std::unique_ptr<Rivers> rivers;
+			/// Their surfaces from under them, made once an eye's in one
+			struct RiverUnderside
+			{
+				void* mesh = nullptr;
+				void* material = nullptr;
+				std::uint32_t body = 0;
+			};
+			std::map<const liquid::Surface*, std::vector<RiverUnderside>> riverUndersides;
 			std::vector<SweepMaterial> plantMaterials;
 			float plantPixels = 1.0f;
 			/// What's on of the map's lights. Null for a map without any
@@ -822,6 +843,8 @@ namespace gmx::client
 				std::vector<SeaArea> areas;
 			};
 			std::optional<SeaSight> seaSight;
+			/// The surface over the eye that was last in a river, in the world
+			double riverOver = 0.0;
 			/// WriteZMaterial, kept from the first
 			void* writeZ = nullptr;
 			/// The dynamic lights' texture, kept from the first
@@ -1299,6 +1322,16 @@ namespace gmx::client
 				FreeSweepMeshes(draws.cells, draws.glowWalls);
 			}
 			state.graphics->plants.reset();
+			state.graphics->rivers.reset();
+			for (auto& [surface, undersides] : state.graphics->riverUndersides)
+			{
+				for (auto& underside : undersides)
+				{
+					if (context)
+						Virtual<void (*)(void*, void*)>(*context, layout.destroyStaticMeshSlot)(*context, underside.mesh);
+					Virtual<void (*)(void*)>(underside.material, layout.materialReleaseSlot)(underside.material);
+				}
+			}
 			for (auto& material : state.graphics->plantMaterials)
 				state.graphics->sweepMaterials.push_back(material);
 			for (auto& material : state.graphics->sweepMaterials)
@@ -1617,10 +1650,10 @@ namespace gmx::client
 		/// World units a sea's texture's texel spans, Hammer's default scale
 		constexpr double SeaTexelSize = 0.25;
 
-		/// Whether a sea's surface is over a square of ground that's lowest at low
-		bool SeaOver(const gmxmap::Sea& sea, double x0, double y0, double x1, double y1, double low)
+		/// Whether water's surface is over a square of ground that's lowest at low
+		bool SeaOver(const level::Level& level, const liquid::Area& sea, double x0, double y0, double x1, double y1, double low)
 		{
-			return low < sea.surface && sea.areaMin[0] < x1 && sea.areaMax[0] > x0 && sea.areaMin[1] < y1 && sea.areaMax[1] > y0;
+			return low < level.HighestOf(sea) && sea.Over(x0, y0, x1, y1) != liquid::Area::Cover::None;
 		}
 
 		/// Ground meshes made a frame at most, and for how long, and kept at most besides the kept levels' meshes
@@ -2438,11 +2471,11 @@ namespace gmx::client
 					node.corner = heightmap.Point(gx0, gy0, 0.0);
 					node.size = static_cast<double>(cells) * spacing * static_cast<double>(1ll << node.level);
 					// up to the surfaces of the seas over it, which show where the seabed is out of view
-					for (const auto& sea : level.seas)
-					{
-						if (SeaOver(sea, node.bounds.min.x, node.bounds.min.y, node.bounds.max.x, node.bounds.max.y, node.bounds.min.z))
-							node.bounds.max.z = std::max(node.bounds.max.z, sea.surface);
-					}
+					level.liquidCells.Near(node.bounds.min.x, node.bounds.min.y, node.bounds.max.x, node.bounds.max.y, [&](std::uint32_t index) {
+						const auto& sea = level.liquids[index];
+						if (SeaOver(level, sea, node.bounds.min.x, node.bounds.min.y, node.bounds.max.x, node.bounds.max.y, node.bounds.min.z))
+							node.bounds.max.z = std::max(node.bounds.max.z, level.HighestOf(sea));
+					});
 				};
 				// the leaves
 				for (std::uint32_t c = r.chunkFirst; c < r.chunkFirst + r.chunksX * r.chunksY; ++c)
@@ -2756,12 +2789,6 @@ namespace gmx::client
 			}
 		}
 
-		/// A square seen from above
-		struct Square
-		{
-			double x0, y0, x1, y1;
-		};
-
 		/// A heightmap's rectangle seen from above, when it lies flat along the world's axes
 		std::optional<Square> FlatFootprint(const level::Heightmap& heightmap)
 		{
@@ -2824,19 +2851,21 @@ namespace gmx::client
 						own = Without(own, *footprint);
 				}
 			}
-			for (const auto& sea : level.seas)
-			{
-				if (!SeaOver(sea, corner.x, corner.y, corner.x + sizeX, corner.y + sizeY, node.bounds.min.z))
-					continue;
-				std::vector<Square> squares;
+			level.liquidCells.Near(corner.x, corner.y, corner.x + sizeX, corner.y + sizeY, [&](std::uint32_t area) {
+				const auto& sea = level.liquids[area];
+				if (!SeaOver(level, sea, corner.x, corner.y, corner.x + sizeX, corner.y + sizeY, node.bounds.min.z))
+					return;
+				std::vector<liquid::Piece> pieces;
 				for (const auto& s : own)
 				{
-					Square in{std::max(s.x0, sea.areaMin[0]), std::max(s.y0, sea.areaMin[1]), std::min(s.x1, sea.areaMax[0]), std::min(s.y1, sea.areaMax[1])};
-					if (in.x1 > in.x0 && in.y1 > in.y0)
-						squares.push_back(in);
+					const auto in = sea.In(s.x0, s.y0, s.x1, s.y1);
+					pieces.insert(pieces.end(), in.begin(), in.end());
 				}
-				if (squares.empty())
-					continue;
+				// as many as one mesh's indices reach
+				if (pieces.size() > 16384)
+					pieces.resize(16384);
+				if (pieces.empty())
+					return;
 				for (bool underside : {false, true})
 				{
 					auto materialIndex = underside ? sea.undersideMaterial : sea.surfaceMaterial;
@@ -2851,10 +2880,10 @@ namespace gmx::client
 					double originV = std::floor(-corner.y / SeaTexelSize / textureHeight) * textureHeight;
 					std::vector<Vertex> vertices;
 					std::vector<std::uint16_t> indices;
-					for (const auto& s : squares)
+					for (const auto& piece : pieces)
 					{
 						auto first = static_cast<std::uint16_t>(vertices.size());
-						for (auto [x, y] : {std::pair{s.x0, s.y0}, {s.x1, s.y0}, {s.x1, s.y1}, {s.x0, s.y1}})
+						for (const auto& [x, y] : piece)
 						{
 							Vertex vertex;
 							vertex.position = (math::Vector3d{x, y, sea.surface} - node.corner).ToFloat();
@@ -2873,9 +2902,153 @@ namespace gmx::client
 					if (!mesh)
 						continue;
 					Virtual<void (*)(void*)>(material, layout.materialAddRefSlot)(material);
-					node.waters.push_back({mesh, material, sea.surface, underside});
+					node.waters.push_back({mesh, material, sea.surface, sea.body, pieces, underside});
+				}
+			});
+		}
+
+		/// Its surface as it stands now
+		double SurfaceOf(const State& state, const WaterMesh& water)
+		{
+			return water.surface + (state.level ? state.level->RiseOf(water.body) : 0.0);
+		}
+
+		bool Gone(const State& state, const WaterMesh& water)
+		{
+			return state.level && state.level->Gone(water.body);
+		}
+
+		/// What the entity that moves a liquid says of how it looks. Null for nothing
+		const liquid::Look* LookOf(const level::Level& level, std::uint32_t body)
+		{
+			return level.liquidMoves ? level.liquidMoves->LookOf(body) : nullptr;
+		}
+
+		/// Its surface's material, the one it's made with for a look without one
+		std::string MaterialOf(const level::Level& level, std::uint32_t body, std::uint32_t made)
+		{
+			const auto* look = LookOf(level, body);
+			return look && !look->material.empty() ? look->material : level.MaterialName(made);
+		}
+
+		void* MaterialOf(State& state, const WaterMesh& water)
+		{
+			const auto* look = state.level ? LookOf(*state.level, water.body) : nullptr;
+			return look && !look->material.empty() ? WorldMaterial(state, look->material) : water.material;
+		}
+
+		/// Whether it's one DrawWater draws, for an eye over it
+		bool LeftToWater(State& state, const WaterMesh& water, const math::Vector3d& eye)
+		{
+			return !state.graphics->orthographic && !water.underside && eye.z >= SurfaceOf(state, water) && DrawsWater(MaterialOf(state, water));
+		}
+
+		/// The river an eye in the world is in
+		std::optional<liquid::Place> RiverOver(const level::Level& level, const math::Vector3d& at)
+		{
+			liquid::Place place;
+			if (level.rivers.Empty() || !level.RiverAt(at.x, at.y, at.z, place) || at.z > place.surface || at.z < place.surface - place.depth || level.UnderGround(at))
+				return std::nullopt;
+			return place;
+		}
+
+		/// The surfaces of the rivers round an eye that's in one, facing down, with their underside materials
+		void DrawRiversFromUnder(State& state, void* c, const math::Vector3d& frame, const math::Vector3d& eye)
+		{
+			constexpr double Around = 8192.0;
+			if (!state.level || !RiverOver(*state.level, eye))
+				return;
+			const auto& level = *state.level;
+			level.rivers.Near({{eye.x - Around, eye.y - Around, eye.z - Around}, {eye.x + Around, eye.y + Around, eye.z + Around}}, [&](const liquid::Surface& surface) {
+				auto& undersides = state.graphics->riverUndersides[&surface];
+				const auto& corner = surface.Corner();
+				const auto& made = surface.Made();
+				if (undersides.empty() && made.corners.size() <= 65536)
+				{
+					std::map<std::uint32_t, std::vector<std::uint16_t>> indices;
+					for (const auto& triangle : made.triangles)
+					{
+						const auto under = level.liquidBodies[triangle.body].under;
+						if (under < 0)
+							continue;
+						// clockwise from under it
+						auto& to = indices[triangle.body];
+						for (const auto c_ : triangle.corners)
+							to.push_back(static_cast<std::uint16_t>(c_));
+					}
+					for (const auto& [body, own] : indices)
+					{
+						auto* material = WorldMaterial(state, level.MaterialName(static_cast<std::uint32_t>(level.liquidBodies[body].under)));
+						if (!material)
+							continue;
+						const double textureWidth = std::max(1, Virtual<int (*)(void*)>(material, layout.mappingWidthSlot)(material));
+						const double textureHeight = std::max(1, Virtual<int (*)(void*)>(material, layout.mappingHeightSlot)(material));
+						const double originU = std::floor(corner[0] / SeaTexelSize / textureWidth) * textureWidth, originV = std::floor(-corner[1] / SeaTexelSize / textureHeight) * textureHeight;
+						std::vector<Vertex> vertices;
+						for (const auto& at : made.corners)
+						{
+							Vertex vertex;
+							vertex.position = {at.x, at.y, at.z};
+							vertex.normal = {0.0f, 0.0f, -1.0f};
+							vertex.base[0] = static_cast<float>((corner[0] + at.x) / SeaTexelSize - originU);
+							vertex.base[1] = static_cast<float>(-(corner[1] + at.y) / SeaTexelSize - originV);
+							vertices.push_back(vertex);
+						}
+						Tangents(vertices, own);
+						platform::DeviceMemoryTag tag("river undersides");
+						auto* mesh = MakeMesh(c, material, vertices, own);
+						if (!mesh)
+							continue;
+						Virtual<void (*)(void*)>(material, layout.materialAddRefSlot)(material);
+						undersides.push_back({mesh, material, body});
+					}
+				}
+				const auto offset = math::Vector3d{corner[0], corner[1], corner[2]} - frame;
+				for (const auto& underside : undersides)
+				{
+					if (level.Gone(underside.body))
+						continue;
+					Virtual<void (*)(void*, void*, void*)>(c, layout.bindSlot)(c, underside.material, nullptr);
+					Virtual<void (*)(void*)>(c, layout.pushMatrixSlot)(c);
+					Virtual<void (*)(void*, float, float, float)>(c, layout.translateSlot)(c, static_cast<float>(offset.x), static_cast<float>(offset.y), static_cast<float>(offset.z + level.RiseOf(underside.body)));
+					Virtual<void (*)(void*, int, int)>(underside.mesh, DrawSlot)(underside.mesh, -1, 0);
+					Virtual<void (*)(void*)>(c, layout.popMatrixSlot)(c);
+				}
+			});
+		}
+
+		/// Leaves what it can of the water over the nodes drawn in this view to DrawWater. False when there's more
+		bool LeaveWaters(State& state, const math::Vector3d& frame, const math::Vector3d& eye, const std::function<bool(const partition::Bounds&)>& visible)
+		{
+			std::vector<WaterPiece> pieces;
+			bool all = !state.level || !RiverOver(*state.level, eye);
+			const auto& ground = state.graphics->ground;
+			for (auto n : ground.watered)
+			{
+				for (const auto& water : ground.nodes[static_cast<std::size_t>(n)].waters)
+				{
+					if (Gone(state, water))
+						continue;
+					if (!LeftToWater(state, water, eye))
+					{
+						all = all && water.underside != (eye.z < SurfaceOf(state, water));
+						continue;
+					}
+					const auto* look = state.level ? LookOf(*state.level, water.body) : nullptr;
+					for (const auto& piece : water.pieces)
+						pieces.push_back({MaterialOf(state, water), piece, SurfaceOf(state, water), look ? look->color : std::nullopt});
 				}
 			}
+			std::vector<WaterRun> runs;
+			if (state.graphics->rivers && state.level && !state.graphics->orthographic)
+			{
+				state.graphics->rivers->Pick(eye, visible, [&](std::uint32_t index, std::uint32_t body) {
+					auto* material = WorldMaterial(state, MaterialOf(*state.level, body, index));
+					return DrawsWater(material) ? material : nullptr;
+				}, runs);
+			}
+			KeepWater(std::move(pieces), std::move(runs), frame);
+			return all;
 		}
 
 		/// The water over the nodes drawn in this view, the side the eye is on
@@ -2888,12 +3061,12 @@ namespace gmx::client
 				auto offset = node.corner - frame;
 				for (const auto& water : node.waters)
 				{
-					if (water.underside != (eye.z < water.surface))
+					if (Gone(state, water) || water.underside != (eye.z < SurfaceOf(state, water)) || LeftToWater(state, water, eye))
 						continue;
 					Virtual<void (*)(void*, void*, void*)>(c, layout.bindSlot)(c, water.material, nullptr);
 					Virtual<void (*)(void*)>(c, layout.pushMatrixSlot)(c);
 					Virtual<void (*)(void*, float, float, float)>(c, layout.translateSlot)(c, static_cast<float>(offset.x), static_cast<float>(offset.y),
-						static_cast<float>(offset.z));
+						static_cast<float>(offset.z + SurfaceOf(state, water) - water.surface));
 					Virtual<void (*)(void*, int, int)>(water.mesh, DrawSlot)(water.mesh, -1, 0);
 					Virtual<void (*)(void*)>(c, layout.popMatrixSlot)(c);
 				}
@@ -3551,6 +3724,7 @@ namespace gmx::client
 					graphics->lampShadows = std::make_unique<LampShadows>(lamps);
 				}
 			}
+			graphics->rivers = Rivers::Of(state.level);
 			if (graphics->plants)
 			{
 				for (const auto& [name, lights] : graphics->plants->Materials())
@@ -3898,12 +4072,13 @@ namespace gmx::client
 				math::Vector3d nearest{std::clamp(eye.x, box.min.x, box.max.x), std::clamp(eye.y, box.min.y, box.max.y), std::clamp(eye.z, box.min.z, box.max.z)};
 				bool split = node.level > 0 && math::Length(nearest - eye) < splitAt * node.size;
 				bool seen = false;
-				for (const auto& sea : level.seas)
+				for (const auto& sea : level.liquids)
 				{
-					if (!SeaOver(sea, box.min.x, box.min.y, box.max.x, box.max.y, box.min.z))
+					const double surface = level.SurfaceOf(sea);
+					if (!(box.min.z < surface) || level.Gone(sea.body) || !SeaOver(level, sea, box.min.x, box.min.y, box.max.x, box.max.y, box.min.z))
 						continue;
 					SeaArea area{std::max(box.min.x, sea.areaMin[0]), std::max(box.min.y, sea.areaMin[1]), std::min(box.max.x, sea.areaMax[0]),
-						std::min(box.max.y, sea.areaMax[1]), sea.surface};
+						std::min(box.max.y, sea.areaMax[1]), surface};
 					if (!inView({area.x0, area.y0, area.surface}, {area.x1, area.y1, area.surface}))
 						continue;
 					seen = true;
@@ -5261,8 +5436,16 @@ namespace gmx::client
 		std::optional<WaterSide> side;
 		if (((flags & AboveWater) != 0) != ((flags & UnderWater) != 0))
 		{
-			if (auto water = SeaSeenFrom(view, frame))
+			const auto water = SeaSeenFrom(view, frame);
+			if (water)
 				side = WaterSide{water->height, (flags & AboveWater) != 0};
+			// GMX draws the water over what's under it, in the same view
+			if (side && side->above && !(flags & (ReflectionPass | RefractionPass)))
+			{
+				auto* material = WorldMaterial(state, water->material);
+				if (DrawsWater(material) && MirrorsExactly(material))
+					side.reset();
+			}
 		}
 		bool waterView = (flags & (ReflectionPass | RefractionPass)) != 0;
 		auto* lightAbove = sunEye ? nullptr : state.graphics->lightAbove.get();
@@ -5425,11 +5608,12 @@ namespace gmx::client
 				DrawLive(state, c, frame, eye, visible, false, true);
 				bound = nullptr;
 			}
-			if (waters)
+			if (waters && !LeaveWaters(state, frame, eye, visible))
 			{
 				auto* api = sunEye ? nullptr : HostNow().ShaderApi();
 				const bool counts = api && QueueOnRenderThread([api] { api->CountSeen(false); });
 				DrawWaters(state, c, frame, eye);
+				DrawRiversFromUnder(state, c, frame, eye);
 				if (counts)
 					QueueOnRenderThread([api] { api->CountSeen(true); });
 			}
@@ -5583,24 +5767,34 @@ namespace gmx::client
 
 	std::optional<SeenWater> SeaSeenFrom(const math::Vector3d& eye, const math::Vector3d& frame)
 	{
-		const auto& state = Current();
+		auto& state = Current();
 		if (!state.level)
 			return std::nullopt;
 		const auto& level = *state.level;
 		auto at = eye + frame;
 		std::optional<SeenWater> best;
-		for (std::size_t i = 0; i < level.seas.size(); ++i)
+		if (const auto river = RiverOver(level, at); river && level.liquidBodies[river->body].material >= 0)
 		{
-			const auto& sea = level.seas[i];
-			bool over = at.x >= sea.areaMin[0] && at.x <= sea.areaMax[0] && at.y >= sea.areaMin[1] && at.y <= sea.areaMax[1];
-			bool inside = over && at.z >= sea.bottom && at.z <= sea.surface && !level.UnderGround(at);
+			state.riverOver = river->surface;
+			const auto* look = LookOf(level, river->body);
+			return SeenWater{SeaWaterIds + static_cast<int>(level.liquids.size() + river->body), true, 0.0, river->surface - frame.z,
+				MaterialOf(level, river->body, static_cast<std::uint32_t>(level.liquidBodies[river->body].material)), look ? look->color : std::nullopt};
+		}
+		for (std::size_t i = 0; i < level.liquids.size(); ++i)
+		{
+			const auto& sea = level.liquids[i];
+			if (level.Gone(sea.body))
+				continue;
+			const double surface = level.SurfaceOf(sea);
+			bool inside = at.z >= sea.bottom && at.z <= surface && sea.Inside(at.x, at.y) && !level.UnderGround(at);
 			double dx = std::max({sea.areaMin[0] - at.x, 0.0, at.x - sea.areaMax[0]});
 			double dy = std::max({sea.areaMin[1] - at.y, 0.0, at.y - sea.areaMax[1]});
-			double dz = at.z - sea.surface;
+			double dz = at.z - surface;
 			double distance = inside ? 0.0 : std::sqrt(dx * dx + dy * dy + dz * dz);
 			if (best && (best->eyeIn > inside || (best->eyeIn == inside && best->distance <= distance)))
 				continue;
-			best = SeenWater{SeaWaterIds + static_cast<int>(i), inside, distance, sea.surface - frame.z, level.MaterialName(sea.surfaceMaterial)};
+			const auto* look = LookOf(level, sea.body);
+			best = SeenWater{SeaWaterIds + static_cast<int>(i), inside, distance, surface - frame.z, MaterialOf(level, sea.body, sea.surfaceMaterial), look ? look->color : std::nullopt};
 		}
 		return best;
 	}
@@ -5670,22 +5864,34 @@ namespace gmx::client
 	{
 		const auto& state = Current();
 		auto index = static_cast<std::size_t>(id - SeaWaterIds);
-		if (!state.level || id < SeaWaterIds || index >= state.level->seas.size())
+		if (!state.level || id < SeaWaterIds || index >= state.level->liquids.size() + state.level->liquidBodies.size())
 			return std::nullopt;
-		const auto& sea = state.level->seas[index];
-		return SeenWater{id, false, 0.0, sea.surface - frame.z, state.level->MaterialName(sea.surfaceMaterial)};
+		if (index >= state.level->liquids.size())
+		{
+			const auto body = static_cast<std::uint32_t>(index - state.level->liquids.size());
+			const auto material = state.level->liquidBodies[body].material;
+			const auto* look = LookOf(*state.level, body);
+			return SeenWater{id, false, 0.0, state.riverOver - frame.z, MaterialOf(*state.level, body, material < 0 ? gmxmap::NoIndex : static_cast<std::uint32_t>(material)), look ? look->color : std::nullopt};
+		}
+		const auto& sea = state.level->liquids[index];
+		const auto* look = LookOf(*state.level, sea.body);
+		return SeenWater{id, false, 0.0, state.level->SurfaceOf(sea) - frame.z, MaterialOf(*state.level, sea.body, sea.surfaceMaterial), look ? look->color : std::nullopt};
 	}
 
 	bool BoxInSea(int id, const math::Vector3d& mins, const math::Vector3d& maxs, const math::Vector3d& frame)
 	{
 		const auto& state = Current();
 		auto index = static_cast<std::size_t>(id - SeaWaterIds);
-		if (!state.level || id < SeaWaterIds || index >= state.level->seas.size())
-			return false;
-		const auto& sea = state.level->seas[index];
 		auto lo = mins + frame, hi = maxs + frame;
-		return lo.x <= sea.areaMax[0] && hi.x >= sea.areaMin[0] && lo.y <= sea.areaMax[1] && hi.y >= sea.areaMin[1] && lo.z <= sea.surface &&
-			hi.z >= sea.bottom;
+		if (!state.level || id < SeaWaterIds || index >= state.level->liquids.size() + state.level->liquidBodies.size())
+			return false;
+		if (index >= state.level->liquids.size())
+		{
+			liquid::Place place;
+			return state.level->RiverAt((lo.x + hi.x) * 0.5, (lo.y + hi.y) * 0.5, hi.z, place) && lo.z <= place.surface && hi.z >= place.surface - place.depth;
+		}
+		const auto& sea = state.level->liquids[index];
+		return lo.z <= state.level->SurfaceOf(sea) && !state.level->Gone(sea.body) && hi.z >= sea.bottom && (sea.Over(lo.x, lo.y, hi.x, hi.y) != liquid::Area::Cover::None || sea.Inside((lo.x + hi.x) * 0.5, (lo.y + hi.y) * 0.5));
 	}
 
 	int MakeLivePlace(const math::Matrix3x4d& matrix)

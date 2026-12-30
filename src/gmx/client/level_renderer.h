@@ -21,9 +21,9 @@
 // the light of the ground under it. Further off they're flat strips in squares of cells, coarser with distance and raised
 // over the coarse ground drawn there.
 // Water's reflections and refractions switch sooner. A sea is a water quad over each drawn node that dips under it, facing up
-// or down by which side the eye is on, drawn in the view's water surface pass. Tiles and nodes outside the view's
-// frustum are skipped, and in a view of one side of its water (the engine's reflection and refraction), those wholly on
-// the other side.
+// or down by which side the eye is on, drawn in the view's water surface pass, or by client/water.h from over it.
+// Tiles and nodes outside the view's frustum are skipped, and in a view of one side of its water (the engine's reflection
+// and refraction), those wholly on the other side.
 // Light is what vrad baked into the map (level::Light), in the range the material system draws: the chunks' lightmaps
 // and the meshes' charts packed into lightmap pages, a bumped one's four maps side by side as the engine lays them out,
 // and coarser ground nodes a luxel per vertex, the level below's light filtered as a mip is, without bump maps. Light
@@ -79,7 +79,7 @@ namespace gmx::client
 	/// Binds a lightmap page for what's drawn next with material, the engine's white page for page -1. Main thread
 	void BindLightPage(void* context, void* material, int page);
 
-	/// The GMX map's seas as the view's water (client/sea_water.h), from this id up
+	/// The GMX map's seas as the view's water (client/sea_water.h), from this id up. Then its rivers, by Level::liquidBodies
 	inline constexpr int SeaWaterIds = 1 << 20;
 
 	/// A sea as a view sees it
@@ -94,9 +94,11 @@ namespace gmx::client
 		double height = 0.0;
 		/// Its surface's material
 		std::string material;
+		/// In place of that one's, 0 to 255
+		std::optional<std::array<float, 3>> color;
 	};
 
-	/// The sea an eye in the frame is in, else the nearest. Main thread
+	/// The sea or river an eye in the frame is in, else the nearest sea. Main thread
 	std::optional<SeenWater> SeaSeenFrom(const math::Vector3d& eye, const math::Vector3d& frame);
 	std::optional<SeenWater> SeaById(int id, const math::Vector3d& frame);
 	/// How far an eye can be from the last view's and still go by what that view saw of the seas

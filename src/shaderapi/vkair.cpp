@@ -472,7 +472,12 @@ void CVkDevice::MakeAirSky( const AirConstants_t &now, int nIn, const int *pAirs
 	// what changes slowly is made a slice each time, and isn't seen before it's whole
 	const bool bNear = bSameTables && SameSky( now, *sky.pShown, 20.0f );
 	if ( !bNear )
+	{
 		sky.slices = 0;
+		// what's mirrored has none until there are some again
+		if ( !m_pAirView->sky )
+			m_nCloudAroundSeen = m_nCloudSlices = 0;
+	}
 	else if ( !sky.slices && SameSky( now, *sky.pShown, 1.0f ) )
 		return;
 	if ( !sky.slices )
@@ -833,12 +838,20 @@ bool CVkDevice::AirForDraw( DxsoState_t &state )
 		else if ( dst == D3DBLEND_ZERO && src == D3DBLEND_DESTCOLOR )
 			mode = GMX_AIR_MULTIPLIES;
 	}
+	AirInto( state, mode );
+	state.air[0] = (float)( m_pPixelShader->OwnAir() ? GMX_AIR_ITS_OWN : mode );
+	return true;
+}
+
+// What the last AirView found, for something of a target's
+void CVkDevice::AirInto( DxsoState_t &state, int nMode )
+{
 	const D3DFORMAT format = m_pRenderTargets[0]->Texture()->Format();
 	const bool bLinear = m_RenderStates[D3DRS_SRGBWRITEENABLE] || format == D3DFMT_A16B16G16R16F;
-	state.air[0] = (float)( m_pPixelShader->OwnAir() ? GMX_AIR_ITS_OWN : mode );
+	state.air[0] = (float)nMode;
 	state.air[1] = m_PSConstF[30][0] > 0.0f ? m_PSConstF[30][0] : 1.0f;
 	state.air[2] = bLinear ? 1.0f : 0.0f;
-	state.air[3] = format == D3DFMT_A16B16G16R16F || mode != GMX_AIR_WHOLE ? 0.0f : 1.0f / 255.0f;
+	state.air[3] = format == D3DFMT_A16B16G16R16F || nMode != GMX_AIR_WHOLE ? 0.0f : 1.0f / 255.0f;
 	// from a pixel to where it is in the volume's picture
 	const AirProjection_t &v = m_pAirView->projection;
 	const float half[2] = { 1.0f / m_Projection[0], 1.0f / m_Projection[1] }, view[2] = { (float)m_Viewport.Width, (float)m_Viewport.Height },
@@ -869,7 +882,6 @@ bool CVkDevice::AirForDraw( DxsoState_t &state )
 			day += lit[i] * ( m_GmxSun.sky[i] + m_GmxSun.colour[i] * up );
 		state.airWorld[1][3] = clamp( day, 0.0f, 1.0f );
 	}
-	return true;
 }
 
 VkPipeline CVkDevice::SkyPipeline( VkFormat color, VkFormat depth, bool bStencil, uint32_t nSamples, bool bClouds )

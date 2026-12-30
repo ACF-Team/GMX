@@ -19,14 +19,15 @@
 
 namespace gmxrecipes
 {
-	/// The set of steps there is, and the newest a map can ask for
-	inline constexpr std::uint32_t Steps = 1;
+	/// The set of steps there is, and the newest a map can ask for. 2 has liquids, and Whole
+	inline constexpr std::uint32_t Steps = 2;
 
 	struct Recipe
 	{
 		std::string name;
 		std::uint32_t version = 1;
-		std::uint32_t steps = Steps;
+		/// The oldest set it works with
+		std::uint32_t steps = 1;
 		/// gmxmap::Recipe's
 		std::uint32_t farLevels = 0;
 		std::string text;

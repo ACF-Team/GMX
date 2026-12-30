@@ -28,6 +28,8 @@ namespace gmx::vphysics
 		int isStatic = 0;
 		int isAsleep = 0;
 		int sleep = 0;
+		int enableCollisions = 0;
+		int wake = 0;
 		int getGameData = 0;
 		int setCallbackFlags = 0;
 		int getCallbackFlags = 0;

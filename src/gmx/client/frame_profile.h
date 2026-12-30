@@ -54,6 +54,7 @@ namespace gmx::client
 		/// Haze and the sky, but for looking the haze up in every draw
 		GpuAir,
 		GpuClouds,
+		GpuWater,
 		/// gmx_shaderapi's counts a frame: draws, rendering scopes begun, image layout changes and submits
 		Draws,
 		RenderingScopes,

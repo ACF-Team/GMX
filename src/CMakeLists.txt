@@ -7,6 +7,18 @@ else()
 endif()
 configure_file(gmx/version.h.in ${CMAKE_CURRENT_BINARY_DIR}/generated/gmx/version.h @ONLY)
 
+# Where liquids are, for the game and the tools
+add_library(gmx_liquid STATIC
+	gmx/liquid/area.cpp
+	gmx/liquid/join.cpp
+	gmx/liquid/moves.cpp
+	gmx/liquid/river.cpp
+	gmx/liquid/surface.cpp
+)
+target_include_directories(gmx_liquid PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+target_include_directories(gmx_liquid SYSTEM PUBLIC ${PROJECT_SOURCE_DIR}/tools/mapbuild/common)
+gmx_configure_target(gmx_liquid)
+
 # Levels and what reads them, and finding things in modules. Nothing of the game's is in it
 add_library(gmx_level STATIC
 	gmx/level/level.cpp
@@ -61,7 +73,7 @@ else()
 	)
 endif()
 target_include_directories(gmx_level PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
-target_link_libraries(gmx_level PUBLIC gmx_bsp gmx_recipe_build)
+target_link_libraries(gmx_level PUBLIC gmx_bsp gmx_recipe_build gmx_liquid)
 if(NOT WIN32)
 	target_link_libraries(gmx_level PRIVATE dl pthread)
 endif()
@@ -90,12 +102,15 @@ if(WIN32)
 		gmx/client/light_above.cpp
 		gmx/client/light_switches.cpp
 		gmx/client/near_lamps.cpp
+		gmx/client/movement_patch.cpp
 		gmx/client/plants.cpp
+		gmx/client/rivers.cpp
 		gmx/client/render_space.cpp
 		gmx/client/render_thread.cpp
 		gmx/client/static_props.cpp
 		gmx/client/sun_cascades.cpp
 		gmx/client/sun_shadows.cpp
+		gmx/client/water.cpp
 		gmx/client/world_overlays.cpp
 		gmx/platform/windows/device_memory.cpp
 	)
@@ -109,6 +124,7 @@ endif()
 add_library(gmx STATIC
 	gmx/activation.cpp
 	gmx/air/air_library.cpp
+	gmx/liquid/entities.cpp
 	gmx/air/heavens_now.cpp
 	gmx/boot.cpp
 	gmx/engine/partition_binary.cpp
@@ -116,6 +132,7 @@ add_library(gmx STATIC
 	gmx/engine/game_files.cpp
 	gmx/engine/handshake_patch.cpp
 	gmx/engine/level_switch_patch.cpp
+	gmx/engine/liquid_current.cpp
 	gmx/engine/map_bounds.cpp
 	gmx/engine/map_files_patch.cpp
 	gmx/engine/origin_encoding_patch.cpp
@@ -179,6 +196,7 @@ add_library(gmx STATIC
 	gmx/server/weapons_patch.cpp
 	gmx/vphysics/broadphase_patch.cpp
 	gmx/vphysics/buoyancy_patch.cpp
+	gmx/vphysics/liquid_fluids.cpp
 	gmx/vphysics/client_world.cpp
 	gmx/vphysics/collide_bounds_patch.cpp
 	gmx/vphysics/collide_maker.cpp

@@ -128,6 +128,10 @@ add_library(gmx_shaderapi SHARED
 	vkplants.cpp
 	vkair.cpp
 	vkclouds.cpp
+	vkwater.cpp
+	vkwatershader.cpp
+	waterplaces.cpp
+	watertext.cpp
 	vkcache.cpp
 	vknative.cpp
 	vkdxso.cpp
@@ -220,6 +224,28 @@ shaderapi_compute(glow_walls_vert glow_walls.vert g_GlowWallsVS)
 shaderapi_compute(glow_walls_frag glow_walls.frag g_GlowWallsPS)
 add_custom_command(OUTPUT ${SHADERAPI_GEN}/glow_walls_vert.h APPEND DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/shaders/glow_walls.glsl)
 add_custom_command(OUTPUT ${SHADERAPI_GEN}/glow_walls_frag.h APPEND DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/shaders/glow_walls.glsl)
+# HLSL, and its text for the looks artists make
+add_custom_command(OUTPUT ${SHADERAPI_GEN}/water_text.h
+	COMMAND ${CMAKE_COMMAND} "-DOUT=${SHADERAPI_GEN}/water_text.h" "-DFILES=${CMAKE_CURRENT_SOURCE_DIR}/shaders/water.hlsl" -DNAMESPACE=gmx::water -P ${PROJECT_SOURCE_DIR}/cmake/Embed.cmake
+	DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/shaders/water.hlsl ${PROJECT_SOURCE_DIR}/cmake/Embed.cmake
+	VERBATIM)
+target_sources(gmx_shaderapi PRIVATE ${SHADERAPI_GEN}/water_text.h)
+function(shaderapi_water name stage variable)
+	set(shader ${CMAKE_CURRENT_SOURCE_DIR}/shaders/water.hlsl)
+	add_custom_command(OUTPUT ${SHADERAPI_GEN}/${name}.h
+		COMMAND ${GLSLANG} -D -V --target-env vulkan1.3 -S ${stage} -e main ${ARGN} --vn ${variable} -o ${SHADERAPI_GEN}/${name}.h ${shader}
+		DEPENDS ${shader}
+		VERBATIM)
+	target_sources(gmx_shaderapi PRIVATE ${SHADERAPI_GEN}/${name}.h)
+endfunction()
+shaderapi_water(water_vert vert g_WaterVS -DVERTEX)
+shaderapi_water(water_mesh_vert vert g_WaterMeshVS -DVERTEX -DMESH)
+shaderapi_water(water_frag frag g_WaterPS)
+shaderapi_water(water_samples_frag frag g_WaterSamplesPS -DSAMPLES)
+shaderapi_water(water_mirror_comp comp g_WaterMirrorCS -DMIRROR)
+shaderapi_water(water_mirror_samples_comp comp g_WaterMirrorSamplesCS -DMIRROR -DSAMPLES)
+shaderapi_water(water_foam_comp comp g_WaterFoamCS -DFOAM)
+shaderapi_water(water_mirror_less_comp comp g_WaterMirrorLessCS -DMIRROR_LESS)
 foreach(kind FACES LINES DOTS)
 	shaderapi_compute(marks_${kind}_vert marks.vert g_Marks${kind}VS -D${kind})
 	shaderapi_compute(marks_${kind}_frag marks.frag g_Marks${kind}PS -D${kind})

@@ -570,10 +570,13 @@ namespace gmx::editor_view
 				++taken_;
 				// meshes are drawn without one too
 				host_.level = next.level ? next.level : LitLevel("");
-				for (const auto& sea : host_.level->seas)
+				for (const auto& body : host_.level->liquidBodies)
 				{
-					for (const auto material : {sea.surfaceMaterial, sea.undersideMaterial})
-						MakeWaterCheap(host_.level->MaterialName(material));
+					for (const auto material : {body.material, body.under})
+					{
+						if (material >= 0)
+							MakeWaterCheap(host_.level->MaterialName(static_cast<std::uint32_t>(material)));
+					}
 				}
 				TakeEntities();
 				std::scoped_lock lock(mutex_);

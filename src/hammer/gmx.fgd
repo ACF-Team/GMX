@@ -141,6 +141,11 @@
 	airdensity(float) : "Air Density" : "1" : "Times physenv's air density, outside of any gmx_atmosphere."
 ]
 
+@SolidClass base(func_water_analog) = func_water_analog : "Water that moves up and down. For a lake or river, Open is full as drawn and Close is empty."
+[
+	input SetFlow(float) : "Sets a river's flow in units a second. Under 0 it turns round."
+]
+
 @PointClass base(Targetname, Parentname, Angles) color(120 170 255) = gmx_atmosphere : "An atmosphere. Earth's when nothing is set."
 [
 	shape(choices) : "Shape" : 0 =

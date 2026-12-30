@@ -1,9 +1,13 @@
 #include "gmx/level/level.h"
 
+#include "gmx/world/keyvalue_text.h"
+
 #include <zstd.h>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
+#include <charconv>
 #include <cmath>
 #include <cstddef>
 #include <cstring>
@@ -11,6 +15,7 @@
 #include <format>
 #include <numbers>
 #include <numeric>
+#include <system_error>
 #include <utility>
 
 namespace gmx::level
@@ -321,10 +326,130 @@ namespace gmx::level
 		return Load(std::move(name), std::move(entities), source, range, use);
 	}
 
+	namespace
+	{
+		/// A liquid of a recipe's as SEAS has them
+		gmxmap::Sea SeaOf(const recipe::LiquidBody& body)
+		{
+			gmxmap::Sea sea{};
+			sea.surface = body.height;
+			sea.bottom = body.height - body.depth;
+			sea.surfaceMaterial = body.material < 0 ? gmxmap::NoIndex : static_cast<std::uint32_t>(body.material);
+			sea.undersideMaterial = body.under < 0 ? gmxmap::NoIndex : static_cast<std::uint32_t>(body.under);
+			sea.contents = body.contents;
+			return sea;
+		}
+
+		/// Liquids stand where their func_water_analog starts, in its colour
+		void StartLiquids(const Level& level)
+		{
+			auto& moves = *level.liquidMoves;
+			for (const auto& entity : world::ParseKeyValueBlocks(level.entities))
+			{
+				const auto model = entity.Get("model").value_or("");
+				if (entity.Get("classname") != "func_water_analog" || model.size() < 2 || model[0] != '*')
+					continue;
+				// which: of a few with spaces between
+				const auto number = [&](std::string_view key, int which) {
+					const auto text = entity.Get(key).value_or("");
+					const char *at = text.data(), *end = at + text.size();
+					double value = 0.0;
+					for (int i = 0; i <= which; ++i)
+					{
+						while (at < end && *at == ' ')
+							++at;
+						const auto read = std::from_chars(at, end, value);
+						if (read.ec != std::errc())
+							return 0.0;
+						at = read.ptr;
+					}
+					return value;
+				};
+				std::uint32_t its = 0;
+				std::from_chars(model.data() + 1, model.data() + model.size(), its);
+				double low = 0.0, high = 0.0;
+				if (!moves.RangeOf(its, low, high))
+					continue;
+				// CFuncMoveLinear's: Close is startposition of the way behind where it starts, Open all of it further
+				const double up = -std::sin(number("movedir", 0) * std::numbers::pi / 180.0) * number("movedistance", 0), origin = number("origin", 2);
+				const double closed = origin - up * std::clamp(number("startposition", 0), 0.0, 1.0);
+				moves.DrawnAt(its, std::min(closed, closed + up) + low);
+				moves.Place(its, origin, moves.FlowOf(its));
+				if (const std::array color{static_cast<float>(number("rendercolor", 0)), static_cast<float>(number("rendercolor", 1)), static_cast<float>(number("rendercolor", 2))};
+					entity.Get("rendercolor") && color != std::array{255.0f, 255.0f, 255.0f})
+					moves.SetLook(its, {color, {}});
+			}
+		}
+
+		/// The liquids of the map's recipes with its seas, and how they run into each other. The ground's there to ask
+		void AddLiquids(Level& level, const std::vector<gmxmap::Sea>& seas)
+		{
+			recipe::Liquids liquids;
+			level.sweeps.recipes.Whole(liquids);
+			auto& bodies = level.liquidBodies = std::move(liquids.bodies);
+			std::vector<std::vector<liquid::Area::Ring>> rings(bodies.size());
+			for (const auto& ring : liquids.rings)
+			{
+				const auto first = liquids.corners.begin() + ring.cornerFirst;
+				rings[ring.body].emplace_back(first, first + ring.cornerCount);
+			}
+			std::vector<std::vector<liquid::Area::Ring>> outlines;
+			for (std::uint32_t s = 0; s < seas.size(); ++s)
+			{
+				const auto& sea = seas[s];
+				auto& area = level.liquids.emplace_back(sea);
+				// a recipe has it too when something of its own runs into it
+				const auto own = std::ranges::find(bodies, s + 1, &recipe::LiquidBody::sea);
+				area.body = static_cast<std::uint32_t>(own - bodies.begin());
+				outlines.push_back({{{sea.areaMin[0], sea.areaMin[1]}, {sea.areaMax[0], sea.areaMin[1]}, {sea.areaMax[0], sea.areaMax[1]}, {sea.areaMin[0], sea.areaMax[1]}}});
+				if (own == bodies.end())
+				{
+					const auto material = [](std::uint32_t index) { return index == gmxmap::NoIndex ? -1 : static_cast<std::int32_t>(index); };
+					bodies.push_back({material(sea.surfaceMaterial), material(sea.undersideMaterial), sea.contents, s + 1, sea.surface, sea.surface - sea.bottom, 0.0, 0.0, 0.0, 1024.0, 0});
+				}
+			}
+			for (std::uint32_t b = 0; b < rings.size(); ++b)
+			{
+				if (rings[b].empty() || bodies[b].sea)
+					continue;
+				level.liquids.emplace_back(SeaOf(bodies[b]), rings[b]).body = b;
+				outlines.push_back(std::move(rings[b]));
+			}
+			std::vector<liquid::Outlined> areas;
+			for (std::size_t a = 0; a < outlines.size(); ++a)
+				areas.push_back({&level.liquids[a], std::move(outlines[a])});
+
+			level.liquidCells.Make(level.liquids);
+			level.liquidMoves = std::make_unique<liquid::Moves>(bodies);
+			StartLiquids(level);
+
+			auto squares = level.sweeps.recipes.Surfaces();
+			std::vector<liquid::Part> parts;
+			for (auto& square : squares)
+				parts.push_back(std::move(square.surface));
+			const auto ground = [&](double x, double y, double z, double& height) {
+				const auto found = level.GroundHeightNear(x, y, z);
+				height = found.value_or(0.0);
+				return found.has_value();
+			};
+			liquid::Join(parts, areas, bodies, ground, level.liquidOrder);
+			const auto surfaceOf = [](liquid::Part& part) {
+				auto surface = std::make_shared<liquid::Surface>(part.corner, std::move(part.near));
+				surface->far = std::move(part.far);
+				return surface;
+			};
+			for (std::size_t p = 0; p < parts.size(); ++p)
+				level.rivers.Add(squares[p].x, squares[p].y, surfaceOf(parts[p]));
+			for (auto& part : liquid::Between(areas, bodies, {level.extent.min.x, level.extent.min.y}, {level.extent.max.x, level.extent.max.y}))
+				level.liquidSeams.push_back(surfaceOf(part));
+		}
+	}
+
 	std::expected<std::shared_ptr<Level>, std::string> Level::Load(std::string name, std::string entities, const LumpSource& source,
 		LightRange range, VertexUse use, const StretchSource& stretches)
 	{
 		auto level = std::make_shared<Level>();
+		std::vector<gmxmap::Sea> seas;
 		level->name = std::move(name);
 		level->entities = std::move(entities);
 		Lumps map(source);
@@ -351,10 +476,10 @@ namespace gmx::level
 			!Read(map, gmxmap::MeshesLump, level->meshes, error) || !Read(map, gmxmap::ModelsLump, level->models, error) ||
 			!Read(map, gmxmap::ModelMeshesLump, level->modelMeshes, error) || !Read(map, gmxmap::HullsLump, level->hulls, error) ||
 			!Read(map, gmxmap::PiecesLump, level->pieces, error) || !Read(map, gmxmap::InstancesLump, level->instances, error) ||
-			!Read(map, gmxmap::SeasLump, level->seas, error) || !Read(map, gmxmap::LodNodesLump, level->lodNodes, error) ||
+			!Read(map, gmxmap::SeasLump, seas, error) || !Read(map, gmxmap::LodNodesLump, level->lodNodes, error) ||
 			!Read(map, gmxmap::LodMeshesLump, level->lodMeshes, error))
 			return std::unexpected(error);
-		if (level->tiles.size() != world.tileCount || level->seas.size() != world.seaCount)
+		if (level->tiles.size() != world.tileCount || seas.size() != world.seaCount)
 			return std::unexpected("its counts don't match WORLD's");
 		gmxsweep::Data sweeps;
 		if (!Read(map, gmxmap::SweepProfilesLump, sweeps.profiles, error) || !Read(map, gmxmap::SweepSectionsLump, sweeps.sections, error) ||
@@ -417,7 +542,7 @@ namespace gmx::level
 				!std::ranges::all_of(place.origin, [](double at) { return std::isfinite(at); }))
 				return std::unexpected("a light's place isn't one");
 		}
-		if (!level->sweeps.recipes.Load(std::move(recipes), level->strings, static_cast<std::uint32_t>(level->materials.size()), error) ||
+		if (!level->sweeps.recipes.Load(std::move(recipes), level->strings, level->materials, error) ||
 			!level->sweeps.Load(std::move(sweeps), level->materials.size(), error))
 			return std::unexpected(error);
 
@@ -853,6 +978,7 @@ namespace gmx::level
 				}
 			}
 		}
+		AddLiquids(*level, seas);
 		return level;
 	}
 
@@ -1124,6 +1250,91 @@ namespace gmx::level
 		return best;
 	}
 
+	bool Level::Move(liquid::Place& place) const
+	{
+		if (!liquidMoves)
+			return true;
+		if (liquidMoves->Empty(place.body))
+			return false;
+		const double own = liquidMoves->Rise(place.body), rise = RiseOf(place.body, place.other, place.share);
+		place.surface += rise;
+		place.depth += rise;
+		if (place.other != recipe::NoLiquid)
+		{
+			const double by = liquidMoves->Rise(place.other) - own;
+			place.slope[0] += place.shareSlope[0] * by;
+			place.slope[1] += place.shareSlope[1] * by;
+		}
+		const double flow = liquidMoves->Flow(place.body);
+		place.flow[0] *= flow;
+		place.flow[1] *= flow;
+		return place.depth > 0.0;
+	}
+
+	namespace
+	{
+		/// Of two over each other the higher one goes down to its bed, under that it's the other
+		bool Holds(const liquid::Place& other, const liquid::Place& place, double z)
+		{
+			const bool higher = other.surface > place.surface;
+			const auto& top = higher ? other : place;
+			return higher == (z >= top.surface - top.depth);
+		}
+	}
+
+	bool Level::RiverAt(double x, double y, double z, liquid::Place& place) const
+	{
+		constexpr double Far = std::numeric_limits<double>::infinity();
+		bool found = false;
+		rivers.Near({{x, y, -Far}, {x, y, Far}}, [&](const liquid::Surface& surface) {
+			surface.Each(x, y, [&](liquid::Place& other) {
+				if (!Move(other) || (found && !Holds(other, place, z)))
+					return;
+				place = other;
+				found = true;
+			});
+		});
+		return found;
+	}
+
+	bool Level::LiquidAt(double x, double y, double z, liquid::Place& place) const
+	{
+		// what runs into another is that one's already where it's drawn over it
+		constexpr double Together = 48.0;
+		bool found = false;
+		int order = 0;
+		const auto take = [&](const liquid::Place& other, int its) {
+			if (found)
+			{
+				const double over = other.surface - place.surface;
+				// where they aren't as they're drawn one can go under the other
+				const double level = RiseOf(other.body) == RiseOf(place.body) ? Together : 0.25;
+				const bool better = std::abs(over) > Together ? Holds(other, place, z) : std::abs(over) > level ? over > 0.0 : its > order;
+				if (!better)
+					return;
+			}
+			place = other;
+			order = its;
+			found = true;
+		};
+		constexpr double Far = std::numeric_limits<double>::infinity();
+		if (!rivers.Empty())
+		{
+			rivers.Near({{x, y, -Far}, {x, y, Far}}, [&](const liquid::Surface& surface) {
+				surface.Each(x, y, [&](liquid::Place& other) {
+					if (Move(other))
+						take(other, liquidOrder[other.body] + 1);
+				});
+			});
+		}
+		liquidCells.Near(x, y, x, y, [&](std::uint32_t index) {
+			const auto& area = liquids[index];
+			if (const double surface = area.surface + RiseOf(area.body); surface > area.bottom && !Gone(area.body) && area.Inside(x, y))
+				take({surface, surface - area.bottom, {}, {}, area.body}, 0);
+		});
+		return found;
+	}
+
 	std::optional<double> Level::GroundHeightNear(double x, double y, double z) const
 	{
 		std::optional<double> best;
@@ -1303,13 +1514,13 @@ namespace gmx::level
 	bool Submerged(const Level& level, const Chunk& chunk, double depth)
 	{
 		const auto& b = chunk.bounds;
-		for (const auto& sea : level.seas)
-		{
-			if (sea.areaMin[0] <= b.min.x && sea.areaMin[1] <= b.min.y && sea.areaMax[0] >= b.max.x && sea.areaMax[1] >= b.max.y &&
-				b.max.z < sea.surface - depth)
-				return true;
-		}
-		return false;
+		bool under = false;
+		level.liquidCells.Near(b.min.x, b.min.y, b.max.x, b.max.y, [&](std::uint32_t index) {
+			const auto& area = level.liquids[index];
+			// not one that can be let down
+			under = under || (!(area.body < level.liquidBodies.size() && level.liquidBodies[area.body].low > 0.0) && b.max.z < area.surface - depth && area.Over(b.min.x, b.min.y, b.max.x, b.max.y) == liquid::Area::Cover::All);
+		});
+		return under;
 	}
 
 	std::shared_ptr<const Level> CurrentLevel()

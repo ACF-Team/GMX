@@ -410,14 +410,15 @@ namespace gmx::client
 			return static_cast<float>((at(i, j) * (1.0 - fu) + at(i + 1, j) * fu) * (1.0 - fv) + (at(i, j + 1) * (1.0 - fu) + at(i + 1, j + 1) * fu) * fv);
 		}
 
-		bool UnderSea(const level::Level& level, double x, double y, double z)
+		bool UnderLiquid(const level::Level& level, double x, double y, double z)
 		{
-			for (const auto& sea : level.seas)
-			{
-				if (x >= sea.areaMin[0] && x <= sea.areaMax[0] && y >= sea.areaMin[1] && y <= sea.areaMax[1] && z < sea.surface)
-					return true;
-			}
-			return false;
+			bool under = false;
+			level.liquidCells.Near(x, y, x, y, [&](std::uint32_t index) {
+				const auto& liquid = level.liquids[index];
+				under = under || (z < liquid.surface && liquid.Inside(x, y));
+			});
+			liquid::Place place;
+			return under || (!level.rivers.Empty() && level.rivers.At(x, y, z, place) && z < place.surface);
 		}
 
 		/// A cell's sprites. Worker thread: everything it reads stays as it is while the level is held
@@ -513,7 +514,7 @@ namespace gmx::client
 					if (cosAngle < sprite->minCos && random.Unit() > (cosAngle - sprite->maxCos) / (sprite->minCos - sprite->maxCos))
 						continue;
 					double z = *height;
-					if (UnderSea(*level, x, y, z))
+					if (UnderLiquid(*level, x, y, z))
 						continue;
 					auto cover = level::Trace(*level, {x, y, z + CoverHeight}, {0.0, 0.0, -CoverHeight + 0.5}, {}, SolidMask);
 					if (cover.fraction < 1.0 || cover.startSolid)

@@ -3,6 +3,7 @@
 #include "gmxrecipes.h"
 #include "gmxsweep.h"
 
+#include "gmx/liquid/join.h"
 #include "recipe/build.h"
 
 #include <atomic>
@@ -31,7 +32,7 @@ namespace gmx::level
 		};
 
 		/// False with why when they don't fit each other or the map
-		bool Load(Lumps lumps, const std::vector<std::string>& strings, std::uint32_t materials, std::string& error);
+		bool Load(Lumps lumps, const std::vector<std::string>& strings, const std::vector<gmxmap::Material>& materials, std::string& error);
 
 		/// What there is over level 0: a square's level and index
 		std::vector<std::tuple<std::uint32_t, std::int32_t, std::int32_t>> FarSquares() const;
@@ -42,7 +43,17 @@ namespace gmx::level
 		void Add(std::uint32_t level, std::int32_t x, std::int32_t y, double base, std::uint32_t sweeps, recipe::Detail detail, gmxsweep::Cell& out, std::uint32_t farLevel = 0,
 			double finest = 0.0) const;
 
-		/// The materials they can draw with
+		/// What they have for the whole map, added to out. One that goes wrong is left out and says so
+		void Whole(recipe::Liquids& out);
+		struct Square
+		{
+			std::int32_t x, y;
+			liquid::Part surface;
+		};
+		/// The liquids of all their squares, once Whole has been. On every core
+		std::vector<Square> Surfaces() const;
+
+		/// The materials they can draw with. Not liquids', whose surfaces aren't triangles of theirs
 		const std::vector<std::uint32_t>& Materials() const { return materials_; }
 
 		std::size_t Bytes() const;
@@ -52,6 +63,8 @@ namespace gmx::level
 		{
 			std::unique_ptr<recipe::Builder> builder;
 			std::unique_ptr<std::atomic<bool>> said;
+			/// Its own among all the liquids
+			std::uint32_t bodyFirst = 0, bodyCount = 0;
 		};
 
 		std::vector<One> recipes_;

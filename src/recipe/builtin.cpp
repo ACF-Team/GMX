@@ -75,4 +75,27 @@ namespace gmx::recipe
 		recipe.sharedRows.resize(recipe.shared.size());
 		return recipe;
 	}
+
+	gmxrecipes::Recipe LiquidRecipe()
+	{
+		const auto fine = [](const char* name) { return Column{name, Kind::Number, 1.0f / 64.0f}; };
+		const auto quarters = [](const char* name) { return Column{name, Kind::Number, 0.25f}; };
+		gmxrecipes::Recipe recipe;
+		recipe.name = "liquid";
+		recipe.steps = 2;
+		recipe.text.assign(embedded::liquid, embedded::liquidSize);
+		recipe.shared = {
+			{"bodies", {Material("material"), Material("under"), Whole("contents"), Whole("sea"), fine("height"), quarters("depth"), quarters("low"), quarters("high"), quarters("flow"), Whole("blend"),
+						   Whole("model")}},
+			{"rings", {RowOf("body", LiquidBodies), Whole("count")}},
+			{"corners", {Sixteenths("x"), Sixteenths("y")}},
+			{"rivers", {RowOf("body", LiquidBodies), Sixteenths("length"), Whole("into"), Whole("outof"), fine("intoheight"), fine("outofheight")}},
+		};
+		recipe.lists = {
+			{"stretches", {SharedRow("river", LiquidRivers), Sixteenths("along"), Whole("count")}},
+			{"rows", {Sixteenths("x"), Sixteenths("y"), Sixteenths("z"), Whole("turn"), quarters("width"), quarters("depth"), fine("speed")}},
+		};
+		recipe.sharedRows.resize(recipe.shared.size());
+		return recipe;
+	}
 }

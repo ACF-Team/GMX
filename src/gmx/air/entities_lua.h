@@ -317,9 +317,11 @@ else
 		if ( scale >= 0 ) then native.SetOutside( scale ) end
 	end )
 
-	-- over all that isn't see-through, in the player's own view
+	-- over all that isn't see-through, the clouds in the player's own view alone
 	hook.Add( "PostDrawOpaqueRenderables", "gmx.clouds", function( depth, _, sky )
-		if ( depth || sky || render.GetRenderTarget() ) then return end
+		if ( depth || sky ) then return end
+		native.DrawWater()
+		if ( render.GetRenderTarget() ) then return end
 		native.DrawClouds()
 	end )
 end

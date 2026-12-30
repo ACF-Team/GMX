@@ -2,6 +2,7 @@
 
 #include "gmx/air/entities_lua.h"
 #include "gmx/level/level.h"
+#include "gmx/liquid/entities.h"
 #include "gmx/log.h"
 #include "gmx/lua/chunk_loader.h"
 #include "gmx/lua/editor_play.h"
@@ -13,6 +14,7 @@
 #include "gmx/client/air.h"
 #include "gmx/client/level_renderer.h"
 #include "gmx/lua/light_proxy.h"
+#include "gmx/client/water.h"
 #endif
 
 #include <algorithm>
@@ -151,6 +153,14 @@ namespace gmx::air
 		int Time(lua_State* L)
 		{
 			SetTime(RealmAt(L, RealmValue), Lua().tonumber(L, 1));
+			return 0;
+		}
+
+		int DrawWater(lua_State*)
+		{
+#if defined(_WIN32)
+			client::DrawWater();
+#endif
 			return 0;
 		}
 
@@ -315,6 +325,8 @@ namespace gmx::air
 			api.getfield(L, lua::RegistryIndex, RealmField);
 			const bool server = RealmAt(L, -1) == Realm::Server;
 			api.settop(L, -2);
+			if (auto started = liquid::StartEntities(api, L, server); !started)
+				Log::Error("liquids: {}", started.error());
 			if (server)
 			{
 				if (auto started = lua::StartLightSensor(api, L, &SunHeight); !started)
@@ -368,7 +380,7 @@ namespace gmx::air
 		int natives = api.gettop(L);
 		for (auto [name, function] : {std::pair{"Describe", &Describe}, std::pair{"Forget", &Forget}, std::pair{"Time", &Time},
 				 std::pair{"TickInterval", &TickInterval}, std::pair{"Outside", &Outside}, std::pair{"SetOutside", &SetOutside},
-				 std::pair{"MapCycle", &MapCycle}, std::pair{"Install", &Install}, std::pair{"DrawClouds", &DrawClouds}})
+				 std::pair{"MapCycle", &MapCycle}, std::pair{"Install", &Install}, std::pair{"DrawWater", &DrawWater}, std::pair{"DrawClouds", &DrawClouds}})
 		{
 			api.getfield(L, lua::RegistryIndex, RealmField);
 			api.pushcclosure(L, function, 1);

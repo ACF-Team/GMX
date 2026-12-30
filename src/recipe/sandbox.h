@@ -39,6 +39,8 @@ namespace gmx::recipe
 	/// The recipe roads with Junctions come with: pads with round corners, sidewalks, driveways, merges and tapers
 	const std::vector<Script>& JunctionScripts();
 	const std::vector<std::string>& JunctionFunctions();
+	/// A liquid's: "liquid.width" and the like
+	const std::vector<Setting>& LiquidSettings();
 	/// Whether a recipe GMX comes with has a setting of that name, "junctions.corner"
 	bool HasSetting(const std::string& key);
 

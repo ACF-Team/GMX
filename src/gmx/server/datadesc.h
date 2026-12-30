@@ -27,4 +27,10 @@ namespace gmx::server
 
 	std::expected<std::ptrdiff_t, std::string> FindDataDescOffset(const ModuleImage& image, std::string_view fieldName,
 		FieldType type);
+
+	/// The same from the network tables: the offset the code that makes them gives a SendProp of that name (SENDINFO)
+	std::expected<std::ptrdiff_t, std::string> FindSendPropOffset(const ModuleImage& image, std::string_view fieldName);
+
+	/// For a name more than one class has: the one that's in both
+	std::expected<std::ptrdiff_t, std::string> FindSavedAndSentOffset(const ModuleImage& image, std::string_view fieldName);
 }

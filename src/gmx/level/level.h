@@ -169,6 +169,10 @@ namespace gmx::level
 		/// Its rivers, and what liquids recipes have, by the body their surfaces give
 		liquid::Surfaces rivers;
 		std::vector<recipe::LiquidBody> liquidBodies;
+		/// By body, one with a higher number is drawn over the others
+		std::vector<int> liquidOrder;
+		/// Where level liquids of different looks touch, for drawing alone: they're in liquids already
+		std::vector<std::shared_ptr<const liquid::Surface>> liquidSeams;
 		/// The LOD tree, the root first (gmxmap::LodNode), and its nodes' meshes. Empty for a map without one
 		std::vector<gmxmap::LodNode> lodNodes;
 		std::vector<gmxmap::Mesh> lodMeshes;
@@ -361,6 +365,8 @@ namespace gmx::level
 		std::optional<double> GroundHeight(double x, double y, double below = 1e300) const;
 		/// The ground at x and y nearest in height to z. Nullopt off every heightmap and in their holes
 		std::optional<double> GroundHeightNear(double x, double y, double z) const;
+		/// The liquid whose surface is nearest to z there, wherever the ground is. False without any
+		bool LiquidAt(double x, double y, double z, liquid::Place& place) const;
 		/// Whether a point is under a heightmap that has no bottom, or inside one that has
 		bool UnderGround(const math::Vector3d& point) const;
 

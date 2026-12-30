@@ -25,6 +25,9 @@ namespace gmx::liquid
 		/// Inside is what an odd number of rings go round. The rectangle is worked out
 		Area(const gmxmap::Sea& sea, const std::vector<Ring>& rings);
 
+		/// Of Level::liquidBodies
+		std::uint32_t body = 0;
+
 		/// Whether it's all of its rectangle
 		bool Whole() const { return edges_.empty(); }
 		bool Inside(double x, double y) const;

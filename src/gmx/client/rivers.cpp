@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cmath>
 #include <map>
+#include <tuple>
 #include <utility>
 
 namespace gmx::client
@@ -17,6 +18,8 @@ namespace gmx::client
 		/// Source's gravity, in units a second a second
 		constexpr double Gravity = 600.0;
 		constexpr int FallParts = 12, FallAcross = 8;
+		/// Falls are drawn over all the others
+		constexpr int Last = 1 << 20;
 
 		using Corner = GmxWaterCorner;
 
@@ -43,7 +46,8 @@ namespace gmx::client
 			double x = 0.0, y = 0.0, area = 0.0;
 		};
 		std::vector<Rise> rises(corners.size());
-		std::map<std::pair<std::uint32_t, bool>, std::vector<std::uint32_t>> runs;
+		/// By how they're ordered, their material and whether they fall
+		std::map<std::tuple<int, std::uint32_t, bool>, std::vector<std::uint32_t>> runs;
 		const auto materialOf = [&](std::uint32_t body) {
 			const auto material = level.liquidBodies[body].material;
 			return material < 0 ? gmxmap::NoIndex : static_cast<std::uint32_t>(material);
@@ -57,7 +61,7 @@ namespace gmx::client
 		{
 			const auto &a = made.corners[triangle.corners[0]], &b = made.corners[triangle.corners[1]], &c = made.corners[triangle.corners[2]];
 			const double abx = double{b.x} - a.x, aby = double{b.y} - a.y, acx = double{c.x} - a.x, acy = double{c.y} - a.y, up = double{b.z} - a.z, more = double{c.z} - a.z;
-			auto& run = runs[{materialOf(triangle.body), false}];
+			auto& run = runs[{level.liquidOrder[triangle.body], materialOf(triangle.body), false}];
 			for (const auto corner : triangle.corners)
 			{
 				run.push_back(corner);
@@ -79,7 +83,7 @@ namespace gmx::client
 		const auto& corner = surface.Corner();
 		for (const auto& drop : made.drops)
 		{
-			auto& run = runs[{materialOf(drop.body), true}];
+			auto& run = runs[{Last, materialOf(drop.body), true}];
 			for (std::uint32_t p = drop.pointFirst; p + 1 < drop.pointFirst + drop.pointCount; ++p)
 			{
 				const auto &lip = made.points[p], &foot = made.points[p + 1];
@@ -116,9 +120,10 @@ namespace gmx::client
 		Mesh mesh;
 		for (const auto& [key, run] : runs)
 		{
-			if (key.first == gmxmap::NoIndex || run.empty())
+			const auto [order, material, falls] = key;
+			if (material == gmxmap::NoIndex || run.empty())
 				continue;
-			mesh.runs.push_back({key.first, static_cast<std::uint32_t>(indices.size()), static_cast<std::uint32_t>(run.size()), key.second});
+			mesh.runs.push_back({material, static_cast<std::uint32_t>(indices.size()), static_cast<std::uint32_t>(run.size()), falls, order});
 			indices.insert(indices.end(), run.begin(), run.end());
 		}
 		if (mesh.runs.empty() || !api->MakeWaterMesh(corners.data(), static_cast<int>(corners.size()), indices.data(), static_cast<int>(indices.size()), mesh.mesh))
@@ -129,10 +134,12 @@ namespace gmx::client
 	std::unique_ptr<Rivers> Rivers::Of(const std::shared_ptr<const level::Level>& level)
 	{
 		auto* api = HostNow().ShaderApi();
-		if (!api || !level || level->rivers.Empty())
+		if (!api || !level || (level->rivers.Empty() && level->liquidSeams.empty()))
 			return nullptr;
 		std::unique_ptr<Rivers> rivers(new Rivers);
-		for (const auto& surface : level->rivers.All())
+		auto surfaces = level->rivers.All();
+		surfaces.insert(surfaces.end(), level->liquidSeams.begin(), level->liquidSeams.end());
+		for (const auto& surface : surfaces)
 		{
 			const auto& corner = surface->Corner();
 			const auto& bounds = surface->Bounds();
@@ -170,7 +177,7 @@ namespace gmx::client
 			for (const auto& run : mesh.runs)
 			{
 				if (auto* its = material(run.material))
-					picked.push_back({its, mesh.mesh, run.first, run.count, run.falls, square.corner});
+					picked.push_back({its, mesh.mesh, run.first, run.count, run.falls, run.order, square.corner});
 			}
 		}
 	}

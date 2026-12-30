@@ -25,6 +25,8 @@ namespace
 		GmxcLiquidMaterial material;
 		double height = 0.0, depth = 0.0;
 		double flow = 0.0, blend = 1024.0;
+		/// 1 + the one of SEAS it is
+		std::uint32_t sea = 0;
 		std::vector<Area::Ring> rings;
 	};
 
@@ -34,6 +36,9 @@ namespace
 		std::vector<RiverRow> rows;
 		/// liquid.depth
 		double depth;
+		/// 1 + the bodies its end runs into and its start comes out of, 0 for none, and their surfaces there
+		std::size_t into = 0, outOf = 0;
+		double intoHeight = 0.0, outOfHeight = 0.0;
 	};
 
 	std::vector<River> &Rivers()
@@ -121,8 +126,7 @@ void GmxcTakeLiquids( GmxcObjects &objects, const std::function<bool( const std:
 				Body of;
 				of.material = look;
 				of.flow = std::round( SettingOf( settings, "flow" ) * 4.0 ) / 4.0;
-				of.blend = std::round( std::max( river.rows.back().width * 2.0, 64.0 ) );
-				const auto same = std::find_if( Bodies().begin() + (std::ptrdiff_t)firstBody, Bodies().end(), [&]( const Body &b ) { return b.rings.empty() && b.material.surface == look.surface && b.flow == of.flow && b.blend == of.blend; } );
+				const auto same = std::find_if( Bodies().begin() + (std::ptrdiff_t)firstBody, Bodies().end(), [&]( const Body &b ) { return b.rings.empty() && b.material.surface == look.surface && b.flow == of.flow; } );
 				const std::size_t body = (std::size_t)( same - Bodies().begin() );
 				if ( same == Bodies().end() )
 					Bodies().push_back( std::move( of ) );
@@ -196,18 +200,238 @@ void GmxcGroundLiquids()
 	}
 }
 
-void GmxcWriteLiquids( gmxrecipes::Writer &writer )
+namespace
+{
+	/// Liquids further over each other than this don't run into each other
+	const double Reach = 48.0;
+
+	/// A river's place nearest to one, false when that's past its banks
+	bool OnRiver( const River &river, double x, double y, double z, RiverRow &on )
+	{
+		double best = 1e300;
+		for ( std::size_t i = 0; i + 1 < river.rows.size(); i++ )
+		{
+			const RiverRow &a = river.rows[i], &b = river.rows[i + 1];
+			if ( a.drop )
+				continue;
+			const double dx = b.x - a.x, dy = b.y - a.y, square = dx * dx + dy * dy;
+			const double t = square > 0.0 ? std::clamp( ( ( x - a.x ) * dx + ( y - a.y ) * dy ) / square, 0.0, 1.0 ) : 0.0;
+			const double away = hypot( x - a.x - dx * t, y - a.y - dy * t ), height = a.z + ( b.z - a.z ) * t;
+			if ( away >= best || away > ( a.width + ( b.width - a.width ) * t ) * 0.5 || fabs( height - z ) > Reach )
+				continue;
+			best = away;
+			on = a;
+			on.x += dx * t, on.y += dy * t, on.z = height, on.along = a.along + ( b.along - a.along ) * t;
+		}
+		return best < 1e300;
+	}
+
+	struct Level
+	{
+		const Area *area;
+		std::size_t body;
+	};
+
+	/// What a river's end lies in: one of Rivers(), or of Bodies()
+	struct Target
+	{
+		int river = -1, body = -1;
+		bool None() const { return river < 0 && body < 0; }
+	};
+
+	/// Rows whose last ones are in something else have its surface there, and those before them go to it over that far. surfaceAt:
+	/// false for a row that isn't. start: they're turned round
+	template <class Fn>
+	void GoTo( std::vector<RiverRow> &rows, bool start, double over, Fn surfaceAt )
+	{
+		std::size_t i = rows.size();
+		double by = 0.0, surface;
+		while ( i > 0 && surfaceAt( rows[i - 1], surface ) )
+			by = surface - rows[--i].z, rows[i].z = surface;
+		double away = 0.0;
+		for ( ; i > 0 && i < rows.size(); i-- )
+		{
+			RiverRow &row = rows[i - 1];
+			away += hypot( rows[i].x - row.x, rows[i].y - row.y );
+			// not past a fall
+			if ( away >= over || ( start ? rows[i] : row ).drop )
+				break;
+			const double t = 1.0 - away / over;
+			row.z += by * t * t * ( 3.0 - 2.0 * t );
+		}
+	}
+
+	/// How far a river's joined to what its end lies in: rows are added to it where that's too short. start: its first end
+	double JoinEnd( std::size_t v, bool start, const std::vector<Level> &levels, Target &into, double &height )
+	{
+		River &river = Rivers()[v];
+		if ( start )
+			std::reverse( river.rows.begin(), river.rows.end() );
+		const RiverRow end = river.rows.back();
+		const double want = end.width * 2.0;
+		double joined = 0.0;
+		// how far back it's in something, which says it for a place
+		const auto within = [&]( const auto &in ) {
+			double length = 0.0;
+			for ( std::size_t i = river.rows.size() - 1; i > 0 && in( river.rows[i - 1] ); i-- )
+				length += hypot( river.rows[i].x - river.rows[i - 1].x, river.rows[i].y - river.rows[i - 1].y );
+			return length;
+		};
+		for ( std::size_t o = 0; o < Rivers().size() && into.None(); o++ )
+		{
+			const River &other = Rivers()[o];
+			RiverRow on;
+			if ( o == v || !OnRiver( other, end.x, end.y, end.z, on ) )
+				continue;
+			const RiverRow &first = other.rows.front(), &last = other.rows.back();
+			const bool first_ = hypot( first.x - end.x, first.y - end.y ) < 16.0, last_ = hypot( last.x - end.x, last.y - end.y ) < 16.0;
+			// where one goes on as another its end lies over that one's start. The other way round is that one's to say
+			if ( start ? last_ || first_ : last_ )
+				continue;
+			into.river = (int)o;
+			height = on.z;
+			if ( first_ )
+			{
+				for ( std::size_t i = 1; i < other.rows.size() && !other.rows[i - 1].drop && joined < want; i++ )
+				{
+					joined += hypot( other.rows[i].x - other.rows[i - 1].x, other.rows[i].y - other.rows[i - 1].y );
+					river.rows.push_back( other.rows[i] );
+					river.rows.back().drop = false;
+				}
+			}
+			else
+			{
+				joined = std::max( within( [&]( const RiverRow &row ) { return OnRiver( other, row.x, row.y, row.z, on ); } ), end.width * 0.5 );
+				GoTo( river.rows, start, want, [&]( const RiverRow &row, double &surface ) { return OnRiver( other, row.x, row.y, row.z, on ) && ( surface = on.z, true ); } );
+			}
+		}
+		for ( const Level &level : levels )
+		{
+			const double surface = level.area->surface;
+			if ( !into.None() || fabs( surface - end.z ) > Reach || !level.area->Inside( end.x, end.y ) )
+				continue;
+			into.body = (int)level.body;
+			height = surface;
+			joined = within( [&]( const RiverRow &row ) { return fabs( row.z - surface ) <= Reach && level.area->Inside( row.x, row.y ); } );
+			// straight on
+			const double way = start ? end.turn + 3.14159265358979323846 : end.turn, step = std::clamp( want / 8.0, 16.0, 256.0 );
+			for ( RiverRow row = end; joined < want; joined += step )
+			{
+				row.x += cos( way ) * step, row.y += sin( way ) * step;
+				row.z = surface;
+				row.drop = false;
+				if ( !level.area->Inside( row.x, row.y ) )
+					break;
+				river.rows.push_back( row );
+			}
+			GoTo( river.rows, start, want, [&]( const RiverRow &row, double &its ) { its = surface; return fabs( row.z - surface ) <= Reach && level.area->Inside( row.x, row.y ); } );
+		}
+		if ( start )
+			std::reverse( river.rows.begin(), river.rows.end() );
+		return into.None() ? 0.0 : std::clamp( joined, 16.0, want );
+	}
+
+	/// More rows where it's joined over that far to what its ends lie in
+	void Finer( std::vector<RiverRow> &rows, bool start, bool end, double joined )
+	{
+		const double apart = std::max( joined / 16.0, 24.0 ), length = rows.back().along;
+		std::vector<RiverRow> finer;
+		for ( std::size_t i = 0; i < rows.size(); i++ )
+		{
+			finer.push_back( rows[i] );
+			if ( i + 1 == rows.size() || rows[i].drop || !( ( start && rows[i].along < joined ) || ( end && rows[i + 1].along > length - joined ) ) )
+				continue;
+			const RiverRow a = rows[i], &b = rows[i + 1];
+			const int parts = (int)ceil( ( b.along - a.along ) / apart );
+			// the short way round
+			const double turned = remainder( b.turn - a.turn, 2.0 * 3.14159265358979323846 );
+			for ( int k = 1; k < parts; k++ )
+			{
+				const double t = (double)k / parts;
+				RiverRow row = a;
+				for ( double RiverRow::*of : { &RiverRow::x, &RiverRow::y, &RiverRow::z, &RiverRow::width, &RiverRow::depth, &RiverRow::speed, &RiverRow::along } )
+					row.*of = a.*of + ( b.*of - a.*of ) * t;
+				row.turn = a.turn + turned * t;
+				finer.push_back( row );
+			}
+		}
+		rows = std::move( finer );
+	}
+
+	/// What runs into what, once the rivers' beds are dug
+	void JoinRivers( const std::vector<gmxmap::Sea> &seas )
+	{
+		std::vector<Area> areas;
+		std::vector<Level> levels;
+		areas.reserve( Bodies().size() + seas.size() );
+		for ( std::size_t b = 0; b < Bodies().size(); b++ )
+		{
+			if ( Bodies()[b].rings.empty() )
+				continue;
+			gmxmap::Sea sea{};
+			sea.surface = Bodies()[b].height;
+			levels.push_back( { &areas.emplace_back( sea, Bodies()[b].rings ), b } );
+		}
+		for ( std::size_t s = 0; s < seas.size() && !Rivers().empty(); s++ )
+		{
+			Body body;
+			body.material.surface = seas[s].surfaceMaterial, body.material.under = seas[s].undersideMaterial, body.material.contents = seas[s].contents;
+			body.height = seas[s].surface, body.depth = seas[s].surface - seas[s].bottom;
+			body.sea = (std::uint32_t)s + 1;
+			levels.push_back( { &areas.emplace_back( seas[s] ), Bodies().size() } );
+			Bodies().push_back( std::move( body ) );
+		}
+		std::vector<Target> into( Rivers().size() ), outOf( Rivers().size() );
+		std::vector<double> blend( Rivers().size() );
+		// the others' rows as they were drawn
+		const std::vector<River> drawn = Rivers();
+		std::vector<River> made = Rivers();
+		for ( std::size_t v = 0; v < drawn.size(); v++ )
+		{
+			River &river = made[v];
+			std::swap( Rivers()[v], river );
+			const double end = JoinEnd( v, false, levels, into[v], Rivers()[v].intoHeight ), start = JoinEnd( v, true, levels, outOf[v], Rivers()[v].outOfHeight );
+			std::swap( Rivers()[v], river );
+			blend[v] = end > 0.0 && start > 0.0 ? std::min( end, start ) : std::max( end, start );
+		}
+		Rivers() = std::move( made );
+		// each has a body of its own then: how far it's joined over is that one's
+		for ( std::size_t v = 0; v < Rivers().size(); v++ )
+		{
+			River &river = Rivers()[v];
+			if ( into[v].None() && outOf[v].None() )
+				continue;
+			Body own = Bodies()[river.body];
+			own.blend = std::max( std::round( blend[v] ), 1.0 );
+			river.body = Bodies().size();
+			Bodies().push_back( own );
+			double along = 0.0;
+			for ( std::size_t i = 0; i < river.rows.size(); i++ )
+			{
+				along += i ? hypot( river.rows[i].x - river.rows[i - 1].x, river.rows[i].y - river.rows[i - 1].y ) : 0.0;
+				river.rows[i].along = along;
+			}
+			Finer( river.rows, !outOf[v].None(), !into[v].None(), own.blend );
+		}
+		const auto bodyOf = [&]( const Target &of ) { return of.river >= 0 ? Rivers()[of.river].body + 1 : (std::size_t)( of.body + 1 ); };
+		for ( std::size_t v = 0; v < Rivers().size(); v++ )
+			Rivers()[v].into = bodyOf( into[v] ), Rivers()[v].outOf = bodyOf( outOf[v] );
+	}
+}
+
+void GmxcWriteLiquids( gmxrecipes::Writer &writer, const std::vector<gmxmap::Sea> &seas )
 {
 	using namespace gmx::recipe;
 	if ( Bodies().empty() )
 		return;
+	JoinRivers( seas );
 	gmxrecipes::Recipe recipe = LiquidRecipe();
 	auto &rows = recipe.sharedRows;
 	const auto none = []( std::uint32_t index ) { return index == gmxmap::NoIndex ? -1.0 : (double)index; };
 	for ( std::size_t b = 0; b < Bodies().size(); b++ )
 	{
 		const Body &body = Bodies()[b];
-		rows[LiquidBodies].Add( { (double)body.material.surface, none( body.material.under ), (double)body.material.contents, 0, body.height, body.depth, 0, 0, body.flow, body.blend, 0 } );
+		rows[LiquidBodies].Add( { (double)body.material.surface, none( body.material.under ), (double)body.material.contents, (double)body.sea, body.height, body.depth, 0, 0, body.flow, body.blend, 0 } );
 		for ( const Area::Ring &ring : body.rings )
 		{
 			rows[LiquidRings].Add( { (double)b, (double)ring.size() } );
@@ -216,7 +440,7 @@ void GmxcWriteLiquids( gmxrecipes::Writer &writer )
 		}
 	}
 	for ( const River &river : Rivers() )
-		rows[LiquidRivers].Add( { (double)river.body, river.rows.back().along, 0, 0, 0, 0 } );
+		rows[LiquidRivers].Add( { (double)river.body, river.rows.back().along, (double)river.into, (double)river.outOf, river.intoHeight, river.outOfHeight } );
 	const std::uint32_t number = writer.Add( recipe );
 
 	// each square's stretches of the rivers, with the first row that's past them

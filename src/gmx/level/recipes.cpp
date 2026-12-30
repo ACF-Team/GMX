@@ -40,7 +40,7 @@ namespace gmx::level
 		}
 	}
 
-	void Recipes::Surfaces(liquid::Surfaces& out) const
+	std::vector<Recipes::Square> Recipes::Surfaces() const
 	{
 		std::vector<const gmxmap::RecipeCell*> cells;
 		for (const auto& cell : cells_)
@@ -48,7 +48,7 @@ namespace gmx::level
 			if (cell.level == 0 && recipes_[cell.recipe].bodyCount)
 				cells.push_back(&cell);
 		}
-		std::vector<std::shared_ptr<const liquid::Surface>> made(cells.size());
+		std::vector<Square> made(cells.size());
 		std::atomic<std::size_t> next{0};
 		const auto work = [&] {
 			for (std::size_t n; (n = next++) < cells.size();)
@@ -73,12 +73,7 @@ namespace gmx::level
 						Log::Warning("recipe {}: no liquid at {} {}: {}", one.builder->Name(), cell.index[0], cell.index[1], error);
 					continue;
 				}
-				if (near_.triangles.empty() && near_.drops.empty())
-					continue;
-				auto surface = std::make_shared<liquid::Surface>(
-					std::array{cell.index[0] * gmxmap::SweepCellSize, cell.index[1] * gmxmap::SweepCellSize, cell.base}, std::move(near_));
-				surface->far = std::move(far);
-				made[n] = std::move(surface);
+				made[n] = {cell.index[0], cell.index[1], {{cell.index[0] * gmxmap::SweepCellSize, cell.index[1] * gmxmap::SweepCellSize, cell.base}, std::move(near_), std::move(far)}};
 			}
 		};
 		std::vector<std::thread> pool;
@@ -87,11 +82,8 @@ namespace gmx::level
 		work();
 		for (auto& thread : pool)
 			thread.join();
-		for (std::size_t n = 0; n < cells.size(); ++n)
-		{
-			if (made[n])
-				out.Add(cells[n]->index[0], cells[n]->index[1], std::move(made[n]));
-		}
+		std::erase_if(made, [](const Square& square) { return square.surface.near.triangles.empty() && square.surface.near.drops.empty(); });
+		return made;
 	}
 
 	std::vector<std::tuple<std::uint32_t, std::int32_t, std::int32_t>> Recipes::FarSquares() const

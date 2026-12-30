@@ -34,6 +34,7 @@ namespace gmx::client
 			std::uint32_t material;
 			std::uint32_t first, count;
 			bool falls;
+			int order;
 		};
 		struct Mesh
 		{

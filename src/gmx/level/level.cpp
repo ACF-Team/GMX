@@ -323,27 +323,75 @@ namespace gmx::level
 
 	namespace
 	{
-		void AddLiquids(Level& level, const recipe::Liquids& liquids)
+		/// A liquid of a recipe's as SEAS has them
+		gmxmap::Sea SeaOf(const recipe::LiquidBody& body)
 		{
-			std::vector<std::vector<liquid::Area::Ring>> rings(liquids.bodies.size());
+			gmxmap::Sea sea{};
+			sea.surface = body.height;
+			sea.bottom = body.height - body.depth;
+			sea.surfaceMaterial = body.material < 0 ? gmxmap::NoIndex : static_cast<std::uint32_t>(body.material);
+			sea.undersideMaterial = body.under < 0 ? gmxmap::NoIndex : static_cast<std::uint32_t>(body.under);
+			sea.contents = body.contents;
+			return sea;
+		}
+
+		/// The liquids of the map's recipes with its seas, and how they run into each other. The ground's there to ask
+		void AddLiquids(Level& level, const std::vector<gmxmap::Sea>& seas)
+		{
+			recipe::Liquids liquids;
+			level.sweeps.recipes.Whole(liquids);
+			auto& bodies = level.liquidBodies = std::move(liquids.bodies);
+			std::vector<std::vector<liquid::Area::Ring>> rings(bodies.size());
 			for (const auto& ring : liquids.rings)
 			{
 				const auto first = liquids.corners.begin() + ring.cornerFirst;
 				rings[ring.body].emplace_back(first, first + ring.cornerCount);
 			}
-			for (std::size_t b = 0; b < liquids.bodies.size(); ++b)
+			std::vector<std::vector<liquid::Area::Ring>> outlines;
+			for (std::uint32_t s = 0; s < seas.size(); ++s)
 			{
-				const auto& body = liquids.bodies[b];
-				if (rings[b].empty() || body.sea)
-					continue;
-				gmxmap::Sea sea{};
-				sea.surface = body.height;
-				sea.bottom = body.height - body.depth;
-				sea.surfaceMaterial = body.material < 0 ? gmxmap::NoIndex : static_cast<std::uint32_t>(body.material);
-				sea.undersideMaterial = body.under < 0 ? gmxmap::NoIndex : static_cast<std::uint32_t>(body.under);
-				sea.contents = body.contents;
-				level.liquids.emplace_back(sea, rings[b]);
+				const auto& sea = seas[s];
+				auto& area = level.liquids.emplace_back(sea);
+				// a recipe has it too when something of its own runs into it
+				const auto own = std::ranges::find(bodies, s + 1, &recipe::LiquidBody::sea);
+				area.body = static_cast<std::uint32_t>(own - bodies.begin());
+				outlines.push_back({{{sea.areaMin[0], sea.areaMin[1]}, {sea.areaMax[0], sea.areaMin[1]}, {sea.areaMax[0], sea.areaMax[1]}, {sea.areaMin[0], sea.areaMax[1]}}});
+				if (own == bodies.end())
+				{
+					const auto material = [](std::uint32_t index) { return index == gmxmap::NoIndex ? -1 : static_cast<std::int32_t>(index); };
+					bodies.push_back({material(sea.surfaceMaterial), material(sea.undersideMaterial), sea.contents, s + 1, sea.surface, sea.surface - sea.bottom, 0.0, 0.0, 0.0, 1024.0, 0});
+				}
 			}
+			for (std::uint32_t b = 0; b < rings.size(); ++b)
+			{
+				if (rings[b].empty() || bodies[b].sea)
+					continue;
+				level.liquids.emplace_back(SeaOf(bodies[b]), rings[b]).body = b;
+				outlines.push_back(std::move(rings[b]));
+			}
+			std::vector<liquid::Outlined> areas;
+			for (std::size_t a = 0; a < outlines.size(); ++a)
+				areas.push_back({&level.liquids[a], std::move(outlines[a])});
+
+			auto squares = level.sweeps.recipes.Surfaces();
+			std::vector<liquid::Part> parts;
+			for (auto& square : squares)
+				parts.push_back(std::move(square.surface));
+			const auto ground = [&](double x, double y, double z, double& height) {
+				const auto found = level.GroundHeightNear(x, y, z);
+				height = found.value_or(0.0);
+				return found.has_value();
+			};
+			liquid::Join(parts, areas, bodies.size(), ground, level.liquidOrder);
+			const auto surfaceOf = [](liquid::Part& part) {
+				auto surface = std::make_shared<liquid::Surface>(part.corner, std::move(part.near));
+				surface->far = std::move(part.far);
+				return surface;
+			};
+			for (std::size_t p = 0; p < parts.size(); ++p)
+				level.rivers.Add(squares[p].x, squares[p].y, surfaceOf(parts[p]));
+			for (auto& part : liquid::Between(areas, bodies, {level.extent.min.x, level.extent.min.y}, {level.extent.max.x, level.extent.max.y}))
+				level.liquidSeams.push_back(surfaceOf(part));
 		}
 	}
 
@@ -429,13 +477,6 @@ namespace gmx::level
 		if (!level->sweeps.recipes.Load(std::move(recipes), level->strings, level->materials, error) ||
 			!level->sweeps.Load(std::move(sweeps), level->materials.size(), error))
 			return std::unexpected(error);
-		for (const auto& sea : seas)
-			level->liquids.emplace_back(sea);
-		recipe::Liquids liquids;
-		level->sweeps.recipes.Whole(liquids);
-		AddLiquids(*level, liquids);
-		level->liquidBodies = std::move(liquids.bodies);
-		level->sweeps.recipes.Surfaces(level->rivers);
 
 		// VERTICES and INDICES stay as the map has them until what's kept of them is made
 		const auto* vertexData = map.Get(gmxmap::VerticesLump, error);
@@ -869,6 +910,7 @@ namespace gmx::level
 				}
 			}
 		}
+		AddLiquids(*level, seas);
 		return level;
 	}
 
@@ -1138,6 +1180,35 @@ namespace gmx::level
 				best = height;
 		}
 		return best;
+	}
+
+	bool Level::LiquidAt(double x, double y, double z, liquid::Place& place) const
+	{
+		// what runs into another is that one's already where it's drawn over it
+		constexpr double Together = 48.0;
+		bool found = false;
+		int order = 0;
+		const auto take = [&](const liquid::Place& other, int its) {
+			const double away = std::abs(other.surface - z), before = std::abs(place.surface - z);
+			if (found && (std::abs(other.surface - place.surface) <= Together ? its < order || (its == order && away >= before) : away >= before))
+				return;
+			place = other;
+			order = its;
+			found = true;
+		};
+		constexpr double Far = std::numeric_limits<double>::infinity();
+		if (!rivers.Empty())
+		{
+			rivers.Near({{x, y, -Far}, {x, y, Far}}, [&](const liquid::Surface& surface) {
+				surface.Each(x, y, [&](const liquid::Place& other) { take(other, liquidOrder[other.body] + 1); });
+			});
+		}
+		for (const auto& area : liquids)
+		{
+			if (area.Inside(x, y))
+				take({area.surface, area.surface - area.bottom, {}, {}, area.body}, 0);
+		}
+		return found;
 	}
 
 	std::optional<double> Level::GroundHeightNear(double x, double y, double z) const

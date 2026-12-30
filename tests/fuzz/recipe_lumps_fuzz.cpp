@@ -2,7 +2,7 @@
 #include "recipe_input.h"
 
 #include "gmx/level/recipes.h"
-#include "gmx/liquid/area.h"
+#include "gmx/liquid/join.h"
 #include "gmxmaplib.h"
 
 #include <algorithm>
@@ -120,9 +120,16 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
 	std::vector<std::vector<gmx::liquid::Area::Ring>> rings(liquids.bodies.size());
 	for (const auto& ring : liquids.rings)
 		rings.at(ring.body).emplace_back(liquids.corners.begin() + ring.cornerFirst, liquids.corners.begin() + ring.cornerFirst + ring.cornerCount);
-	for (const auto& ring : rings)
+	std::vector<gmx::liquid::Area> areas;
+	areas.reserve(rings.size());
+	std::vector<gmx::liquid::Outlined> outlined;
+	for (std::size_t b = 0; b < rings.size(); ++b)
 	{
-		const gmx::liquid::Area area({}, ring);
+		gmxmap::Sea sea{};
+		sea.surface = liquids.bodies[b].height;
+		sea.bottom = sea.surface - liquids.bodies[b].depth;
+		auto& area = areas.emplace_back(sea, rings[b]);
+		area.body = static_cast<std::uint32_t>(b);
 		for (const auto& piece : area.In(-1e4, -1e4, 1e4, 1e4))
 		{
 			for (const auto& corner : piece)
@@ -131,20 +138,27 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
 					std::abort();
 			}
 		}
+		outlined.push_back({&area, std::move(rings[b])});
 	}
-	gmx::liquid::Surfaces rivers;
-	recipes.Surfaces(rivers);
-	for (const auto& surface : rivers.All())
+	std::vector<gmx::liquid::Part> parts;
+	for (auto& square : recipes.Surfaces())
+		parts.push_back(std::move(square.surface));
+	std::vector<int> order;
+	gmx::liquid::Join(parts, outlined, liquids.bodies.size(), [](double x, double, double z, double& height) { return height = z + std::remainder(x, 900.0), true; }, order);
+	for (const auto& seam : gmx::liquid::Between(outlined, liquids.bodies, {-1e4, -1e4}, {1e4, 1e4}))
+		CheckSound(seam.near, liquids.bodies.size());
+	for (const auto& part : parts)
 	{
-		CheckSound(surface->Made(), liquids.bodies.size());
-		CheckSound(surface->far, liquids.bodies.size());
+		CheckSound(part.near, liquids.bodies.size());
+		CheckSound(part.far, liquids.bodies.size());
+		const gmx::liquid::Surface surface(part.corner, part.near);
 		std::vector<std::uint32_t> triangles;
-		surface->Near(-1e4, -1e4, 1e4, 1e4, triangles);
-	}
-	for (double at = -16000.0; at < 34000.0; at += 700.0)
-	{
-		if (gmx::liquid::Place place; rivers.At(at, at * 0.7, 0.0, place) && (!std::isfinite(place.surface) || place.body >= liquids.bodies.size()))
-			std::abort();
+		surface.Near(-1e4, -1e4, 1e4, 1e4, triangles);
+		for (double at = -16000.0; at < 34000.0; at += 700.0)
+		{
+			if (gmx::liquid::Place place; surface.At(at, at * 0.7, 0.0, place) && (!std::isfinite(place.surface) || place.body >= liquids.bodies.size()))
+				std::abort();
+		}
 	}
 	gmxsweep::Cell cell;
 	recipes.Add(0, 0, 0, 0.0, 3, gmx::recipe::Detail::Near, cell);

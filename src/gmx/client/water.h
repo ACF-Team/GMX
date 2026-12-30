@@ -32,6 +32,8 @@ namespace gmx::client
 		std::uint32_t first = 0, count = 0;
 		/// Seen from both sides
 		bool falls = false;
+		/// Those with a higher one are drawn over the others
+		int order = 0;
 		/// Where the mesh's places are from, in the world
 		math::Vector3d corner;
 	};

@@ -22,6 +22,7 @@ add_executable(gmx_tests
 	engine/ear_checks_tests.cpp
 	engine/trace_memo_tests.cpp
 	level/level_trace_tests.cpp
+	level/liquid_map_tests.cpp
 	level/plant_index_tests.cpp
 	level/trace_reference_tests.cpp
 	level/surface_patches_tests.cpp
@@ -56,6 +57,7 @@ add_executable(gmx_tests
 	shaderapi/water_text_tests.cpp
 	${PROJECT_SOURCE_DIR}/src/shaderapi/watertext.cpp
 	liquid/area_tests.cpp
+	liquid/join_tests.cpp
 	liquid/river_tests.cpp
 	liquid/surface_tests.cpp
 	world/air_light_tests.cpp

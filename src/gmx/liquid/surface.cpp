@@ -115,34 +115,37 @@ namespace gmx::liquid
 		});
 	}
 
-	bool Surface::At(double x, double y, double z, Place& place) const
+	bool Surface::On(std::uint32_t index, double x, double y, Place& place) const
 	{
-		if (triangles_.empty() || !(x >= bounds_.min[0] && x <= bounds_.max[0] && y >= bounds_.min[1] && y <= bounds_.max[1]))
+		const auto& triangle = made_.triangles[index];
+		const auto &a = made_.corners[triangle.corners[0]], &b = made_.corners[triangle.corners[1]], &c = made_.corners[triangle.corners[2]];
+		const double px = x - corner_[0] - a.x, py = y - corner_[1] - a.y;
+		const double abx = double{b.x} - a.x, aby = double{b.y} - a.y, acx = double{c.x} - a.x, acy = double{c.y} - a.y;
+		const double whole = abx * acy - aby * acx;
+		if (!(whole > 0.0))
 			return false;
-		const auto cell = static_cast<std::size_t>(CellOf(y, 1) * Across + CellOf(x, 0));
-		const double px = x - corner_[0], py = y - corner_[1];
+		const double u = (px * acy - py * acx) / whole, v = (abx * py - aby * px) / whole;
+		// the next one has what's just past this one's edge
+		constexpr double Edge = -1e-6;
+		if (u < Edge || v < Edge || u + v > 1.0 - Edge)
+			return false;
+		const auto mix = [&](double p, double q, double r) { return p + (q - p) * u + (r - p) * v; };
+		const double up = double{b.z} - a.z, more = double{c.z} - a.z;
+		place = {corner_[2] + mix(a.z, b.z, c.z), mix(a.depth, b.depth, c.depth), {mix(a.flow[0], b.flow[0], c.flow[0]), mix(a.flow[1], b.flow[1], c.flow[1])},
+			{(up * acy - more * aby) / whole, (more * abx - up * acx) / whole}, triangle.body};
+		return true;
+	}
+
+	bool Surface::At(double x, double y, double z, Place& place, std::uint32_t body) const
+	{
 		bool found = false;
-		for (auto i = first_[cell]; i < first_[cell + 1]; ++i)
-		{
-			const auto& triangle = made_.triangles[triangles_[i]];
-			const auto &a = made_.corners[triangle.corners[0]], &b = made_.corners[triangle.corners[1]], &c = made_.corners[triangle.corners[2]];
-			const double abx = double{b.x} - a.x, aby = double{b.y} - a.y, acx = double{c.x} - a.x, acy = double{c.y} - a.y;
-			const double whole = abx * acy - aby * acx;
-			if (!(whole > 0.0))
-				continue;
-			const double u = ((px - a.x) * acy - (py - a.y) * acx) / whole, v = (abx * (py - a.y) - aby * (px - a.x)) / whole;
-			// the next one has what's just past this one's edge
-			constexpr double Edge = -1e-6;
-			if (u < Edge || v < Edge || u + v > 1.0 - Edge)
-				continue;
-			const auto mix = [&](double p, double q, double r) { return p + (q - p) * u + (r - p) * v; };
-			const double up = double{b.z} - a.z, more = double{c.z} - a.z;
-			const Place here{corner_[2] + mix(a.z, b.z, c.z), mix(a.depth, b.depth, c.depth), {mix(a.flow[0], b.flow[0], c.flow[0]), mix(a.flow[1], b.flow[1], c.flow[1])},
-				{(up * acy - more * aby) / whole, (more * abx - up * acx) / whole}, triangle.body};
-			if (!found || Nearer(here, place, z))
+		Each(x, y, [&](const Place& here) {
+			if ((body == recipe::NoLiquid || here.body == body) && (!found || Nearer(here, place, z)))
+			{
 				place = here;
-			found = true;
-		}
+				found = true;
+			}
+		});
 		return found;
 	}
 

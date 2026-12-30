@@ -3702,7 +3702,7 @@ void GmxcWrite()
 		gmxrecipes::Writer writer( [&]( const std::string &text ) { return builder.strings.Add( text ); }, g_bGMXFast ? 1 : 9 );
 		sweeps = GmxcTakeSweeps( writer );
 		GmxcWriteBuildings( writer, sweeps );
-		GmxcWriteLiquids( writer );
+		GmxcWriteLiquids( writer, seas );
 		gmxrecipes::Lumps recipes = writer.Take();
 		const std::pair<int, gmxmap::Bytes *> parts[] = { { gmxmap::RecipesLump, &recipes.recipes }, { gmxmap::RecipeTextLump, &recipes.text },
 			{ gmxmap::RecipeListsLump, &recipes.lists }, { gmxmap::RecipeCellsLump, &recipes.cells }, { gmxmap::RecipeDataLump, &recipes.data } };

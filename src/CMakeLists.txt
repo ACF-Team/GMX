@@ -10,6 +10,7 @@ configure_file(gmx/version.h.in ${CMAKE_CURRENT_BINARY_DIR}/generated/gmx/versio
 # Where liquids are, for the game and the tools
 add_library(gmx_liquid STATIC
 	gmx/liquid/area.cpp
+	gmx/liquid/join.cpp
 	gmx/liquid/river.cpp
 	gmx/liquid/surface.cpp
 )

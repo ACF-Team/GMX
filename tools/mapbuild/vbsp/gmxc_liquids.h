@@ -4,11 +4,13 @@
 // seas, open ones rivers
 
 #include "gmxc_curves.h"
+#include "gmxmap.h"
 #include "gmxrecipes.h"
 
 #include <cstdint>
 #include <functional>
 #include <string>
+#include <vector>
 
 /// What a material is as a liquid's surface
 struct GmxcLiquidMaterial
@@ -24,5 +26,5 @@ struct GmxcLiquidMaterial
 void GmxcTakeLiquids( GmxcObjects &objects, const std::function<bool( const std::string &name, GmxcLiquidMaterial &out )> &material );
 /// How far down they reach, once curves have moved the ground
 void GmxcGroundLiquids();
-/// The recipe with what was taken. Nothing without any
-void GmxcWriteLiquids( gmxrecipes::Writer &writer );
+/// The recipe with what was taken, and what runs into what. seas: SEAS. Nothing without any
+void GmxcWriteLiquids( gmxrecipes::Writer &writer, const std::vector<gmxmap::Sea> &seas );

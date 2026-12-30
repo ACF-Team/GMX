@@ -1,0 +1,267 @@
+#include "gmx/client/water.h"
+
+#include "gmx/client/draw_host.h"
+#include "gmx/client/render_space.h"
+#include "gmx/client/render_thread.h"
+#include "gmx/client/water_sites.h"
+#include "gmx/log.h"
+#include "shaderapi/gmx_shaderapi.h"
+
+#include <algorithm>
+#include <array>
+#include <chrono>
+#include <cmath>
+#include <map>
+#include <optional>
+#include <string>
+#include <utility>
+
+namespace gmx::client
+{
+	namespace
+	{
+		// MaterialVarType_t
+		constexpr int VarString = 1;
+		constexpr int VarTexture = 3;
+		constexpr int VarUndefined = 6;
+
+		/// How far a wave's length takes it in a second, by the square root of a texture's width with a few of them in it
+		constexpr float WaveSpeed = 3.2f;
+
+		template <class Fn>
+		Fn Virtual(void* object, int slot)
+		{
+			return (*reinterpret_cast<Fn**>(object))[slot];
+		}
+
+		struct Slots
+		{
+			bool known = true;
+			int findVar = 0;
+			int mappingWidth = 0;
+			int varFloat = 0;
+			int varVector = 0;
+			int varString = 0;
+			int varTexture = 0;
+			std::ptrdiff_t varType = 0;
+			int findTexture = 0;
+			int textureAddRef = 0;
+			int textureIsError = 0;
+			int textureHandle = 0;
+		};
+
+		const Slots& KnownSlots()
+		{
+			static const Slots slots = [] {
+				Slots read;
+				auto take = [&](auto& out, const auto& value) {
+					if (auto got = value.Get())
+						out = *got;
+					else
+					{
+						Log::Warning("water: the game's own: {}", got.error());
+						read.known = false;
+					}
+				};
+				take(read.findVar, sites::FindVarSlot);
+				take(read.mappingWidth, sites::MappingWidthSlot);
+				take(read.varFloat, sites::VarFloatSlot);
+				take(read.varVector, sites::VarVectorSlot);
+				take(read.varString, sites::VarStringSlot);
+				take(read.varTexture, sites::VarTextureSlot);
+				take(read.varType, sites::VarTypeOffset);
+				take(read.findTexture, sites::FindTextureSlot);
+				take(read.textureAddRef, sites::TextureAddRefSlot);
+				take(read.textureIsError, sites::TextureIsErrorSlot);
+				take(read.textureHandle, sites::TextureHandleSlot);
+				return read;
+			}();
+			return slots;
+		}
+
+		struct State
+		{
+			std::vector<WaterSquare> squares;
+			math::Vector3d frame;
+			/// By name, ITextures a material names in a key the game's shader doesn't know. Null for one that isn't there
+			std::map<std::string, void*, std::less<>> textures;
+		};
+
+		State& Current()
+		{
+			static State state;
+			return state;
+		}
+
+		/// A material's keys as they are now
+		class Keys
+		{
+		public:
+			explicit Keys(void* material) : material_(material) {}
+
+			std::optional<float> Number(const char* key) const
+			{
+				auto* var = Find(key);
+				return var ? std::optional(Virtual<float (*)(void*)>(var, KnownSlots().varFloat)(var)) : std::nullopt;
+			}
+
+			std::optional<std::array<float, 3>> Three(const char* key) const
+			{
+				auto* var = Find(key);
+				if (!var)
+					return std::nullopt;
+				std::array<float, 3> value{};
+				Virtual<void (*)(void*, float*, int)>(var, KnownSlots().varVector)(var, value.data(), 3);
+				return value;
+			}
+
+			/// The shader API's handle of the texture's frame, 0 for none
+			long long Texture(const char* key, int frame = 0) const
+			{
+				auto* var = Find(key);
+				if (!var)
+					return 0;
+				const auto& slots = KnownSlots();
+				void* texture = nullptr;
+				if (const int type = TypeOf(var); type == VarTexture)
+					texture = Virtual<void* (*)(void*)>(var, slots.varTexture)(var);
+				else if (type == VarString)
+					texture = Named(Virtual<const char* (*)(void*)>(var, slots.varString)(var));
+				if (!texture || Virtual<bool (*)(void*)>(texture, slots.textureIsError)(texture))
+					return 0;
+				return Virtual<long long (*)(void*, int, int)>(texture, slots.textureHandle)(texture, frame, 0);
+			}
+
+		private:
+			static int TypeOf(void* var) { return *(static_cast<const unsigned char*>(var) + KnownSlots().varType) & 15; }
+
+			void* Find(const char* key) const
+			{
+				bool found = false;
+				auto* var = Virtual<void* (*)(void*, const char*, bool*, bool)>(material_, KnownSlots().findVar)(material_, key, &found, false);
+				return var && found && TypeOf(var) != VarUndefined ? var : nullptr;
+			}
+
+			static void* Named(const char* name)
+			{
+				auto& known = Current().textures;
+				if (!name || !*name)
+					return nullptr;
+				if (const auto found = known.find(std::string_view(name)); found != known.end())
+					return found->second;
+				const auto& slots = KnownSlots();
+				auto* materials = HostNow().Materials();
+				auto* texture = Virtual<void* (*)(void*, const char*, const char*, bool, int)>(materials, slots.findTexture)(materials, name, "Other textures", true, 0);
+				if (texture)
+					Virtual<void (*)(void*)>(texture, slots.textureAddRef)(texture);
+				return known.emplace(name, texture).first->second;
+			}
+
+			void* material_;
+		};
+
+		float Linear(float shown) { return std::pow(std::max(shown, 0.0f), 2.2f); }
+
+		GmxWaterLook LookOf(void* material)
+		{
+			const Keys keys(material);
+			GmxWaterLook look{};
+			auto put = [](float (&to)[4], const std::array<float, 3>& from) { std::copy(from.begin(), from.end(), to); };
+			auto linear = [](std::array<float, 3> color) {
+				for (float& c : color)
+					c = Linear(c);
+				return color;
+			};
+			auto either = [&](const char* own, const char* games, const std::array<float, 3>& usual) {
+				if (auto value = keys.Three(own))
+					return *value;
+				return keys.Three(games).value_or(usual);
+			};
+			const auto color = either("$gmx_watercolor", "$fogcolor", {0.08f, 0.19f, 0.2f});
+			put(look.color, linear(color));
+			look.color[3] = keys.Number("$gmx_reflect").value_or(1.0f);
+			if (auto clear = keys.Three("$gmx_waterclear"))
+				put(look.clear, *clear);
+			else
+			{
+				// what light goes far in it is what it's the colour of
+				const float sees = std::max(keys.Number("$fogend").value_or(400.0f), 1.0f), most = std::max({color[0], color[1], color[2], 1e-3f});
+				for (std::size_t i = 0; i < 3; ++i)
+					look.clear[i] = 0.5f * sees * (0.3f + 0.7f * color[i] / most);
+			}
+			look.clear[3] = keys.Number("$gmx_wateredge").value_or(6.0f);
+			look.ripples[0] = keys.Number("$gmx_ripple").value_or(1.0f);
+			look.ripples[1] = static_cast<float>(std::max(1, Virtual<int (*)(void*)>(material, KnownSlots().mappingWidth)(material))) * 0.25f * keys.Number("$gmx_ripplescale").value_or(1.0f);
+			look.ripples[2] = WaveSpeed * keys.Number("$gmx_ripplespeed").value_or(1.0f);
+			look.ripples[3] = keys.Number("$gmx_refract").value_or(1.0f);
+			put(look.tint, linear(keys.Three("$reflecttint").value_or(std::array{1.0f, 1.0f, 1.0f})));
+			look.tint[3] = keys.Number("$gmx_glint").value_or(1.0f);
+			put(look.foam, linear(keys.Three("$gmx_foamcolor").value_or(std::array{0.9f, 0.95f, 1.0f})));
+			look.foam[3] = keys.Number("$gmx_foam").value_or(1.0f);
+			look.foamMore[0] = 24.0f;
+			look.foamMore[1] = 128.0f * keys.Number("$gmx_foamscale").value_or(1.0f);
+			std::fill(std::begin(look.textures), std::end(look.textures), 0ll);
+			look.textures[GMX_WATER_NORMALS] = keys.Texture("$normalmap", static_cast<int>(keys.Number("$bumpframe").value_or(0.0f)));
+			look.textures[GMX_WATER_MORE_NORMALS] = keys.Texture("$gmx_normalmap2");
+			look.textures[GMX_WATER_FOAM] = keys.Texture("$gmx_foamtexture");
+			return look;
+		}
+
+		/// Water goes on moving in a picture that stands still
+		double Now()
+		{
+			if (auto time = HostNow().Time())
+				return *time;
+			static const auto started = std::chrono::steady_clock::now();
+			return std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
+		}
+	}
+
+	bool DrawsWater()
+	{
+		auto* api = HostNow().ShaderApi();
+		return api && api->WaterQuality() > 0 && KnownSlots().known;
+	}
+
+	void KeepWater(std::vector<WaterSquare> squares, const math::Vector3d& frame)
+	{
+		auto& state = Current();
+		state.squares = std::move(squares);
+		state.frame = frame;
+	}
+
+	bool DrawWater()
+	{
+		auto& state = Current();
+		const auto squares = std::exchange(state.squares, {});
+		auto* api = HostNow().ShaderApi();
+		const auto view = CurrentView(), projection = CurrentProjection();
+		if (squares.empty() || !api || !view || !projection)
+			return false;
+		struct Drawn
+		{
+			std::vector<GmxWaterLook> looks;
+			std::vector<GmxWaterSquare> squares;
+		} drawn;
+		std::vector<void*> materials;
+		for (const auto& square : squares)
+		{
+			auto material = std::ranges::find(materials, square.material);
+			if (material == materials.end())
+			{
+				materials.push_back(square.material);
+				drawn.looks.push_back(LookOf(square.material));
+				material = materials.end() - 1;
+			}
+			const auto& f = state.frame;
+			drawn.squares.push_back({{static_cast<float>(square.x0 - f.x), static_cast<float>(square.y0 - f.y)}, {static_cast<float>(square.x1 - f.x), static_cast<float>(square.y1 - f.y)},
+				static_cast<float>(square.surface - f.z), static_cast<int>(material - materials.begin())});
+		}
+		// the ones further down are behind the others
+		std::ranges::stable_sort(drawn.squares, [](const GmxWaterSquare& a, const GmxWaterSquare& b) { return a.height != b.height ? a.height < b.height : a.look < b.look; });
+		return QueueOnRenderThread([api, drawn = std::move(drawn), frame = state.frame, time = Now(), view = *view, projection = *projection, scale = ToneMappingScale()] {
+			const GmxWater water{drawn.looks.data(), static_cast<int>(drawn.looks.size()), drawn.squares.data(), static_cast<int>(drawn.squares.size()), {frame.x, frame.y, frame.z}, time};
+			api->DrawWater(water, view.data(), projection.data(), scale);
+		});
+	}
+}

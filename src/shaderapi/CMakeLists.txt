@@ -127,6 +127,7 @@ add_library(gmx_shaderapi SHARED
 	vkplants.cpp
 	vkair.cpp
 	vkclouds.cpp
+	vkwater.cpp
 	vkcache.cpp
 	vknative.cpp
 	vkdxso.cpp
@@ -209,6 +210,18 @@ shaderapi_compute(clouds_keep_samples_comp clouds_keep.comp g_CloudsKeepSamplesC
 shaderapi_compute(clouds_shadow_comp clouds_shadow.comp g_CloudsShadowCS)
 shaderapi_compute(clouds_frag clouds.frag g_CloudsPS)
 shaderapi_compute(clouds_samples_frag clouds.frag g_CloudsSamplesPS -DSAMPLES)
+# HLSL
+function(shaderapi_water name stage variable)
+	set(shader ${CMAKE_CURRENT_SOURCE_DIR}/shaders/water.hlsl)
+	add_custom_command(OUTPUT ${SHADERAPI_GEN}/${name}.h
+		COMMAND ${GLSLANG} -D -V --target-env vulkan1.3 -S ${stage} -e main ${ARGN} --vn ${variable} -o ${SHADERAPI_GEN}/${name}.h ${shader}
+		DEPENDS ${shader}
+		VERBATIM)
+	target_sources(gmx_shaderapi PRIVATE ${SHADERAPI_GEN}/${name}.h)
+endfunction()
+shaderapi_water(water_vert vert g_WaterVS -DVERTEX)
+shaderapi_water(water_frag frag g_WaterPS)
+shaderapi_water(water_samples_frag frag g_WaterSamplesPS -DSAMPLES)
 foreach(kind FACES LINES DOTS)
 	shaderapi_compute(marks_${kind}_vert marks.vert g_Marks${kind}VS -D${kind})
 	shaderapi_compute(marks_${kind}_frag marks.frag g_Marks${kind}PS -D${kind})

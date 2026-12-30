@@ -14,6 +14,7 @@
 #include "gmx/client/sun_shadows.h"
 #include "gmx/client/plants.h"
 #include "gmx/client/static_props.h"
+#include "gmx/client/water.h"
 #include "gmx/client/world_overlays.h"
 #include "gmx/level/level.h"
 #include "gmx/level/level_trace.h"
@@ -521,11 +522,19 @@ namespace gmx::client
 			partition::Bounds bounds;
 		};
 
+		/// A square seen from above
+		struct Square
+		{
+			double x0, y0, x1, y1;
+		};
+
 		struct WaterMesh
 		{
 			void* mesh = nullptr;
 			void* material = nullptr;
 			double surface = 0.0;
+			/// What it covers, for GMX's own drawing of it (client/water.h)
+			std::vector<Square> squares;
 			/// Seen from under the surface, with the sea's underside material
 			bool underside = false;
 		};
@@ -2538,12 +2547,6 @@ namespace gmx::client
 			}
 		}
 
-		/// A square seen from above
-		struct Square
-		{
-			double x0, y0, x1, y1;
-		};
-
 		/// A heightmap's rectangle seen from above, when it lies flat along the world's axes
 		std::optional<Square> FlatFootprint(const level::Heightmap& heightmap)
 		{
@@ -2655,9 +2658,33 @@ namespace gmx::client
 					if (!mesh)
 						continue;
 					Virtual<void (*)(void*)>(material, layout.materialAddRefSlot)(material);
-					node.waters.push_back({mesh, material, sea.surface, underside});
+					node.waters.push_back({mesh, material, sea.surface, squares, underside});
 				}
 			}
+		}
+
+		/// Leaves the water over the nodes drawn in this view to DrawWater, for an eye over it. False for one that isn't
+		bool LeaveWaters(State& state, const math::Vector3d& frame, const math::Vector3d& eye)
+		{
+			if (!DrawsWater() || state.graphics->orthographic)
+				return false;
+			std::vector<WaterSquare> squares;
+			const auto& ground = state.graphics->ground;
+			for (auto n : ground.watered)
+			{
+				for (const auto& water : ground.nodes[static_cast<std::size_t>(n)].waters)
+				{
+					if (eye.z < water.surface)
+						return false;
+					for (const auto& s : water.squares)
+					{
+						if (!water.underside)
+							squares.push_back({water.material, s.x0, s.y0, s.x1, s.y1, water.surface});
+					}
+				}
+			}
+			KeepWater(std::move(squares), frame);
+			return true;
 		}
 
 		/// The water over the nodes drawn in this view, the side the eye is on
@@ -4859,7 +4886,7 @@ namespace gmx::client
 				DrawLive(state, c, frame, eye, visible, false, true);
 				bound = nullptr;
 			}
-			if (waters)
+			if (waters && !LeaveWaters(state, frame, eye))
 			{
 				auto* api = sunEye ? nullptr : HostNow().ShaderApi();
 				const bool counts = api && QueueOnRenderThread([api] { api->CountSeen(false); });

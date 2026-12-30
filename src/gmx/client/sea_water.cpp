@@ -5,6 +5,7 @@
 #include "gmx/client/game_files.h"
 #include "gmx/client/level_renderer.h"
 #include "gmx/client/sea_water_sites.h"
+#include "gmx/client/water.h"
 #include "gmx/engine/client_view_patch.h"
 #include "gmx/engine/double_queries.h"
 
@@ -140,6 +141,9 @@ namespace gmx::client
 		bool SeenFrom(const math::Vector3d& eye, engine::ViewWater& out)
 		{
 			auto water = SeaSeenFrom(eye, Frame());
+			// drawn without the engine's help from over it
+			if (water && !water->eyeIn && DrawsWater())
+				return false;
 			// the engine draws a reflection for any water it's told of that's near enough or $forceexpensive
 			if (!water || (!water->eyeIn && (!SeaMaybeInView(eye, Frame()) || (HasAir() && SeaMirrorsSky(eye, Frame()) >= 1.0))))
 				return false;

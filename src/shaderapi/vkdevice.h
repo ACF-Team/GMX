@@ -697,6 +697,8 @@ public:
 	bool MakeUsualSpace();
 	void DrawAirSky( const float *pView, const float *pProjection, float flScale );
 	void DrawClouds( const GmxClouds &clouds, const float *pView, const float *pProjection, float flScale );
+	// water's surface (vkwater.cpp)
+	void DrawWater( const GmxWater &water, const float *pView, const float *pProjection, float flScale );
 	void GenerateMips( CVkTexture *pTex );
 	void DestroyLater( VkImage image, VmaAllocation alloc );
 	void DestroyLater( VkBuffer buffer, VmaAllocation alloc );
@@ -876,6 +878,7 @@ private:
 	void MakeAirTables( int nLayer );
 	bool AirView();
 	bool AirForDraw( DxsoState_t &state );
+	void AirInto( DxsoState_t &state, int nMode );
 	void BendForDraw( DxsoState_t &state );
 	bool BendsLand() const;
 	VkPipeline SkyPipeline( VkFormat color, VkFormat depth, bool bStencil, uint32_t nSamples, bool bClouds );
@@ -965,6 +968,33 @@ private:
 		float view[3][3];
 		AirProjection_t projection;
 	} m_CloudPast = {};
+	// Water (vkwater.cpp)
+	struct WaterPipeline_t
+	{
+		VkFormat color, depth;		// no colour for what only goes into the depth buffer
+		uint32_t samples;
+		VkPipeline pipeline;
+	};
+	struct WaterBehind_t
+	{
+		VkFormat format;
+		VkExtent2D size;
+		VkImage image;
+		VmaAllocation alloc;
+		VkImageView view;
+	};
+	bool InitWater();
+	void ShutdownWater();
+	WaterBehind_t *WaterBehind( const VkFormatInfo_t *pInfo, uint32_t w, uint32_t h );
+	void FreeWaterBehind( WaterBehind_t &behind );
+	VkPipeline WaterPipeline( VkFormat color, VkFormat depth, bool bStencil, uint32_t nSamples );
+	void PushWater( const VkDescriptorBufferInfo &view, const VkDescriptorBufferInfo &material, const WaterBehind_t &behind, bool bAir, CVkTexture *const *ppCascades, CVkTexture *const *ppTextures );
+	bool m_bWaterTried = false;
+	VkDescriptorSetLayout m_WaterSetLayout = VK_NULL_HANDLE;
+	VkPipelineLayout m_WaterLayout = VK_NULL_HANDLE;
+	VkSampler m_WaterSampler[2] = {};		// going on past its edges, and not
+	CUtlVector<WaterPipeline_t> m_WaterPipelines;
+	WaterBehind_t m_WaterBehind[2] = {};
 	bool m_bViewRow = false;
 	float m_ViewRow[12] = {};		// the view matrix, its rows
 	float m_Projection[4] = {};		// across, up, and where ahead is
@@ -1302,6 +1332,8 @@ extern bool g_bOwnMesh;
 void GmxReflectionUsed();
 void GmxCommitViewport();
 void GmxTextureMade( CVkTexture *pTexture );
+// The device's for one of the material system's handles, null for none
+CVkTexture *GmxTextureOf( long long hTexture );
 
 // logs the first time each unimplemented call gets hit
 #define VK_TODO() VkTodo( __FUNCTION__ )

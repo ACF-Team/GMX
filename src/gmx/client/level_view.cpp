@@ -6,6 +6,7 @@
 #include "gmx/client/level_renderer_sites.h"
 #include "gmx/client/render_space.h"
 #include "gmx/client/sun_shadows.h"
+#include "gmx/client/water.h"
 
 #include <algorithm>
 #include <cmath>
@@ -300,6 +301,7 @@ namespace gmx::client
 			if (!orthographic)
 				DrawAirSky();
 			DrawLevel(WaterSurfacePass, space.eye, space.frame, space.frustum, orthographic);
+			DrawWater();
 			if (!orthographic)
 				DrawClouds();
 			EndAir();

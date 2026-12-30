@@ -381,6 +381,7 @@ ULONG CVkDevice::Release()
 		Retire();
 	}
 	ShutdownCull();
+	ShutdownWater();
 	ShutdownAir();
 	ShutdownDraw();
 	for ( NativeModule_t &m : m_NativeModules )

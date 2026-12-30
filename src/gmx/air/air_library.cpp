@@ -10,6 +10,7 @@
 
 #if defined(_WIN32)
 #include "gmx/client/air.h"
+#include "gmx/client/water.h"
 #endif
 
 #include <algorithm>
@@ -148,6 +149,14 @@ namespace gmx::air
 		int Time(lua_State* L)
 		{
 			SetTime(RealmAt(L, RealmValue), Lua().tonumber(L, 1));
+			return 0;
+		}
+
+		int DrawWater(lua_State*)
+		{
+#if defined(_WIN32)
+			client::DrawWater();
+#endif
 			return 0;
 		}
 
@@ -336,7 +345,7 @@ namespace gmx::air
 		int natives = api.gettop(L);
 		for (auto [name, function] : {std::pair{"Describe", &Describe}, std::pair{"Forget", &Forget}, std::pair{"Time", &Time},
 				 std::pair{"TickInterval", &TickInterval}, std::pair{"Outside", &Outside}, std::pair{"SetOutside", &SetOutside},
-				 std::pair{"MapCycle", &MapCycle}, std::pair{"Install", &Install}, std::pair{"DrawClouds", &DrawClouds}})
+				 std::pair{"MapCycle", &MapCycle}, std::pair{"Install", &Install}, std::pair{"DrawWater", &DrawWater}, std::pair{"DrawClouds", &DrawClouds}})
 		{
 			api.getfield(L, lua::RegistryIndex, RealmField);
 			api.pushcclosure(L, function, 1);

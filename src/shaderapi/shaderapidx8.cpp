@@ -11377,6 +11377,12 @@ void GmxCommitViewport()
 		Dx9Device()->SetViewport( &to );
 }
 
+CVkTexture *GmxTextureOf( long long hTexture )
+{
+	const ShaderAPITextureHandle_t handle = (ShaderAPITextureHandle_t)hTexture;
+	return handle != INVALID_SHADERAPI_TEXTURE_HANDLE && g_ShaderAPIDX8.IsTexture( handle ) ? g_ShaderAPIDX8.GetD3DTexture( handle ) : nullptr;
+}
+
 //-----------------------------------------------------------------------------
 // Flushes buffered primitives
 //-----------------------------------------------------------------------------

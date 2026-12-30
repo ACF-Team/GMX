@@ -19,9 +19,9 @@
 // the light of the ground under it. Further off they're flat strips in squares of cells, coarser with distance and raised
 // over the coarse ground drawn there.
 // Water's reflections and refractions switch sooner. A sea is a water quad over each drawn node that dips under it, facing up
-// or down by which side the eye is on, drawn in the view's water surface pass. Tiles and nodes outside the view's
-// frustum are skipped, and in a view of one side of its water (the engine's reflection and refraction), those wholly on
-// the other side.
+// or down by which side the eye is on, drawn in the view's water surface pass, or by client/water.h from over it.
+// Tiles and nodes outside the view's frustum are skipped, and in a view of one side of its water (the engine's reflection
+// and refraction), those wholly on the other side.
 // Light is what vrad baked into the map (level::Light), in the range the material system draws: the chunks' lightmaps
 // and the meshes' charts packed into lightmap pages, a bumped one's four maps side by side as the engine lays them out,
 // and coarser ground nodes a luxel per vertex, the level below's light filtered as a mip is, without bump maps. Light

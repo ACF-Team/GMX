@@ -3,6 +3,8 @@
 
 #pragma once
 
+#include <stddef.h>
+
 #define GMX_SHADERAPI_INTERFACE_VERSION "GmxShaderApi001"
 
 // The sun every draw gets
@@ -35,10 +37,11 @@ struct GmxGroundConstants
 };
 
 // Stretches of a frame gmx.dll times on the GPU, its own numbering
-#define GMX_GPU_PARTS 10
-// The atmospheres', which the shader API times itself
+#define GMX_GPU_PARTS 11
+// The atmospheres' and water's, which the shader API times itself
 #define GMX_GPU_AIR 8
 #define GMX_GPU_CLOUDS 9
+#define GMX_GPU_WATER 10
 
 // A frame the GPU finished, from timestamps
 struct GmxGpuFrame
@@ -303,6 +306,50 @@ struct GmxClouds
 	GmxCloud clouds[GMX_CLOUDS];
 };
 
+enum GmxWaterTexture
+{
+	GMX_WATER_NORMALS,
+	GMX_WATER_MORE_NORMALS,
+	GMX_WATER_FOAM,
+	GMX_WATER_TEXTURES
+};
+
+// How many float4s water.hlsl has of a material's numbers, and how many sizes of ripples
+#define GMX_WATER_NUMBERS 8
+#define GMX_WATER_RIPPLES 4
+
+// What water looks like, from its material
+struct GmxWaterLook
+{
+	float color[4];				// rgb what share of the light deep water gives back, linear, w how strong its reflection is
+	float clear[4];				// rgb how far each colour of light goes in it, in units, w how deep it is where its edge ends
+	float ripples[4];			// how steep they are, how many units wide their texture is, how fast they go, how much they bend what's under them
+	float tint[4];				// rgb what its reflection is multiplied by, w how bright the sun is on it
+	float foam[4];				// rgb its colour, linear, w how much there is
+	float foamMore[4];			// how deep it is where that ends, how many units wide its texture is
+	float spare[2][4];
+	long long textures[GMX_WATER_TEXTURES];	// the material system's handles, 0 for none
+};
+static_assert( offsetof( GmxWaterLook, textures ) == GMX_WATER_NUMBERS * 16, "water.hlsl's Material" );
+
+// A rectangle of its surface, from the origin of the view's matrix
+struct GmxWaterSquare
+{
+	float min[2], max[2];
+	float height;
+	int look;
+};
+
+struct GmxWater
+{
+	const GmxWaterLook *looks;
+	int lookCount;
+	const GmxWaterSquare *squares;	// what's nearer to the eye after what's behind it
+	int squareCount;
+	double origin[3];			// the view's matrix has it there in the world
+	double time;				// in seconds
+};
+
 class IGmxShaderApi
 {
 public:
@@ -427,4 +474,10 @@ public:
 	// Whether water reflections only have to have what the map's water shows of them (gmx_narrow_reflections): not while
 	// anything else is drawn with one. Main thread
 	virtual bool NarrowsReflections() = 0;
+
+	// gmx_water_quality, the player's choice: 0 the game's own, 1 it mirrors the sky alone, 2 and what's on the screen
+	virtual int WaterQuality() = 0;
+	// Render thread, in order with the drawing, once all that isn't see-through is drawn and before the clouds: water's
+	// surface, seen from over it. The rest as for DrawAirSky
+	virtual void DrawWater( const GmxWater &water, const float *view, const float *projection, float scale ) = 0;
 };

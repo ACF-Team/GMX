@@ -179,12 +179,20 @@ local function outlined(given, shared, full, wanted)
 	end
 end
 
+-- how many eighths of a doubling that many times is
+local function eighths(times)
+	local count = 0
+	while times > 1.0443 do count, times = count + 1, times / 1.0905077 end
+	return count
+end
+
 -- What a box's wall glows like from far off, in place of its texels: whose windows it has, how much of it is those, and in
--- its colour's alpha how much of them the ground floor's
-local function glow(s, long, high, share, colour)
+-- its colour's alpha how much of them the ground floor's. above: how much brighter it is seen from above, where the walls it
+-- stands for besides its own would show
+local function glow(s, long, high, share, above, colour)
 	if long < max(s.baywidth, 16) * 0.6 or s.wall > 4094 or s.shop > 4094 then return 0, 0, colour end
 	local ground = s.shop >= 0 and 1 / max(1, floor(high / max(s.storeyheight, 16) + 0.5)) or 0
-	return s.wall + 1 + (s.shop + 1) * 4096, share, numbered(colour, floor(ground * 255 + 0.5))
+	return s.wall + 1 + (s.shop + 1) * 4096, share + 2 * above, numbered(colour, floor(ground * 255 + 0.5))
 end
 
 -- a box: its middle, the way it goes, half its sides and its heights
@@ -196,12 +204,12 @@ local function side(material, x, y, ax, ay, nx, ny, x0, y0, x1, y1, low, high, u
 	at:add(x + ax * x1 - ay * y1, y + ay * x1 + ax * y1, low, u, v, colour)
 	at:add(x + ax * x0 - ay * y0, y + ay * x0 + ax * y0, low, u, v, colour)
 end
-local function box(s, x, y, ax, ay, long, short, low, floors, high, rise, colour, roof)
+local function box(s, x, y, ax, ay, long, short, low, floors, high, rise, above, colour, roof)
 	local material, share = s.flat, (high - floors) / max(high - low, 1)
-	local u, v, own = glow(s, long * 2, high - floors, share, colour)
+	local u, v, own = glow(s, long * 2, high - floors, share, above, colour)
 	side(material, x, y, ax, ay, ay, -ax, -long, -short, long, -short, low, high, u, v, own)
 	side(material, x, y, ax, ay, -ay, ax, long, short, -long, short, low, high, u, v, own)
-	u, v, own = glow(s, short * 2, high - floors, share, colour)
+	u, v, own = glow(s, short * 2, high - floors, share, above, colour)
 	side(material, x, y, ax, ay, ax, ay, long, -short, long, short, low, high, u, v, own)
 	side(material, x, y, ax, ay, -ax, -ay, -long, short, -long, -short, low, high, u, v, own)
 	if rise <= 0 then
@@ -238,12 +246,20 @@ end
 -- the big ones' walls and roofs, the rest as boxes that cover as much ground
 local function boxed(given, shared, finest)
 	local buildings, styles, tints = given.buildings, shared.styles, shared.tints
-	local corners, boxes, big, some, first = List "group x y", List "group x y ax ay halflong halfshort area", List "yes", false, 0
+	local corners, boxes, big, around, some, first = List "group x y", List "group x y ax ay halflong halfshort area", List "yes", List "length", false, 0
 	for i = 1, buildings:count() do
 		local b = buildings:get(i)
-		for k = 1, b.count do local c = given.corners:get(first + k) corners:add(i, c.x, c.y) end
+		local last, length = given.corners:get(first + b.count), 0
+		local x, y = last.x, last.y
+		for k = 1, b.count do
+			local c = given.corners:get(first + k)
+			length = length + sqrt((c.x - x) * (c.x - x) + (c.y - y) * (c.y - y))
+			x, y = c.x, c.y
+			corners:add(i, x, y)
+		end
 		first = first + b.count
 		big:add(0)
+		around:add(length)
 	end
 	steps.rectangles(corners, boxes)
 	for k = 1, boxes:count() do
@@ -255,7 +271,8 @@ local function boxed(given, shared, finest)
 			local by = sqrt(min(max(r.area / max(r.halflong * r.halfshort * 4, 1), 0.1), 1))
 			local long, short = r.halflong * by, r.halfshort * by
 			local pitched = b.roof ~= Flat
-			box(s, r.x, r.y, r.ax, r.ay, long, short, b.ground, b.floor, b.eave, pitched and min(short * s.pitch, s.roofrise) or 0, tint(s.wallcolour, colourOf(b, s, tints)),
+			box(s, r.x, r.y, r.ax, r.ay, long, short, b.ground, b.floor, b.eave, pitched and min(short * s.pitch, s.roofrise) or 0,
+				eighths(around:get(r.group).length / max((long + short) * 4, 1)), tint(s.wallcolour, colourOf(b, s, tints)),
 				pitched and s.pitchedcolour or s.flatcolour)
 		end
 	end
@@ -272,14 +289,15 @@ local function tiny(boxes, styles, tints, finest)
 		local s = styles:get(i)
 		for t = 0, max(s.tintcount, 1) - 1 do whose[tint(s.wallcolour, s.tintcount == 0 and White or tints:get(s.tintfirst + t).colour)] = i end
 	end
-	-- gmxbsp leaves most of the small ones out and makes the rest this many times as wide, as much ground but less wall
+	-- gmxbsp makes the small ones this many times as wide and leaves out as many as that covers the ground of
 	local times = max(finest * 0.006, sqrt(2))
+	local above = eighths(times * times)
 	for i = 1, boxes:count() do
 		local b = boxes:get(i)
 		local u, v, wall = 0, 0, b.wall
 		if whose[wall] then
 			local small = b.halflong <= 1000 * times and b.height < 2100 * times
-			u, v, wall = glow(styles:get(whose[wall]), b.halflong * 2, b.height, small and times or 1, wall)
+			u, v, wall = glow(styles:get(whose[wall]), b.halflong * 2, b.height, 1, small and above or 0, wall)
 		end
 		local ay, ax = math.sincos(b.turn * math.pi / 256)
 		local low, top = b.bottom, b.bottom + b.height + b.rise * 0.5

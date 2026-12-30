@@ -121,7 +121,9 @@ namespace gmx::world
 		const int both = static_cast<int>(texel[0]);
 		const float second = static_cast<float>(colour >> 24) / 255.0f;
 		far.materials = {both % Materials - 1, both / Materials - 1};
-		far.shares = {texel[1] * (1.0f - second), texel[1] * second};
+		far.above = static_cast<int>(std::min(std::floor(texel[1] / 2.0f), 255.0f));
+		const float share = std::fmod(texel[1], 2.0f);
+		far.shares = {share * (1.0f - second), share * second};
 		return far;
 	}
 

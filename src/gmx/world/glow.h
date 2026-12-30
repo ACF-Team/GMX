@@ -58,6 +58,8 @@ namespace gmx::world
 		/// Two materials, and how much of the wall is as either. -1 for none
 		std::array<int, 2> materials{-1, -1};
 		std::array<float, 2> shares{};
+		/// How many times as bright it is from above, in eighths of a doubling
+		int above = 0;
 	};
 
 	FarGlow ReadFarGlow(const float (&texel)[2], std::uint32_t colour);

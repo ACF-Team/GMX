@@ -1703,6 +1703,14 @@ namespace gmx::client
 			return material.opaque && !material.glow ? colour | 0xFF000000u : colour;
 		}
 
+		/// A sweep's, a far off box's with FarGlow::above there
+		std::uint32_t ColourOf(const Graphics& graphics, const SweepMaterial& material, const gmxsweep::Vertex& in)
+		{
+			if (!material.flat || graphics.farGlows.empty())
+				return ColourOf(material, in.colour);
+			return (in.colour & 0xFFFFFFu) | static_cast<std::uint32_t>(world::ReadFarGlow(in.uv, in.colour).above) << 24;
+		}
+
 		/// A far node's triangles as drawn, by its place in Graphics::sweeps: its strips, or past the nodes its cells in full.
 		/// They're sorted by material and by the lightmap page of the ground under each: a triangle takes the light of the
 		/// chunk under its middle, its corners held inside that chunk. Any thread
@@ -1764,7 +1772,7 @@ namespace gmx::client
 								gmxmap::UnpackNormal(in.normal, normal[0], normal[1], normal[2]);
 								signedBytes(v.vertex.normal, normal);
 								std::tie(v.vertex.uv[0], v.vertex.uv[1]) = TexelOf(graphics, material, in);
-								v.vertex.color = ColourOf(material, in.colour);
+								v.vertex.color = ColourOf(graphics, material, in);
 								vertices.push_back(v);
 								Grow(cell.bounds, built.corner + math::Vector3d{in.position[0], in.position[1], in.position[2]});
 							}
@@ -1975,7 +1983,7 @@ namespace gmx::client
 							const auto [across, down] = TexelOf(graphics, material, in);
 							v.base[0] = across * material.width;
 							v.base[1] = down * material.height;
-							v.color = ColourOf(material, in.colour);
+							v.color = ColourOf(graphics, material, in);
 							if (place.page >= 0)
 							{
 								auto at = level::GroundLightIn(level, under, corners[k]);

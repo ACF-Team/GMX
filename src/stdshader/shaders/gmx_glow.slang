@@ -22,6 +22,12 @@ bool GmxGlowNumbered()
 	return GMX_GLOW == 1 && gmx_glowWindows.z > 0.5;
 }
 
+// Whether the vertices' alpha says how it glows, not how much shows through it
+bool GmxGlowOwnsAlpha()
+{
+	return GMX_GLOW == 2 || GmxGlowNumbered();
+}
+
 // 1 where the window there is lit
 float GmxGlowLit( float2 uv, uint wall )
 {
@@ -32,12 +38,14 @@ float GmxGlowLit( float2 uv, uint wall )
 	return GmxGlowNumber( int( repeat.x ), int( repeat.y ), window, wall ) < gmx_glowColour.w ? 1.0 : 0.0;
 }
 
-float3 GmxGlowAt( float2 uv, float alpha )
+float3 GmxGlowAt( float2 uv, float alpha, float3 toEye )
 {
 	if ( GMX_GLOW == 2 )
 	{
 		int2 glow = clamp( int2( uv ), 0, 63 );
-		return gmx_glowFar[glow.x].rgb * GmxGlowFarShare( uv.x ) + gmx_glowFar[glow.y].rgb * GmxGlowFarShare( uv.y );
+		// how much brighter it is from above, in eighths of a doubling. Near the ground houses hide each other
+		float above = exp2( alpha * 255.0 / 8.0 * saturate( 5.0 * toEye.z / length( toEye ) ) );
+		return ( gmx_glowFar[glow.x].rgb * GmxGlowFarShare( uv.x ) + gmx_glowFar[glow.y].rgb * GmxGlowFarShare( uv.y ) ) * above;
 	}
 	uint wall = GmxGlowNumbered() ? uint( alpha * 255.0 + 0.5 ) : 255u;
 	float2 right = ddx( uv ), down = ddy( uv );

@@ -203,7 +203,7 @@ TEST(Building, EachWallHasItsNumberWhateverTheDetail)
 
 TEST(Building, FarBoxesSayWhatTheirWallsGlowLike)
 {
-	const auto check = [](const gmxsweep::Cell& cell, std::array<int, 2> materials, double share) {
+	const auto check = [](const gmxsweep::Cell& cell, std::array<int, 2> materials, double share, int above = 0) {
 		int walls = 0;
 		for (const auto& vertex : cell.vertices)
 		{
@@ -218,6 +218,7 @@ TEST(Building, FarBoxesSayWhatTheirWallsGlowLike)
 			++walls;
 			EXPECT_EQ(glow.materials, materials);
 			EXPECT_NEAR(glow.shares[0] + glow.shares[1], share, share * 0.01);
+			EXPECT_EQ(glow.above, above);
 			if (materials[1] >= 0)
 				EXPECT_NEAR(glow.shares[1], share / 2, share * 0.01);
 		}
@@ -226,6 +227,8 @@ TEST(Building, FarBoxesSayWhatTheirWallsGlowLike)
 	// 320 high, a quarter of it under its floor
 	check(CellOf(OneStyle(), RowsOf(Box, Flat, 80.0), recipe::Detail::Far), {0, -1}, 0.75);
 	check(CellOf(OneStyle(), RowsOf(Box, Hipped), recipe::Detail::Far), {0, -1}, 1.0);
+	// 3200 around, its box 2771
+	check(CellOf(OneStyle(), RowsOf(Ell, Flat), recipe::Detail::Far), {0, -1}, 1.0, 2);
 	auto shop = BuildingRecipe();
 	shop.sharedRows[BuildingStyles].Add({0, 2, 1, 2, 3, 160, 200, 0, 10, 0, 0.5, 260, 0.5, 256, 256, 256, 256, 4, 4, 1, 1, 0xFF808080, 0xFF404040, 0xFF604040});
 	shop.sharedRows[BuildingTints].Add({0xFFFFFFFF});
@@ -233,10 +236,10 @@ TEST(Building, FarBoxesSayWhatTheirWallsGlowLike)
 	// two storeys, the lower one the ground floor's
 	check(CellOf(shop, RowsOf(Box, Flat), recipe::Detail::Far), {0, 2}, 1.0);
 
-	// those a pixel or two big are found by their colour, and glow for those left out beside them
+	// those a pixel or two big are found by their colour, and from above glow for those left out beside them: 8 of them for one
 	std::vector<gmxlists::Rows> rows(3);
 	rows[2].Add({100, 200, -10, 320, 400, 200, 32, 0, 0xFF804020, 0xFF404040});
-	check(CellOf(shop, rows, recipe::Detail::Far, 472.0), {0, 2}, 472.0 * 0.006);
+	check(CellOf(shop, rows, recipe::Detail::Far, 472.0), {0, 2}, 1.0, 24);
 	rows[2] = {};
 	rows[2].Add({100, 200, -10, 320, 400, 200, 32, 0, 0xFF123456, 0xFF404040});
 	for (const auto& vertex : CellOf(shop, rows, recipe::Detail::Far, 472.0).vertices)

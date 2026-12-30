@@ -397,7 +397,7 @@ float4 main( PS_INPUT i ) : SV_Target
 	// The vertex color contains the modulation color + vertex color combined
 	if ( SEAMLESS == 0 )
 		albedo.xyz *= i.vertexColor.xyz;
-	alpha *= ( GmxGlowNumbered() ? 1.0 : i.vertexColor.a ) * g_flAlpha2; // not sure about this one
+	alpha *= ( GmxGlowOwnsAlpha() ? 1.0 : i.vertexColor.a ) * g_flAlpha2; // not sure about this one
 
 	HALF3 diffuseLighting;
 	if( bBumpmap && bDiffuseBumpmap )
@@ -514,7 +514,7 @@ float4 main( PS_INPUT i ) : SV_Target
 
 	HALF3 result = diffuseComponent + specularLighting;
 	if ( GMX_GLOW != 0 && SEAMLESS == 0 )
-		result += GmxGlowAt( i.baseTexCoord.xy, i.vertexColor.a );
+		result += GmxGlowAt( i.baseTexCoord.xy, i.vertexColor.a, g_EyePos - i.worldPos_projPosZ.xyz );
 
 #if LIGHTING_PREVIEW
 	worldSpaceNormal = TangentToWorld( i, vNormal.xyz );

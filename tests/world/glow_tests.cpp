@@ -147,6 +147,10 @@ TEST(Glow, FarBoxesGlowLikeTheirWalls)
 	EXPECT_EQ(wall.materials, (std::array{6, 2}));
 	EXPECT_NEAR(wall.shares[0], 0.6f, 1e-6f);
 	EXPECT_NEAR(wall.shares[1], 0.15f, 1e-6f);
+	EXPECT_EQ(wall.above, 0);
+	const float brighter[2] = {7.0f, 0.75f + 2.0f * 12.0f};
+	EXPECT_EQ(ReadFarGlow(brighter, 0).above, 12);
+	EXPECT_NEAR(ReadFarGlow(brighter, 0).shares[0], 0.75f, 1e-5f);
 	const float alone[2] = {7.0f, 1.0f};
 	EXPECT_EQ(ReadFarGlow(alone, 0).materials[1], -1);
 	for (const int glow : {0, 1, FarGlows - 1})

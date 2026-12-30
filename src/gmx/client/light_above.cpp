@@ -15,8 +15,6 @@ namespace gmx::client
 	{
 		/// How far a view goes in a frame and is still the same one
 		constexpr double NearView = 8192.0;
-		/// How finely the lamps of a group come on
-		constexpr double AmountSteps = 64.0;
 
 		/// What the views being drawn are lit by, one in the other
 		std::vector<std::optional<GmxLampView>> litViews;
@@ -63,13 +61,6 @@ namespace gmx::client
 		if (!lamps_)
 			return {};
 		std::vector<float> now(lamps_->kinds.size(), HostNow().LampAmount());
-		for (std::size_t k = 0; k < now.size(); ++k)
-		{
-			const auto& group = lamps_->groups[k];
-			// their light on the ground is made again for each step
-			if (const auto value = group.empty() ? std::nullopt : HostNow().NamedValue(group))
-				now[k] = static_cast<float>(std::round(std::clamp(now[k] * *value, 0.0, 1.0) * AmountSteps) / AmountSteps);
-		}
 		if (now != amounts_)
 		{
 			amounts_ = now;

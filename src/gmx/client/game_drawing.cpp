@@ -13,7 +13,6 @@
 #include "gmx/engine/game_files.h"
 #include "gmx/engine/map_files_patch.h"
 #include "gmx/log.h"
-#include "gmx/lua/values.h"
 #include "gmx/memory/code.h"
 #include "gmx/platform/d3d9_device_patch.h"
 #include "gmx/platform/module.h"
@@ -59,7 +58,6 @@ namespace gmx::client
 			std::optional<double> Time() override { return ClientTime(); }
 			std::optional<math::Vector3d> EnvSun() override { return EnvSunDirection(); }
 			const world::Heavens& Heavens() override { return air::HeavensNow(air::Realm::Client); }
-			std::optional<double> NamedValue(std::string_view name) override { return lua::ShownValue(name); }
 			void LitLevelDrawn() override
 			{
 				// the engine set it for the unlit stub, a world with light turns it off

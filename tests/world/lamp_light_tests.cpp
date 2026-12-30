@@ -10,7 +10,7 @@ TEST(LampLight, ReadsAMapsLamps)
 {
 	const auto lights = ReadLampLights(R"("lamps"
 {
-	"lamp" { "model" "Models\City\Tall.mdl" "color" "255 0 128" "brightness" "2.5" "distance" "2000" "offset" "178 0 620" "back" "0.25" "size" "30" "above" "0.1" "group" "City_Lights" }
+	"lamp" { "model" "Models\City\Tall.mdl" "color" "255 0 128" "brightness" "2.5" "distance" "2000" "offset" "178 0 620" "back" "0.25" "size" "30" "above" "0.1" }
 	"lamp" { "model" "models/city/short.mdl" }
 	"lamp" { "brightness" "3" }
 	"other" "x"
@@ -27,8 +27,6 @@ TEST(LampLight, ReadsAMapsLamps)
 	EXPECT_FLOAT_EQ(lights[0].back, 0.25f);
 	EXPECT_FLOAT_EQ(lights[0].size, 30.0f);
 	EXPECT_FLOAT_EQ(lights[0].above, 0.1f);
-	EXPECT_EQ(lights[0].group, "City_Lights");
-	EXPECT_EQ(lights[1].group, "");
 	EXPECT_FLOAT_EQ(lights[1].brightness, 1.0f);
 	EXPECT_FLOAT_EQ(lights[1].back, 1.0f);
 	EXPECT_TRUE(ReadLampLights("").empty());

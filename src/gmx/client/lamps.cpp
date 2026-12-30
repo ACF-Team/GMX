@@ -85,7 +85,6 @@ namespace gmx::client
 						list.kinds.push_back(KindOf(*light, scale));
 						list.heads.push_back({{light->colour[0], light->colour[1], light->colour[2]}, light->size * scale, light->above,
 							light->brightness * std::pow(list.kinds.back().high / 500.0f, 2.0f)});
-						list.groups.push_back(light->group);
 					}
 					double at[3];
 					gmxmap::FoliageOrigin(cell, plant, at);

@@ -8,7 +8,6 @@
 #include <memory>
 #include <optional>
 #include <span>
-#include <string>
 #include <vector>
 
 // The light of a map's street lamps and glowing walls, which gmx_shaderapi keeps a map of from above for the world's shaders. What
@@ -37,8 +36,6 @@ namespace gmx::client
 				float strength = 1.0f;
 			};
 			std::vector<Head> heads;
-			/// The named value each kind goes by, empty for none
-			std::vector<std::string> groups;
 			std::vector<GmxLamp> lamps;
 			std::vector<GmxLampCell> cells;
 		};

@@ -5,8 +5,8 @@
 #include "gmx/log.h"
 #include "gmx/lua/chunk_loader.h"
 #include "gmx/lua/editor_play.h"
+#include "gmx/lua/light_sensor.h"
 #include "gmx/lua/userdata.h"
-#include "gmx/lua/values.h"
 #include "gmx/math/transform.h"
 
 #if defined(_WIN32)
@@ -296,13 +296,13 @@ namespace gmx::air
 			api.setfield(L, lua::GlobalsIndex, StartName);
 			if (auto started = StartAirLua(api, L); !started)
 				Log::Error("atmospheres: {}", started.error());
-			if (auto started = lua::StartValues(api, L, &SunHeight); !started)
-				Log::Error("named values: {}", started.error());
 			api.getfield(L, lua::RegistryIndex, RealmField);
 			const bool server = RealmAt(L, -1) == Realm::Server;
 			api.settop(L, -2);
 			if (server)
 			{
+				if (auto started = lua::StartLightSensor(api, L, &SunHeight); !started)
+					Log::Error("the light sensor: {}", started.error());
 				if (auto started = lua::StartEditorPlay(api, L); !started)
 					Log::Error("the editor's play: {}", started.error());
 			}

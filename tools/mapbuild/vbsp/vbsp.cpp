@@ -1012,12 +1012,7 @@ void ProcessModels (void)
 			dmodels[nummodels].mins.Init();
 			dmodels[nummodels].maxs.Init();
 			g_ModelBoundsD.Tail() = { DVector( 0, 0, 0 ), DVector( 0, 0, 0 ) };
-			int nLeaf = 0;
-			while ( nLeaf < numleafs && ( dleafs[nLeaf].contents || dleafs[nLeaf].numleafbrushes ) )
-				nLeaf++;
-			if ( nLeaf == numleafs )
-				Error( "gmxbsp: the stub map has no empty leaf for a func_water_analog\n" );
-			dmodels[nummodels].headnode = -1 - nLeaf;
+			dmodels[nummodels].headnode = EmitEmptyNode();
 		}
 		else
 		{

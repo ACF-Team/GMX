@@ -643,6 +643,7 @@ void SetModelNumbers (void);
 // A func_water_analog whose liquid is the map's: it gets a model with nothing in it
 void AddLiquidEntity( int nEntity );
 bool IsLiquidEntity( int nEntity );
+int EmitEmptyNode();
 void SetLightStyles (void);
 
 void BeginBSPFile (void);

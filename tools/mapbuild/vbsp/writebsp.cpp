@@ -988,6 +988,7 @@ void WriteBSP (node_t *headnode, face_t *pLeafFaceList )
 //===========================================================
 
 static std::set<int> s_LiquidEntities;
+static int s_nEmptyNode = -1;
 void AddLiquidEntity( int nEntity )
 {
 	s_LiquidEntities.insert( nEntity );
@@ -996,6 +997,28 @@ void AddLiquidEntity( int nEntity )
 bool IsLiquidEntity( int nEntity )
 {
 	return s_LiquidEntities.count( nEntity ) != 0;
+}
+
+// A node with nothing on either side, one for all that ask. The engine wants a node of every model, a leaf is
+// "Inline model %i has bad firstnode" (engine.dll 0x180123614 in 2026.09.17)
+int EmitEmptyNode()
+{
+	if ( s_nEmptyNode >= 0 )
+		return s_nEmptyNode;
+	int nLeaf = 0;
+	while ( nLeaf < numleafs && ( dleafs[nLeaf].contents || dleafs[nLeaf].numleafbrushes ) )
+		nLeaf++;
+	if ( nLeaf == numleafs )
+		Error( "gmxbsp: the stub map has no empty leaf for a func_water_analog\n" );
+	if ( numnodes == MAX_MAP_NODES )
+		Error( "MAX_MAP_NODES" );
+	dnode_t &node = dnodes[numnodes];
+	node = {};
+	node.children[0] = node.children[1] = -1 - nLeaf;
+	node.firstface = numfaces;
+	node.area = dleafs[nLeaf].area;
+	g_NodeBoundsD.AddToTail( { DVector( 0, 0, 0 ), DVector( 0, 0, 0 ) } );
+	return s_nEmptyNode = numnodes++;
 }
 
 /*
@@ -1178,6 +1201,7 @@ void BeginBSPFile (void)
 	nummodels = 0;
 	numfaces = 0;
 	numnodes = 0;
+	s_nEmptyNode = -1;
 	numbrushsides = 0;
 	numvertexes = 0;
 	numleaffaces = 0;

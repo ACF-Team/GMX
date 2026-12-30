@@ -14,6 +14,18 @@
 
 namespace gmx::tests
 {
+	/// own: functions the game's entities have themselves. They come before a class's of the same name, whatever that has
+	inline constexpr const char* EntityOwn = R"lua(
+own = {}
+for name in string.gmatch( [[ GetAbsVelocity GetAngles GetClass GetCollisionBounds GetCollisionGroup GetColor GetCreationTime GetCreator GetCycle GetEffects
+	GetElasticity GetFlags GetForward GetFriction GetGravity GetGroundEntity GetInternalVariable GetKeyValues GetMaterial GetModel GetModelScale GetMoveParent
+	GetMoveType GetName GetNoDraw GetOwner GetParent GetPlaybackRate GetPos GetRenderMode GetRight GetSaveTable GetSequence GetSkin GetSolid GetSpawnFlags
+	GetTable GetUp GetVar GetVelocity SetAngles SetColor SetCreator SetCycle SetElasticity SetFriction SetGravity SetMaterial SetModel SetModelScale SetMoveType
+	SetName SetNoDraw SetOwner SetParent SetPlaybackRate SetPos SetSequence SetSkin SetSolid SetVar SetVelocity Activate Fire Health IsValid Remove Spawn ]], "%w+" ) do
+	own[ name ] = function() return 0 end
+end
+)lua";
+
 	class LuaHarness
 	{
 	public:

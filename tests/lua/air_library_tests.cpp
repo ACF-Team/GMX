@@ -58,15 +58,6 @@ all = {}
 ents = { FindByClass = function( name ) local t = {} for _, e in ipairs( all ) do if e.ClassName == name then t[ #t + 1 ] = e end end return t end }
 MOVETYPE_NONE, SOLID_NONE, TRANSMIT_ALWAYS = 0, 0, 0
 local handles = 100
--- what the game's entities have themselves, which comes before a class's of the same name
-own = {}
-for name in string.gmatch( [[ GetAbsVelocity GetAngles GetClass GetCollisionBounds GetCollisionGroup GetColor GetCreationTime GetCreator GetCycle GetEffects
-	GetElasticity GetFlags GetForward GetFriction GetGravity GetGroundEntity GetInternalVariable GetKeyValues GetMaterial GetModel GetModelScale GetMoveParent
-	GetMoveType GetName GetNoDraw GetOwner GetParent GetPlaybackRate GetPos GetRenderMode GetRight GetSaveTable GetSequence GetSkin GetSolid GetSpawnFlags
-	GetTable GetUp GetVar GetVelocity SetAngles SetColor SetCreator SetCycle SetElasticity SetFriction SetGravity SetMaterial SetModel SetModelScale SetMoveType
-	SetName SetNoDraw SetOwner SetParent SetPlaybackRate SetPos SetSequence SetSkin SetSolid SetVar SetVelocity Activate Fire Health IsValid Remove Spawn ]], "%w+" ) do
-	own[ name ] = function() return 0 end
-end
 -- as much of an entity as those use, its network variables in a table
 function make( name )
 	handles = handles + 1
@@ -112,6 +103,7 @@ ents.Create = make
 		api.pushcclosure(L, &EntityOf, 0);
 		api.setfield(L, lua::GlobalsIndex, "EntityOf");
 		error += harness->Run(realm == air::Realm::Server ? "SERVER, CLIENT = true, false" : "SERVER, CLIENT = false, true");
+		error += harness->Run(gmx::tests::EntityOwn);
 		error += harness->Run(Game);
 		if (auto started = air::StartAirLua(api, L); !started)
 			error += started.error();
@@ -134,6 +126,9 @@ TEST(AirLibrary, RegistersEveryClassInBothRealms)
 		EXPECT_NE(harness->Run("gmx.GetAirDensityAtPos( 5 )").find("Vector expected"), std::string::npos);
 		EXPECT_EQ(harness->Run("assert( gmx.GetTimeOfDay() == nil and gmx.GetDayLength() == 0 )"), "");
 		EXPECT_EQ(harness->Run("assert( ( gmx.SetTimeOfDay ~= nil ) == SERVER )"), "");
+		// none of theirs is hidden by the entity's own
+		for (auto kind : world::HeavenKinds)
+			EXPECT_EQ(harness->Run(("make( '" + std::string(world::ClassOf(kind)) + "' )").c_str()), "");
 	}
 	air::ForgetHeavens(air::Realm::Server);
 	air::ForgetHeavens(air::Realm::Client);

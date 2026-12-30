@@ -42,9 +42,11 @@ matproxy = { Add = function( t ) proxies[ t.name ] = t end }
 gmx.GetDayCycle = function() return dayCycle end
 Vector = function( x, y, z ) return { x = x, y = y, z = z } end
 make = function( name )
+	for k in pairs( classes[ name ] or {} ) do assert( not own[ k ], k ) end
 	local e = setmetatable( { ClassName = name }, { __index = classes[ name ] } )
 	e.NetworkVar = function( self, kind, _, var )
 		local value = kind == "String" and "" or 0
+		assert( not own[ "Set" .. var ] and not own[ "Get" .. var ], var )
 		self[ "Set" .. var ] = function( _, v ) value = v end
 		self[ "Get" .. var ] = function() return value end
 	end
@@ -68,6 +70,7 @@ near = function( a, b ) if math.abs( a - b ) > 1e-6 then error( a .. " isn't " .
 			return harness;
 		lua::InstallGmxTable(harness->Api(), harness->State());
 		error = harness->Run(server ? "SERVER, CLIENT = true, false" : "SERVER, CLIENT = false, true");
+		error += harness->Run(gmx::tests::EntityOwn);
 		error += harness->Run(Game);
 		if (auto started = lua::StartValues(harness->Api(), harness->State(), &SunHeight); !started)
 			error += started.error();

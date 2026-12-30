@@ -20,11 +20,7 @@ namespace gmx::client
 		std::expected<void, std::string> Apply(const ModuleImage& image) override;
 	};
 
-	/// Main thread. Places the GMX map's lights in the client frame, and empties the engine's light cache when they or the
-	/// frame change. When allowCacheReset is false and deferral is enabled (RenderView is hooked), both the snapshot swap
-	/// and cache reset are deferred to main RenderView where they run with the render thread synchronized
-	void UpdateModelLighting(bool allowCacheReset = true);
-
-	/// Called by SunShadowsPatch when RenderView is hooked so FRAME_START defers model lighting updates to main RenderView
-	void SetModelLightingDeferCacheReset(bool defer);
+	/// Main thread, at the start of a frame and again once the view's sun is known. Places the GMX map's lights in the client
+	/// frame, and empties the engine's light cache when they, the sky or the frame change
+	void UpdateModelLighting();
 }

@@ -57,7 +57,7 @@ namespace gmx::client
 		using ComputeVertexLightingFn = void (*)(void* self, void* model, const void* matrix, const std::byte* lightingState, void* colors,
 			bool useConstDir, float constDir);
 
-		/// Max local world lights in LightingState_t::locallight
+		/// LightingState_t's
 		constexpr int MaxLocalLights = 4;
 		constexpr std::size_t MaxLightingStateBytes = 0x80;
 
@@ -68,14 +68,15 @@ namespace gmx::client
 			std::shared_ptr<const level::Level> level;
 			/// The ambient light everywhere, on a map that's lit live
 			std::optional<level::Level::Cube> live;
-			/// Fallback ambient cube when baked AmbientAt has no nearby sample (e.g. far chunks)
+			/// The ambient light where there's no baked sample near
 			std::optional<level::Level::Cube> fallback;
-			/// Stable per-level array of EngineLight so CModelRender::TimeAverageLightingState (r_lightaverage) never sees
-			/// light pointer churn or use-after-free across chunk shifts and sun moves
+			/// The same ones for as long as the level's there: with r_lightaverage the engine keeps pointers to a model's lights
+			/// from frame to frame, and tells them apart by those (engine.dll 0x18010e9b0 in 2026.12.03)
 			std::shared_ptr<const std::vector<EngineLight>> lights;
 		};
 
-		/// A replaced snapshot's lights stay alive this many updates: lighting states copied out of the cache point at them
+		/// A replaced snapshot stays alive this many updates, two a frame: lighting states copied out of the cache point at its
+		/// lights
 		constexpr int RetiredUpdates = 16;
 
 		/// Where CBaseLightCache keeps what's set, from model_lighting_sites.h
@@ -105,18 +106,16 @@ namespace gmx::client
 
 			// main thread
 			bool keyed = false;
-			bool cacheDirty = false;
-			bool deferCacheReset = false;
 			std::optional<math::Vector3d> frame;
 			std::shared_ptr<const level::Level> keyLevel;
 			std::optional<world::SkyLight> keySky;
-			/// Stable light storage for keyLevel; only origins are updated in-place on frame shifts while synced
+			/// keyLevel's, moved in place with the frame
 			std::shared_ptr<std::vector<EngineLight>> levelLights;
 			std::deque<std::pair<std::shared_ptr<const Snapshot>, int>> retired;
 		};
 
-		/// Fallback sky ambient cube built from the map's world lights, so live maps or far chunks never fall back to the
-		/// stub BSP's black cube before RenderSunShadows runs or outside baked ambient cells
+		/// The sky's light by the map's own sun and sky, for before the first view has one and where nothing's baked. The stub's
+		/// is black
 		std::optional<world::SkyLight> DefaultSkyOf(const level::Level& level)
 		{
 			math::Vector3d ambient;
@@ -254,9 +253,8 @@ namespace gmx::client
 			return vis;
 		}
 
-		/// On a realtime GMX map drawn with GMX's shader API, the shaders draw the sun themselves and SetLight suppresses
-		/// the engine's EmitSkylight. CPU-baked static vertex lighting (r_PhysPropStaticLighting / static props) bypasses
-		/// SetLight, so strip EmitSkylight here to prevent baking a duplicate unshadowed sun into ColorMesh
+		/// On a map that's lit live the shaders add the sun themselves, and GMX's shader API leaves it out of a model's lights.
+		/// The light in a resting prop's vertices doesn't go through there, so the sun is taken out of it here
 		void ComputeVertexLightingHook(void* self, void* model, const void* matrix, const std::byte* lightingState, void* colors,
 			bool useConstDir, float constDir)
 		{
@@ -371,21 +369,11 @@ namespace gmx::client
 		return {};
 	}
 
-	void SetModelLightingDeferCacheReset(bool defer)
-	{
-		Current().deferCacheReset = defer;
-	}
-
-	void UpdateModelLighting(bool allowCacheReset)
+	void UpdateModelLighting()
 	{
 		auto& state = Current();
 		if (!state.detour)
 			return;
-		// When RenderView is hooked, wait for main RenderView instead of mutating the snapshot or s_LightingCache during
-		// FRAME_START while mat_queue_mode 2's render thread may still be drawing the previous frame
-		if (!allowCacheReset && state.deferCacheReset)
-			return;
-
 		for (auto& [snapshot, updates] : state.retired)
 			--updates;
 		while (!state.retired.empty() && state.retired.front().second <= 0)
@@ -393,8 +381,6 @@ namespace gmx::client
 
 		auto frame = engine::ClientFrame().value_or(math::Vector3d{});
 		auto level = level::CurrentLevel();
-		// On a live map, keep the last valid sky for this level or fall back to the map's world lights if CurrentSkyLight()
-		// hasn't populated yet, so props never temporarily fall back to the stub BSP's black ambient cube
 		std::optional<world::SkyLight> sky;
 		if (level && level->light.live)
 		{
@@ -408,70 +394,37 @@ namespace gmx::client
 		constexpr double Same = 0.02;
 		auto close = [](const math::Vector3d& a, const math::Vector3d& b) { return math::Distance(a, b) <= Same * std::max(math::Length(a), math::Length(b)); };
 		bool sameSky = sky.has_value() == state.keySky.has_value() && (!sky || (close(sky->sky, state.keySky->sky) && close(sky->ground, state.keySky->ground)));
-		bool changed = !(state.keyed && state.frame == frame && level == state.keyLevel && sameSky);
-
-		if (!changed && !state.cacheDirty)
+		if (state.keyed && state.frame == frame && level == state.keyLevel && sameSky)
 			return;
 
-		std::shared_ptr<Snapshot> next;
-		bool shiftOriginsInPlace = false;
-		if (changed)
+		auto next = std::make_shared<Snapshot>();
+		next->frame = frame;
+		if (level && (level->light.Baked() || sky))
 		{
-			const bool sameLevel = state.keyed && level == state.keyLevel;
-			const bool frameChanged = !state.keyed || state.frame != frame;
-			next = std::make_shared<Snapshot>();
-			next->frame = frame;
-			if (level && (level->light.Baked() || sky))
-			{
-				if (sky)
-					next->live = sky->Cube();
-				else if (auto fallback = DefaultSkyOf(*level))
-					next->fallback = fallback->Cube();
-				next->level = level;
-				if (sameLevel && state.levelLights && state.levelLights->size() == level->light.worldLights.size())
-				{
-					next->lights = state.levelLights;
-					shiftOriginsInPlace = frameChanged;
-				}
-				else
-				{
-					auto lights = std::make_shared<std::vector<EngineLight>>();
-					lights->reserve(level->light.worldLights.size());
-					for (const auto& light : level->light.worldLights)
-						lights->push_back(Placed(light, frame));
-					state.levelLights = std::move(lights);
-					next->lights = state.levelLights;
-				}
-			}
-			else
-			{
-				state.levelLights.reset();
-			}
-			state.keyed = true;
-			state.frame = frame;
-			state.keyLevel = level;
-			state.keySky = sky;
+			if (sky)
+				next->live = sky->Cube();
+			else if (auto fallback = DefaultSkyOf(*level))
+				next->fallback = fallback->Cube();
+			next->level = level;
 		}
-
-		// Under mat_queue_mode 2, the previous frame's DrawModelExecute can still be reading s_LightingCache on the render
-		// thread when this frame enters RenderView. Lock IMaterialSystem so that queued job finishes before we update light
-		// origins in-place, swap the snapshot, and zero s_LightingCache via R_StudioInitLightingCache
-		state.cacheDirty = false;
+		// the lights are moved where they are, and its entries are keyed by frame-relative position and point at them
 		std::shared_ptr<const Snapshot> old;
 		WithRenderThreadSynced([&] {
-			if (shiftOriginsInPlace && state.levelLights && level)
+			if (next->level)
 			{
-				auto& lights = *state.levelLights;
-				for (std::size_t i = 0; i < lights.size(); ++i)
-				{
-					for (std::size_t axis = 0; axis < 3; ++axis)
-						lights[i].origin[axis] = static_cast<float>(level->light.worldLights[i].origin[axis] - frame[axis]);
-				}
+				const auto& lights = level->light.worldLights;
+				if (!state.levelLights || level != state.keyLevel)
+					state.levelLights = std::make_shared<std::vector<EngineLight>>(lights.size());
+				std::ranges::transform(lights, state.levelLights->begin(), [&](const auto& light) { return Placed(light, frame); });
+				next->lights = state.levelLights;
 			}
-			if (next)
-				old = state.snapshot.exchange(std::move(next));
+			old = state.snapshot.exchange(std::move(next));
 			state.initCache();
 		});
+		state.keyed = true;
+		state.frame = frame;
+		state.keyLevel = level;
+		state.keySky = sky;
 		if (old)
 			state.retired.emplace_back(std::move(old), RetiredUpdates);
 	}

@@ -446,7 +446,7 @@ namespace gmx::client
 
 		void MoveFrame(State& state, const math::Vector3d& from, const math::Vector3d& to)
 		{
-			// Let any queued render-thread frame finish before the client frame and entity origins shift
+			// the render thread can still be drawing the last frame in the old one
 			WithRenderThreadSynced([] {});
 			auto delta = to - from;
 			engine::SetClientFrame(to);
@@ -524,8 +524,8 @@ namespace gmx::client
 			auto next = FrameFor(position, *frame, map);
 			if (next != *frame)
 				MoveFrame(state, *frame, next);
-			// the lights are placed in the frame; defer the cache flush to main RenderView so mat_queue_mode 2 won't race
-			UpdateModelLighting(false);
+			// the lights are placed in the frame
+			UpdateModelLighting();
 		}
 
 		/// A new level's world, physics and entities are made in world space: the frame goes back to the origin first

@@ -811,7 +811,7 @@ namespace gmx::client
 			BeginAir({fields.origin[0], fields.origin[1], fields.origin[2]}, engine::ClientFrame().value_or(math::Vector3d{}));
 			Render(patch, view);
 			if (mainView)
-				UpdateModelLighting(true);
+				UpdateModelLighting();
 			RequestCheck(state);
 			TakeViewCheck(patch);
 			const auto* around = std::exchange(patch.drawing, view);
@@ -847,7 +847,6 @@ namespace gmx::client
 		if (auto enabled = detour->Enable(); !enabled)
 			return enabled;
 		state.detour = std::move(*detour);
-		SetModelLightingDeferCacheReset(true);
 		if (auto hooked = HookOpaqueRange(state, image); !hooked)
 			Log::Warning("sun shadows: entities without a shadow have one: {}", hooked.error());
 		else if (auto views = HookViews(state); !views)

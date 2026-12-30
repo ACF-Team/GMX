@@ -20,7 +20,8 @@ namespace gmx::client::sites
 	inline constexpr Site InitLightingCache = Site("R_StudioInitLightingCache")
 		.WithSignature(Windows64, "48 8D 35 ?? ?? ?? ?? 33 D2 48 8B CE 41 B8 68 E9 4D 00", 0xf);
 
-	/// CModelRender::ComputeModelVertexLighting: CPU-bakes LightingState_t into a static/sleeping prop's ColorMesh
+	/// (this, model, matrix, lighting state, colours, constant direction, how much): a resting prop's light in its vertices
+	/// (engine.dll 0x180108f10 in 2026.12.03)
 	inline constexpr Site ComputeVertexLighting = Site("CModelRender::ComputeModelVertexLighting")
 		.WithSignature(Windows64,
 			"48 8B C4 4C 89 40 18 48 89 50 10 55 53 56 41 54 41 55 41 56 41 57 48 8D A8 28 FE FF FF 48 81 EC");

@@ -366,6 +366,21 @@ INSTANTIATE_TEST_SUITE_P(All, RecipeAttack, testing::ValuesIn(Attacks), [](const
 	return name;
 });
 
+TEST(RecipeLimits, TimeIsUpAlsoInAFinalizer)
+{
+	// lists let go of, whose finalizers LuaJIT is in for much of the time
+	const TestRoads roads = Crossroads();
+	recipe::Limits limits;
+	limits.seconds = 0.01;
+	for (int run = 0; run < 100; ++run)
+	{
+		Joins joins;
+		std::string error;
+		recipe::Decide(roads.curves, {{"attack", "function Make() while true do List 'a' end end"}}, {"Make"}, limits, joins, error);
+		ASSERT_NE(error.find("took too long"), std::string::npos) << error;
+	}
+}
+
 TEST(RecipeTriangles, CoverRingsWithHoles)
 {
 	Paths64 rings = {{{0, 0}, {100000, 0}, {100000, 100000}, {0, 100000}}, {{20000, 20000}, {20000, 40000}, {40000, 40000}, {40000, 20000}},

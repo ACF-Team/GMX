@@ -14,9 +14,11 @@ add_custom_command(OUTPUT ${embedded}
 # What both halves of recipes run on, and the recipes GMX comes with
 add_library(gmx_recipe_core STATIC
 	builtin.cpp
+	in_hook.c
 	kit.cpp
 	list.cpp
 	state.cpp
+	stop.cpp
 	${embedded}
 )
 target_include_directories(gmx_recipe_core PUBLIC ${PROJECT_SOURCE_DIR}/src ${CMAKE_CURRENT_BINARY_DIR}/generated)

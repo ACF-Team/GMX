@@ -2,6 +2,7 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <array>
 #include <cstdio>
 #include <cstdlib>
@@ -59,6 +60,18 @@ namespace
 			EXPECT_TRUE(fix.file.starts_with("lua/")) << fix.file;
 			EXPECT_FALSE(fix.edits.empty()) << fix.file;
 		}
+	}
+
+	TEST(AddonFixes, MarksProp2MeshForTheSun)
+	{
+		auto fixes = lua::AddonFixes();
+		auto fix = std::ranges::find(fixes, "Prop2Mesh", &lua::AddonFix::addon);
+		ASSERT_NE(fix, fixes.end());
+		auto fixed = lua::ApplyFix(*fix, fix->edits[0].find);
+		ASSERT_TRUE(fixed);
+		auto effect = std::to_string(lua::SunCasterEffect);
+		EXPECT_TRUE(fixed->contains("AddEffects(" + effect + ")"));
+		EXPECT_TRUE(fixed->contains("RemoveEffects(" + effect + ")"));
 	}
 
 	// GMX_ADDONS_DIR: a garrysmod/addons folder with the addons installed, to check the fixes still match them

@@ -50,6 +50,7 @@ namespace gmx::client
 			int findVar = 0;
 			int materialAddRef = 0;
 			int materialRelease = 0;
+			int colorModulation = 0;
 			// IMaterialVar
 			int varFloat = 0;
 		};
@@ -77,6 +78,7 @@ namespace gmx::client
 				take(read.findVar, sites::FindVarSlot);
 				take(read.materialAddRef, sites::MaterialAddRefSlot);
 				take(read.materialRelease, sites::MaterialReleaseSlot);
+				take(read.colorModulation, sites::ColorModulationSlot);
 				take(read.varFloat, sites::VarFloatSlot);
 				return read;
 			}();
@@ -111,7 +113,14 @@ namespace gmx::client
 		struct Shadow
 		{
 			std::uint64_t projections = 0;
+			ShadowInfo info{};
+			/// The frame it was projected in
+			math::Vector3d frame;
+			/// The volume it falls through, and its sides
 			partition::Bounds bounds;
+			std::array<level::ClipPlane, 6> planes;
+			/// False from when it's placed to when it's first drawn, which makes its triangles
+			bool made = true;
 			std::vector<Vertex> vertices;
 		};
 
@@ -211,7 +220,7 @@ namespace gmx::client
 			std::array planes{plane(s, width * 0.5), plane(-s, width * 0.5), plane(t, height * 0.5), plane(-t, height * 0.5),
 				plane(*normal, depth), plane(-*normal, depth)};
 			math::Vector3d extent{reach + depth, reach + depth, reach + depth};
-			auto patches = level::ClipSurfaces(level, light, {shot.position - extent, shot.position + extent}, planes, *normal, DecalFacing);
+			auto patches = level::ClipSurfaces(level, &light, {shot.position - extent, shot.position + extent}, planes, *normal, DecalFacing);
 			if (patches.empty())
 				return;
 
@@ -252,20 +261,32 @@ namespace gmx::client
 			}
 		}
 
-		/// A shadow's triangles, from where the engine has it now
-		void MakeShadow(Shadow& shadow, const level::Level& level, const ShadowInfo& info, const math::Vector3d& frame)
+		/// A row of the world to shadow matrix, with the frame it was projected in taken out of its translation
+		std::pair<math::Vector3d, double> ShadowRow(const Shadow& shadow, int r)
+		{
+			const auto& row = shadow.info.worldToShadow[r];
+			math::Vector3d axis{row[0], row[1], row[2]};
+			return {axis, static_cast<double>(row[3]) - math::Dot(axis, shadow.frame)};
+		}
+
+		/// White shadows don't darken anything. It's the colour a bright map gets without a shadow_control
+		bool White(const Slots& slots, void* material)
+		{
+			float color[3] = {};
+			Virtual<void (*)(void*, float*, float*, float*)>(material, slots.colorModulation)(material, &color[0], &color[1], &color[2]);
+			return color[0] >= 1.0f && color[1] >= 1.0f && color[2] >= 1.0f;
+		}
+
+		/// Where a shadow falls, from where the engine has it now
+		void PlaceShadow(Shadow& shadow)
 		{
 			shadow.vertices.clear();
-			// rows of the world to shadow matrix, with the frame it was projected in taken out of their translation
-			auto row = [&](int r) {
-				math::Vector3d axis{info.worldToShadow[r][0], info.worldToShadow[r][1], info.worldToShadow[r][2]};
-				return std::pair{axis, static_cast<double>(info.worldToShadow[r][3]) - math::Dot(axis, frame)};
-			};
-			auto [xAxis, x0] = row(0);
-			auto [yAxis, y0] = row(1);
-			auto [zAxis, z0] = row(2);
-			double maxDist = info.maxDist;
-			std::array planes{level::ClipPlane{xAxis, x0}, level::ClipPlane{-xAxis, 1.0 - x0}, level::ClipPlane{yAxis, y0},
+			shadow.made = true;
+			auto [xAxis, x0] = ShadowRow(shadow, 0);
+			auto [yAxis, y0] = ShadowRow(shadow, 1);
+			auto [zAxis, z0] = ShadowRow(shadow, 2);
+			double maxDist = shadow.info.maxDist;
+			shadow.planes = {level::ClipPlane{xAxis, x0}, level::ClipPlane{-xAxis, 1.0 - x0}, level::ClipPlane{yAxis, y0},
 				level::ClipPlane{-yAxis, 1.0 - y0}, level::ClipPlane{zAxis, z0}, level::ClipPlane{-zAxis, maxDist - z0}};
 			// the volume's corners, from shadow space back to the world
 			double m[3][3] = {{xAxis.x, xAxis.y, xAxis.z}, {yAxis.x, yAxis.y, yAxis.z}, {zAxis.x, zAxis.y, zAxis.z}};
@@ -299,8 +320,20 @@ namespace gmx::client
 				}
 			}
 			shadow.bounds = box;
+			shadow.made = false;
+		}
+
+		/// Its triangles
+		void MakeShadow(Shadow& shadow, const level::Level& level)
+		{
+			shadow.made = true;
+			const auto& info = shadow.info;
+			auto [xAxis, x0] = ShadowRow(shadow, 0);
+			auto [yAxis, y0] = ShadowRow(shadow, 1);
+			auto [zAxis, z0] = ShadowRow(shadow, 2);
+			double maxDist = info.maxDist;
 			auto toward = -math::Normalized(zAxis);
-			auto patches = level::ClipSurfaces(level, nullptr, box, planes, toward, 0.0);
+			auto patches = level::ClipSurfaces(level, nullptr, shadow.bounds, shadow.planes, toward, 0.0);
 			double span = std::max(maxDist - info.falloffOffset, 1e-3);
 			for (const auto& patch : patches)
 			{
@@ -393,7 +426,11 @@ namespace gmx::client
 					continue;
 				made.projections = shadow.projections;
 				if (const auto* info = HostNow().ShadowInfoOf(handle))
-					MakeShadow(made, level, *info, shadow.frame);
+				{
+					made.info = *info;
+					made.frame = shadow.frame;
+					PlaceShadow(made);
+				}
 			}
 		}
 	}
@@ -426,10 +463,16 @@ namespace gmx::client
 		}
 
 		const auto& shadows = HostNow().Shadows();
-		for (const auto& [handle, made] : state.shadows)
+		for (auto& [handle, made] : state.shadows)
 		{
 			auto found = shadows.find(handle);
-			if (found == shadows.end() || !found->second.enabled || !found->second.material || made.vertices.empty() || !visible(made.bounds))
+			if (found == shadows.end() || !found->second.enabled || !found->second.material || !visible(made.bounds))
+				continue;
+			if (White(slots, found->second.material))
+				continue;
+			if (!made.made)
+				MakeShadow(made, *level);
+			if (made.vertices.empty())
 				continue;
 			// the engine's own world shadows would have precached it, and a map with no BSP surfaces draws none
 			Virtual<int (*)(void*)>(found->second.material, slots.mappingWidth)(found->second.material);

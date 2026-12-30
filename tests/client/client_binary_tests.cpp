@@ -56,6 +56,17 @@ TEST_F(ShippedClient, FindsWhereOpaqueEntitiesAreDrawn)
 	EXPECT_EQ(Rva(range->Address()), 0x30CD30u);
 }
 
+TEST_F(ShippedClient, FindsWhatCastsAShadow)
+{
+	auto blend = gmx::client::sites::FxBlend.Resolve(image_);
+	ASSERT_TRUE(blend) << blend.error();
+	EXPECT_EQ(Rva(blend->Address()), 0x1B4810u);
+	auto castType = gmx::client::sites::EntityShadowCastType.Resolve(image_);
+	ASSERT_TRUE(castType) << castType.error();
+	EXPECT_EQ(Rva(castType->Address()), 0x1BBA80u);
+	EXPECT_EQ(castType->Capture<std::int32_t>("effects"), 0xBC);
+}
+
 TEST_F(ShippedClient, FindsTheEntityLayout)
 {
 	auto binary = gmx::client::ClientBinary::Find(image_);

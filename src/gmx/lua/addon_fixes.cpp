@@ -88,6 +88,17 @@ namespace gmx::lua
 				"local point = Vector(net.ReadDouble(), net.ReadDouble(), net.ReadDouble())"},
 		};
 
+		// Prop2Mesh turns off the shadow of everything it draws, and what a build hides under it has none from the sun.
+		// 16777216 is SunCasterEffect, for what's solid: its meshes ignore the material in a shadow map, and glass
+		// (MATERIAL_VAR_TRANSLUCENT, MATERIAL_VAR_ADDITIVE) would have a dark one
+		constexpr std::array Prop2MeshShadow{
+			SourceEdit{"infoEntTable.RenderGroup = isOpaque and RENDERGROUP_OPAQUE or RENDERGROUP_BOTH",
+				"infoEntTable.RenderGroup = isOpaque and RENDERGROUP_OPAQUE or RENDERGROUP_BOTH "
+				"do local mat = isOpaque and Material(info.mat or \"\") "
+				"local glass = mat and bit.band(mat:GetInt(\"$flags\") or 0, 2097280) ~= 0 "
+				"if isOpaque and not glass then infoEnt:AddEffects(16777216) else infoEnt:RemoveEffects(16777216) end end"},
+		};
+
 		constexpr std::array Fixes{
 			AddonFix{"Wiremod", "lua/wire/wireshared.lua", WireShared},
 			AddonFix{"Wiremod", "lua/entities/gmod_wire_cameracontroller.lua", WireCameraController},
@@ -98,6 +109,7 @@ namespace gmx::lua
 			AddonFix{"Improved Clipping", "lua/weapons/gmod_tool/stools/improved_clipping.lua", ImprovedClipping, "ImprovedClipping.WriteVector("},
 			AddonFix{"Precision Alignment", "lua/weapons/gmod_tool/stools/precision_align.lua", PrecisionAlignTool},
 			AddonFix{"Precision Alignment", "lua/weapons/gmod_tool/stools/precision_align/ui.lua", PrecisionAlignPanel},
+			AddonFix{"Prop2Mesh", "lua/entities/sent_prop2mesh/cl_init.lua", Prop2MeshShadow},
 		};
 
 		std::size_t Count(std::string_view source, std::string_view text)

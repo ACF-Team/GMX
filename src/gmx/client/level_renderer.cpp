@@ -310,6 +310,8 @@ namespace gmx::client
 			IDirect3DTexture9* device = nullptr;
 			/// Nothing shows through it: its vertices' alpha is a number for their wall
 			bool numbered = false;
+			/// It has to be bound for them to run
+			bool proxies = false;
 			/// In Graphics::farGlows
 			int farGlow = 0;
 		};
@@ -3036,6 +3038,7 @@ namespace gmx::client
 			Virtual<void (*)(void*)>(texture, layout.textureAddRefSlot)(texture);
 			auto look = std::make_unique<GlowLook>();
 			look->material = material;
+			look->proxies = vmt.proxies;
 			look->keys = std::move(*keys);
 			look->mask = *mask;
 			look->texture = texture;
@@ -4131,7 +4134,8 @@ namespace gmx::client
 				light.tint[i] = look.keys.tint[i] * look.keys.brightness;
 				light.mean[i] = look.mask.mean[i];
 			}
-			light.amount = GlowAmount(look);
+			// their light on what's in front is made again for each step
+			light.amount = std::round(GlowAmount(look) * 64.0f) / 64.0f;
 			light.reach = look.keys.light;
 			light.across = static_cast<float>(look.mask.grid[0]);
 			light.down = static_cast<float>(look.mask.grid[1]);
@@ -4151,9 +4155,26 @@ namespace gmx::client
 
 		/// The walls that light the ground: a far node's from as far as it's drawn, nearer its blocks' in full, or what of those there
 		/// is until they're made
+		/// A material's run when it's bound, and nothing binds that of houses which are only boxes far off
+		void RunGlowProxies(State& state)
+		{
+			const auto& looks = state.graphics->farGlows;
+			if (std::ranges::none_of(looks, [](const GlowLook* look) { return look && look->proxies; }))
+				return;
+			RenderContext context(state.materials);
+			if (!context)
+				return;
+			for (const auto* look : looks)
+			{
+				if (look && look->proxies)
+					Virtual<void (*)(void*, void*, void*)>(*context, layout.bindSlot)(*context, look->material, nullptr);
+			}
+		}
+
 		void UpdateGlowWalls(State& state)
 		{
 			auto& graphics = *state.graphics;
+			RunGlowProxies(state);
 			if (graphics.glowSurfaces.empty())
 				return;
 			const auto nodeCount = static_cast<std::uint32_t>(graphics.sweepFar.size());
@@ -4778,7 +4799,9 @@ namespace gmx::client
 				Virtual<void (*)(void*, void*, void*)>(c, layout.bindSlot)(c, held.material, nullptr);
 				BindLight(state, c, held.material, NoPage);
 				// they're lamps
-				const Glowing glowing(held.glow, HostNow().LampAmount() > 0.0f ? 1.0f : 0.0f);
+				const auto amounts = held.glow && graphics.lightAbove ? graphics.lightAbove->Amounts() : std::span<const float>();
+				const bool lit = std::ranges::any_of(amounts, [](float amount) { return amount > 0.0f; });
+				const Glowing glowing(held.glow, lit ? 1.0f : 0.0f);
 				if (QueueOnRenderThread([b] { HostNow().ShaderApi()->SetPlantDraws(static_cast<int>(b)); }))
 				{
 					Virtual<void (*)(void*, int, int)>(held.carrier, DrawSlot)(held.carrier, -1, 0);
@@ -5396,7 +5419,7 @@ namespace gmx::client
 		auto drawOver = [&] {
 			// water mirrors them too
 			if (state.graphics->lampHeads && !(flags & RefractionPass))
-				state.graphics->lampHeads->Draw(eye, frame, unit, visible);
+				state.graphics->lampHeads->Draw(eye, frame, unit, state.graphics->lightAbove->Amounts(), visible);
 			if (waterView)
 				return;
 			{
@@ -5562,7 +5585,10 @@ namespace gmx::client
 	{
 		auto& state = Current();
 		if (state.graphics && state.graphics->lampShadows)
-			state.graphics->lampShadows->Draw(view, GroundMeshesMade() + LiveMeshChanges() + state.graphics->nearSweeps, pass);
+		{
+			auto& graphics = *state.graphics;
+			graphics.lampShadows->Draw(view, GroundMeshesMade() + LiveMeshChanges() + graphics.nearSweeps, graphics.lightAbove->Amounts(), pass);
+		}
 	}
 
 	std::uint64_t GroundMeshesMade()

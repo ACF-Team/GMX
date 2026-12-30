@@ -42,12 +42,13 @@ struct LampKind_t
 {
 	float light[3];
 	float high, reach, flux, wallFlux, back;
+	float amount, unused[3];
 };
 struct LampConstants_t
 {
 	uint64_t kinds, lamps;
 	float corner[2], size[2];
-	float texel, amount;
+	float texel;
 	int distant;
 };
 // glow_walls.glsl's
@@ -319,7 +320,7 @@ void CVkDevice::SetLampList( const GmxLampKind *pKinds, int nKinds, const GmxLam
 	for ( int i = 0; i < nKinds; i++ )
 	{
 		const GmxLampKind &k = pKinds[i];
-		pOut[i] = { { k.light[0], k.light[1], k.light[2] }, k.high, k.reach, k.flux, k.wallFlux, k.back };
+		pOut[i] = { { k.light[0], k.light[1], k.light[2] }, k.high, k.reach, k.flux, k.wallFlux, k.back, 1.0f };
 		m_flLampReach = MAX( m_flLampReach, k.reach );
 		m_flLampBrightest = MAX( m_flLampBrightest, 0.2126f * k.light[0] + 0.7152f * k.light[1] + 0.0722f * k.light[2] );
 	}
@@ -330,8 +331,30 @@ void CVkDevice::SetLampList( const GmxLampKind *pKinds, int nKinds, const GmxLam
 	vkCmdCopyBuffer( Cmd(), slice.buffer, m_LampBuffer.buffer, 1, &copy );
 	FullBarrier();
 	m_LampCells.CopyArray( pCells, nCells );
+	m_LampKinds.CopyArray( pKinds, nKinds );
 	m_nLampsAt = kindsSize;
 	m_nLamps = nLamps;
+}
+
+void CVkDevice::SetLampAmounts( const float *pAmounts, int nKinds )
+{
+	VK_LOCK();
+	if ( !m_nLamps || nKinds != m_LampKinds.Count() )
+		return;
+	const VkDeviceSize size = nKinds * sizeof( LampKind_t );
+	UploadSlice_t slice = Upload( size, 16 );
+	LampKind_t *pOut = (LampKind_t *)slice.ptr;
+	for ( int i = 0; i < nKinds; i++ )
+	{
+		const GmxLampKind &k = m_LampKinds[i];
+		pOut[i] = { { k.light[0], k.light[1], k.light[2] }, k.high, k.reach, k.flux, k.wallFlux, k.back, pAmounts[i] };
+	}
+	EndRendering();
+	FullBarrier();
+	const VkBufferCopy copy = { slice.offset, 0, size };
+	vkCmdCopyBuffer( Cmd(), slice.buffer, m_LampBuffer.buffer, 1, &copy );
+	FullBarrier();
+	m_bLampAmountsChanged = true;
 }
 
 // Has the tiles this is in made again
@@ -533,7 +556,6 @@ void CVkDevice::DrawLampsInto( const LampPart_t &part )
 		c.size[i] = (float)( ( size[i] + 2 ) * texel );
 	}
 	c.texel = (float)texel;
-	c.amount = m_flLampAmount;
 	c.distant = bFar;
 	vkCmdPushConstants( cmd, m_LampPipelineLayout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof( c ), &c );
 	const double wide[2] = { ( size[0] + 2 ) * texel, ( size[1] + 2 ) * texel };
@@ -596,11 +618,12 @@ void CVkDevice::DrawLampsInto( const LampPart_t &part )
 
 void CVkDevice::FillLampSquares( const GmxLampView &view )
 {
-	if ( m_bLampSquaresFilled && ( m_flLampAmount != view.amount || m_flGlowLight != view.glow ) )
+	if ( m_bLampSquaresFilled && ( m_bLampAmountsChanged || m_flGlowLight != view.glow ) )
 	{
 		const GmxLightChange everywhere = { { -DBL_MAX, -DBL_MAX }, { DBL_MAX, DBL_MAX }, GMX_LAMP_SQUARES };
 		ChangeLampTiles( everywhere );
 	}
+	m_bLampAmountsChanged = false;
 	m_flLampAmount = view.amount;
 	m_flGlowLight = view.glow;
 	double flLeft = LAMP_WORK;

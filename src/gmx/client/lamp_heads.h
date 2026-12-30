@@ -6,6 +6,7 @@
 
 #include <functional>
 #include <memory>
+#include <span>
 #include <vector>
 
 struct IDirect3DVertexBuffer9;
@@ -24,8 +25,9 @@ namespace gmx::client
 		LampHeads& operator=(const LampHeads&) = delete;
 
 		/// eye is in the world, frame where the view's positions are measured from. unit is how high one is, one ahead, over the
-		/// view's height. Main thread
-		void Draw(const math::Vector3d& eye, const math::Vector3d& frame, float unit, const std::function<bool(const partition::Bounds&)>& visible);
+		/// view's height. amounts: LightAbove's. Main thread
+		void Draw(const math::Vector3d& eye, const math::Vector3d& frame, float unit, std::span<const float> amounts,
+			const std::function<bool(const partition::Bounds&)>& visible);
 
 	private:
 		/// A square of them, by their numbers

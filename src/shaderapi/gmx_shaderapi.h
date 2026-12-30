@@ -132,7 +132,7 @@ struct GmxLampView
 	double eye[3];
 	double frame[3];			// where the draws' origin is
 	float unit;					// how high a unit is one ahead, over the view's height
-	float amount;				// how many are lit, 0 to 1
+	float amount;				// how many are lit, 0 to 1, of the kind that has the most
 	float glow;					// how strong the walls' light is
 	bool moves;					// the eye's place is the one to keep their light around
 };
@@ -570,4 +570,6 @@ public:
 	virtual void SetLampShadows( const GmxLampShadow *lamps, int count ) = 0;
 	// gmx_lamp_shadows
 	virtual int LampShadows() = 0;
+	// Render thread, in order with the drawing: how many of each of SetLampList's kinds are lit, 0 to 1. All of them before it's called
+	virtual void SetLampAmounts( const float *amounts, int count ) = 0;
 };

@@ -624,6 +624,7 @@ public:
 	// The map's street lamps, none until it's called. Then where a view is, for the draws after it, or null for no light of theirs
 	void SetLampList( const GmxLampKind *pKinds, int nKinds, const GmxLamp *pLamps, int nLamps, const GmxLampCell *pCells, int nCells );
 	void SetLamps( const GmxLampView *pView );
+	void SetLampAmounts( const float *pAmounts, int nKinds );
 	void LampsForShaders( int nSampler ) { m_nLampSampler = nSampler; }
 	void SetStreet( bool bStreet ) { m_bStreet = bStreet; }
 	void BeginLampShadow( CVkTexture *pDepth ) { m_pLampDepth = pDepth; }
@@ -1027,6 +1028,8 @@ private:
 	CullBuffer_t m_LampBuffer = {};				// the kinds, then the lamps
 	VkDeviceSize m_nLampsAt = 0;
 	int m_nLamps = 0;
+	CUtlVector<GmxLampKind> m_LampKinds;
+	bool m_bLampAmountsChanged = false;
 	CUtlVector<GmxLampCell> m_LampCells;
 	float m_flLampReach = 0.0f, m_flLampBrightest = 4.0f;
 	bool m_bLampSquaresFilled = false;			// with m_flLampAmount of them, from these texels of the world on

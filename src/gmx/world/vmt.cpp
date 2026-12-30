@@ -163,6 +163,7 @@ namespace gmx::world
 		out.shader = Lower(tokens[0]);
 		std::map<std::string, std::map<std::string, std::string, std::less<>>, std::less<>> blocks;
 		ReadBlock(tokens, 2, out.parameters, &blocks);
+		out.proxies = blocks.contains("proxies");
 		for (const auto& [name, block] : blocks)
 		{
 			if (!IsForThisDirectX(name))

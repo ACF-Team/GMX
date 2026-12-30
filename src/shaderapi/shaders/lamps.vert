@@ -13,6 +13,7 @@ struct Kind
 	float flux;			// all of it on the ground, and what walls facing it would get
 	float wallFlux;
 	float back;			// what goes behind the post, of what goes to the front
+	float amount;		// how many of them are lit
 };
 struct Lamp
 {
@@ -29,7 +30,6 @@ layout( push_constant ) uniform Constants
 	vec2 corner;		// the least x and y of what's drawn into, in the world
 	vec2 size;
 	float texel;
-	float amount;		// how many of them are lit
 	int far;			// a square that's only seen from far off
 };
 
@@ -50,6 +50,6 @@ void main()
 	whole = far != 0 && texel > reach * 0.7 ? 1 : 0;
 	away = corners[gl_VertexIndex] * ( whole != 0 ? texel : reach + texel );
 	gl_Position = vec4( ( vec2( lamp.x, lamp.y ) - corner + away ) / size * 2.0 - 1.0, 0.0, 1.0 );
-	if ( ( float( lamp.what >> 8 & 0xffffu ) + 0.5 ) / 65536.0 >= amount )
+	if ( ( float( lamp.what >> 8 & 0xffffu ) + 0.5 ) / 65536.0 >= kinds.kinds[kind].amount )
 		gl_Position = vec4( 2.0, 2.0, 2.0, 1.0 );
 }

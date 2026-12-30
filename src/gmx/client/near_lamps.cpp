@@ -45,7 +45,7 @@ namespace gmx::client
 		return static_cast<double>(lamps_->lamps[lamp].what >> 24) * 2.0 * std::numbers::pi / 256.0;
 	}
 
-	void NearLamps::Choose(const math::Vector3d& eye, float amount, std::size_t count, double seconds)
+	void NearLamps::Choose(const math::Vector3d& eye, std::span<const float> amounts, std::size_t count, double seconds)
 	{
 		now_ += seconds;
 		struct Found
@@ -64,7 +64,7 @@ namespace gmx::client
 			{
 				const auto& lamp = lamps_->lamps[i];
 				// lamps.vert's
-				if ((static_cast<float>(lamp.what >> 8 & 0xFFFFu) + 0.5f) / 65536.0f >= amount)
+				if (amounts.empty() || (static_cast<float>(lamp.what >> 8 & 0xFFFFu) + 0.5f) / 65536.0f >= amounts[lamp.what & 0xFFu])
 					continue;
 				const auto& kind = KindOf(i);
 				const double away = math::Length(math::Vector3d{lamp.x, lamp.y, lamp.foot} - eye);

@@ -7,6 +7,8 @@
 #include <cstdint>
 #include <memory>
 #include <optional>
+#include <span>
+#include <string>
 #include <vector>
 
 // The light of a map's street lamps and glowing walls, which gmx_shaderapi keeps a map of from above for the world's shaders. What
@@ -35,10 +37,15 @@ namespace gmx::client
 				float strength = 1.0f;
 			};
 			std::vector<Head> heads;
+			/// The named value each kind goes by, empty for none
+			std::vector<std::string> groups;
 			std::vector<GmxLamp> lamps;
 			std::vector<GmxLampCell> cells;
 		};
 		void SetLamps(std::shared_ptr<const Lamps> lamps);
+
+		/// How many of each kind are lit in this frame, 0 to 1. Main thread
+		std::span<const float> Amounts();
 
 		struct Walls
 		{
@@ -55,7 +62,8 @@ namespace gmx::client
 		void Light(const math::Vector3d& eye, const math::Vector3d& frame, float unit, std::uint64_t frameCount, bool water);
 
 	private:
-		bool lamps_ = false;
+		std::shared_ptr<const Lamps> lamps_;
+		std::vector<float> amounts_;
 		std::vector<Walls> walls_;
 		std::vector<GmxGlowLight> lights_;
 		/// The view the light is kept around, and when it was last drawn

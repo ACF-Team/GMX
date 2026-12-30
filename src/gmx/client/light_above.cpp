@@ -15,6 +15,8 @@ namespace gmx::client
 	{
 		/// How far a view goes in a frame and is still the same one
 		constexpr double NearView = 8192.0;
+		/// How finely the lamps of a group come on
+		constexpr double AmountSteps = 64.0;
 
 		/// What the views being drawn are lit by, one in the other
 		std::vector<std::optional<GmxLampView>> litViews;
@@ -45,7 +47,8 @@ namespace gmx::client
 
 	void LightAbove::SetLamps(std::shared_ptr<const Lamps> lamps)
 	{
-		lamps_ = !lamps->lamps.empty();
+		lamps_ = lamps->lamps.empty() ? nullptr : lamps;
+		amounts_.clear();
 		QueueOnRenderThread([lamps = std::move(lamps)] {
 			if (auto* api = HostNow().ShaderApi())
 			{
@@ -53,6 +56,29 @@ namespace gmx::client
 					static_cast<int>(lamps->cells.size()));
 			}
 		});
+	}
+
+	std::span<const float> LightAbove::Amounts()
+	{
+		if (!lamps_)
+			return {};
+		std::vector<float> now(lamps_->kinds.size(), HostNow().LampAmount());
+		for (std::size_t k = 0; k < now.size(); ++k)
+		{
+			const auto& group = lamps_->groups[k];
+			// their light on the ground is made again for each step
+			if (const auto value = group.empty() ? std::nullopt : HostNow().NamedValue(group))
+				now[k] = static_cast<float>(std::round(std::clamp(now[k] * *value, 0.0, 1.0) * AmountSteps) / AmountSteps);
+		}
+		if (now != amounts_)
+		{
+			amounts_ = now;
+			QueueOnRenderThread([now = std::move(now)] {
+				if (auto* api = HostNow().ShaderApi())
+					api->SetLampAmounts(now.data(), static_cast<int>(now.size()));
+			});
+		}
+		return amounts_;
 	}
 
 	void LightAbove::SetWalls(std::vector<Walls> walls, std::vector<GmxGlowLight> lights, std::vector<GmxLightChange> changes)
@@ -83,7 +109,8 @@ namespace gmx::client
 	{
 		if (litViews.empty())
 			return;
-		const float lamps = lamps_ ? HostNow().LampAmount() : 0.0f, glow = walls_.empty() ? 0.0f : HostNow().GlowLight();
+		const auto amounts = Amounts();
+		const float lamps = amounts.empty() ? 0.0f : std::ranges::max(amounts), glow = walls_.empty() ? 0.0f : HostNow().GlowLight();
 		if (lamps <= 0.0f && glow <= 0.0f)
 		{
 			Set(std::nullopt);

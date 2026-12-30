@@ -36,6 +36,8 @@ CurTime = function() return now end
 math.Clamp = function( v, low, high ) return math.max( low, math.min( high, v ) ) end
 classes, all, fired, proxies = {}, {}, {}, {}
 scripted_ents = { Register = function( t, name ) classes[ name ] = t end }
+hooks = {}
+hook = { Add = function( event, _, f ) hooks[ event ] = f end }
 matproxy = { Add = function( t ) proxies[ t.name ] = t end }
 gmx.GetDayCycle = function() return dayCycle end
 Vector = function( x, y, z ) return { x = x, y = y, z = z } end
@@ -144,8 +146,13 @@ bind{ name = "lights", resultvar = "$amount" } near( set[ "$amount" ], 0.25 )
 bind{ name = "lights", resultvar = "$amount", scale = "2", offset = "1" } near( set[ "$amount" ], 1.5 )
 bind{ name = "lights", resultvar = "$color2" } near( set[ "$color2" ].y, 0.25 )
 bind{ name = "lights", resultvar = "$frame", scale = "4" } assert( set[ "$frame" ] == 1 )
+hooks.PreRender()
 )lua"),
 		"");
+	EXPECT_NEAR(lua::ShownValue("lights").value_or(-1.0), 0.25, 1e-6);
+	EXPECT_FALSE(lua::ShownValue("other"));
+	EXPECT_EQ(harness->Run("v.gone = true hooks.PreRender()"), "");
+	EXPECT_FALSE(lua::ShownValue("lights"));
 }
 
 TEST(NamedValues, TheSensorTellsNightFromDay)

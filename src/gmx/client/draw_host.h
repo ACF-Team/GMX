@@ -60,6 +60,8 @@ namespace gmx::client
 		virtual float GlowLight();
 		virtual float LampAmount();
 		virtual bool LampHeads();
+		/// A named value (lua/values.h) as it is in this frame. Nullopt without one of that name
+		virtual std::optional<double> NamedValue(std::string_view) { return std::nullopt; }
 
 		/// A level with light of its own is about to be drawn for the first time
 		virtual void LitLevelDrawn() {}

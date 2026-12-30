@@ -48,11 +48,11 @@ float4 viewProjection[4] : register(c0);
 float4 corner : register(c4);
 // the eye, in the view's frame, and how wide a pixel is one unit ahead
 float4 eye : register(c5);
-// x the distance all are drawn to, y how many are lit, z how far at most
+// x the distance all are drawn to, z how far at most
 float4 terms : register(c6);
 // how wide and high a pixel is, the view being 2
 float4 screen : register(c7);
-// by kind: the light's colour, w how big it is. x how much of it shows from above, y its strength
+// by kind: the light's colour, w how big it is. x how much of it shows from above, y its strength, z how many are lit
 float4 kinds[64] : register(c8);
 
 struct VsOut
@@ -65,8 +65,9 @@ struct VsOut
 VsOut Vs(float2 side : POSITION, float4 head : TEXCOORD0)
 {
 	VsOut o;
-	float kind = floor(head.w), number = frac(head.w) / terms.y;
-	float4 light = kinds[kind * 2.0];
+	float kind = floor(head.w);
+	float4 light = kinds[kind * 2.0], more = kinds[kind * 2.0 + 1.0];
+	float number = frac(head.w) / max(more.z, 1e-6);
 	float3 middle = corner.xyz + head.xyz, toEye = eye.xyz - middle;
 	float distance = length(toEye);
 	toEye /= max(distance, 1.0);
@@ -74,7 +75,6 @@ VsOut Vs(float2 side : POSITION, float4 head : TEXCOORD0)
 	float share = terms.x / max(distance, terms.x);
 	float there = saturate((share * 1.25 - number) * 5.0 / share) * saturate(4.0 - 4.0 * distance / terms.z);
 	// a housing over it hides it from above
-	float4 more = kinds[kind * 2.0 + 1.0];
 	there *= lerp(1.0, more.x, smoothstep(-0.02, 0.3, toEye.z));
 	float own = light.w * 0.5, pixel = distance * eye.w;
 	// up close its model has a glass that glows
@@ -262,9 +262,10 @@ float4 Ps(VsOut i) : COLOR
 			free();
 	}
 
-	void LampHeads::Draw(const math::Vector3d& eye, const math::Vector3d& frame, float unit, const std::function<bool(const partition::Bounds&)>& visible)
+	void LampHeads::Draw(const math::Vector3d& eye, const math::Vector3d& frame, float unit, std::span<const float> amounts,
+		const std::function<bool(const partition::Bounds&)>& visible)
 	{
-		const float lit = HostNow().LampAmount();
+		const float lit = amounts.empty() ? 0.0f : std::ranges::max(amounts);
 		const auto viewProjection = CurrentViewProjection();
 		if (lit <= 0.0f || unit <= 0.0f || !HostNow().LampHeads() || !viewProjection)
 			return;
@@ -332,9 +333,10 @@ float4 Ps(VsOut i) : COLOR
 			kinds[k * 8 + 4] = head.above;
 			// an eye takes what's far brighter than the rest for less than it is
 			kinds[k * 8 + 5] = std::sqrt(head.strength);
+			kinds[k * 8 + 6] = amounts[k];
 		}
 		const auto eyeInFrame = (eye - frame).ToFloat();
-		OnRenderThread([drawn = std::move(drawn), kinds, viewProjection = *viewProjection, fog = ViewFogConstants(), eyeInFrame, unit, lit](IDirect3DDevice9& device) {
+		OnRenderThread([drawn = std::move(drawn), kinds, viewProjection = *viewProjection, fog = ViewFogConstants(), eyeInFrame, unit](IDirect3DDevice9& device) {
 			auto& gpu = GpuNow();
 			platform::DeviceMemoryTag tag("lamp heads");
 			D3DVIEWPORT9 view{};
@@ -348,7 +350,7 @@ float4 Ps(VsOut i) : COLOR
 			device.SetVertexShaderConstantF(0, viewProjection.data(), 4);
 			const float eyeAt[4] = {eyeInFrame.x, eyeInFrame.y, eyeInFrame.z, 1.0f / (unit * static_cast<float>(view.Height))};
 			device.SetVertexShaderConstantF(5, eyeAt, 1);
-			const float terms[4] = {static_cast<float>(AllDrawn), lit, static_cast<float>(Reach), 0.0f};
+			const float terms[4] = {static_cast<float>(AllDrawn), 0.0f, static_cast<float>(Reach), 0.0f};
 			device.SetVertexShaderConstantF(6, terms, 1);
 			const float screen[4] = {2.0f / static_cast<float>(view.Width), 2.0f / static_cast<float>(view.Height), 0.0f, 0.0f};
 			device.SetVertexShaderConstantF(7, screen, 1);

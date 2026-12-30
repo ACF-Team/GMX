@@ -1,13 +1,28 @@
 #include "gmx/lua/values.h"
 
-#include <string_view>
+#include <functional>
+#include <map>
 
 namespace gmx::lua
 {
 	namespace
 	{
+		std::map<std::string, double, std::less<>> shown;
+
+		/// Show( name, value ), or none of them any more without a name
+		int Show(lua_State* L)
+		{
+			const auto& api = *LoadedApi();
+			std::size_t length = 0;
+			if (api.type(L, 1) != String)
+				shown.clear();
+			else if (const char* name = api.tolstring(L, 1, &length))
+				shown.insert_or_assign(std::string(name, length), api.tonumber(L, 2));
+			return 0;
+		}
+
 		constexpr std::string_view Source = R"lua(
-local sunHeight = ...
+local sunHeight, show = ...
 local SERVER, CLIENT = SERVER, CLIENT
 local IsValid, CurTime = IsValid, CurTime
 
@@ -204,6 +219,17 @@ if ( SERVER ) then
 	return
 end
 
+-- what's drawn without Lua goes by them too
+hook.Add( "PreRender", "gmx.values", function()
+	show()
+	for ent in pairs( values ) do
+		if ( IsValid( ent ) ) then
+			local name = ent:GetValueName()
+			if ( find( name ) == ent ) then show( name, valueOf( ent ) ) end
+		end
+	end
+end )
+
 -- Materials: "GMXValue" { "name" "city_lights" "resultVar" "$gmx_glowamount" }
 
 matproxy.Add( {
@@ -233,6 +259,12 @@ matproxy.Add( {
 )lua";
 	}
 
+	std::optional<double> ShownValue(std::string_view name)
+	{
+		const auto at = shown.find(name);
+		return at == shown.end() ? std::nullopt : std::optional(at->second);
+	}
+
 	std::expected<void, std::string> StartValues(const Api& api, lua_State* L, CFunction sunHeight)
 	{
 		const int top = api.gettop(L);
@@ -240,7 +272,8 @@ matproxy.Add( {
 			if (api.loadbuffer(L, Source.data(), Source.size(), "gmx/values.lua", nullptr) != 0)
 				return false;
 			api.pushcclosure(L, sunHeight, 0);
-			return api.pcall(L, 1, 0, 0) == 0;
+			api.pushcclosure(L, &Show, 0);
+			return api.pcall(L, 2, 0, 0) == 0;
 		};
 		if (!run())
 		{

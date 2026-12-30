@@ -106,7 +106,7 @@ namespace gmx::client
 		QueueOnRenderThread([lamps = std::move(lamps)] { HostNow().ShaderApi()->SetLampShadows(lamps.data(), static_cast<int>(lamps.size())); });
 	}
 
-	void LampShadows::Draw(const SunView& view, std::uint64_t world, const LampPass& pass)
+	void LampShadows::Draw(const SunView& view, std::uint64_t world, std::span<const float> amounts, const LampPass& pass)
 	{
 		auto* api = HostNow().ShaderApi();
 		const auto now = std::chrono::steady_clock::now();
@@ -114,12 +114,11 @@ namespace gmx::client
 		++frame_;
 		if (!api)
 			return;
-		const float amount = HostNow().LampAmount();
 		const auto count = static_cast<std::size_t>(std::max(api->LampShadows(), 0));
 		// what's in the maps is gone with the device
 		if (const int resets = api->DeviceResets(); std::exchange(resets_, resets) != resets)
 			near_.Forget();
-		near_.Choose(view.origin + view.frame, amount, count, std::min(seconds, 0.1));
+		near_.Choose(view.origin + view.frame, amounts, count, std::min(seconds, 0.1));
 		if (std::ranges::none_of(near_.Places(), [](const NearLamps::Place& place) { return place.lamp.has_value(); }) || !MakeTarget(api->LampShadowSide()))
 		{
 			if (std::exchange(given_, false))

@@ -13,6 +13,9 @@ using math::Vector3d;
 
 namespace
 {
+	/// How many of the street's one kind are lit
+	constexpr float All[] = {1.0f}, Few[] = {0.0001f};
+
 	/// A street along x with a lamp every so often on both sides, all numbers alike
 	std::shared_ptr<LightAbove::Lamps> Street(int count, double apart)
 	{
@@ -47,7 +50,7 @@ TEST(NearLamps, ShadowsComeAndGoSlowlyWhileDriving)
 	for (std::uint64_t n = 1; n < 3000; ++n)
 	{
 		// 3000 units a second
-		lamps.Choose({static_cast<double>(n) * 50.0, 0.0, 60.0}, 1.0f, NearLamps::Most, Frame);
+		lamps.Choose({static_cast<double>(n) * 50.0, 0.0, 60.0}, All, NearLamps::Most, Frame);
 		const auto& now = lamps.Places();
 		for (std::size_t i = 0; i < now.size(); ++i)
 		{
@@ -76,7 +79,7 @@ TEST(NearLamps, TheNearestHaveThem)
 	const Vector3d eye{40000.0, 0.0, 60.0};
 	for (std::uint64_t n = 1; n < 120; ++n)
 	{
-		lamps.Choose(eye, 1.0f, 4, 1.0 / 60.0);
+		lamps.Choose(eye, All, 4, 1.0 / 60.0);
 		DrawFrame(lamps, n, 0, 0);
 	}
 	std::set<double> places;
@@ -92,7 +95,7 @@ TEST(NearLamps, TheNearestHaveThem)
 	EXPECT_LE(*places.rbegin(), 1600.0);
 	// none that aren't lit
 	for (std::uint64_t n = 120; n < 240; ++n)
-		lamps.Choose(eye, 0.0001f, 4, 1.0 / 60.0);
+		lamps.Choose(eye, Few, 4, 1.0 / 60.0);
 	EXPECT_TRUE(std::ranges::none_of(lamps.Places(), [](const auto& place) { return place.lamp.has_value(); }));
 }
 
@@ -104,7 +107,7 @@ TEST(NearLamps, WhatStandsStillIsDrawnOnce)
 		still = moves = 0;
 		for (auto n = from; n < to; ++n)
 		{
-			lamps.Choose({40000.0, 0.0, 60.0}, 1.0f, NearLamps::Most, 1.0 / 60.0);
+			lamps.Choose({40000.0, 0.0, 60.0}, All, NearLamps::Most, 1.0 / 60.0);
 			const auto first = lamps.StillToDraw(n, world, 1);
 			EXPECT_LE(first.size(), 1u);
 			for (auto map : first)
@@ -142,7 +145,7 @@ TEST(NearLamps, OnlySoManyAFrameHaveWhatMovesDrawn)
 	std::uint64_t longest = 0;
 	for (std::uint64_t n = 1; n < 400; ++n)
 	{
-		lamps.Choose(eye, 1.0f, NearLamps::Most, 1.0 / 60.0);
+		lamps.Choose(eye, All, NearLamps::Most, 1.0 / 60.0);
 		for (auto map : lamps.StillToDraw(n, 0, 1))
 			lamps.StillDrawn(map, n, 0);
 		const auto maps = lamps.MovesToDraw(n, 3, [](const Vector3d&, double) { return true; });
@@ -176,7 +179,7 @@ TEST(NearLamps, TheTwoThatLightMostKeepUp)
 	double left = 0.0;
 	for (std::uint64_t n = 1; n < 2000; ++n)
 	{
-		lamps.Choose({40000.0, 0.0, 60.0}, 1.0f, NearLamps::Most, Frame);
+		lamps.Choose({40000.0, 0.0, 60.0}, All, NearLamps::Most, Frame);
 		for (auto map : lamps.StillToDraw(n, 0, 1))
 			lamps.StillDrawn(map, n, 0);
 		left = std::min(left + 0.3, 0.6);

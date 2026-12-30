@@ -18,6 +18,7 @@
 //			"back"        "0.35"        how much light goes behind the post, 1 for as much as to the front, where its x axis is
 //			"size"        "24"          how big its lamp is, in units
 //			"above"       "0.2"         how much of it shows from above, 1 for all
+//			"group"       "city_lights" the named value (lua/values.h) that says how many of them are lit. Always all without one
 //		}
 //	}
 
@@ -35,6 +36,7 @@ namespace gmx::world
 		float back = 1.0f;
 		float size = 24.0f;
 		float above = 1.0f;
+		std::string group;
 	};
 
 	std::vector<LampLight> ReadLampLights(std::string_view text);

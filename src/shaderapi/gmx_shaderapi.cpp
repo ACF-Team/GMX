@@ -913,6 +913,12 @@ public:
 			s_pDevice->SetLampShadows( lamps, count );
 	}
 
+	void SetLampAmounts( const float *amounts, int count ) override
+	{
+		if ( s_pDevice )
+			s_pDevice->SetLampAmounts( amounts, count );
+	}
+
 	int LampShadows() override
 	{
 		return gmx_lamp_shadows.GetInt();

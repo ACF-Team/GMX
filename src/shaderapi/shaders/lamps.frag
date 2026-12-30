@@ -12,6 +12,7 @@ struct Kind
 	float flux;
 	float wallFlux;
 	float back;
+	float amount;
 };
 layout( buffer_reference, std430, buffer_reference_align = 16 ) readonly buffer Kinds { Kind kinds[]; };
 layout( buffer_reference, std430, buffer_reference_align = 16 ) readonly buffer Lamps { uint unused[]; };
@@ -23,7 +24,6 @@ layout( push_constant ) uniform Constants
 	vec2 corner;
 	vec2 size;
 	float texel;
-	float amount;
 	int far;
 };
 

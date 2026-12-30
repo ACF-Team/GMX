@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <span>
 
 struct IDirect3DTexture9;
 
@@ -30,8 +31,8 @@ namespace gmx::client
 		LampShadows(const LampShadows&) = delete;
 		LampShadows& operator=(const LampShadows&) = delete;
 
-		/// Before the main view. world: another number once what stands still changed. Main thread
-		void Draw(const SunView& view, std::uint64_t world, const LampPass& pass);
+		/// Before the main view. world: another number once what stands still changed. amounts: LightAbove's. Main thread
+		void Draw(const SunView& view, std::uint64_t world, std::span<const float> amounts, const LampPass& pass);
 
 	private:
 		bool MakeTarget(int side);

@@ -8,6 +8,7 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <span>
 #include <vector>
 
 // Which of a map's street lamps throw shadows (client/lamp_shadows.h): the few that light the most of what's near the eye. Each keeps
@@ -45,8 +46,8 @@ namespace gmx::client
 		/// The maps are gone
 		void Forget() { places_ = {}; }
 
-		/// Once a frame. amount: how many of the lamps are lit. count: how many can have shadows. seconds: since the last time
-		void Choose(const math::Vector3d& eye, float amount, std::size_t count, double seconds);
+		/// Once a frame. amounts: how many of each kind are lit. count: how many can have shadows. seconds: since the last time
+		void Choose(const math::Vector3d& eye, std::span<const float> amounts, std::size_t count, double seconds);
 		/// The maps whose standing things have to be drawn, those without any first, this many at most
 		std::vector<std::size_t> StillToDraw(std::uint64_t frame, std::uint64_t world, std::size_t most) const;
 		void StillDrawn(std::size_t map, std::uint64_t frame, std::uint64_t world);

@@ -244,7 +244,7 @@ float4 main( PS_INPUT i ) : SV_Target
 		diffuseLighting += gmxSun * DiffuseTerm( PHONG_HALFLAMBERT ? true : false, worldSpaceNormal, gmx_sunDirection.xyz, false, 1.0f,
 			bDoDiffuseWarp, DiffuseWarpSampler );
 		if ( GMX_LAMPS != 0 )
-			diffuseLighting += GmxLampModelLight( vWorldPos, worldSpaceNormal, vProjPos.z, i.fragCoord.xy );
+			diffuseLighting += GmxLampModelLight( vWorldPos, worldSpaceNormal, vProjPos.z );
 
 		if( bCubemap )
 		{

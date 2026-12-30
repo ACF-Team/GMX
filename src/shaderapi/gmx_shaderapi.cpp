@@ -754,6 +754,8 @@ static ConVar gmx_glow_amount( "gmx_glow_amount", "1", 0, "How many of the windo
 
 static ConVar gmx_glow_light( "gmx_glow_light", "1", 0, "How bright the light of windows is on what's in front of them on GMX maps, 0 for none", true, 0.0f, true, 16.0f );
 
+static ConVar gmx_lamp_heads( "gmx_lamp_heads", "1", 0, "Draw the lamps of street lamps on GMX maps" );
+
 static ConVar gmx_lamp_amount( "gmx_lamp_amount", "1", 0, "How many of the street lamps on GMX maps are lit, 0 to 1", true, 0.0f, true, 1.0f );
 
 static ConVar gmx_detail_distance( "gmx_detail_distance", "1", FCVAR_ARCHIVE,
@@ -873,6 +875,17 @@ public:
 	float GlowLight() override
 	{
 		return gmx_glow_light.GetFloat();
+	}
+
+	void SetStreet( bool street ) override
+	{
+		if ( s_pDevice )
+			s_pDevice->SetStreet( street );
+	}
+
+	bool LampHeads() override
+	{
+		return gmx_lamp_heads.GetBool();
 	}
 
 	void LampsForShaders( int sampler ) override

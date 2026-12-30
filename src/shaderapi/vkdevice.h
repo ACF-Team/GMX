@@ -352,7 +352,7 @@ public:
 		int32_t values[67];
 		VkSpecializationInfo info;
 	};
-	const VkSpecializationInfo *SpecInfo( SpecData_t &data, bool bAir, int nGlow = 0, bool bLamps = false ) const;
+	const VkSpecializationInfo *SpecInfo( SpecData_t &data, bool bAir, int nGlow = 0, int nLamps = 0 ) const;
 	uint32_t NativeReads() const;
 	const struct NativeShaderVariant_t *NativeVariant( uint32_t depthSamplers ) const;
 	const char *NativeName() const;
@@ -625,6 +625,7 @@ public:
 	void SetLampList( const GmxLampKind *pKinds, int nKinds, const GmxLamp *pLamps, int nLamps, const GmxLampCell *pCells, int nCells );
 	void SetLamps( const GmxLampView *pView );
 	void LampsForShaders( int nSampler ) { m_nLampSampler = nSampler; }
+	void SetStreet( bool bStreet ) { m_bStreet = bStreet; }
 	void SetGlowWalls( const GmxGlowLight *pLights, int nLights, const GmxGlowWalls *pWalls, int nWalls, const GmxLightChange *pChanges, int nChanges );
 	// whether the depth target is one of the sun's cascades
 	bool IsGmxCascadeTarget() const;
@@ -1007,6 +1008,7 @@ private:
 	uint32_t m_nLampView = 0;
 	bool m_bLamps = false, m_bLampViewSet = true, m_bLampsTried = false;
 	int m_nLampSampler = -1;
+	bool m_bStreet = false;
 	VkPipelineLayout m_LampPipelineLayout = VK_NULL_HANDLE, m_LampKeepLayout = VK_NULL_HANDLE;
 	VkDescriptorSetLayout m_LampKeepSetLayout = VK_NULL_HANDLE;
 	VkPipeline m_LampPipeline = VK_NULL_HANDLE, m_LampKeepPipeline = VK_NULL_HANDLE;

@@ -42,6 +42,8 @@ namespace gmx::world
 			light.brightness = static_cast<float>(std::clamp(node.Number("brightness").value_or(light.brightness), 0.0, 1024.0));
 			light.distance = static_cast<float>(std::clamp(node.Number("distance").value_or(light.distance), 16.0, 16384.0));
 			light.back = static_cast<float>(std::clamp(node.Number("back").value_or(light.back), 0.0, 1.0));
+			light.size = static_cast<float>(std::clamp(node.Number("size").value_or(light.size), 0.0, 1024.0));
+			light.above = static_cast<float>(std::clamp(node.Number("above").value_or(light.above), 0.0, 1.0));
 			lights.push_back(std::move(light));
 		}
 		return lights;

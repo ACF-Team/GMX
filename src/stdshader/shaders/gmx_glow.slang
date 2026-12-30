@@ -53,6 +53,18 @@ float GmxGlowLit( float2 uv, uint wall )
 	return GmxGlowNumber( int( repeat.x ), int( repeat.y ), window, wall ) < gmx_glowColour.w ? 1.0 : 0.0;
 }
 
+// Where windows are too small to tell apart a wall has brighter and darker parts, about this many of its windows wide. 1 on average
+float GmxGlowParts( float2 windows, float wide, uint wall )
+{
+	float2 at = windows / wide - 0.5, corner = floor( at ), between = smoothstep( 0.0, 1.0, at - corner );
+	float4 part;
+	for ( int k = 0; k < 4; k++ )
+		part[k] = GmxGlowNumber( int( corner.x ) + ( k & 1 ), int( corner.y ) + ( k >> 1 ), uint( wide ), wall );
+	// few that are bright
+	part *= part * 3.0;
+	return lerp( lerp( part.x, part.y, between.x ), lerp( part.z, part.w, between.x ), between.y );
+}
+
 float3 GmxGlowAt( float2 uv, float alpha, float3 toEye )
 {
 	if ( GMX_GLOW == 2 )
@@ -73,12 +85,19 @@ float3 GmxGlowAt( float2 uv, float alpha, float3 toEye )
 	else
 		down /= taps;
 	// where a window is still about as small as a pixel as many glow as are lit, or they'd flicker as the eye moves
-	float even = smoothstep( 0.4, 1.0, max( min( wide, high ), max( wide, high ) / taps ) );
+	float pixel = max( min( wide, high ), max( wide, high ) / taps ), even = smoothstep( 0.4, 0.85, pixel ), some = gmx_glowColour.w;
+	if ( even > 0.0 )
+	{
+		// a few pixels wide, or those would flicker instead
+		float size = max( log2( max( wide, high ) * 3.0 ), 0.0 ), whole = exp2( floor( size ) );
+		float2 windows = uv * gmx_glowWindows.xy;
+		some = min( some * lerp( GmxGlowParts( windows, whole, wall ), GmxGlowParts( windows, whole * 2.0, wall ), frac( size ) ), 1.0 );
+	}
 	float3 colour = float3( 0.0, 0.0, 0.0 );
 	for ( int k = 0; k < taps; k++ )
 	{
 		float2 at = uv + along * ( ( k + 0.5 ) / taps - 0.5 );
-		colour += gmx_glowMask.SampleGrad( at, right, down ).rgb * lerp( GmxGlowLit( at, wall ), gmx_glowColour.w, even );
+		colour += gmx_glowMask.SampleGrad( at, right, down ).rgb * lerp( GmxGlowLit( at, wall ), some, even );
 	}
 	return colour * gmx_glowColour.rgb / taps;
 }

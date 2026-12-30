@@ -683,6 +683,7 @@ void CVkDevice::SetLamps( const GmxLampView *pView )
 	for ( int i = 0; i < 2; i++ )
 		c.middle[i] = (float)( m_LampEye[i] - pView->frame[i] );
 	c.first[0] = m_nLampFirst;
+	c.first[1] = m_nLamps && m_flLampAmount > 0.0f;
 	c.middle[2] = (float)pView->frame[2];
 	c.middle[3] = pView->unit > 0.0f ? (float)( 1.0 / ( pView->unit * MAX( 1u, m_Viewport.Height ) * LAMP_TEXEL ) ) : 0.0f;
 	m_nLampView = ( m_nLampView + 1 ) % LAMP_VIEWS;

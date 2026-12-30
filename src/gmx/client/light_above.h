@@ -25,10 +25,20 @@ namespace gmx::client
 		struct Lamps
 		{
 			std::vector<GmxLampKind> kinds;
+			/// What a kind's lamp looks like itself: its light's colour, how big it is, and how much of it shows from above
+			struct Head
+			{
+				float colour[3]{};
+				float size = 0.0f;
+				float above = 1.0f;
+				/// How bright it is, 1 for one that's 500 units up and as bright as white can be on the ground under it
+				float strength = 1.0f;
+			};
+			std::vector<Head> heads;
 			std::vector<GmxLamp> lamps;
 			std::vector<GmxLampCell> cells;
 		};
-		void SetLamps(Lamps lamps);
+		void SetLamps(std::shared_ptr<const Lamps> lamps);
 
 		struct Walls
 		{

@@ -84,6 +84,7 @@ if(WIN32)
 		gmx/client/land_look.cpp
 		gmx/client/level_renderer.cpp
 		gmx/client/level_view.cpp
+		gmx/client/lamp_heads.cpp
 		gmx/client/lamps.cpp
 		gmx/client/light_above.cpp
 		gmx/client/plants.cpp

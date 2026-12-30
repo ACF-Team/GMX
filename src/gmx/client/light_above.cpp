@@ -38,19 +38,19 @@ namespace gmx::client
 	LightAbove::~LightAbove()
 	{
 		if (lamps_)
-			SetLamps({});
+			SetLamps(std::make_shared<const Lamps>());
 		if (!walls_.empty())
 			SetWalls({}, {}, {});
 	}
 
-	void LightAbove::SetLamps(Lamps lamps)
+	void LightAbove::SetLamps(std::shared_ptr<const Lamps> lamps)
 	{
-		lamps_ = !lamps.lamps.empty();
+		lamps_ = !lamps->lamps.empty();
 		QueueOnRenderThread([lamps = std::move(lamps)] {
 			if (auto* api = HostNow().ShaderApi())
 			{
-				api->SetLampList(lamps.kinds.data(), static_cast<int>(lamps.kinds.size()), lamps.lamps.data(), static_cast<int>(lamps.lamps.size()), lamps.cells.data(),
-					static_cast<int>(lamps.cells.size()));
+				api->SetLampList(lamps->kinds.data(), static_cast<int>(lamps->kinds.size()), lamps->lamps.data(), static_cast<int>(lamps->lamps.size()), lamps->cells.data(),
+					static_cast<int>(lamps->cells.size()));
 			}
 		});
 	}

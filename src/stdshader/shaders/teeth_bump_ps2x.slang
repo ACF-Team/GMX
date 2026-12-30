@@ -90,7 +90,7 @@ float4 main( PS_INPUT i ) : SV_Target
 	diffuseLighting += GmxSunModelLight( i.worldPos_projPosZ.xyz, g_EyePos_SpecExponent.xyz, dot( worldSpaceNormal, gmx_sunDirection.xyz ) ) *
 		DiffuseTerm( true, worldSpaceNormal, gmx_sunDirection.xyz, false, 0, false, BaseTextureSampler );
 	if ( GMX_LAMPS != 0 )
-		diffuseLighting += GmxLampModelLight( i.worldPos_projPosZ.xyz, worldSpaceNormal, i.worldPos_projPosZ.w, i.fragCoord.xy );
+		diffuseLighting += GmxLampModelLight( i.worldPos_projPosZ.xyz, worldSpaceNormal, i.worldPos_projPosZ.w );
 
 #if ((defined(SHADER_MODEL_PS_2_B) || defined(SHADER_MODEL_PS_3_0)))
 

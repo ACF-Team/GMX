@@ -537,6 +537,10 @@ public:
 	// Render thread, in order with the drawing: the walls whose light is on the same map as the lamps', and what they glow like, the
 	// first none. They have to be on the GPU until they aren't among them. The map takes the changes in over the frames after it
 	virtual void SetGlowWalls( const GmxGlowLight *lights, int lightCount, const GmxGlowWalls *walls, int wallCount, const GmxLightChange *changes, int changeCount ) = 0;
-	// gmx_glow_light
+	// Render thread, in order with the drawing: the draws after it are of streets, which most of the lamps' light is on where the map
+	// of it is too coarse to tell them from what's beside them
+	virtual void SetStreet( bool street ) = 0;
+	// gmx_glow_light and gmx_lamp_heads
 	virtual float GlowLight() = 0;
+	virtual bool LampHeads() = 0;
 };

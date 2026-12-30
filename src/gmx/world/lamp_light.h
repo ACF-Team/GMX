@@ -16,6 +16,8 @@
 //			"distance"    "1600"        how far along the ground it reaches, in units
 //			"offset"      "120 0 490"   from the model's foot to its lamp
 //			"back"        "0.35"        how much light goes behind the post, 1 for as much as to the front, where its x axis is
+//			"size"        "24"          how big its lamp is, in units
+//			"above"       "0.2"         how much of it shows from above, 1 for all
 //		}
 //	}
 
@@ -31,6 +33,8 @@ namespace gmx::world
 		float distance = 1024.0f;
 		std::array<float, 3> offset{0.0f, 0.0f, 256.0f};
 		float back = 1.0f;
+		float size = 24.0f;
+		float above = 1.0f;
 	};
 
 	std::vector<LampLight> ReadLampLights(std::string_view text);

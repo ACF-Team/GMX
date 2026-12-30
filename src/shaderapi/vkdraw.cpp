@@ -694,7 +694,7 @@ bool CVkDevice::PrepareDraw( D3DPRIMITIVETYPE type )
 		psVar.glow = m_nGmxGlow;
 	if ( m_bLamps && bColor && !bPlain )
 	{
-		psVar.lamps = m_pPixelShader->TakesLamps();
+		psVar.lamps = !m_pPixelShader->TakesLamps() ? 0 : m_bStreet ? 2 : 1;
 		vsVar.lamps = m_pVertexShader->TakesLamps();
 		if ( m_nLampSampler >= D3DVERTEXTEXTURESAMPLER0 && !m_pVertexShader->IsNative() )
 			vsVar.lamps = m_nLampSampler - D3DVERTEXTEXTURESAMPLER0 + 1;
@@ -908,11 +908,11 @@ bool CVkDevice::PrepareDraw( D3DPRIMITIVETYPE type )
 		stages[1].module = ps;
 		stages[1].pName = "main";
 		CVkShader::SpecData_t vsSpec, psSpec;
-		stages[0].pSpecializationInfo = m_pVertexShader->SpecInfo( vsSpec, false, 0, vsVar.lamps != 0 );
+		stages[0].pSpecializationInfo = m_pVertexShader->SpecInfo( vsSpec, false, 0, (int)vsVar.lamps );
 		if ( bPlain )
 			stages[1].module = m_PlainModule;
 		else if ( !bDepthOnly )
-			stages[1].pSpecializationInfo = m_pPixelShader->SpecInfo( psSpec, psVar.air != 0, (int)psVar.glow, psVar.lamps != 0 );
+			stages[1].pSpecializationInfo = m_pPixelShader->SpecInfo( psSpec, psVar.air != 0, (int)psVar.glow, (int)psVar.lamps );
 
 		VkVertexInputBindingDescription bindings[16];
 		uint32_t nBindings = 0;

@@ -5,6 +5,7 @@
 #include "gmx/client/draw_host.h"
 #include "gmx/client/frame_profile.h"
 #include "gmx/client/game_files.h"
+#include "gmx/client/lamp_heads.h"
 #include "gmx/client/lamps.h"
 #include "gmx/client/level_renderer_sites.h"
 #include "gmx/client/light_above.h"
@@ -394,6 +395,8 @@ namespace gmx::client
 			bool opaque = false;
 			/// FlatMaterial
 			bool flat = false;
+			/// What follows a path is made of it
+			bool street = false;
 		};
 
 		/// Sweeps in one world mesh of the shader API's: a cell's, or a far node's
@@ -679,6 +682,7 @@ namespace gmx::client
 			float plantPixels = 1.0f;
 			/// The lamp posts' light and the glowing walls'. Null for a map without either
 			std::unique_ptr<LightAbove> lightAbove;
+			std::unique_ptr<LampHeads> lampHeads;
 			/// By MATERIALS, what light the sweeps' walls give. Empty for none
 			std::vector<level::GlowSurface> glowSurfaces;
 			/// The furthest one's light reaches
@@ -1273,6 +1277,7 @@ namespace gmx::client
 			}
 			state.graphics->sweepWorker.reset();
 			state.graphics->lightAbove.reset();
+			state.graphics->lampHeads.reset();
 			for (auto& prepared : state.graphics->preparedSweeps)
 				FreeSweepMeshes(prepared.cells, prepared.glowWalls);
 			for (auto& draws : state.graphics->sweeps)
@@ -3075,10 +3080,14 @@ namespace gmx::client
 		class Glowing
 		{
 		public:
-			explicit Glowing(const GlowLook* look)
+			/// amount: how many of its windows are lit, in place of its material's and gmx_glow_amount
+			explicit Glowing(const GlowLook* look, std::optional<float> amount = std::nullopt)
 			{
-				if (look && look->device)
-					Set(GlowConstants(*look), look->device);
+				if (!look || !look->device)
+					return;
+				auto constants = GlowConstants(*look);
+				constants.colour[3] = amount.value_or(constants.colour[3]);
+				Set(constants, look->device);
 			}
 			Glowing(const Graphics& graphics, const SweepMaterial& material) : Glowing(material.glow)
 			{
@@ -3517,10 +3526,11 @@ namespace gmx::client
 			if (state.level)
 			{
 				graphics->plants = Plants::Of(state.level);
-				if (auto lamps = LampsOf(*state.level); !lamps.lamps.empty())
+				if (const auto lamps = std::make_shared<const LightAbove::Lamps>(LampsOf(*state.level)); !lamps->lamps.empty())
 				{
 					graphics->lightAbove = std::make_unique<LightAbove>();
-					graphics->lightAbove->SetLamps(std::move(lamps));
+					graphics->lightAbove->SetLamps(lamps);
+					graphics->lampHeads = std::make_unique<LampHeads>(lamps);
 				}
 			}
 			if (graphics->plants)
@@ -3534,6 +3544,9 @@ namespace gmx::client
 					Virtual<void (*)(void*)>(held.material, layout.materialAddRefSlot)(held.material);
 					Virtual<int (*)(void*)>(held.material, layout.mappingWidthSlot)(held.material);
 					held.carrier = MakeMesh(*context, held.material, std::vector<Vertex>(3), {0, 1, 2});
+					// a street lamp's glass
+					if (const auto vmt = LoadVmt("materials/" + name + ".vmt"))
+						held.glow = HoldGlow(state, graphics->glows, held.material, name, *vmt);
 				}
 			}
 			graphics->worldMeshes = HostNow().ShaderApi() && graphics->pages.empty();
@@ -3547,6 +3560,8 @@ namespace gmx::client
 						sweepMaterial(level.sweeps.Data().sections[k].material);
 				}
 			}
+			for (auto& material : graphics->sweepMaterials)
+				material.street = material.material != nullptr;
 			for (auto material : level.sweeps.recipes.Materials())
 				sweepMaterial(material);
 			for (const auto& material : graphics->sweepMaterials)
@@ -4752,6 +4767,8 @@ namespace gmx::client
 					continue;
 				Virtual<void (*)(void*, void*, void*)>(c, layout.bindSlot)(c, held.material, nullptr);
 				BindLight(state, c, held.material, NoPage);
+				// they're lamps
+				const Glowing glowing(held.glow, HostNow().LampAmount() > 0.0f ? 1.0f : 0.0f);
 				if (QueueOnRenderThread([b] { HostNow().ShaderApi()->SetPlantDraws(static_cast<int>(b)); }))
 				{
 					Virtual<void (*)(void*, int, int)>(held.carrier, DrawSlot)(held.carrier, -1, 0);
@@ -4894,13 +4911,20 @@ namespace gmx::client
 				if (glows)
 					glowing.emplace(*state_.graphics, *glows);
 				auto offset = eye_ - frame_;
+				const bool street = glows && glows->street;
 				Virtual<void (*)(void*)>(c, layout.pushMatrixSlot)(c);
 				Virtual<void (*)(void*, float, float, float)>(c, layout.translateSlot)(c, static_cast<float>(offset.x), static_cast<float>(offset.y),
 					static_cast<float>(offset.z));
-				if (QueueOnRenderThread([draws, first, count] { HostNow().ShaderApi()->SetWorldDraws(draws->data() + first, static_cast<int>(count)); }))
+				if (QueueOnRenderThread([draws, first, count, street] {
+						HostNow().ShaderApi()->SetStreet(street);
+						HostNow().ShaderApi()->SetWorldDraws(draws->data() + first, static_cast<int>(count));
+					}))
 				{
 					Virtual<void (*)(void*, int, int)>(carrier, DrawSlot)(carrier, -1, 0);
-					QueueOnRenderThread([draws] { HostNow().ShaderApi()->SetWorldDraws(nullptr, 0); });
+					QueueOnRenderThread([draws] {
+						HostNow().ShaderApi()->SetWorldDraws(nullptr, 0);
+						HostNow().ShaderApi()->SetStreet(false);
+					});
 				}
 				Virtual<void (*)(void*)>(c, layout.popMatrixSlot)(c);
 			}
@@ -5188,11 +5212,10 @@ namespace gmx::client
 		}
 		bool waterView = (flags & (ReflectionPass | RefractionPass)) != 0;
 		auto* lightAbove = sunEye ? nullptr : state.graphics->lightAbove.get();
+		const auto clip = lightAbove && !orthographic ? CurrentViewProjection() : std::nullopt;
+		const float unit = clip ? PlantPixels(*clip, false) : 0.0f;
 		if (lightAbove)
-		{
-			const auto clip = orthographic ? std::nullopt : CurrentViewProjection();
-			lightAbove->Light(eye, frame, clip ? PlantPixels(*clip, false) : 0.0f, state.graphics->ground.frame, waterView);
-		}
+			lightAbove->Light(eye, frame, unit, state.graphics->ground.frame, waterView);
 		// in the water's reflection and refraction, what shows through the seas the view saw. A reflection's eye is under
 		// the surface
 		const std::vector<SeaArea>* through = nullptr;
@@ -5361,6 +5384,9 @@ namespace gmx::client
 		bool waters = (flags & WaterSurfacePass) && !waterView;
 		// decals, shadows and lights, not in the water's views
 		auto drawOver = [&] {
+			// water mirrors them too
+			if (state.graphics->lampHeads && !(flags & RefractionPass))
+				state.graphics->lampHeads->Draw(eye, frame, unit, visible);
 			if (waterView)
 				return;
 			{

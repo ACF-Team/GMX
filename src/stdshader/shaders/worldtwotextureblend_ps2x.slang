@@ -199,7 +199,7 @@ float4 main( PS_INPUT i ) : SV_Target
 			diffuseLighting = GmxSkyLight( i.worldPos_projPosZ.xyz, worldSpaceNormal, g_EyePos ) * gmx_sunColour.w;
 		diffuseLighting += GmxSunLight( i.worldPos_projPosZ.xyz, worldSpaceNormal, g_EyePos ) * gmx_sunColour.w;
 		if ( GMX_LAMPS != 0 )
-			diffuseLighting += GmxLampLight( i.worldPos_projPosZ.xyz, worldSpaceNormal, i.worldPos_projPosZ.w, i.fragCoord.xy ) * gmx_sunColour.w;
+			diffuseLighting += GmxLampLight( i.worldPos_projPosZ.xyz, worldSpaceNormal, i.worldPos_projPosZ.w ) * gmx_sunColour.w;
 
 		// Only scale here since the flashlight will already be scaled properly
 		diffuseLighting *= g_OverbrightFactor;

@@ -240,7 +240,7 @@ float4 main( PS_INPUT i ) : SV_Target
 		diffuseLighting += GmxSunModelLight( i.worldPos_projPosZ.xyz, g_EyePos, dot( worldSpaceNormal, gmx_sunDirection.xyz ) ) *
 			DiffuseTerm( bHalfLambert, worldSpaceNormal, gmx_sunDirection.xyz, false, 1.0f, bDoDiffuseWarp, DiffuseWarpSampler );
 		if ( GMX_LAMPS != 0 )
-			diffuseLighting += GmxLampModelLight( i.worldPos_projPosZ.xyz, worldSpaceNormal, i.worldPos_projPosZ.w, i.fragCoord.xy );
+			diffuseLighting += GmxLampModelLight( i.worldPos_projPosZ.xyz, worldSpaceNormal, i.worldPos_projPosZ.w );
 	}
 
 	float3 albedo = baseColor.xyz;

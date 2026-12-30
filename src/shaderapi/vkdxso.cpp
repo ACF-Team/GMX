@@ -111,6 +111,7 @@ vec4 lamps_at(vec4 at)
 	vec3 uv = vec3(at.xy * lampSquares[square].z + lampSquares[square].xy, float(square));
 	float high = at.z + lampMiddle.z;
 	vec4 light = textureLod(lampLight, uv, 0.0);
+	light.rgb *= 1.0 - 0.68 * clamp(float(square) * 0.2, 0.0, 1.0) * float(lampFirst.y);
 	if (square >= 3)
 		return vec4(light.rgb * (clamp((light.w - high) * (1.0 / 200.0), 0.0, 1.0) * (0.46 + 0.54 * clamp(normal.z, 0.0, 1.0))), 1.0);
 	vec2 lamp = textureLod(lampHigh, uv, 0.0).xy;

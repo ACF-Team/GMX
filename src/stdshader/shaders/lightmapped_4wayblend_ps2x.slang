@@ -319,7 +319,7 @@ float4 main( PS_INPUT i ) : SV_Target
 		diffuseLighting = GmxSkyLight( i.worldPos_projPosZ.xyz, worldSpaceNormal, g_EyePos ) * g_TintValuesTimesLightmapScale.rgb * gmx_sunColour.w + cFlashlightScreenScale.xyz;
 	float3 ownLight = GmxSunLight( i.worldPos_projPosZ.xyz, worldSpaceNormal, g_EyePos );
 	if ( GMX_LAMPS != 0 )
-		ownLight += GmxLampLight( i.worldPos_projPosZ.xyz, worldSpaceNormal, i.worldPos_projPosZ.w, i.fragCoord.xy );
+		ownLight += GmxLampLight( i.worldPos_projPosZ.xyz, worldSpaceNormal, i.worldPos_projPosZ.w );
 	diffuseLighting += ownLight * g_TintValuesTimesLightmapScale.rgb * gmx_sunColour.w;
 
 	float3 diffuseComponent = albedo.xyz * diffuseLighting;

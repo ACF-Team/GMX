@@ -339,8 +339,8 @@ void main( uint3 at : SV_DispatchThreadID )
 	{
 		const int2 pixel = int2( at.xy ) * 2 + int2( i % 2, i / 2 );
 		const float nearness = NearnessAt( pixel + int2( view_port.xy ), 0 );
-		// without an atmosphere there's no other place that has the sky as it's drawn
-		if ( nearness <= 0.0 && view_airVolume.y > 0.0 )
+		// a sky that's known nowhere else is mirrored from here too
+		if ( nearness <= 0.0 && ( view_airVolume.y > 0.0 || view_quality.z > 0.0 ) )
 			continue;
 		const float4 color = float4( behind.Load( int3( min( pixel, int2( view_port.zw ) - 1 ), 0 ) ).rgb, 1.0 );
 		if ( nearness <= 0.0 )
@@ -563,14 +563,13 @@ float Random( float2 cell )
 	return frac( 52.9829189 * frac( dot( cell, float2( 0.06711056, 0.00583715 ) ) ) );
 }
 
-// A texture moved by another way in each patch of it, so its repeating doesn't show from high up: I. Quilez, Texture Repetition
+// A texture moved by another way in each patch of it: I. Quilez, Texture Repetition. One of the two is moved where only the other shows
 float3 Unlike( Texture2D from, float2 at, float2 patch )
 {
 	const float2 cell = floor( patch ), f = smoothstep( 0.0, 1.0, patch - cell );
 	const float noise = lerp( lerp( Random( cell ), Random( cell + float2( 1, 0 ) ), f.x ), lerp( Random( cell + float2( 0, 1 ) ), Random( cell + float2( 1, 1 ) ), f.x ), f.y ) * 8.0;
-	const float which = floor( noise ), between = smoothstep( 0.2, 0.8, noise - which );
-	const float2 x = ddx( at ), y = ddy( at );
-	return lerp( from.SampleGrad( wrapped, at + sin( float2( 3.0, 7.0 ) * which ), x, y ).xyz, from.SampleGrad( wrapped, at + sin( float2( 3.0, 7.0 ) * ( which + 1.0 ) ), x, y ).xyz, between );
+	const float even = 2.0 * floor( noise * 0.5 + 0.5 ), odd = 2.0 * floor( noise * 0.5 ) + 1.0;
+	return lerp( from.Sample( wrapped, at + sin( float2( 3.0, 7.0 ) * even ) ).xyz, from.Sample( wrapped, at + sin( float2( 3.0, 7.0 ) * odd ) ).xyz, smoothstep( 0.2, 0.8, abs( noise - even ) ) );
 }
 
 Ripples RipplesAt( float2 place, float away, float grazing )
@@ -592,12 +591,17 @@ Ripples RipplesAt( float2 place, float away, float grazing )
 		r.lost += all * all * gone * ( 2.0 - gone );
 		if ( share <= 0.0 )
 			continue;
-		float3 n;
-		const float2 its = at * PATCH + ( i == 2 ? water_patches.xy : water_patches.zw );
-		if ( i % 2 == 1 && water_has.y != 0 )
-			n = i < 2 ? moreNormals.Sample( wrapped, at + w.zw ).xyz : Unlike( moreNormals, at + w.zw, its );
-		else
-			n = i < 2 ? normals.Sample( wrapped, at + w.zw ).xyz : Unlike( normals, at + w.zw, its );
+		// its repeating shows from a few times as high up as it's wide
+		const float high = i < 2 ? 0.0 : smoothstep( 3.0, 6.0, -view_surface.x * length( w.xy ) );
+		const bool more = i % 2 == 1 && water_has.y != 0;
+		float3 n = 0.0;
+		if ( high < 1.0 )
+			n = more ? moreNormals.Sample( wrapped, at + w.zw ).xyz : normals.Sample( wrapped, at + w.zw ).xyz;
+		if ( high > 0.0 )
+		{
+			const float2 its = at * PATCH + ( i == 2 ? water_patches.xy : water_patches.zw );
+			n = lerp( n, more ? Unlike( moreNormals, at + w.zw, its ) : Unlike( normals, at + w.zw, its ), high );
+		}
 		n = n * 2.0 - 1.0;
 		// turned back
 		const float2 s = n.xy / max( n.z, 0.2 );
@@ -693,8 +697,8 @@ float4 ScreenAt( float3 from, float3 way, float rough )
 	const float most = saturate( min( edges.x, edges.y ) );
 	float past;
 	const float hit = Along( start, stop, nearStart, nearStop, most, past );
-	// into a sky that's on the screen
-	if ( hit < 0.0 && !HasAir() )
+	// into a sky that's only on the screen
+	if ( hit < 0.0 && !HasAir() && view_quality.z == 0.0 )
 		past = most >= 1.0 && nearStop == 0.0 ? 1.0 : 0.0;
 	if ( hit < 0.0 && past <= 0.0 )
 		return 0.0;
@@ -708,7 +712,7 @@ float4 ScreenAt( float3 from, float3 way, float rough )
 		close = saturate( 2.0 - ( ray - there ) / ( 0.04 * ray + 8.0 ) );
 	}
 	// the further from the water, the more blurred by slopes that aren't seen
-	const float far = ( ray - from.z ) / ray, blur = max( rough * far / view_up.w * view_port.w, apart * s );
+	const float far = ( ray - from.z ) / ray, blur = max( sqrt( rough * rough + 0.001 * water_ripples.x * water_ripples.x ) * far / view_up.w * view_port.w, apart * s );
 	const float2 inward = min( at - low, high - at ) / view_port.zw;
 	return mirror.SampleLevel( clamped, ( at - low ) * view_middle.zw, log2( max( blur * 0.5, 1.0 ) ) ) * ( close * saturate( inward.x * 12.0 ) * saturate( inward.y * 12.0 ) / float4( view_light.xxx, 1.0 ) );
 }
@@ -807,7 +811,9 @@ float4 Usual( Water w )
 	const float2 at = Bent( w, w.normal );
 	const float deep = all( at == w.pixel ) ? w.depth : DepthAt( at, NearnessAt( int2( at ), 0 ), grazing );
 	const float3 through = exp( -deep * ( 1.0 / steep + 0.6 ) / max( w.clear, 1e-3 ) );
-	float3 color = BehindAt( at, deep * SOFTENS * 0.5 * view_port.w / view_up.w / its_ahead ) * through + Over( its_air, w.color * w.light ) * ( 1.0 - through );
+	// some of the light from under it goes a long way to the side first, more the deeper that is
+	const float pixels = deep * 0.5 * view_port.w / view_up.w / its_ahead, astray = 0.6 * ( 1.0 - exp( -2.0 * deep / max( w.clear.g, 1e-3 ) ) );
+	float3 color = lerp( BehindAt( at, pixels * SOFTENS ), BehindAt( at, pixels ), astray ) * through + Over( its_air, w.color * lerp( LightOn( 1.0 ), w.light, 0.5 ) ) * ( 1.0 - through );
 	if ( w.reflection > 0.0 )
 		color = lerp( color, Mirrored( w, w.normal ) * w.tint, saturate( Fresnel( w, w.normal ) * w.reflection ) );
 	if ( w.glint > 0.0 )

@@ -318,9 +318,9 @@ else
 
 	-- over all that isn't see-through, the clouds in the player's own view alone
 	hook.Add( "PostDrawOpaqueRenderables", "gmx.clouds", function( depth, _, sky )
-		if ( depth ) then return end
+		if ( depth || sky ) then return end
 		native.DrawWater()
-		if ( sky || render.GetRenderTarget() ) then return end
+		if ( render.GetRenderTarget() ) then return end
 		native.DrawClouds()
 	end )
 end

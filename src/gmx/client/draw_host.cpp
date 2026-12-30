@@ -73,6 +73,12 @@ namespace gmx::client
 		return api ? api->DetailDistance() : 1.0f;
 	}
 
+	float DrawHost::GlowAmount()
+	{
+		auto* api = ShaderApi();
+		return api ? api->GlowAmount() : 1.0f;
+	}
+
 	const std::unordered_map<std::uint16_t, WorldShadow>& DrawHost::Shadows()
 	{
 		static const std::unordered_map<std::uint16_t, WorldShadow> none;

@@ -348,14 +348,16 @@ public:
 	// combo values plus what's decided per draw, null for translated shaders
 	struct SpecData_t
 	{
-		VkSpecializationMapEntry entries[65];
-		int32_t values[65];
+		VkSpecializationMapEntry entries[66];
+		int32_t values[66];
 		VkSpecializationInfo info;
 	};
-	const VkSpecializationInfo *SpecInfo( SpecData_t &data, bool bAir ) const;
+	const VkSpecializationInfo *SpecInfo( SpecData_t &data, bool bAir, int nGlow = 0 ) const;
 	uint32_t NativeReads() const;
 	const struct NativeShaderVariant_t *NativeVariant( uint32_t depthSamplers ) const;
 	const char *NativeName() const;
+	// LightmappedGeneric's, which gmx_glow.slang adds to
+	bool Glows() const { return m_bGlows; }
 	// 1: it isn't hazed, what it reads already is or it isn't of the view's. 2: the same, but it goes by the air's light
 	int OwnAir() const;
 
@@ -387,6 +389,7 @@ private:
 	const struct NativeShaderVariant_t *m_pModuleOf = nullptr;	// what m_Module was made from
 	VkShaderModule m_Module = VK_NULL_HANDLE;
 	mutable int m_nOwnAir = -1;		// not known yet
+	bool m_bGlows = false;
 };
 
 class CVkVertexDecl : public CVkResource
@@ -614,6 +617,8 @@ public:
 	bool GmxSunForShaders( GmxSun_t &sun, int nFirstSampler );
 	// What every draw gets at DXSO_BINDING_GMX_GROUND, null for none
 	void SetGmxGround( const GmxGroundConstants *pGround );
+	// What a LightmappedGeneric one gets there in its place, with the mask at GMX_GLOW_SAMPLER. Null for no glow
+	void SetGmxGlow( const GmxGlowConstants *pGlow, CVkTexture *pMask );
 	// whether the depth target is one of the sun's cascades
 	bool IsGmxCascadeTarget() const;
 	// whether a directional light going this way is the engine's sun, which the shaders draw themselves
@@ -1268,11 +1273,14 @@ private:
 	bool m_bVSConstsDirty, m_bPSConstsDirty;
 	GmxSun_t m_GmxSun;
 	GmxGroundConstants m_GmxGround;
+	GmxGlowConstants m_GmxGlow;
+	CVkTexture *m_pGmxGlowMask = nullptr;
+	int m_nGmxGlow = 0;					// GMX_GLOW_MASK or GMX_GLOW_FAR
 	CVkTexture *m_pGmxCascades[GMX_SUN_CASCADES];
 	CVkTexture *m_pGmxNoCascade;		// 1x1 depth 1.0, bound while the cascades aren't
 	CVkTexture *m_pGmxCascadeTargets[GMX_SUN_CASCADES];	// the cascades last bound, kept while they're drawn again
 	bool m_bGmxSunOnModel;
-	bool m_bGmxSunSet = true, m_bGmxGroundSet = true;	// since a draw last looked
+	bool m_bGmxSunSet = true, m_bGmxGroundSet = true, m_bGmxGlowSet = true;	// since a draw last looked
 	uint32_t m_nGmxRawCascades;		// pixel samplers that read a cascade's depth as it is, for gmx.dll's own shaders
 	VkSampler m_GmxCompareSampler;
 	UploadSlice_t m_VSConstSlice, m_PSConstSlice;
@@ -1302,6 +1310,8 @@ extern bool g_bOwnMesh;
 void GmxReflectionUsed();
 void GmxCommitViewport();
 void GmxTextureMade( CVkTexture *pTexture );
+// IGmxShaderApi::TextureNamed's
+CVkTexture *GmxFindTexture( const char *pName );
 
 // logs the first time each unimplemented call gets hit
 #define VK_TODO() VkTodo( __FUNCTION__ )

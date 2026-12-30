@@ -155,6 +155,8 @@ struct CVkDevice::DrawCache_t
 	UploadSlice_t sunSlice;
 	GmxGroundConstants ground;
 	UploadSlice_t groundSlice;
+	GmxGlowConstants glow;
+	UploadSlice_t glowSlice;	// none until something glows
 };
 
 static float DwordToFloat( DWORD d )
@@ -248,6 +250,7 @@ bool CVkDevice::InitDraw()
 	// GMX's sun: no cascades bound reads as lit
 	memset( &m_GmxSun, 0, sizeof( m_GmxSun ) );
 	memset( &m_GmxGround, 0, sizeof( m_GmxGround ) );
+	memset( &m_GmxGlow, 0, sizeof( m_GmxGlow ) );
 	memset( m_pGmxCascades, 0, sizeof( m_pGmxCascades ) );
 	memset( m_pGmxCascadeTargets, 0, sizeof( m_pGmxCascadeTargets ) );
 	m_bGmxSunOnModel = false;
@@ -347,6 +350,9 @@ void CVkDevice::ShutdownDraw()
 			p->Release();
 		p = nullptr;
 	}
+	if ( m_pGmxGlowMask )
+		m_pGmxGlowMask->Release();
+	m_pGmxGlowMask = nullptr;
 	if ( m_pGmxNoCascade )
 		m_pGmxNoCascade->Release();
 	m_pGmxNoCascade = nullptr;
@@ -681,6 +687,9 @@ bool CVkDevice::PrepareDraw( D3DPRIMITIVETYPE type )
 	psVar.air = bColor && !bPlain && AirForDraw( shaderState ) ? GMX_AIR_BY_PIXEL : 0;
 	if ( psVar.air && m_bHazeByVertex && shaderState.air[0] == GMX_AIR_WHOLE && !m_pVertexShader->IsNative() && !m_pPixelShader->IsNative() )
 		vsVar.air = psVar.air = GMX_AIR_BY_VERTEX;
+	const bool bGlows = !bDepthOnly && m_pPixelShader->Glows();
+	if ( bGlows && bColor && !bPlain )
+		psVar.glow = m_nGmxGlow;
 	VkShaderModule vs = m_pVertexShader->Module( vsVar );
 	VkShaderModule ps = bDepthOnly ? VK_NULL_HANDLE : m_pPixelShader->Module( psVar );
 	if ( !vs || ( !ps && !bDepthOnly ) )
@@ -714,6 +723,11 @@ bool CVkDevice::PrepareDraw( D3DPRIMITIVETYPE type )
 			EndRendering();
 			Transition( pTex, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL );
 		}
+	}
+	if ( psVar.glow == GMX_GLOW_MASK && m_pGmxGlowMask->m_Layout != VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL )
+	{
+		EndRendering();
+		Transition( m_pGmxGlowMask, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL );
 	}
 	CVkTexture *pCascades[GMX_SUN_CASCADES];
 	for ( int i = 0; i < GMX_SUN_CASCADES; i++ )
@@ -857,6 +871,7 @@ bool CVkDevice::PrepareDraw( D3DPRIMITIVETYPE type )
 	{
 		cache.boundPipeline = VK_NULL_HANDLE;
 		cache.bindings = 0;
+		cache.glowSlice = {};
 		memset( cache.streams, 0, sizeof( cache.streams ) );
 		cache.indices = {};
 	}
@@ -886,7 +901,7 @@ bool CVkDevice::PrepareDraw( D3DPRIMITIVETYPE type )
 		if ( bPlain )
 			stages[1].module = m_PlainModule;
 		else if ( !bDepthOnly )
-			stages[1].pSpecializationInfo = m_pPixelShader->SpecInfo( psSpec, psVar.air != 0 );
+			stages[1].pSpecializationInfo = m_pPixelShader->SpecInfo( psSpec, psVar.air != 0, (int)psVar.glow );
 
 		VkVertexInputBindingDescription bindings[16];
 		uint32_t nBindings = 0;
@@ -1278,7 +1293,25 @@ bool CVkDevice::PrepareDraw( D3DPRIMITIVETYPE type )
 		memcpy( cache.groundSlice.ptr, &m_GmxGround, sizeof( m_GmxGround ) );
 	}
 	m_bGmxGroundSet = false;
-	buffer( DXSO_BINDING_GMX_GROUND, { cache.groundSlice.buffer, cache.groundSlice.offset, sizeof( GmxGroundConstants ) } );
+	if ( psVar.glow )
+	{
+		if ( !cache.glowSlice.buffer || ( m_bGmxGlowSet && memcmp( &m_GmxGlow, &cache.glow, sizeof( m_GmxGlow ) ) ) )
+		{
+			cache.glow = m_GmxGlow;
+			cache.glowSlice = Upload( sizeof( GmxGlowConstants ), uboAlign );
+			memcpy( cache.glowSlice.ptr, &m_GmxGlow, sizeof( m_GmxGlow ) );
+		}
+		m_bGmxGlowSet = false;
+		buffer( DXSO_BINDING_GMX_GROUND, { cache.glowSlice.buffer, cache.glowSlice.offset, sizeof( GmxGlowConstants ) } );
+	}
+	else
+		buffer( DXSO_BINDING_GMX_GROUND, { cache.groundSlice.buffer, cache.groundSlice.offset, sizeof( GmxGroundConstants ) } );
+	const uint32_t glowBinding = DXSO_BINDING_PS_SAMPLERS + GMX_GLOW_SAMPLER;
+	// laid and filtered as the material's own texture is
+	if ( psVar.glow == GMX_GLOW_MASK )
+		image( glowBinding, { Sampler( 0, false, false ), m_pGmxGlowMask->View( true ), VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL } );
+	else if ( bGlows && !( cache.bindings & ( 1u << glowBinding ) ) )
+		image( glowBinding, { m_GmxCompareSampler, DummyTexture( DXSO_SAMPLER_2D )->View( false ), VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL } );
 	for ( int i = 0; i < 2; i++ )
 	{
 		VkDescriptorImageInfo &air = airImgs[i];
@@ -1525,6 +1558,26 @@ void CVkDevice::SetGmxGround( const GmxGroundConstants *pGround )
 		m_GmxGround = *pGround;
 	else
 		memset( &m_GmxGround, 0, sizeof( m_GmxGround ) );
+}
+
+void CVkDevice::SetGmxGlow( const GmxGlowConstants *pGlow, CVkTexture *pMask )
+{
+	VK_LOCK();
+	// it has to be one that's read by its two coordinates
+	if ( pMask && ( pMask->GetType() != D3DRTYPE_TEXTURE || pMask->IsHostOnly() ) )
+		pGlow = nullptr;
+	m_nGmxGlow = !pGlow ? 0 : pMask ? GMX_GLOW_MASK : GMX_GLOW_FAR;
+	if ( !pGlow )
+		return;
+	m_bGmxGlowSet = true;
+	m_GmxGlow = *pGlow;
+	if ( pMask == m_pGmxGlowMask )
+		return;
+	if ( pMask )
+		pMask->AddRef();
+	if ( m_pGmxGlowMask )
+		m_pGmxGlowMask->Release();
+	m_pGmxGlowMask = pMask;
 }
 
 void CVkDevice::SetGmxSun( const GmxSun_t &sun, CVkTexture *const *ppCascades )

@@ -1,0 +1,63 @@
+// How a wall's material glows (gmx/world/glow.h), which gmx_shaderapi gives the draw (gmx_shaderapi.h's GmxGlowConstants)
+
+#ifndef GMX_GLOW_SLANG
+#define GMX_GLOW_SLANG
+
+#include "gmx_glow_shared.slang"
+
+// vkdxso.h's: 0 not at all, 1 by a mask, 2 as a box far off
+[vk::constant_id( 101 )] const int GMX_GLOW = 0;
+
+// the ground's place, no draw is both
+[[vk::binding( 28, 0 )]] cbuffer GmxGlow
+{
+	float4 gmx_glowColour;			// rgb what the mask is multiplied by, w how many of the windows are lit
+	float4 gmx_glowWindows;			// xy how many the mask has across and down, z 1 where the vertices' alpha is a wall's number
+	float4 gmx_glowFar[64];			// rgb what the materials boxes can be of glow like in all
+};
+DX9_SAMPLER( 10 ) Sampler2D gmx_glowMask;
+
+bool GmxGlowNumbered()
+{
+	return GMX_GLOW == 1 && gmx_glowWindows.z > 0.5;
+}
+
+// 1 where the window there is lit
+float GmxGlowLit( float2 uv, uint wall )
+{
+	uint width, height;
+	gmx_glowMask.GetDimensions( width, height );
+	float2 size = float2( width, height ), texel = floor( uv * size ), repeat = floor( texel / size );
+	uint window = uint( gmx_glowMask.SampleLevel( ( texel - repeat * size + 0.5 ) / size, 0.0 ).a * 255.0 + 0.5 );
+	return GmxGlowNumber( int( repeat.x ), int( repeat.y ), window, wall ) < gmx_glowColour.w ? 1.0 : 0.0;
+}
+
+float3 GmxGlowAt( float2 uv, float alpha )
+{
+	if ( GMX_GLOW == 2 )
+	{
+		int2 glow = clamp( int2( uv ), 0, 63 );
+		return gmx_glowFar[glow.x].rgb * GmxGlowFarShare( uv.x ) + gmx_glowFar[glow.y].rgb * GmxGlowFarShare( uv.y );
+	}
+	uint wall = GmxGlowNumbered() ? uint( alpha * 255.0 + 0.5 ) : 255u;
+	float2 right = ddx( uv ), down = ddy( uv );
+	// in windows. On a wall at a slant a pixel's much longer one way: it's looked at a few times that way
+	float wide = length( right * gmx_glowWindows.xy ), high = length( down * gmx_glowWindows.xy );
+	float2 along = wide > high ? right : down;
+	int taps = int( clamp( ceil( max( wide, high ) * 2.0 ), 1.0, 8.0 ) );
+	if ( wide > high )
+		right /= taps;
+	else
+		down /= taps;
+	// where a window is still about as small as a pixel as many glow as are lit, or they'd flicker as the eye moves
+	float even = smoothstep( 0.4, 1.0, max( min( wide, high ), max( wide, high ) / taps ) );
+	float3 colour = float3( 0.0, 0.0, 0.0 );
+	for ( int k = 0; k < taps; k++ )
+	{
+		float2 at = uv + along * ( ( k + 0.5 ) / taps - 0.5 );
+		colour += gmx_glowMask.SampleGrad( at, right, down ).rgb * lerp( GmxGlowLit( at, wall ), gmx_glowColour.w, even );
+	}
+	return colour * gmx_glowColour.rgb / taps;
+}
+
+#endif // GMX_GLOW_SLANG

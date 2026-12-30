@@ -52,9 +52,10 @@ namespace gmx::client
 		virtual std::optional<math::Vector3d> EnvSun() { return std::nullopt; }
 		/// The atmospheres, stars and space there are in this frame. It stays good until the next one
 		virtual const world::Heavens& Heavens();
-		/// gmx_sun_quality and gmx_detail_distance
+		/// gmx_sun_quality, gmx_detail_distance and gmx_glow_amount
 		virtual int SunQuality();
 		virtual float DetailDistance();
+		virtual float GlowAmount();
 
 		/// A level with light of its own is about to be drawn for the first time
 		virtual void LitLevelDrawn() {}

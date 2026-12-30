@@ -92,6 +92,7 @@
 #include "common_flashlight_fxc.slang"
 #include "common_lightmappedgeneric_fxc.slang"
 #include "gmx_sun.slang"
+#include "gmx_glow.slang"
 
 #define USE_FAST_PATH ( SEAMLESS || FASTPATH )
 
@@ -396,7 +397,7 @@ float4 main( PS_INPUT i ) : SV_Target
 	// The vertex color contains the modulation color + vertex color combined
 	if ( SEAMLESS == 0 )
 		albedo.xyz *= i.vertexColor.xyz;
-	alpha *= i.vertexColor.a * g_flAlpha2; // not sure about this one
+	alpha *= ( GmxGlowNumbered() ? 1.0 : i.vertexColor.a ) * g_flAlpha2; // not sure about this one
 
 	HALF3 diffuseLighting;
 	if( bBumpmap && bDiffuseBumpmap )
@@ -512,6 +513,8 @@ float4 main( PS_INPUT i ) : SV_Target
 	}
 
 	HALF3 result = diffuseComponent + specularLighting;
+	if ( GMX_GLOW != 0 && SEAMLESS == 0 )
+		result += GmxGlowAt( i.baseTexCoord.xy, i.vertexColor.a );
 
 #if LIGHTING_PREVIEW
 	worldSpaceNormal = TangentToWorld( i, vNormal.xyz );

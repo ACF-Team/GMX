@@ -11,6 +11,7 @@
 #include "gmx/client/mesh_desc.h"
 #include "gmx/client/render_space.h"
 #include "gmx/client/render_thread.h"
+#include "gmx/client/sky_cubemap_sites.h"
 #include "gmx/client/sun_shadows.h"
 #include "gmx/client/plants.h"
 #include "gmx/client/static_props.h"
@@ -20,6 +21,7 @@
 #include "gmx/log.h"
 #include "gmx/platform/device_memory.h"
 #include "gmx/platform/process.h"
+#include "gmx/world/glow.h"
 #include "gmx/world/ground_look.h"
 #include "gmx/world/prop.h"
 #include "gmx/world/model_lighting.h"
@@ -61,6 +63,8 @@ namespace gmx::client
 	{
 		/// The engine's depth only material (WriteZ_DX9), which writes no colour
 		constexpr const char* WriteZMaterial = "engine/writez";
+		/// What gmxbsp gives a map to draw plain colours with, white all over
+		constexpr const char* FlatMaterial = "gmx/lod_flat";
 		/// RT_SIZE_NO_CHANGE and MATERIAL_RT_DEPTH_NONE
 		constexpr int RenderTargetSizeAsGiven = 0;
 		constexpr int RenderTargetNoDepth = 2;
@@ -117,6 +121,9 @@ namespace gmx::client
 			int isAlphaTestedSlot = 0;
 			int vertexFormatSlot = 0;
 			int getPropertyFlagSlot = 0;
+			int findTextureSlot = 0;
+			int textureAddRefSlot = 0;
+			int textureIsErrorSlot = 0;
 			int textureReleaseSlot = 0;
 			int textureDeleteIfUnreferencedSlot = 0;
 			std::ptrdiff_t textureCountOffset = 0;
@@ -170,6 +177,9 @@ namespace gmx::client
 			take(layout.isAlphaTestedSlot, sites::IsAlphaTestedSlot);
 			take(layout.vertexFormatSlot, sites::VertexFormatSlot);
 			take(layout.getPropertyFlagSlot, sites::GetPropertyFlagSlot);
+			take(layout.findTextureSlot, sites::FindTextureSlot);
+			take(layout.textureAddRefSlot, sites::TextureAddRefSlot);
+			take(layout.textureIsErrorSlot, sites::TextureIsErrorSlot);
 			take(layout.textureReleaseSlot, sites::TextureReleaseSlot);
 			take(layout.textureDeleteIfUnreferencedSlot, sites::TextureDeleteIfUnreferencedSlot);
 			take(layout.textureCountOffset, sites::TextureCountOffset);
@@ -278,6 +288,21 @@ namespace gmx::client
 			std::uint32_t specular = 0;
 		};
 
+		/// A material that glows. Held for as long as what's drawn with it
+		struct GlowLook
+		{
+			world::Glow keys;
+			world::GlowMask mask;
+			/// The material system's texture, and the device's for it
+			void* texture = nullptr;
+			IDirect3DTexture9* device = nullptr;
+			/// Nothing shows through it: its vertices' alpha is a number for their wall
+			bool numbered = false;
+			/// In Graphics::farGlows
+			int farGlow = 0;
+		};
+		using GlowLooks = std::vector<std::unique_ptr<GlowLook>>;
+
 		/// No page: drawn with the engine's white page
 		constexpr int NoPage = -1;
 		constexpr std::uint32_t NoNode = 0xFFFFFFFFu;
@@ -322,6 +347,8 @@ namespace gmx::client
 			std::vector<DrawnPiece> pieces;
 			/// Its material's vertices have tangents
 			bool tangents = false;
+			/// Null for none
+			const GlowLook* glow = nullptr;
 			/// Its mesh couldn't be made
 			mutable bool failed = false;
 			/// Prepared, waiting in Graphics::prepared
@@ -351,6 +378,12 @@ namespace gmx::client
 			float width = 1.0f;
 			float height = 1.0f;
 			bool alphaTested = false;
+			/// Null for none
+			const GlowLook* glow = nullptr;
+			/// Nothing shows through it, whatever its vertices' alpha is
+			bool opaque = false;
+			/// FlatMaterial
+			bool flat = false;
 		};
 
 		/// Sweeps in one world mesh of the shader API's: a cell's, or a far node's
@@ -616,6 +649,11 @@ namespace gmx::client
 			level::LightLayout light;
 			/// By MATERIALS record, those the sweeps use
 			std::vector<SweepMaterial> sweepMaterials;
+			GlowLooks glows;
+			/// By IMaterial, null for those that don't
+			std::map<void*, const GlowLook*> glowOf;
+			/// What far off boxes can glow like, the first null
+			std::vector<const GlowLook*> farGlows;
 			/// Its trees and bushes, what they are drawn with by Plants::Materials, and how high a unit was in the last view
 			std::unique_ptr<Plants> plants;
 			std::vector<SweepMaterial> plantMaterials;
@@ -700,6 +738,7 @@ namespace gmx::client
 			std::unordered_map<int, LiveMarks> marks;
 			/// Held once they're used
 			std::map<std::string, SweepMaterial> materials;
+			GlowLooks glows;
 			/// By material
 			std::map<std::string, GroundSlot> grounds;
 			/// How many chunks of a heightmap of the level's are shown before each column and row, for those that aren't whole
@@ -1149,6 +1188,30 @@ namespace gmx::client
 
 		void FreeWorldCells(std::vector<WorldCell>& cells);
 
+		/// Once what's queued to be drawn with it has been
+		void LetGoOfMask(GlowLook& glow)
+		{
+			if (!glow.device)
+				return;
+			auto free = [device = glow.device] { device->Release(); };
+			if (!QueueOnRenderThread(free))
+				free();
+			glow.device = nullptr;
+		}
+
+		/// The masks reloading materials made again
+		void UpdateMasks(GlowLooks& glows)
+		{
+			auto* api = glows.empty() ? nullptr : HostNow().ShaderApi();
+			for (auto& glow : glows)
+			{
+				if (!api || (glow->device && !api->TextureLetGo(glow->device)))
+					continue;
+				LetGoOfMask(*glow);
+				glow->device = static_cast<IDirect3DTexture9*>(api->TextureNamed(glow->keys.mask.c_str()));
+			}
+		}
+
 		void TakeMaterials(State& state)
 		{
 			if (state.materials)
@@ -1203,6 +1266,11 @@ namespace gmx::client
 				if (node.drawnMaterial)
 					Virtual<void (*)(void*)>(node.drawnMaterial, layout.materialReleaseSlot)(node.drawnMaterial);
 				ReleaseWaters(context ? *context : nullptr, node);
+			}
+			for (auto& glow : state.graphics->glows)
+			{
+				LetGoOfMask(*glow);
+				Virtual<void (*)(void*)>(glow->texture, layout.textureReleaseSlot)(glow->texture);
 			}
 			for (auto* page : state.graphics->pages)
 			{
@@ -1326,6 +1394,8 @@ namespace gmx::client
 			Drawn drawn{nullptr, material, page, Virtual<bool (*)(void*)>(material, layout.isTranslucentSlot)(material), planned.corner, planned.bounds,
 				node, lod, planned.indices / 3, planned.vertices, std::move(planned.pieces),
 				(Virtual<std::uint64_t (*)(void*)>(material, layout.vertexFormatSlot)(material) & VertexTangents) != 0};
+			if (const auto glow = graphics.glowOf.find(material); glow != graphics.glowOf.end())
+				drawn.glow = glow->second;
 			graphics.drawn.push_back(std::move(drawn));
 			planned.pieces.clear();
 			planned.vertices = planned.indices = 0;
@@ -1613,6 +1683,26 @@ namespace gmx::client
 			}
 		}
 
+		/// Where on its material's texture a sweep's vertex is, once across it. A far off box's says what it glows like
+		std::pair<float, float> TexelOf(const Graphics& graphics, const SweepMaterial& material, const gmxsweep::Vertex& in)
+		{
+			if (!material.flat || graphics.farGlows.empty())
+				return {in.uv[0] / material.width, in.uv[1] / material.height};
+			const auto wall = world::ReadFarGlow(in.uv, in.colour);
+			auto texel = [&](std::size_t k) {
+				const auto which = static_cast<std::size_t>(wall.materials[k]);
+				const auto* glow = wall.materials[k] >= 0 && which < graphics.sweepMaterials.size() ? graphics.sweepMaterials[which].glow : nullptr;
+				return world::FarGlowTexel(glow ? glow->farGlow : 0, glow ? wall.shares[k] : 0.0f);
+			};
+			return {texel(0), texel(1)};
+		}
+
+		/// With the alpha only where the shader has a use for it
+		std::uint32_t ColourOf(const SweepMaterial& material, std::uint32_t colour)
+		{
+			return material.opaque && !material.glow ? colour | 0xFF000000u : colour;
+		}
+
 		/// A far node's triangles as drawn, by its place in Graphics::sweeps: its strips, or past the nodes its cells in full.
 		/// They're sorted by material and by the lightmap page of the ground under each: a triangle takes the light of the
 		/// chunk under its middle, its corners held inside that chunk. Any thread
@@ -1673,9 +1763,8 @@ namespace gmx::client
 								float normal[3];
 								gmxmap::UnpackNormal(in.normal, normal[0], normal[1], normal[2]);
 								signedBytes(v.vertex.normal, normal);
-								v.vertex.uv[0] = in.uv[0] / material.width;
-								v.vertex.uv[1] = in.uv[1] / material.height;
-								v.vertex.color = in.colour;
+								std::tie(v.vertex.uv[0], v.vertex.uv[1]) = TexelOf(graphics, material, in);
+								v.vertex.color = ColourOf(material, in.colour);
 								vertices.push_back(v);
 								Grow(cell.bounds, built.corner + math::Vector3d{in.position[0], in.position[1], in.position[2]});
 							}
@@ -1882,9 +1971,11 @@ namespace gmx::client
 							float nx = 0, ny = 0, nz = 0;
 							gmxmap::UnpackNormal(in.normal, nx, ny, nz);
 							v.normal = math::Normalized(math::Vector3d{nx, ny, nz}).ToFloat();
-							v.base[0] = in.uv[0];
-							v.base[1] = in.uv[1];
-							v.color = in.colour;
+							const auto& material = graphics.sweepMaterials[part.material];
+							const auto [across, down] = TexelOf(graphics, material, in);
+							v.base[0] = across * material.width;
+							v.base[1] = down * material.height;
+							v.color = ColourOf(material, in.colour);
 							if (place.page >= 0)
 							{
 								auto at = level::GroundLightIn(level, under, corners[k]);
@@ -2038,6 +2129,7 @@ namespace gmx::client
 				drawn.triangles = static_cast<std::uint32_t>(batch.indices.size() / 3);
 				drawn.vertices = static_cast<std::uint32_t>(batch.vertices.size());
 				drawn.tangents = material.tangents;
+				drawn.glow = material.glow;
 				draws.vertices += drawn.vertices;
 				draws.drawn.push_back(std::move(drawn));
 			}
@@ -2793,6 +2885,105 @@ namespace gmx::client
 			auto operator<=>(const MergeKey&) const = default;
 		};
 
+		bool IsOpaque(void* material, const world::Vmt& vmt)
+		{
+			return !vmt.Flag("$vertexalpha") && !vmt.Flag("$additive") && !Virtual<bool (*)(void*)>(material, layout.isTranslucentSlot)(material) &&
+				!Virtual<bool (*)(void*)>(material, layout.isAlphaTestedSlot)(material);
+		}
+
+		/// How a material glows, kept in looks. Null for one that doesn't
+		const GlowLook* HoldGlow(State& state, GlowLooks& looks, void* material, const std::string& name, const world::Vmt& vmt)
+		{
+			auto* api = HostNow().ShaderApi();
+			auto keys = api && vmt.shader == "lightmappedgeneric" ? world::ReadGlow(vmt) : std::nullopt;
+			if (!keys)
+				return nullptr;
+			const auto file = ReadGameFile("materials/" + keys->mask + ".vtf");
+			const auto mask = file ? world::MeasureGlowMask(*file) : std::unexpected(std::string("it isn't there"));
+			auto* texture = !mask ? nullptr :
+									Virtual<void* (*)(void*, const char*, const char*, bool, int)>(state.materials, layout.findTextureSlot)(state.materials,
+										keys->mask.c_str(), "World textures", true, 0);
+			auto* device = texture && !Virtual<bool (*)(void*)>(texture, layout.textureIsErrorSlot)(texture) ?
+				static_cast<IDirect3DTexture9*>(api->TextureNamed(keys->mask.c_str())) :
+				nullptr;
+			if (!device)
+			{
+				Log::Warning("{} doesn't glow, {}: {}", name, keys->mask, mask ? "the material system can't load it" : mask.error());
+				return nullptr;
+			}
+			Virtual<void (*)(void*)>(texture, layout.textureAddRefSlot)(texture);
+			auto look = std::make_unique<GlowLook>();
+			look->keys = std::move(*keys);
+			look->mask = *mask;
+			look->texture = texture;
+			look->device = device;
+			look->numbered = IsOpaque(material, vmt);
+			looks.push_back(std::move(look));
+			return looks.back().get();
+		}
+
+		/// How many of a group's windows are lit
+		float GlowAmount(const world::Glow&)
+		{
+			return HostNow().GlowAmount();
+		}
+
+		GmxGlowConstants GlowConstants(const GlowLook& look)
+		{
+			GmxGlowConstants out{};
+			for (std::size_t i = 0; i < 3; ++i)
+				out.colour[i] = look.keys.tint[i] * look.keys.brightness;
+			out.colour[3] = GlowAmount(look.keys);
+			out.windows[0] = look.mask.windows[0];
+			out.windows[1] = look.mask.windows[1];
+			out.windows[2] = look.numbered ? 1.0f : 0.0f;
+			return out;
+		}
+
+		/// For FlatMaterial: what each of the materials glows like from too far off to see its windows
+		GmxGlowConstants FarGlowConstants(const std::vector<const GlowLook*>& looks)
+		{
+			static_assert(world::FarGlows == GMX_FAR_GLOWS);
+			GmxGlowConstants out{};
+			for (std::size_t k = 1; k < looks.size(); ++k)
+			{
+				for (std::size_t i = 0; i < 3; ++i)
+					out.farGlow[k][i] = looks[k]->mask.mean[i] * looks[k]->keys.tint[i] * looks[k]->keys.brightness * GlowAmount(looks[k]->keys);
+			}
+			return out;
+		}
+
+		/// What's drawn while it's there glows
+		class Glowing
+		{
+		public:
+			explicit Glowing(const GlowLook* look)
+			{
+				if (look && look->device)
+					Set(GlowConstants(*look), look->device);
+			}
+			Glowing(const Graphics& graphics, const SweepMaterial& material) : Glowing(material.glow)
+			{
+				if (material.flat && !graphics.farGlows.empty())
+					Set(FarGlowConstants(graphics.farGlows), nullptr);
+			}
+			~Glowing()
+			{
+				if (set_)
+					QueueOnRenderThread([] { HostNow().ShaderApi()->SetGlow(nullptr, nullptr); });
+			}
+			Glowing(const Glowing&) = delete;
+			Glowing& operator=(const Glowing&) = delete;
+
+		private:
+			void Set(const GmxGlowConstants& constants, IDirect3DTexture9* mask)
+			{
+				set_ = QueueOnRenderThread([constants, mask] { HostNow().ShaderApi()->SetGlow(&constants, mask); });
+			}
+
+			bool set_ = false;
+		};
+
 		/// A mesh, from corner, into the batch of its key (but its material and page) from keyCorner. A batch that would pass
 		/// 16 bit indices is added first
 		void Merge(State& state, const level::Level& level, Graphics& graphics, std::map<MergeKey, Planned>& batches, MergeKey key,
@@ -2804,6 +2995,12 @@ namespace gmx::client
 				return;
 			// the mapping size precaches the material, which its vertex format needs
 			Virtual<int (*)(void*)>(material, layout.mappingWidthSlot)(material);
+			if (auto [glow, first] = graphics.glowOf.try_emplace(material); first)
+			{
+				const auto& name = level.MaterialName(mesh.material);
+				const auto vmt = LoadVmt("materials/" + name + ".vmt");
+				glow->second = vmt ? HoldGlow(state, graphics.glows, material, name, *vmt) : nullptr;
+			}
 			key.material = material;
 			key.page = page;
 			auto [found, added] = batches.try_emplace(key);
@@ -2837,7 +3034,7 @@ namespace gmx::client
 			return held;
 		}
 
-		SweepMaterial HoldMaterial(State& state, void* context, const std::string& name)
+		SweepMaterial HoldMaterial(State& state, void* context, GlowLooks& glows, const std::string& name)
 		{
 			auto held = HoldMaterial(WorldMaterial(state, name));
 			if (!held.material)
@@ -2846,6 +3043,12 @@ namespace gmx::client
 			auto vmt = LoadVmt("materials/" + name + ".vmt");
 			if (vmt && vmt->shader == "lightmappedgeneric")
 				held.carrier = MakeMesh(context, held.material, std::vector<Vertex>(3), {0, 1, 2});
+			held.flat = name == FlatMaterial;
+			if (vmt)
+			{
+				held.opaque = IsOpaque(held.material, *vmt);
+				held.glow = HoldGlow(state, glows, held.material, name, *vmt);
+			}
 			return held;
 		}
 
@@ -3186,7 +3389,7 @@ namespace gmx::client
 				auto& held = graphics->sweepMaterials[index];
 				if (held.material)
 					return;
-				held = HoldMaterial(state, *context, level.MaterialName(index));
+				held = HoldMaterial(state, *context, graphics->glows, level.MaterialName(index));
 				if (!held.material)
 					return;
 				if (!held.carrier && graphics->worldMeshes)
@@ -3221,6 +3424,21 @@ namespace gmx::client
 			}
 			for (auto material : level.sweeps.recipes.Materials())
 				sweepMaterial(material);
+			for (const auto& material : graphics->sweepMaterials)
+			{
+				if (!material.glow)
+					continue;
+				if (graphics->farGlows.empty())
+					graphics->farGlows.push_back(nullptr);
+				if (graphics->farGlows.size() == world::FarGlows)
+				{
+					Log::Warning("map {}: only {} of its materials glow from far off", level.name, world::FarGlows - 1);
+					break;
+				}
+				const auto look = std::ranges::find(graphics->glows, material.glow, &std::unique_ptr<GlowLook>::get);
+				(*look)->farGlow = static_cast<int>(graphics->farGlows.size());
+				graphics->farGlows.push_back(material.glow);
+			}
 
 			Log::Info("map {}: {} meshes, {} ground nodes ({} drawn from the start), {} sweep cells, {} lightmap pages and {} prop sets made in {:.0f} ms",
 				level.name, graphics->drawn.size(), ground.nodes.size(), ground.meshes, graphics->sweeps.size(), graphics->pages.size(),
@@ -4293,8 +4511,9 @@ namespace gmx::client
 		class WorldDraws
 		{
 		public:
-			WorldDraws(State& state, void* context, const math::Vector3d& frame, const math::Vector3d& eye)
-				: state_(state), context_(context), frame_(frame), eye_(eye)
+			/// glows: not for a light's pass over what's drawn already
+			WorldDraws(State& state, void* context, const math::Vector3d& frame, const math::Vector3d& eye, bool glows = true)
+				: state_(state), context_(context), frame_(frame), eye_(eye), glows_(glows)
 			{
 			}
 
@@ -4355,6 +4574,7 @@ namespace gmx::client
 					for (const auto& batch : batches)
 					{
 						const auto& material = state_.graphics->sweepMaterials[batch.material];
+						const Glowing glowing(*state_.graphics, material);
 						Draw(material.material, material.carrier, whole, batch.first, batch.count);
 					}
 				};
@@ -4393,8 +4613,12 @@ namespace gmx::client
 				}
 				for (std::size_t m = 0; m < byMaterial_.size(); ++m)
 				{
-					if (!byMaterial_[m].empty())
-						Draw(materials[m].material, materials[m].carrier, std::move(byMaterial_[m]));
+					if (byMaterial_[m].empty())
+						continue;
+					std::optional<Glowing> glowing;
+					if (glows_)
+						glowing.emplace(*state_.graphics, materials[m]);
+					Draw(materials[m].material, materials[m].carrier, std::move(byMaterial_[m]));
 				}
 				depth_.clear();
 				byMaterial_.clear();
@@ -4429,6 +4653,7 @@ namespace gmx::client
 			State& state_;
 			void* context_;
 			math::Vector3d frame_, eye_;
+			bool glows_;
 			std::vector<GmxWorldDraw> depth_;
 			std::vector<std::vector<GmxWorldDraw>> byMaterial_;
 		};
@@ -4528,6 +4753,7 @@ namespace gmx::client
 			for (auto& [key, list] : world)
 			{
 				const auto& material = live.materials.at(*key.second);
+				const Glowing glowing(depthOnly ? nullptr : material.glow);
 				drawWorld(key.first, material.material, material.carrier, list);
 			}
 			std::ranges::sort(own, {}, [](const LiveMesh* mesh) { return mesh->material; });
@@ -4546,6 +4772,7 @@ namespace gmx::client
 				const auto rows = Rows(matrix);
 				Virtual<void (*)(void*)>(c, layout.pushMatrixSlot)(c);
 				Virtual<void (*)(void*, const ViewMatrix*)>(c, layout.loadMatrixSlot)(c, &rows);
+				const Glowing glowing(depthOnly ? nullptr : material.glow);
 				Virtual<void (*)(void*, int, int)>(mesh->own, DrawSlot)(mesh->own, -1, 0);
 				Virtual<void (*)(void*)>(c, layout.popMatrixSlot)(c);
 				if (api)
@@ -4596,7 +4823,7 @@ namespace gmx::client
 					for (const auto& drawn : state.graphics->drawn)
 						draw(drawn);
 				}
-				WorldDraws world(state, c, frame, eye);
+				WorldDraws world(state, c, frame, eye, false);
 				DrawSweeps(state, eye, within, draw, [&](const WorldCell& cell) { world.Add(cell, false); });
 				world.Flush();
 				DrawGround(state, c, frame, eye, within, false, false);
@@ -4760,6 +4987,7 @@ namespace gmx::client
 			Virtual<void (*)(void*)>(c, layout.pushMatrixSlot)(c);
 			Virtual<void (*)(void*, float, float, float)>(c, layout.translateSlot)(c, static_cast<float>(offset.x), static_cast<float>(offset.y),
 				static_cast<float>(offset.z));
+			const Glowing glowing(depthOnly ? nullptr : drawn.glow);
 			Virtual<void (*)(void*, int, int)>(drawn.mesh, DrawSlot)(drawn.mesh, -1, 0);
 			Virtual<void (*)(void*)>(c, layout.popMatrixSlot)(c);
 		};
@@ -4950,6 +5178,9 @@ namespace gmx::client
 			Virtual<void (*)(void*)>(page, layout.textureDeleteIfUnreferencedSlot)(page);
 			return true;
 		});
+		if (state.graphics)
+			UpdateMasks(state.graphics->glows);
+		UpdateMasks(state.live.glows);
 		auto level = HostNow().Level();
 		// the lightmap pages' render targets come back empty
 		if (state.graphics && state.resets != HostNow().DeviceResets())
@@ -5130,7 +5361,7 @@ namespace gmx::client
 			auto held = live.materials.find(material);
 			if (held == live.materials.end())
 			{
-				held = live.materials.emplace(material, ground ? HoldMaterial(ground->blend) : HoldMaterial(state, *context, material)).first;
+				held = live.materials.emplace(material, ground ? HoldMaterial(ground->blend) : HoldMaterial(state, *context, live.glows, material)).first;
 				if (!HostNow().ShaderApi() && held->second.carrier)
 				{
 					Virtual<void (*)(void*, void*)>(*context, layout.destroyStaticMeshSlot)(*context, held->second.carrier);
@@ -5177,7 +5408,7 @@ namespace gmx::client
 					bytes(out.normal, in.normal);
 					out.uv[0] = in.texel[0] / look.width;
 					out.uv[1] = in.texel[1] / look.height;
-					out.color = in.color;
+					out.color = ColourOf(look, in.color);
 				};
 				std::vector<GmxWorldVertex> plain;
 				std::vector<GmxWorldBumpVertex> bumped;

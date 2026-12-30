@@ -42,6 +42,7 @@ struct DxsoVariant_t
 	uint32_t psReads = 0;				// vs: what a native ps reads that the vs doesn't write, written as zero
 	uint32_t air = 0;					// GMX_AIR_BY_PIXEL (ps) or GMX_AIR_BY_VERTEX (both) with an atmosphere's haze
 	uint32_t plants = 0;				// ps: the target's samples for plants, which blend from one level of detail into the next
+	uint32_t glow = 0;					// native ps: GMX_GLOW_MASK or GMX_GLOW_FAR for one that glows
 };
 
 // Bindings and locations the translator and the pipeline code agree on
@@ -54,7 +55,7 @@ enum
 	DXSO_BINDING_VS_SAMPLERS = 19,		// 4 of them
 	DXSO_BINDING_GMX_SUN = 23,			// GmxSun_t
 	DXSO_BINDING_GMX_SUN_CASCADES = 24,	// GMX_SUN_CASCADES of them, depth compared
-	DXSO_BINDING_GMX_GROUND = 28,		// GmxGroundConstants
+	DXSO_BINDING_GMX_GROUND = 28,		// GmxGroundConstants, or GmxGlowConstants for what glows
 	DXSO_BINDING_GMX_AIR = 29,			// the light of the air in front of a place in the view, and what it leaves of what's behind
 	DXSO_BINDING_GMX_SKY = 31,			// the sky around the eye
 	DXSO_BINDING_COUNT = 32,
@@ -64,6 +65,18 @@ enum
 
 // Specialization constant of a native ps that's 1 with an atmosphere's haze
 #define DXSO_CONSTANT_AIR 100
+
+// Specialization constant of a native ps for how it glows
+#define DXSO_CONSTANT_GLOW 101
+
+enum
+{
+	GMX_GLOW_MASK = 1,			// by the texture at GMX_GLOW_SAMPLER
+	GMX_GLOW_FAR,				// as gmx/lod_flat, by the materials in its texels
+};
+
+// Where the glow's mask is bound. LightmappedGeneric has nothing of its own there
+#define GMX_GLOW_SAMPLER 10
 
 // Where haze is looked up
 enum

@@ -7,6 +7,9 @@ local Plain = 2				-- texels in from a wall texture's top left corner, which has
 local Big, Tall = 12, 25		-- half as long as this many of the finest there or as tall it keeps its outline where the rest are boxes
 local floor, max, min, sqrt = math.floor, math.max, math.min, math.sqrt
 
+-- a colour with another alpha, 0 to 255. A window's lit or dark by its texture's glow mask, and by its wall's number there
+local function numbered(colour, number) return colour % 16777216 + number * 16777216 end
+
 local faces, at = List "material solid nx ny nz count", List "x y z u v colour"
 
 local function wall(material, e, bottom, top, u0, u1, v0, v1, low, high)
@@ -26,14 +29,14 @@ local function windows(b, s, e, colour)
 	local bays = max(1, floor(e.length / bay + 0.5))
 	if e.length < bay * 0.6 then bays = 0 end
 	local pick, some, from, dark = random(b.seed, e.index), bays > 0 and 1 or 0, b.floor, shade(colour, 0.72)
-	local low = storeys > 3 and colour or dark
+	local low, number = storeys > 3 and colour or dark, floor(pick / 16777216)
 	if s.shop >= 0 then
 		local u = pick % s.shoptiles * s.shopu * some + Plain * (1 - some)
-		wall(s.shop, e, from, from + high / storeys, u, u + bays * s.shopu, Plain - Plain * some, s.shopv * some + Plain * (1 - some), dark, colour)
+		wall(s.shop, e, from, from + high / storeys, u, u + bays * s.shopu, Plain - Plain * some, s.shopv * some + Plain * (1 - some), numbered(dark, number), numbered(colour, number))
 		from, storeys, low = from + high / storeys, storeys - 1, colour
 	end
 	local u = pick % s.walltiles * s.wallu * some + Plain * (1 - some)
-	wall(s.wall, e, from, b.eave, u, u + bays * s.wallu, Plain - Plain * some, storeys * s.wallv * some + Plain * (1 - some), low, colour)
+	wall(s.wall, e, from, b.eave, u, u + bays * s.wallu, Plain - Plain * some, storeys * s.wallv * some + Plain * (1 - some), numbered(low, number), numbered(colour, number))
 end
 
 local function colourOf(b, s, tints)
@@ -176,20 +179,31 @@ local function outlined(given, shared, full, wanted)
 	end
 end
 
+-- What a box's wall glows like from far off, in place of its texels: whose windows it has, how much of it is those, and in
+-- its colour's alpha how much of them the ground floor's
+local function glow(s, long, high, share, colour)
+	if long < max(s.baywidth, 16) * 0.6 or s.wall > 4094 or s.shop > 4094 then return 0, 0, colour end
+	local ground = s.shop >= 0 and 1 / max(1, floor(high / max(s.storeyheight, 16) + 0.5)) or 0
+	return s.wall + 1 + (s.shop + 1) * 4096, share, numbered(colour, floor(ground * 255 + 0.5))
+end
+
 -- a box: its middle, the way it goes, half its sides and its heights
 local function put(x, y, ax, ay, x0, y0, z, colour) at:add(x + ax * x0 - ay * y0, y + ay * x0 + ax * y0, z, 0, 0, colour) end
-local function side(material, x, y, ax, ay, nx, ny, x0, y0, x1, y1, low, high, colour)
+local function side(material, x, y, ax, ay, nx, ny, x0, y0, x1, y1, low, high, u, v, colour)
 	faces:add(material, 0, nx, ny, 0, 4)
-	put(x, y, ax, ay, x0, y0, high, colour)
-	put(x, y, ax, ay, x1, y1, high, colour)
-	put(x, y, ax, ay, x1, y1, low, colour)
-	put(x, y, ax, ay, x0, y0, low, colour)
+	at:add(x + ax * x0 - ay * y0, y + ay * x0 + ax * y0, high, u, v, colour)
+	at:add(x + ax * x1 - ay * y1, y + ay * x1 + ax * y1, high, u, v, colour)
+	at:add(x + ax * x1 - ay * y1, y + ay * x1 + ax * y1, low, u, v, colour)
+	at:add(x + ax * x0 - ay * y0, y + ay * x0 + ax * y0, low, u, v, colour)
 end
-local function box(material, x, y, ax, ay, long, short, low, high, rise, colour, roof)
-	side(material, x, y, ax, ay, ay, -ax, -long, -short, long, -short, low, high, colour)
-	side(material, x, y, ax, ay, -ay, ax, long, short, -long, short, low, high, colour)
-	side(material, x, y, ax, ay, ax, ay, long, -short, long, short, low, high, colour)
-	side(material, x, y, ax, ay, -ax, -ay, -long, short, -long, -short, low, high, colour)
+local function box(s, x, y, ax, ay, long, short, low, floors, high, rise, colour, roof)
+	local material, share = s.flat, (high - floors) / max(high - low, 1)
+	local u, v, own = glow(s, long * 2, high - floors, share, colour)
+	side(material, x, y, ax, ay, ay, -ax, -long, -short, long, -short, low, high, u, v, own)
+	side(material, x, y, ax, ay, -ay, ax, long, short, -long, short, low, high, u, v, own)
+	u, v, own = glow(s, short * 2, high - floors, share, colour)
+	side(material, x, y, ax, ay, ax, ay, long, -short, long, short, low, high, u, v, own)
+	side(material, x, y, ax, ay, -ax, -ay, -long, short, -long, -short, low, high, u, v, own)
 	if rise <= 0 then
 		faces:add(material, 0, 0, 0, 1, 4)
 		put(x, y, ax, ay, -long, short, high, roof)
@@ -241,7 +255,7 @@ local function boxed(given, shared, finest)
 			local by = sqrt(min(max(r.area / max(r.halflong * r.halfshort * 4, 1), 0.1), 1))
 			local long, short = r.halflong * by, r.halfshort * by
 			local pitched = b.roof ~= Flat
-			box(s.flat, r.x, r.y, r.ax, r.ay, long, short, b.ground, b.eave, pitched and min(short * s.pitch, s.roofrise) or 0, tint(s.wallcolour, colourOf(b, s, tints)),
+			box(s, r.x, r.y, r.ax, r.ay, long, short, b.ground, b.floor, b.eave, pitched and min(short * s.pitch, s.roofrise) or 0, tint(s.wallcolour, colourOf(b, s, tints)),
 				pitched and s.pitchedcolour or s.flatcolour)
 		end
 	end
@@ -249,10 +263,24 @@ local function boxed(given, shared, finest)
 end
 
 -- where one's a pixel or two: its walls share their corners, which face outwards, under a flat roof
-local function tiny(boxes, material)
+local function tiny(boxes, styles, tints, finest)
 	local vertices, triangles = List "x y z nx ny nz u v colour", List "a b c material solid"
+	local material = styles:get(1).flat
+	-- a square has only their colour, which says whose they are
+	local whose = {}
+	for i = 1, styles:count() do
+		local s = styles:get(i)
+		for t = 0, max(s.tintcount, 1) - 1 do whose[tint(s.wallcolour, s.tintcount == 0 and White or tints:get(s.tintfirst + t).colour)] = i end
+	end
+	-- gmxbsp leaves most of the small ones out and makes the rest this many times as wide, as much ground but less wall
+	local times = max(finest * 0.006, sqrt(2))
 	for i = 1, boxes:count() do
 		local b = boxes:get(i)
+		local u, v, wall = 0, 0, b.wall
+		if whose[wall] then
+			local small = b.halflong <= 1000 * times and b.height < 2100 * times
+			u, v, wall = glow(styles:get(whose[wall]), b.halflong * 2, b.height, small and times or 1, wall)
+		end
 		local ay, ax = math.sincos(b.turn * math.pi / 256)
 		local low, top = b.bottom, b.bottom + b.height + b.rise * 0.5
 		local first = vertices:count()
@@ -262,7 +290,7 @@ local function tiny(boxes, material)
 				local x, y = sx * b.halflong, sy * b.halfshort
 				local nx, ny, nz = (ax * sx - ay * sy) * 0.7071068, (ay * sx + ax * sy) * 0.7071068, 0
 				if ring == 2 then nx, ny, nz = 0, 0, 1 end
-				vertices:add(b.x + ax * x - ay * y, b.y + ay * x + ax * y, ring == 0 and low or top, nx, ny, nz, 0, 0, ring == 2 and b.roof or b.wall)
+				vertices:add(b.x + ax * x - ay * y, b.y + ay * x + ax * y, ring == 0 and low or top, nx, ny, nz, ring == 2 and 0 or u, ring == 2 and 0 or v, ring == 2 and b.roof or wall)
 			end
 		end
 		for k = 1, 4 do
@@ -278,7 +306,7 @@ end
 
 -- detail: 0 near, 1 a little way off, 2 further. finest: how small a thing can be and be seen there
 function Build(given, shared, detail, finest)
-	if given.boxes:count() > 0 then tiny(given.boxes, shared.styles:get(1).flat) end
+	if given.boxes:count() > 0 then tiny(given.boxes, shared.styles, shared.tints, finest) end
 	if given.buildings:count() == 0 then return end
 	if detail == 2 then boxed(given, shared, finest) else outlined(given, shared, detail == 0) end
 	steps.faces(faces, at)

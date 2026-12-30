@@ -750,6 +750,8 @@ static ConVar gmx_sun_quality( "gmx_sun_quality", "2", FCVAR_ARCHIVE,
 	"The sun's shadows on GMX maps with realtime lighting: 0 none, 1 low (1024, near cascades, 4 taps), 2 medium (2048, 12 taps, far ground shadows), 3 high (4096)",
 	true, 0.0f, true, 3.0f );
 
+static ConVar gmx_glow_amount( "gmx_glow_amount", "1", 0, "How many of the windows on GMX maps are lit, 0 to 1", true, 0.0f, true, 1.0f );
+
 static ConVar gmx_detail_distance( "gmx_detail_distance", "1", FCVAR_ARCHIVE,
 	"How far a GMX map's grass is drawn, times the map's own distance. 0 draws none", true, 0.0f, true, 4.0f );
 
@@ -819,6 +821,26 @@ public:
 	{
 		if ( s_pDevice )
 			s_pDevice->SetGmxGround( ground );
+	}
+
+	void SetGlow( const GmxGlowConstants *glow, void *mask ) override
+	{
+		if ( s_pDevice )
+			s_pDevice->SetGmxGlow( glow, mask ? VkTexture( static_cast<IDirect3DTexture9 *>( mask ) ) : nullptr );
+	}
+
+	void *TextureNamed( const char *name ) override
+	{
+		CVkTexture *pTexture = GmxFindTexture( name );
+		if ( !pTexture )
+			return nullptr;
+		pTexture->AddRef();
+		return static_cast<IDirect3DTexture9 *>( D3D9Texture::Wrap( pTexture ) );
+	}
+
+	float GlowAmount() override
+	{
+		return gmx_glow_amount.GetFloat();
 	}
 
 	float DetailDistance() override

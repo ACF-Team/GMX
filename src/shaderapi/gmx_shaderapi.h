@@ -34,6 +34,16 @@ struct GmxGroundConstants
 	float growthFade[4];		// from the first of these distances from the eye to the second
 };
 
+#define GMX_FAR_GLOWS 64
+
+// What a glowing material adds to LightmappedGeneric: gmx_glow.slang's
+struct GmxGlowConstants
+{
+	float colour[4];			// rgb what its mask is multiplied by, w how many of the mask's windows are lit, 0 to 1
+	float windows[4];			// xy how many windows the mask has across and down, z 1 where the vertices' alpha is their wall's number
+	float farGlow[GMX_FAR_GLOWS][4];	// rgb what the materials far off boxes can be of glow like in all, the first none
+};
+
 // Stretches of a frame gmx.dll times on the GPU, its own numbering
 #define GMX_GPU_PARTS 10
 // The atmospheres', which the shader API times itself
@@ -427,4 +437,12 @@ public:
 	// Whether water reflections only have to have what the map's water shows of them (gmx_narrow_reflections): not while
 	// anything else is drawn with one. Main thread
 	virtual bool NarrowsReflections() = 0;
+
+	// Render thread, in order with the drawing: LightmappedGeneric's draws after it glow by mask, an IDirect3DTexture9, or as
+	// boxes far off where that's null. Not at all with null
+	virtual void SetGlow( const GmxGlowConstants *glow, void *mask ) = 0;
+	// The IDirect3DTexture9 the material system has for a texture, with a reference. Null when it isn't loaded. Any thread
+	virtual void *TextureNamed( const char *name ) = 0;
+	// gmx_glow_amount
+	virtual float GlowAmount() = 0;
 };

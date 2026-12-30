@@ -1236,6 +1236,7 @@ public:
 
 	// Gets the texture 
 	CVkTexture* GetD3DTexture( ShaderAPITextureHandle_t hTexture );
+	CVkTexture *TextureNamed( const char *pName );
 
 
 	virtual bool ShouldWriteDepthToDestAlpha( void ) const;
@@ -6697,6 +6698,24 @@ void CShaderAPIDx8::InvalidateDelayedShaderConstants( void )
 //-----------------------------------------------------------------------------
 // Gets the texture associated with a texture state...
 //-----------------------------------------------------------------------------
+
+// By the material system's name for it, null when it hasn't made one
+CVkTexture *CShaderAPIDx8::TextureNamed( const char *pName )
+{
+	LOCK_SHADERAPI();
+	for ( ShaderAPITextureHandle_t h = m_Textures.Head(); h != m_Textures.InvalidIndex(); h = m_Textures.Next( h ) )
+	{
+		Texture_t &tex = GetTexture( h );
+		if ( ( tex.m_Flags & Texture_t::IS_ALLOCATED ) && !( tex.m_Flags & Texture_t::IS_DEPTH_STENCIL ) && tex.m_NumCopies == 1 && tex.GetTexture() && !V_stricmp( tex.m_DebugName.String(), pName ) )
+			return tex.GetTexture();
+	}
+	return nullptr;
+}
+
+CVkTexture *GmxFindTexture( const char *pName )
+{
+	return g_ShaderAPIDX8.TextureNamed( pName );
+}
 
 inline CVkTexture* CShaderAPIDx8::GetD3DTexture( ShaderAPITextureHandle_t hTexture )
 {

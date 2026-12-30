@@ -5,6 +5,7 @@
 #include <zstd.h>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <charconv>
 #include <cmath>
@@ -339,7 +340,7 @@ namespace gmx::level
 			return sea;
 		}
 
-		/// Liquids stand where their func_water_analog starts
+		/// Liquids stand where their func_water_analog starts, in its colour
 		void StartLiquids(const Level& level)
 		{
 			auto& moves = *level.liquidMoves;
@@ -374,6 +375,9 @@ namespace gmx::level
 				const double closed = origin - up * std::clamp(number("startposition", 0), 0.0, 1.0);
 				moves.DrawnAt(its, std::min(closed, closed + up) + low);
 				moves.Place(its, origin, moves.FlowOf(its));
+				if (const std::array color{static_cast<float>(number("rendercolor", 0)), static_cast<float>(number("rendercolor", 1)), static_cast<float>(number("rendercolor", 2))};
+					entity.Get("rendercolor") && color != std::array{255.0f, 255.0f, 255.0f})
+					moves.SetLook(its, {color, {}});
 			}
 		}
 

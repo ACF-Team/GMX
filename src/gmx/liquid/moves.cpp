@@ -18,6 +18,15 @@ namespace gmx::liquid
 		}
 	}
 
+	void Moves::Stand(Body& body, double rise, bool empty)
+	{
+		if (body.rise.exchange(rise, std::memory_order_relaxed) != rise)
+			changes_.fetch_add(1, std::memory_order_relaxed);
+		if (body.empty.exchange(empty, std::memory_order_relaxed) != empty)
+			emptyChanges_.fetch_add(1, std::memory_order_relaxed);
+		any_.store(true, std::memory_order_relaxed);
+	}
+
 	void Moves::Set(std::uint32_t model, double rise, double flow)
 	{
 		if (!std::isfinite(rise) || !std::isfinite(flow))
@@ -27,15 +36,33 @@ namespace gmx::liquid
 			if (!model || body.model != model)
 				continue;
 			const double its = std::clamp(rise, -body.low, body.high);
-			// within what a float origin is off by
-			const bool empty = body.low > 0.0 && its <= -body.low + 0.5;
-			if (body.rise.exchange(its, std::memory_order_relaxed) != its)
-				changes_.fetch_add(1, std::memory_order_relaxed);
 			body.flow.store(body.drawnFlow != 0.0 ? flow / body.drawnFlow : 1.0, std::memory_order_relaxed);
-			if (body.empty.exchange(empty, std::memory_order_relaxed) != empty)
-				emptyChanges_.fetch_add(1, std::memory_order_relaxed);
-			any_.store(true, std::memory_order_relaxed);
+			// within what a float origin is off by
+			Stand(body, its, body.low > 0.0 && its <= -body.low + 0.5);
 		}
+	}
+
+	void Moves::Remove(std::uint32_t model)
+	{
+		for (auto& body : bodies_)
+		{
+			if (model && body.model == model)
+				Stand(body, -body.low, true);
+		}
+	}
+
+	void Moves::SetLook(std::uint32_t model, Look look)
+	{
+		for (auto& body : bodies_)
+		{
+			if (model && body.model == model && body.look != look)
+				body.look = look;
+		}
+	}
+
+	const Look* Moves::LookOf(std::uint32_t body) const
+	{
+		return body < bodies_.size() && bodies_[body].look != Look{} ? &bodies_[body].look : nullptr;
 	}
 
 	void Moves::Place(std::uint32_t model, double height, double flow)

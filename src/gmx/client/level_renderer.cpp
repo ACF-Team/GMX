@@ -2700,10 +2700,29 @@ namespace gmx::client
 			return state.level && state.level->Gone(water.body);
 		}
 
-		/// Whether it's one DrawWater draws, for an eye over it
-		bool LeftToWater(const State& state, const WaterMesh& water, const math::Vector3d& eye)
+		/// What the entity that moves a liquid says of how it looks. Null for nothing
+		const liquid::Look* LookOf(const level::Level& level, std::uint32_t body)
 		{
-			return !state.graphics->orthographic && !water.underside && eye.z >= SurfaceOf(state, water) && DrawsWater(water.material);
+			return level.liquidMoves ? level.liquidMoves->LookOf(body) : nullptr;
+		}
+
+		/// Its surface's material, the one it's made with for a look without one
+		std::string MaterialOf(const level::Level& level, std::uint32_t body, std::uint32_t made)
+		{
+			const auto* look = LookOf(level, body);
+			return look && !look->material.empty() ? look->material : level.MaterialName(made);
+		}
+
+		void* MaterialOf(State& state, const WaterMesh& water)
+		{
+			const auto* look = state.level ? LookOf(*state.level, water.body) : nullptr;
+			return look && !look->material.empty() ? WorldMaterial(state, look->material) : water.material;
+		}
+
+		/// Whether it's one DrawWater draws, for an eye over it
+		bool LeftToWater(State& state, const WaterMesh& water, const math::Vector3d& eye)
+		{
+			return !state.graphics->orthographic && !water.underside && eye.z >= SurfaceOf(state, water) && DrawsWater(MaterialOf(state, water));
 		}
 
 		/// The river an eye in the world is in
@@ -2797,15 +2816,16 @@ namespace gmx::client
 						all = all && water.underside != (eye.z < SurfaceOf(state, water));
 						continue;
 					}
+					const auto* look = state.level ? LookOf(*state.level, water.body) : nullptr;
 					for (const auto& piece : water.pieces)
-						pieces.push_back({water.material, piece, SurfaceOf(state, water)});
+						pieces.push_back({MaterialOf(state, water), piece, SurfaceOf(state, water), look ? look->color : std::nullopt});
 				}
 			}
 			std::vector<WaterRun> runs;
 			if (state.graphics->rivers && state.level && !state.graphics->orthographic)
 			{
-				state.graphics->rivers->Pick(eye, visible, [&](std::uint32_t index) {
-					auto* material = WorldMaterial(state, state.level->MaterialName(index));
+				state.graphics->rivers->Pick(eye, visible, [&](std::uint32_t index, std::uint32_t body) {
+					auto* material = WorldMaterial(state, MaterialOf(*state.level, body, index));
 					return DrawsWater(material) ? material : nullptr;
 				}, runs);
 			}
@@ -5180,8 +5200,9 @@ namespace gmx::client
 		if (const auto river = RiverOver(level, at); river && level.liquidBodies[river->body].material >= 0)
 		{
 			state.riverOver = river->surface;
+			const auto* look = LookOf(level, river->body);
 			return SeenWater{SeaWaterIds + static_cast<int>(level.liquids.size() + river->body), true, 0.0, river->surface - frame.z,
-				level.MaterialName(static_cast<std::uint32_t>(level.liquidBodies[river->body].material))};
+				MaterialOf(level, river->body, static_cast<std::uint32_t>(level.liquidBodies[river->body].material)), look ? look->color : std::nullopt};
 		}
 		for (std::size_t i = 0; i < level.liquids.size(); ++i)
 		{
@@ -5196,7 +5217,8 @@ namespace gmx::client
 			double distance = inside ? 0.0 : std::sqrt(dx * dx + dy * dy + dz * dz);
 			if (best && (best->eyeIn > inside || (best->eyeIn == inside && best->distance <= distance)))
 				continue;
-			best = SeenWater{SeaWaterIds + static_cast<int>(i), inside, distance, surface - frame.z, level.MaterialName(sea.surfaceMaterial)};
+			const auto* look = LookOf(level, sea.body);
+			best = SeenWater{SeaWaterIds + static_cast<int>(i), inside, distance, surface - frame.z, MaterialOf(level, sea.body, sea.surfaceMaterial), look ? look->color : std::nullopt};
 		}
 		return best;
 	}
@@ -5254,11 +5276,14 @@ namespace gmx::client
 			return std::nullopt;
 		if (index >= state.level->liquids.size())
 		{
-			const auto material = state.level->liquidBodies[index - state.level->liquids.size()].material;
-			return SeenWater{id, false, 0.0, state.riverOver - frame.z, state.level->MaterialName(material < 0 ? gmxmap::NoIndex : static_cast<std::uint32_t>(material))};
+			const auto body = static_cast<std::uint32_t>(index - state.level->liquids.size());
+			const auto material = state.level->liquidBodies[body].material;
+			const auto* look = LookOf(*state.level, body);
+			return SeenWater{id, false, 0.0, state.riverOver - frame.z, MaterialOf(*state.level, body, material < 0 ? gmxmap::NoIndex : static_cast<std::uint32_t>(material)), look ? look->color : std::nullopt};
 		}
 		const auto& sea = state.level->liquids[index];
-		return SeenWater{id, false, 0.0, state.level->SurfaceOf(sea) - frame.z, state.level->MaterialName(sea.surfaceMaterial)};
+		const auto* look = LookOf(*state.level, sea.body);
+		return SeenWater{id, false, 0.0, state.level->SurfaceOf(sea) - frame.z, MaterialOf(*state.level, sea.body, sea.surfaceMaterial), look ? look->color : std::nullopt};
 	}
 
 	bool BoxInSea(int id, const math::Vector3d& mins, const math::Vector3d& maxs, const math::Vector3d& frame)

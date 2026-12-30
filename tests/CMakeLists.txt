@@ -90,6 +90,7 @@ if(WIN32)
 		client/world_objects_tests.cpp
 		engine/partition_binary_tests.cpp
 		lua/air_library_tests.cpp
+		lua/liquid_entities_tests.cpp
 		lua/editor_play_tests.cpp
 		lua/userdata_binary_tests.cpp
 		lua/vector_library_tests.cpp

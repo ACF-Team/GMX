@@ -2,9 +2,11 @@
 
 #include "recipe/liquid.h"
 
+#include <array>
 #include <atomic>
 #include <cstdint>
-#include <memory>
+#include <optional>
+#include <string>
 #include <vector>
 
 // How far a map's liquids stand from where they're drawn, and how fast its rivers flow: a func_water_analog's doing. For a
@@ -12,6 +14,17 @@
 
 namespace gmx::liquid
 {
+	/// What an entity says of how its liquids look
+	struct Look
+	{
+		/// Red, green and blue, 0 to 255, for the material's own
+		std::optional<std::array<float, 3>> color;
+		/// Empty for the one they're made with
+		std::string material;
+
+		bool operator==(const Look&) const = default;
+	};
+
 	class Moves
 	{
 	public:
@@ -39,6 +52,17 @@ namespace gmx::liquid
 		bool RangeOf(std::uint32_t model, double& low, double& high) const;
 		/// As its liquids flow when nobody says otherwise
 		double FlowOf(std::uint32_t model) const;
+		/// Its entity is gone, and the liquids with it
+		void Remove(std::uint32_t model);
+
+		/// Main thread, as LookOf
+		void SetLook(std::uint32_t model, Look look);
+		/// Null for one that looks as it's made
+		const Look* LookOf(std::uint32_t body) const;
+
+		/// A server in this process says where they are
+		void Serve() { served_.store(true, std::memory_order_relaxed); }
+		bool Served() const { return served_.load(std::memory_order_relaxed); }
 
 	private:
 		struct Body
@@ -47,9 +71,11 @@ namespace gmx::liquid
 			double low = 0.0, high = 0.0, drawnFlow = 0.0, drawnAt = 0.0;
 			std::atomic<double> rise{0.0}, flow{1.0};
 			std::atomic<bool> empty{false};
+			Look look;
 		};
+		void Stand(Body& body, double rise, bool empty);
 		std::vector<Body> bodies_;
-		std::atomic<bool> any_{false};
+		std::atomic<bool> any_{false}, served_{false};
 		std::atomic<std::uint32_t> changes_{0}, emptyChanges_{0};
 		double highest_ = 0.0;
 	};

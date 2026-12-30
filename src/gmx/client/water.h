@@ -5,7 +5,9 @@
 
 #include "shaderapi/gmx_shaderapi.h"
 
+#include <array>
 #include <cstdint>
+#include <optional>
 #include <vector>
 
 // Water's surface as GMX draws it itself (IGmxShaderApi::DrawWater), over all that isn't see-through and under what is.
@@ -14,6 +16,9 @@
 
 namespace gmx::client
 {
+	/// In place of its material's $gmx_watercolor, 0 to 255
+	using WaterColor = std::optional<std::array<float, 3>>;
+
 	/// A level piece of it, in the world
 	struct WaterPiece
 	{
@@ -21,6 +26,7 @@ namespace gmx::client
 		void* material = nullptr;
 		liquid::Piece corners{};
 		double surface = 0.0;
+		WaterColor color;
 	};
 
 	/// Triangles of a surface that's in video memory
@@ -40,6 +46,7 @@ namespace gmx::client
 		double flow = 1.0;
 		/// Where the mesh's places are from, in the world
 		math::Vector3d corner;
+		WaterColor color;
 	};
 
 	/// Whether it draws a material's: with its shader API, gmx_water_quality over 0 and no $gmx_oldwater. Main thread

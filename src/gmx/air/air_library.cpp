@@ -2,6 +2,7 @@
 
 #include "gmx/air/entities_lua.h"
 #include "gmx/level/level.h"
+#include "gmx/liquid/entities.h"
 #include "gmx/log.h"
 #include "gmx/lua/chunk_loader.h"
 #include "gmx/lua/editor_play.h"
@@ -298,6 +299,8 @@ namespace gmx::air
 			api.getfield(L, lua::RegistryIndex, RealmField);
 			const bool server = RealmAt(L, -1) == Realm::Server;
 			api.settop(L, -2);
+			if (auto started = liquid::StartEntities(api, L, server); !started)
+				Log::Error("liquids: {}", started.error());
 			if (server)
 			{
 				if (auto started = lua::StartEditorPlay(api, L); !started)

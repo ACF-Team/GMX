@@ -232,7 +232,7 @@ namespace gmx::client
 
 		float Linear(float shown) { return std::pow(std::max(shown, 0.0f), 2.2f); }
 
-		GmxWaterLook LookOf(void* material)
+		GmxWaterLook LookOf(void* material, const WaterColor& its)
 		{
 			const Keys keys(material);
 			GmxWaterLook look{};
@@ -252,6 +252,8 @@ namespace gmx::client
 			// the game's shader puts red in for one that isn't there
 			if (color == std::array{1.0f, 0.0f, 0.0f} && !keys.Three("$gmx_watercolor"))
 				color = Usual;
+			if (its)
+				color = {(*its)[0] / 255.0f, (*its)[1] / 255.0f, (*its)[2] / 255.0f};
 			put(look.color, linear(color));
 			look.color[3] = keys.Number("$gmx_reflect").value_or(1.0f);
 			if (auto clear = keys.Three("$gmx_waterclear"))
@@ -394,14 +396,14 @@ namespace gmx::client
 			std::vector<GmxWaterPiece> pieces;
 			std::vector<GmxWaterDraw> draws;
 		} drawn;
-		std::vector<void*> materials;
-		const auto lookOf = [&](void* material) {
-			const auto at = std::ranges::find(materials, material);
+		std::vector<std::pair<void*, WaterColor>> materials;
+		const auto lookOf = [&](void* material, const WaterColor& color) {
+			const auto at = std::ranges::find(materials, std::pair(material, color));
 			const auto look = static_cast<int>(at - materials.begin());
 			if (at == materials.end())
 			{
-				materials.push_back(material);
-				drawn.looks.push_back(LookOf(material));
+				materials.emplace_back(material, color);
+				drawn.looks.push_back(LookOf(material, color));
 			}
 			return look;
 		};
@@ -414,14 +416,14 @@ namespace gmx::client
 				out.corners[k][1] = static_cast<float>(piece.corners[k][1] - frame.y);
 			}
 			out.height = static_cast<float>(piece.surface - frame.z);
-			out.look = lookOf(piece.material);
+			out.look = lookOf(piece.material, piece.color);
 		}
 		auto runs = water.runs;
 		std::ranges::stable_sort(runs, {}, [](const WaterRun& run) { return std::pair(run.order, run.material); });
 		for (const auto& run : runs)
 		{
 			const auto from = (run.corner - frame).ToFloat();
-			drawn.draws.push_back({run.mesh.block, run.mesh.vertexOffset, run.mesh.firstIndex + run.first, run.count, run.mesh.wide, run.falls, {from.x, from.y, from.z}, static_cast<float>(run.otherRise), static_cast<float>(run.flow), lookOf(run.material)});
+			drawn.draws.push_back({run.mesh.block, run.mesh.vertexOffset, run.mesh.firstIndex + run.first, run.count, run.mesh.wide, run.falls, {from.x, from.y, from.z}, static_cast<float>(run.otherRise), static_cast<float>(run.flow), lookOf(run.material, run.color)});
 		}
 		// the ones further down are behind the others
 		std::ranges::stable_sort(drawn.pieces, [](const GmxWaterPiece& a, const GmxWaterPiece& b) { return a.height != b.height ? a.height < b.height : a.look < b.look; });

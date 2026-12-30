@@ -187,7 +187,7 @@ namespace gmx::client
 			free();
 	}
 
-	void Rivers::Pick(const math::Vector3d& eye, const std::function<bool(const partition::Bounds&)>& visible, const std::function<void*(std::uint32_t)>& material,
+	void Rivers::Pick(const math::Vector3d& eye, const std::function<bool(const partition::Bounds&)>& visible, const std::function<void*(std::uint32_t, std::uint32_t)>& material,
 		std::vector<WaterRun>& picked) const
 	{
 		for (const auto& square : squares_)
@@ -201,10 +201,11 @@ namespace gmx::client
 				const double rise = riseOf(run.body), other = riseOf(run.other) - rise;
 				if ((run.body != recipe::NoLiquid && level_->Gone(run.body)) || (square.seam && other != 0.0))
 					continue;
-				if (auto* its = material(run.material))
+				if (auto* its = material(run.material, run.body))
 				{
+					const auto* look = level_->liquidMoves ? level_->liquidMoves->LookOf(run.body) : nullptr;
 					picked.push_back({its, mesh.mesh, run.first, run.count, run.falls, run.order, run.other == recipe::NoLiquid && run.body == recipe::NoLiquid ? 0.0 : other,
-						run.body == recipe::NoLiquid || !level_->liquidMoves ? 1.0 : level_->liquidMoves->Flow(run.body), square.corner + math::Vector3d{0.0, 0.0, rise}});
+						run.body == recipe::NoLiquid || !level_->liquidMoves ? 1.0 : level_->liquidMoves->Flow(run.body), square.corner + math::Vector3d{0.0, 0.0, rise}, look ? look->color : std::nullopt});
 				}
 			}
 		}

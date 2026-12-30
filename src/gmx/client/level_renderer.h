@@ -86,6 +86,8 @@ namespace gmx::client
 		double height = 0.0;
 		/// Its surface's material
 		std::string material;
+		/// In place of that one's, 0 to 255
+		std::optional<std::array<float, 3>> color;
 	};
 
 	/// The sea or river an eye in the frame is in, else the nearest sea. Main thread

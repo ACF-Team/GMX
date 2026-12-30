@@ -205,7 +205,10 @@ namespace gmx::client
 			{
 				Virtual<void (*)(void*, float)>(context, slots.setFogZ)(context, static_cast<float>(water->height));
 				Virtual<void (*)(void*, int)>(context, slots.fogMode)(context, eyeAbove ? FogLinearBelowFogZ : FogLinear);
-				Virtual<void (*)(void*, const float*)>(context, slots.fogColor3fv)(context, material->fog.colour.data());
+				auto colour = material->fog.colour;
+				for (std::size_t i = 0; water->color && i < colour.size(); ++i)
+					colour[i] = (*water->color)[i] / 255.0f;
+				Virtual<void (*)(void*, const float*)>(context, slots.fogColor3fv)(context, colour.data());
 				Virtual<void (*)(void*, float)>(context, slots.fogStart)(context, material->fog.start);
 				Virtual<void (*)(void*, float)>(context, slots.fogEnd)(context, material->fog.end);
 				Virtual<void (*)(void*, float)>(context, slots.fogMaxDensity)(context, 1.0f);

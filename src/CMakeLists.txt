@@ -115,6 +115,7 @@ endif()
 add_library(gmx STATIC
 	gmx/activation.cpp
 	gmx/air/air_library.cpp
+	gmx/liquid/entities.cpp
 	gmx/air/heavens_now.cpp
 	gmx/boot.cpp
 	gmx/engine/partition_binary.cpp

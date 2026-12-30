@@ -23,8 +23,9 @@ namespace gmx::client
 		Rivers(const Rivers&) = delete;
 		Rivers& operator=(const Rivers&) = delete;
 
-		/// What a view has of them. material: IMaterial of one of MATERIALS, null for one that can't be drawn
-		void Pick(const math::Vector3d& eye, const std::function<bool(const partition::Bounds&)>& visible, const std::function<void*(std::uint32_t)>& material,
+		/// What a view has of them. material: IMaterial of one of MATERIALS for one of Level::liquidBodies, null for one that can't be
+		/// drawn
+		void Pick(const math::Vector3d& eye, const std::function<bool(const partition::Bounds&)>& visible, const std::function<void*(std::uint32_t, std::uint32_t)>& material,
 			std::vector<WaterRun>& picked) const;
 
 	private:

@@ -14,6 +14,7 @@ layout( push_constant ) uniform Constants
 {
 	ivec2 to;		// where on the square, which goes round
 	ivec2 size;
+	ivec2 start;	// of its sums
 	int square;
 	int far;
 	float slack;	// how much higher than the lamps, for the hills in a texel
@@ -30,7 +31,7 @@ void main()
 	if ( any( greaterThanEqual( call, size ) ) )
 		return;
 	// a texel more on every side was drawn
-	const ivec2 at = call + 1;
+	const ivec2 at = start + call;
 	const ivec3 into = ivec3( ( to + call ) & ( imageSize( keptLight ).xy - 1 ), square );
 	vec4 here = imageLoad( light, at );
 	vec4 heights = here, ways = imageLoad( from, at ), overs = imageLoad( high, at );

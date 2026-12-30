@@ -2,6 +2,7 @@
 
 #include "gmx/client/draw_host.h"
 #include "gmx/client/render_thread.h"
+#include "gmx/world/lamp_light.h"
 
 #include <algorithm>
 #include <cmath>
@@ -18,6 +19,8 @@ namespace gmx::client
 		constexpr double NearView = 8192.0;
 		/// Lamps on one switch in more squares than this change as one
 		constexpr std::size_t MostChanges = 64;
+		/// Nor are more lamps than this looked at one by one, when they come on one after the other
+		constexpr std::size_t MostLamps = 256;
 
 		/// What the views being drawn are lit by, one in the other
 		std::vector<std::optional<GmxLampView>> litViews;
@@ -106,10 +109,17 @@ namespace gmx::client
 			const GmxLampAmount now{switches[of].lit * all, switches[of].bright};
 			if (amounts_[k].lit == now.lit && amounts_[k].bright == now.bright)
 				continue;
-			amounts_[k] = now;
-			if (!changed[of] && of < around_.size())
-				changes.insert(changes.end(), around_[of].begin(), around_[of].end());
+			const auto before = std::exchange(amounts_[k], now);
+			if (changed[of] || of >= around_.size())
+				continue;
 			changed[of] = true;
+			// near the eye only round those that came on or went off, the rest as it comes
+			const bool few = before.bright == now.bright && ChangesNear(of, std::min(before.lit, now.lit), std::max(before.lit, now.lit), changes);
+			for (auto square : around_[of])
+			{
+				square.first = few ? GMX_LIGHT_FINE_SQUARES : 0;
+				changes.push_back(square);
+			}
 		}
 		if (std::ranges::find(changed, true) == changed.end())
 			return;
@@ -117,6 +127,37 @@ namespace gmx::client
 			if (auto* api = HostNow().ShaderApi())
 				api->SetLampAmounts(now.data(), static_cast<int>(now.size()), changes.data(), static_cast<int>(changes.size()));
 		});
+	}
+
+	bool LightAbove::ChangesNear(std::size_t of, float from, float to, std::vector<GmxLightChange>& changes) const
+	{
+		const auto before = changes.size();
+		if (!seen_)
+			return false;
+		constexpr double around = GMX_LIGHT_FINE_REACH + world::LampReach;
+		const auto& cells = lamps_->cells;
+		for (auto cell = std::ranges::partition_point(cells, [&](const GmxLampCell& c) { return c.high[1] < eye_.y - around; }); cell != cells.end() && cell->low[1] <= eye_.y + around; ++cell)
+		{
+			if (cell->low[0] > eye_.x + around || cell->high[0] < eye_.x - around)
+				continue;
+			for (unsigned i = cell->first; i < cell->first + cell->count; ++i)
+			{
+				const auto& lamp = lamps_->lamps[i];
+				// lamps.vert's
+				const float number = (static_cast<float>(lamp.what >> 16) + 0.5f) / 65536.0f;
+				const auto kind = lamp.what & 0xFFFFu;
+				if (number < from || number >= to || lamps_->switches[kind] != of)
+					continue;
+				if (changes.size() == before + MostLamps)
+				{
+					changes.resize(before);
+					return false;
+				}
+				const double reach = lamps_->kinds[kind].fadeTo;
+				changes.push_back({{lamp.x - reach, lamp.y - reach}, {lamp.x + reach, lamp.y + reach}, GMX_LIGHT_FINE_SQUARES, 0});
+			}
+		}
+		return true;
 	}
 
 	void LightAbove::SetWalls(std::vector<Walls> walls, std::vector<GmxGlowLight> lights, std::vector<GmxLightChange> changes)

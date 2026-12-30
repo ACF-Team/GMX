@@ -1002,7 +1002,7 @@ private:
 		int64_t from[2], to[2];
 	};
 	double LampsIn( const LampPart_t &part ) const;
-	void DrawLampsInto( const LampPart_t &part );
+	void DrawLampsInto( const LampPart_t *pParts, int nParts );
 	VkDescriptorSetLayout m_LampSetLayout = VK_NULL_HANDLE;
 	VkDescriptorPool m_LampPool = VK_NULL_HANDLE;
 	VkDescriptorSet m_LampSets[2] = {};			// with no lamps, and with them
@@ -1045,10 +1045,11 @@ private:
 	float m_flGlowLight = 1.0f;					// how strong it was made
 	// the squares' tiles that have to be made again, by their place in the world in LAMP_TILEs, going round
 	static const int LAMP_TILES = 32;
-	bool m_bLampTiles[GMX_LAMP_SQUARES][LAMP_TILES][LAMP_TILES] = {};
+	uint32_t m_nLampTileSince[GMX_LAMP_SQUARES][LAMP_TILES][LAMP_TILES] = {};	// the m_nLampFrame it changed in, 0 for one that hasn't
+	uint32_t m_nLampFrame = 1;
 	int m_nLampTiles = 0;
 	void ChangeLampTiles( const GmxLightChange &change );
-	bool NearestLampTile( const GmxLampView &view, LampPart_t &part );
+	int ChangedLampTiles( const GmxLampView &view, LampPart_t *pTiles );
 	bool InitPlants();
 	void DrawPlantBatch();
 	CVkShader *m_pPlantAlphaShader = nullptr;

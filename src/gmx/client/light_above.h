@@ -68,6 +68,9 @@ namespace gmx::client
 		void Light(const math::Vector3d& eye, const math::Vector3d& frame, float unit, std::uint64_t frameCount, bool water);
 
 	private:
+		/// Where near the eye the lamps on a switch are whose numbers are in between. False for too many of them
+		bool ChangesNear(std::size_t of, float from, float to, std::vector<GmxLightChange>& changes) const;
+
 		std::shared_ptr<const Lamps> lamps_;
 		std::vector<GmxLampAmount> amounts_;
 		/// By switch, where its lamps are

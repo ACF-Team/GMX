@@ -115,11 +115,15 @@ struct GmxGlowWalls
 	float around;				// how far a wall's light goes from its middle at most
 	const unsigned int *first;	// where each square's start, and their end
 };
-// Where the light changed, in the finest so many squares of the map of it
+// The finest squares of the map of light, and how far those go from the eye
+#define GMX_LIGHT_FINE_SQUARES 3
+#define GMX_LIGHT_FINE_REACH 65536.0
+// Where the light changed, in the finest so many squares of the map of it, but for the first few
 struct GmxLightChange
 {
 	double low[2], high[2];
 	int squares;
+	int first;
 };
 // A lamp near the view with a shadow map, which looks straight down from its light. The map's x goes against the world's y
 // and its y against the world's x

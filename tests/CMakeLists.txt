@@ -40,6 +40,7 @@ add_executable(gmx_tests
 	recipe/building_tests.cpp
 	recipe/recipe_tests.cpp
 	recipe/surface_tests.cpp
+	recipe/liquid_tests.cpp
 	update/update_fuzz_tests.cpp
 	update/update_tests.cpp
 	server/lua_json_tests.cpp
@@ -52,6 +53,7 @@ add_executable(gmx_tests
 	shaderapi/refresh_rate_tests.cpp
 	shaderapi/water_text_tests.cpp
 	${PROJECT_SOURCE_DIR}/src/shaderapi/watertext.cpp
+	liquid/area_tests.cpp
 	world/air_light_tests.cpp
 	world/atmosphere_tests.cpp
 	world/ground_look_tests.cpp

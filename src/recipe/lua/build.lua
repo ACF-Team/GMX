@@ -7,7 +7,7 @@ local band, bor, bxor, rshift, lshift, tobit = bit.band, bit.bor, bit.bxor, bit.
 local floor = math.floor
 
 -- recipe/build_kit.h's Step, in its order
-local Step = api.numbered { "Edges", "Offset", "Rectangles", "Lowest", "Under", "Faces", "Smooth", "Mesh" }
+local Step = api.numbered { "Edges", "Offset", "Rectangles", "Lowest", "Under", "Faces", "Smooth", "Mesh", "LiquidAreas" }
 
 local steps = {}
 function steps.edges(corners, out) return step(2, Step.Edges, 0, 0, listWith(corners, "group x y"), outWith(out, "group ax ay bx by nx ny length index")) end
@@ -19,6 +19,9 @@ function steps.under(corners, beside, planes, out)
 end
 function steps.faces(faces, corners) return step(2, Step.Faces, 0, 0, listWith(faces, "material solid nx ny nz count"), listWith(corners, "x y z u v colour")) end
 function steps.smooth(vertices, triangles) return step(2, Step.Smooth, 0, 0, outWith(vertices, "x y z nx ny nz u v colour place group smooth"), listWith(triangles, "a b c material solid")) end
+function steps.liquidareas(bodies, rings, corners)
+	return step(2, Step.LiquidAreas, 0, 0, listWith(bodies, "material under contents sea height depth low high flow blend model"), listWith(rings, "body count"), listWith(corners, "x y"))
+end
 function steps.mesh(vertices, triangles) return step(2, Step.Mesh, 0, 0, listWith(vertices, "x y z nx ny nz u v colour"), listWith(triangles, "a b c material solid")) end
 
 -- whole numbers to 2^32 by one another, and what's left of it over 2^32: in halves, a double holds those
@@ -53,11 +56,15 @@ local function named(from, count, names)
 	end
 	return out
 end
--- shared once, a square's each time. Everything runs from the start for each square: nothing it did before can matter
+-- shared once, a square's each time. detail -1: what's made once for the whole map. Everything runs from the start for each square: nothing it did before can matter
 return function(sharedNames, givenNames, detail, finest)
 	if not shared then shared = api.fixed(named(lists.shared, lists.shared_count, sharedNames)) end
 	local env = { math = api.math, List = List, steps = stepTable, random = random, shade = shade, tint = tint, type = type, error = error }
 	api.extend(env, api.Handle)
 	for _, chunk in ipairs(api.chunks) do setfenv(chunk, env)() end
+	if detail < 0 then
+		if env.Whole then env.Whole(shared) end
+		return
+	end
 	env.Build(named(lists.given, lists.given_count, givenNames), shared, detail, finest)
 end

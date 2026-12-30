@@ -167,6 +167,14 @@ namespace gmx::level
 				return true;
 			}
 
+			/// After the last plane, for a shape of more than one brush: where it's gone into and left, whether the sweep starts and
+			/// ends outside it, and the plane it goes in through
+			double Enter() const { return enter_; }
+			double Leave() const { return leave_; }
+			bool StartsOut() const { return startOut_; }
+			bool EndsOut() const { return getOut_; }
+			std::uint32_t Entered() const { return entered_; }
+
 		private:
 			const Sweep& sweep_;
 			TraceResult& trace_;
@@ -933,15 +941,102 @@ namespace gmx::level
 			});
 		}
 
+		/// A liquid with an outline: a prism for each of its pieces the sweep comes near. They're one body, going from one into the
+		/// next isn't a hit
+		void TraceArea(const liquid::Area& area, const Sweep& sweep, TraceResult& trace)
+		{
+			// only the part of the way that's as deep as it
+			double from = 0.0, to = 1.0;
+			if (sweep.delta.z != 0.0)
+			{
+				const double a = (area.bottom - sweep.extents.z - 1.0 - sweep.start.z) / sweep.delta.z, b = (area.surface + sweep.extents.z + 1.0 - sweep.start.z) / sweep.delta.z;
+				from = std::max(from, std::min(a, b));
+				to = std::min(to, std::max(a, b));
+			}
+			const auto p = sweep.start + sweep.delta * from, q = sweep.start + sweep.delta * to;
+			const double aroundX = sweep.extents.x + 1.0, aroundY = sweep.extents.y + 1.0;
+			struct Stretch
+			{
+				double enter, leave;
+				bool startsOut, endsOut;
+				Plane plane;
+			};
+			std::vector<Stretch> stretches;
+			for (const auto& piece : area.In(std::min(p.x, q.x) - aroundX, std::min(p.y, q.y) - aroundY, std::max(p.x, q.x) + aroundX, std::max(p.y, q.y) + aroundY))
+			{
+				std::array<Plane, 6> planes{Plane{{0, 0, 1}, area.surface, area.surfaceMaterial}, Plane{{0, 0, -1}, -area.bottom, area.surfaceMaterial}};
+				std::size_t count = 2;
+				for (std::size_t i = 0; i < piece.size(); ++i)
+				{
+					const auto &a = piece[i], &b = piece[(i + 1) % piece.size()];
+					const double x = b[1] - a[1], y = a[0] - b[0], length = std::hypot(x, y);
+					if (length > 0.0)
+						planes[count++] = {{x / length, y / length, 0}, (x * a[0] + y * a[1]) / length, area.surfaceMaterial};
+				}
+				TraceResult alone;
+				BrushClip clip(sweep, alone);
+				if (!std::all_of(planes.begin(), planes.begin() + static_cast<std::ptrdiff_t>(count), [&](const Plane& plane) { return clip.Add(plane.normal, plane.distance); }))
+					continue;
+				if (!clip.StartsOut())
+					stretches.push_back({NeverUpdated, clip.Leave(), false, clip.EndsOut(), {}});
+				else if (clip.Enter() < clip.Leave() && clip.Enter() > NeverUpdated)
+					stretches.push_back({std::max(clip.Enter(), 0.0), clip.Leave(), true, clip.EndsOut(), planes[clip.Entered()]});
+			}
+			std::ranges::sort(stretches, {}, &Stretch::enter);
+
+			auto next = stretches.begin();
+			if (next != stretches.end() && !next->startsOut)
+			{
+				double left = 0.0;
+				bool endsOut = true;
+				for (; next != stretches.end() && next->enter <= left; ++next)
+				{
+					left = std::max(left, next->leave);
+					endsOut = endsOut && next->endsOut;
+				}
+				trace.startSolid = true;
+				trace.contents = area.contents;
+				if (!endsOut)
+				{
+					trace.allSolid = true;
+					trace.fraction = 0.0;
+					trace.fractionLeftSolid = 1.0;
+					return;
+				}
+				if (left > trace.fractionLeftSolid)
+				{
+					trace.fractionLeftSolid = left;
+					if (trace.fraction <= left)
+					{
+						trace.fraction = 1.0;
+						trace.material = gmxmap::NoIndex;
+					}
+				}
+			}
+			if (next != stretches.end() && next->enter < trace.fraction)
+			{
+				trace.fraction = next->enter;
+				trace.normal = next->plane.normal;
+				trace.distance = next->plane.distance;
+				trace.contents = area.contents;
+				trace.material = next->plane.material;
+			}
+		}
+
 		void TraceSeas(const Level& level, const Sweep& sweep, std::uint32_t mask, TraceResult& trace)
 		{
-			for (const auto& sea : level.seas)
+			for (const auto& sea : level.liquids)
 			{
 				if (!(sea.contents & mask) || trace.allSolid)
 					continue;
 				partition::Bounds box{{sea.areaMin[0], sea.areaMin[1], sea.bottom}, {sea.areaMax[0], sea.areaMax[1], sea.surface}};
 				if (!Overlap(box, sweep.bounds))
 					continue;
+				if (!sea.Whole())
+				{
+					TraceArea(sea, sweep, trace);
+					continue;
+				}
 				std::array<Plane, 6> planes{
 					Plane{{0, 0, 1}, sea.surface, sea.surfaceMaterial},
 					Plane{{0, 0, -1}, -sea.bottom, sea.surfaceMaterial},
@@ -1076,10 +1171,9 @@ namespace gmx::level
 		}
 		if (!(contents & gmxmap::ContentsSolid))
 		{
-			for (const auto& sea : level.seas)
+			for (const auto& sea : level.liquids)
 			{
-				if (point.x >= sea.areaMin[0] && point.x <= sea.areaMax[0] && point.y >= sea.areaMin[1] && point.y <= sea.areaMax[1] &&
-					point.z >= sea.bottom && point.z <= sea.surface)
+				if (point.z >= sea.bottom && point.z <= sea.surface && sea.Inside(point.x, point.y))
 					contents |= sea.contents;
 			}
 		}

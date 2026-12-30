@@ -123,8 +123,6 @@ struct Out
 	float3 place : TEXCOORD0;
 };
 
-static const int PIECES = 8;
-
 // dx9.slang's dx9_bent, of a place's way across, up and ahead in the view
 float3 Bent( float3 v )
 {
@@ -143,14 +141,20 @@ float3 Bent( float3 v )
 	return view_bend[1].xyz * d.x + view_bend[2].xyz * d.y + view_bend[0].xyz * d.z;
 }
 
-Out main( uint vertex : SV_VertexID, [[vk::location( 0 )]] float4 square : TEXCOORD0, [[vk::location( 1 )]] float height : TEXCOORD1 )
+// Exact at its other end as well, where the next piece starts
+float2 Between( float2 a, float2 b, float share )
 {
-	const int corner = int( vertex % 6 ), piece = int( vertex / 6 );
-	const float2 from = float2( piece % PIECES, piece / PIECES );
-	const float2 share = ( from + float2( corner == 1 || corner == 2 || corner == 4 ? 1.0 : 0.0, corner == 2 || corner == 4 || corner == 5 ? 1.0 : 0.0 ) ) / float( PIECES );
+	return share == 1.0 ? b : a + ( b - a ) * share;
+}
+
+// ends: the corners at its lower end, then at its upper one from the same side on. more: its height, and in how many parts it is each way
+Out main( uint vertex : SV_VertexID, [[vk::location( 0 )]] float4 corners01 : TEXCOORD0, [[vk::location( 1 )]] float4 corners23 : TEXCOORD1, [[vk::location( 2 )]] float2 more : TEXCOORD2 )
+{
+	const int corner = int( vertex % 6 ), part = int( vertex / 6 ), parts = int( more.y );
+	const float2 from = float2( part % parts, part / parts );
+	const float2 share = ( from + float2( corner == 1 || corner == 2 || corner == 4 ? 1.0 : 0.0, corner == 2 || corner == 4 || corner == 5 ? 1.0 : 0.0 ) ) / float( parts );
 	Out o;
-	// not lerp: its other end isn't exact, and the next square starts there
-	o.place = float3( share.x == 1.0 ? square.z : square.x + ( square.z - square.x ) * share.x, share.y == 1.0 ? square.w : square.y + ( square.w - square.y ) * share.y, height );
+	o.place = float3( Between( Between( corners01.xy, corners01.zw, share.x ), Between( corners23.zw, corners23.xy, share.x ), share.y ), more.x );
 	const float3 v = Bent( float3( dot( view_across.xyz, o.place ), dot( view_up.xyz, o.place ), dot( view_ahead.xyz, o.place ) ) );
 	o.at = float4( v.xy / float2( view_across.w, view_up.w ) - view_middle.xy * v.z, view_depthRow.x * v.z + view_depthRow.y, v.z );
 	return o;

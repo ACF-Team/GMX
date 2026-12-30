@@ -10,6 +10,7 @@
 #include <cstring>
 #include <fstream>
 #include <iterator>
+#include <random>
 #include <string>
 #include <tuple>
 #include <vector>
@@ -134,6 +135,91 @@ TEST(LevelTrace, TheSeaIsWaterAboveTheGround)
 	ASSERT_LT(hit.fraction, 1.0);
 	EXPECT_NEAR(-100.0 * hit.fraction, -50.0, 0.1);
 	EXPECT_EQ(hit.contents, gmxmap::ContentsWater);
+}
+
+namespace
+{
+	gmxmap::Sea Shallow()
+	{
+		gmxmap::Sea sea{};
+		sea.surface = 500.0;
+		sea.bottom = 300.0;
+		sea.areaMin[0] = sea.areaMin[1] = -400.0;
+		sea.areaMax[0] = sea.areaMax[1] = 400.0;
+		sea.surfaceMaterial = 0;
+		sea.undersideMaterial = gmxmap::NoIndex;
+		sea.contents = gmxmap::ContentsWater;
+		return sea;
+	}
+}
+
+TEST(LevelTrace, OutlinedLiquidsAreOneBody)
+{
+	// the same square as a box, and from an outline that's cut into many pieces
+	auto box = MakeLevel(), outlined = MakeLevel();
+	ASSERT_TRUE(box && outlined);
+	gmx::liquid::Area::Ring ring;
+	for (int side = 0; side < 4; ++side)
+	{
+		for (double along : {-400.0, -270.0, -11.0, 3.5, 150.0, 262.0})
+		{
+			const double x = side % 2 ? 400.0 : along, y = side % 2 ? along : -400.0;
+			ring.push_back(side < 2 ? std::array<double, 2>{x, y} : std::array<double, 2>{-x, -y});
+		}
+	}
+	box->liquids = {gmx::liquid::Area(Shallow())};
+	outlined->liquids = {gmx::liquid::Area(Shallow(), {ring})};
+	ASSERT_FALSE(outlined->liquids[0].Whole());
+
+	std::mt19937 random(7);
+	std::uniform_real_distribution<double> across(-700.0, 700.0), up(200.0, 600.0), size(0.0, 40.0);
+	int hits = 0, inside = 0, all = 0;
+	for (int i = 0; i < 20000; ++i)
+	{
+		const gmx::math::Vector3d start{across(random), across(random), up(random)}, end{across(random), across(random), up(random)};
+		const auto extents = i % 2 ? gmx::math::Vector3d{size(random), size(random), size(random)} : gmx::math::Vector3d{};
+		const auto a = gmx::level::Trace(*box, start, end - start, extents, gmxmap::ContentsWater);
+		const auto b = gmx::level::Trace(*outlined, start, end - start, extents, gmxmap::ContentsWater);
+		ASSERT_NEAR(a.fraction, b.fraction, 1e-9) << i;
+		ASSERT_NEAR(a.fractionLeftSolid, b.fractionLeftSolid, 1e-9) << i;
+		ASSERT_EQ(a.startSolid, b.startSolid) << i;
+		ASSERT_EQ(a.allSolid, b.allSolid) << i;
+		ASSERT_EQ(a.contents, b.contents) << i;
+		ASSERT_EQ(a.material, b.material) << i;
+		ASSERT_NEAR(a.normal.x, b.normal.x, 1e-12) << i;
+		ASSERT_NEAR(a.normal.y, b.normal.y, 1e-12) << i;
+		ASSERT_NEAR(a.normal.z, b.normal.z, 1e-12) << i;
+		ASSERT_EQ(gmx::level::PointContents(*box, start), gmx::level::PointContents(*outlined, start)) << i;
+		hits += a.fraction < 1.0 && !a.startSolid;
+		inside += a.startSolid;
+		all += a.allSolid;
+	}
+	EXPECT_GT(hits, 1000);
+	EXPECT_GT(inside, 1000);
+	EXPECT_GT(all, 500);
+}
+
+TEST(LevelTrace, AnIslandIsntInTheLiquid)
+{
+	auto level = MakeLevel();
+	ASSERT_TRUE(level);
+	const gmx::liquid::Area::Ring shore{{-400, -400}, {400, -400}, {400, 400}, {-400, 400}}, island{{-100, -100}, {0, 120}, {100, -100}};
+	level->liquids = {gmx::liquid::Area(Shallow(), {shore, island})};
+	EXPECT_EQ(gmx::level::PointContents(*level, {-300, 0, 400}), gmxmap::ContentsWater);
+	EXPECT_EQ(gmx::level::PointContents(*level, {0, 0, 400}), 0u);
+	EXPECT_EQ(gmx::level::PointContents(*level, {0, 0, 600}), 0u);
+	// from over the island into the water beside it
+	const auto out = gmx::level::Trace(*level, {0, -50, 400}, {-300, 0, 0}, {}, gmxmap::ContentsWater);
+	EXPECT_FALSE(out.startSolid);
+	EXPECT_NEAR(-300.0 * out.fraction, -100.0 + 50.0 * 100.0 / 220.0, 0.1);
+	EXPECT_GT(out.normal.x, 0.9);
+	// from the water over the island into the water again
+	const auto over = gmx::level::Trace(*level, {-300, -50, 400}, {600, 0, 0}, {}, gmxmap::ContentsWater);
+	EXPECT_TRUE(over.startSolid);
+	EXPECT_FALSE(over.allSolid);
+	EXPECT_NEAR(-300.0 + 600.0 * over.fractionLeftSolid, -100.0 + 50.0 * 100.0 / 220.0, 0.1);
+	EXPECT_NEAR(-300.0 + 600.0 * over.fraction, 100.0 - 50.0 * 100.0 / 220.0, 0.1);
+	EXPECT_FALSE(gmx::level::Trace(*level, {0, 0, 600}, {0, 0, -250}, {}, gmxmap::ContentsWater).fraction < 1.0);
 }
 
 TEST(LevelTrace, PointInsideTheCubeIsSolid)

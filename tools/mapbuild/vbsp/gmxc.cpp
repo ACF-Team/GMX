@@ -14,6 +14,7 @@
 #include "gmxbsplib.h"
 #include "gmxc_triangles.h"
 #include "gmxc_heightmaps.h"
+#include "gmxc_liquids.h"
 #include "gmxc_curves.h"
 #include "gmxc_buildings.h"
 #include "gmxc_source.h"
@@ -340,7 +341,8 @@ namespace
 			const char *shader = GetMaterialShaderName( handle );
 			if ( Equals( shader, "Lightmapped_4WayBlend" ) )
 				material.flags |= gmxmap::MaterialFourWayBlend;
-			if ( Equals( shader, "Water" ) )
+			// the one it falls back to: Water_DX90
+			if ( !V_strnicmp( shader, "Water", 5 ) )
 				material.flags |= gmxmap::MaterialWater;
 			if ( True( GetMaterialVar( handle, "$translucent" ) ) )
 				material.flags |= gmxmap::MaterialTranslucent;
@@ -559,6 +561,15 @@ namespace
 			tile.solid = true;
 	}
 
+	/// MATERIALS' index of a water material's $bottommaterial, or none
+	std::uint32_t BottomOf( const std::string &name )
+	{
+		bool exists = false;
+		MaterialSystemMaterial_t handle = FindMaterial( NormalizedPath( name.c_str() ).c_str(), &exists, false );
+		const char *bottom = exists ? GetMaterialVar( handle, "$bottommaterial" ) : nullptr;
+		return bottom && *bottom ? MaterialOf( bottom ).index : gmxmap::NoIndex;
+	}
+
 	/// A water brush that's a box as a sea: its top face's material, and that material's $bottommaterial seen from under it.
 	/// False for any other brush
 	bool CollectWaterBox( mapbrush_t *b )
@@ -594,12 +605,7 @@ namespace
 			sea.areaMax[axis] = b->maxs[axis];
 		}
 		sea.surfaceMaterial = MaterialOf( top ).index;
-		sea.undersideMaterial = gmxmap::NoIndex;
-		bool exists = false;
-		MaterialSystemMaterial_t handle = FindMaterial( NormalizedPath( top ).c_str(), &exists, false );
-		const char *bottom = exists ? GetMaterialVar( handle, "$bottommaterial" ) : nullptr;
-		if ( bottom && *bottom )
-			sea.undersideMaterial = MaterialOf( bottom ).index;
+		sea.undersideMaterial = BottomOf( top );
 		sea.contents = ( b->contents & CONTENTS_SLIME ) ? CONTENTS_SLIME : CONTENTS_WATER;
 		g_Builder->waterBoxes.push_back( sea );
 		return true;
@@ -2666,8 +2672,16 @@ namespace
 		int bakedCurves = 0;
 		// the heightmaps first: read, they're smaller than in the file's objects
 		GmxcLoadHeightmaps( g_szInput );
+		GmxcTakeLiquids( objects, []( const std::string &name, GmxcLiquidMaterial &out ) {
+			const int contents = textureref[FindMiptex( NormalizedPath( name.c_str() ).c_str() )].contents & ( CONTENTS_WATER | CONTENTS_SLIME );
+			if ( !contents )
+				return false;
+			out = { MaterialOf( name ).index, BottomOf( name ), contents & CONTENTS_SLIME ? (std::uint32_t)CONTENTS_SLIME : (std::uint32_t)CONTENTS_WATER };
+			return true;
+		} );
 		GmxcResolveCurves( objects );
 		GmxcShapeHeightmaps( g_szInput );
+		GmxcGroundLiquids();
 		for ( const hammermesh::MeshFoliage &plants : foliage )
 			AddFoliage( plants );
 		std::vector<hammermesh::MeshFoliage>().swap( foliage );
@@ -3688,6 +3702,7 @@ void GmxcWrite()
 		gmxrecipes::Writer writer( [&]( const std::string &text ) { return builder.strings.Add( text ); }, g_bGMXFast ? 1 : 9 );
 		sweeps = GmxcTakeSweeps( writer );
 		GmxcWriteBuildings( writer, sweeps );
+		GmxcWriteLiquids( writer );
 		gmxrecipes::Lumps recipes = writer.Take();
 		const std::pair<int, gmxmap::Bytes *> parts[] = { { gmxmap::RecipesLump, &recipes.recipes }, { gmxmap::RecipeTextLump, &recipes.text },
 			{ gmxmap::RecipeListsLump, &recipes.lists }, { gmxmap::RecipeCellsLump, &recipes.cells }, { gmxmap::RecipeDataLump, &recipes.data } };

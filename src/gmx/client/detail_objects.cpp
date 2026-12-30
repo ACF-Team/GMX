@@ -412,9 +412,9 @@ namespace gmx::client
 
 		bool UnderSea(const level::Level& level, double x, double y, double z)
 		{
-			for (const auto& sea : level.seas)
+			for (const auto& water : level.liquids)
 			{
-				if (x >= sea.areaMin[0] && x <= sea.areaMax[0] && y >= sea.areaMin[1] && y <= sea.areaMax[1] && z < sea.surface)
+				if (z < water.surface && water.Inside(x, y))
 					return true;
 			}
 			return false;

@@ -274,7 +274,7 @@ namespace gmx::vphysics
 			std::vector<Retired> retired;
 			/// The seas' water, made a SeaPiece square at a time as something comes near (SeasAround): each sea cut to
 			/// around what the map has, and the squares made of each so far
-			std::vector<gmxmap::Sea> seas;
+			std::vector<liquid::Area> seas;
 			std::set<std::tuple<std::size_t, std::int64_t, std::int64_t>> seaPieces;
 			int waterSurface = 0;
 			/// The InstancePiece squares whose solid instances are placements
@@ -492,6 +492,29 @@ namespace gmx::vphysics
 			return longest <= 0.0 || squared(cross) < Thinnest * Thinnest * longest;
 		}
 
+		/// Pieces of an area from 0 up to height, around x and y
+		void* PiecesCollide(void* collision, const std::vector<liquid::Piece>& pieces, double x, double y, double height)
+		{
+			const auto& slots = *KnownSlots();
+			std::vector<void*> convexes;
+			for (const auto& piece : pieces)
+			{
+				Vector3f points[8];
+				Vector3f* pointers[8];
+				for (std::size_t i = 0; i < 8; ++i)
+				{
+					points[i] = {static_cast<float>(piece[i % 4][0] - x), static_cast<float>(piece[i % 4][1] - y), i < 4 ? 0.0f : static_cast<float>(height)};
+					pointers[i] = &points[i];
+				}
+				// one that's too thin has none
+				if (auto* convex = Virtual<void* (*)(void*, Vector3f**, int)>(collision, slots.convexFromVerts)(collision, pointers, 8))
+					convexes.push_back(convex);
+			}
+			if (convexes.empty())
+				return nullptr;
+			return Virtual<void* (*)(void*, void**, int)>(collision, slots.convertConvexToCollide)(collision, convexes.data(), static_cast<int>(convexes.size()));
+		}
+
 		void* ChunkCollide(void* collision, const level::Level& level, const level::Chunk& chunk, const math::Vector3d& corner,
 			std::size_t& cost)
 		{
@@ -705,7 +728,7 @@ namespace gmx::vphysics
 			placement.object = object;
 			if (placement.sea < 0)
 				return;
-			const auto& sea = state.level->seas[static_cast<std::size_t>(placement.sea)];
+			const auto& sea = state.level->liquids[static_cast<std::size_t>(placement.sea)];
 			alignas(16) std::byte fluid[FluidSize]{};
 			// vphysics keeps the plane against the object, worked out in float: far out both relative to it
 			std::optional<engine::QueryFrame> frame;
@@ -886,7 +909,7 @@ namespace gmx::vphysics
 				auto bounds = level.BoundsOf(tile);
 				grow(bounds.min.x, bounds.min.y, bounds.max.x, bounds.max.y);
 			}
-			for (auto sea : level.seas)
+			for (auto sea : level.liquids)
 			{
 				sea.areaMin[0] = std::max(sea.areaMin[0], extentMin[0] - SeaPiece);
 				sea.areaMin[1] = std::max(sea.areaMin[1], extentMin[1] - SeaPiece);
@@ -896,7 +919,7 @@ namespace gmx::vphysics
 					sea.surface = sea.bottom = 0.0;
 				state.seas.push_back(sea);
 			}
-			return static_cast<int>(level.seas.size());
+			return static_cast<int>(level.liquids.size());
 		}
 
 		/// The seas' water over a box seen from above, where it isn't made yet: a box of water from a sea's bottom to its
@@ -945,10 +968,19 @@ namespace gmx::vphysics
 							Log::Warning("map {}: its seas need more than {} boxes, the rest has no water physics", level.name, MaxSeaBoxes);
 							return made;
 						}
+						const auto pieces = sea.In(x0, y0, x1, y1);
+						if (pieces.empty())
+							continue;
 						double halfX = (x1 - x0) * 0.5, halfY = (y1 - y0) * 0.5;
-						Vector3f mins{static_cast<float>(-halfX), static_cast<float>(-halfY), 0.0f};
-						Vector3f maxs{static_cast<float>(halfX), static_cast<float>(halfY), static_cast<float>(sea.surface - sea.bottom)};
-						auto* collide = Virtual<void* (*)(void*, const Vector3f*, const Vector3f*)>(collision, PhysicsSlots().bBoxToCollide)(collision, &mins, &maxs);
+						void* collide = nullptr;
+						if (sea.Over(x0, y0, x1, y1) == liquid::Area::Cover::All)
+						{
+							Vector3f mins{static_cast<float>(-halfX), static_cast<float>(-halfY), 0.0f};
+							Vector3f maxs{static_cast<float>(halfX), static_cast<float>(halfY), static_cast<float>(sea.surface - sea.bottom)};
+							collide = Virtual<void* (*)(void*, const Vector3f*, const Vector3f*)>(collision, PhysicsSlots().bBoxToCollide)(collision, &mins, &maxs);
+						}
+						else
+							collide = PiecesCollide(collision, pieces, x0 + halfX, y0 + halfY, sea.surface - sea.bottom);
 						if (!collide)
 							continue;
 						auto& placement = Add(state, state.waterSurface, std::nullopt, {x0 + halfX, y0 + halfY, sea.bottom}, x0, y0, x1, y1, "gmx sea");

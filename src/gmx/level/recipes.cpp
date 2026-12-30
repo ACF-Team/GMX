@@ -3,26 +3,37 @@
 #include "gmx/log.h"
 
 #include <algorithm>
+#include <iterator>
 
 namespace gmx::level
 {
-	bool Recipes::Load(Lumps lumps, const std::vector<std::string>& strings, std::uint32_t materials, std::string& error)
+	bool Recipes::Load(Lumps lumps, const std::vector<std::string>& strings, const std::vector<gmxmap::Material>& materials, std::string& error)
 	{
+		const auto count = static_cast<std::uint32_t>(materials.size());
 		std::vector<gmxrecipes::Recipe> recipes;
-		if (!gmxrecipes::Read(lumps.recipes, lumps.text, lumps.lists, lumps.cells, strings, materials, lumps.read, recipes, error))
+		if (!gmxrecipes::Read(lumps.recipes, lumps.text, lumps.lists, lumps.cells, strings, count, lumps.read, recipes, error))
 			return false;
 		recipes_.clear();
 		materials_.clear();
 		for (auto& recipe : recipes)
 		{
-			One& one = recipes_.emplace_back(std::make_unique<recipe::Builder>(std::move(recipe), materials), std::make_unique<std::atomic<bool>>(false));
-			materials_.insert(materials_.end(), one.builder->Materials().begin(), one.builder->Materials().end());
+			One& one = recipes_.emplace_back(std::make_unique<recipe::Builder>(std::move(recipe), count), std::make_unique<std::atomic<bool>>(false));
+			std::ranges::copy_if(one.builder->Materials(), std::back_inserter(materials_), [&](std::uint32_t m) { return !(materials[m].flags & gmxmap::MaterialWater); });
 		}
 		std::ranges::sort(materials_);
 		materials_.erase(std::ranges::unique(materials_).begin(), materials_.end());
 		cells_ = std::move(lumps.cells);
 		read_ = std::move(lumps.read);
 		return true;
+	}
+
+	void Recipes::Whole(recipe::Liquids& out) const
+	{
+		for (const auto& one : recipes_)
+		{
+			if (std::string error; !one.builder->Whole(out, error))
+				Log::Warning("recipe {}: nothing made for the whole map: {}", one.builder->Name(), error);
+		}
 	}
 
 	std::vector<std::tuple<std::uint32_t, std::int32_t, std::int32_t>> Recipes::FarSquares() const

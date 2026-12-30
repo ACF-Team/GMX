@@ -45,6 +45,15 @@ namespace gmx::recipe
 		SurfaceOther,
 	};
 
+	/// lua/liquid.lua: lakes and seas
+	gmxrecipes::Recipe LiquidRecipe();
+	enum LiquidShared
+	{
+		LiquidBodies,
+		LiquidRings,
+		LiquidCorners,
+	};
+
 	/// lua/panel.lua: rectangles on planes, never solid
 	gmxrecipes::Recipe PanelRecipe();
 	enum PanelLists

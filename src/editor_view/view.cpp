@@ -570,7 +570,7 @@ namespace gmx::editor_view
 				++taken_;
 				// meshes are drawn without one too
 				host_.level = next.level ? next.level : LitLevel("");
-				for (const auto& sea : host_.level->seas)
+				for (const auto& sea : host_.level->liquids)
 				{
 					for (const auto material : {sea.surfaceMaterial, sea.undersideMaterial})
 						MakeWaterCheap(host_.level->MaterialName(material));

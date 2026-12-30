@@ -340,10 +340,11 @@ struct GmxWaterLook
 };
 static_assert( offsetof( GmxWaterLook, textures ) == GMX_WATER_NUMBERS * 16, "water.hlsl's Material" );
 
-// A rectangle of its surface, from the origin of the view's matrix
-struct GmxWaterSquare
+// A level piece of its surface with four corners, anticlockwise from above, from the origin of the view's matrix. A triangle
+// has its last one twice
+struct GmxWaterPiece
 {
-	float min[2], max[2];
+	float corners[4][2];
 	float height;
 	int look;
 };
@@ -352,8 +353,8 @@ struct GmxWater
 {
 	const GmxWaterLook *looks;
 	int lookCount;
-	const GmxWaterSquare *squares;	// what's nearer to the eye after what's behind it
-	int squareCount;
+	const GmxWaterPiece *pieces;	// what's nearer to the eye after what's behind it
+	int pieceCount;
 	double origin[3];			// the view's matrix has it there in the world
 	double time;				// in seconds
 	bool mirrorsScreen;			// or the sky alone

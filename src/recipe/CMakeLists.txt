@@ -1,6 +1,6 @@
 # Recipes: Lua that makes things of curves, meshes and points. The scripts in lua/ are built into the library
 set(embedded ${CMAKE_CURRENT_BINARY_DIR}/generated/recipe/embedded.h)
-set(scripts core decide junctions merges crossings build building surface panel)
+set(scripts core decide junctions merges crossings build building surface panel liquid)
 set(scriptFiles)
 foreach(script IN LISTS scripts)
 	list(APPEND scriptFiles ${CMAKE_CURRENT_SOURCE_DIR}/lua/${script}.lua)

@@ -534,7 +534,7 @@ namespace gmx::client
 			void* material = nullptr;
 			double surface = 0.0;
 			/// What it covers, for GMX's own drawing of it (client/water.h)
-			std::vector<Square> squares;
+			std::vector<liquid::Piece> pieces;
 			/// Seen from under the surface, with the sea's underside material
 			bool underside = false;
 		};
@@ -1507,10 +1507,10 @@ namespace gmx::client
 		/// World units a sea's texture's texel spans, Hammer's default scale
 		constexpr double SeaTexelSize = 0.25;
 
-		/// Whether a sea's surface is over a square of ground that's lowest at low
-		bool SeaOver(const gmxmap::Sea& sea, double x0, double y0, double x1, double y1, double low)
+		/// Whether water's surface is over a square of ground that's lowest at low
+		bool SeaOver(const liquid::Area& sea, double x0, double y0, double x1, double y1, double low)
 		{
-			return low < sea.surface && sea.areaMin[0] < x1 && sea.areaMax[0] > x0 && sea.areaMin[1] < y1 && sea.areaMax[1] > y0;
+			return low < sea.surface && sea.Over(x0, y0, x1, y1) != liquid::Area::Cover::None;
 		}
 
 		/// Ground meshes made a frame at most, and for how long, and kept at most besides the kept levels' meshes
@@ -2229,7 +2229,7 @@ namespace gmx::client
 					node.corner = heightmap.Point(gx0, gy0, 0.0);
 					node.size = static_cast<double>(cells) * spacing * static_cast<double>(1ll << node.level);
 					// up to the surfaces of the seas over it, which show where the seabed is out of view
-					for (const auto& sea : level.seas)
+					for (const auto& sea : level.liquids)
 					{
 						if (SeaOver(sea, node.bounds.min.x, node.bounds.min.y, node.bounds.max.x, node.bounds.max.y, node.bounds.min.z))
 							node.bounds.max.z = std::max(node.bounds.max.z, sea.surface);
@@ -2609,18 +2609,20 @@ namespace gmx::client
 						own = Without(own, *footprint);
 				}
 			}
-			for (const auto& sea : level.seas)
+			for (const auto& sea : level.liquids)
 			{
 				if (!SeaOver(sea, corner.x, corner.y, corner.x + sizeX, corner.y + sizeY, node.bounds.min.z))
 					continue;
-				std::vector<Square> squares;
+				std::vector<liquid::Piece> pieces;
 				for (const auto& s : own)
 				{
-					Square in{std::max(s.x0, sea.areaMin[0]), std::max(s.y0, sea.areaMin[1]), std::min(s.x1, sea.areaMax[0]), std::min(s.y1, sea.areaMax[1])};
-					if (in.x1 > in.x0 && in.y1 > in.y0)
-						squares.push_back(in);
+					const auto in = sea.In(s.x0, s.y0, s.x1, s.y1);
+					pieces.insert(pieces.end(), in.begin(), in.end());
 				}
-				if (squares.empty())
+				// as many as one mesh's indices reach
+				if (pieces.size() > 16384)
+					pieces.resize(16384);
+				if (pieces.empty())
 					continue;
 				for (bool underside : {false, true})
 				{
@@ -2636,10 +2638,10 @@ namespace gmx::client
 					double originV = std::floor(-corner.y / SeaTexelSize / textureHeight) * textureHeight;
 					std::vector<Vertex> vertices;
 					std::vector<std::uint16_t> indices;
-					for (const auto& s : squares)
+					for (const auto& piece : pieces)
 					{
 						auto first = static_cast<std::uint16_t>(vertices.size());
-						for (auto [x, y] : {std::pair{s.x0, s.y0}, {s.x1, s.y0}, {s.x1, s.y1}, {s.x0, s.y1}})
+						for (const auto& [x, y] : piece)
 						{
 							Vertex vertex;
 							vertex.position = (math::Vector3d{x, y, sea.surface} - node.corner).ToFloat();
@@ -2658,33 +2660,38 @@ namespace gmx::client
 					if (!mesh)
 						continue;
 					Virtual<void (*)(void*)>(material, layout.materialAddRefSlot)(material);
-					node.waters.push_back({mesh, material, sea.surface, squares, underside});
+					node.waters.push_back({mesh, material, sea.surface, pieces, underside});
 				}
 			}
 		}
 
-		/// Leaves the water over the nodes drawn in this view to DrawWater, for an eye over it. False for one that isn't
+		/// Whether it's one DrawWater draws, for an eye over it
+		bool LeftToWater(const State& state, const WaterMesh& water, const math::Vector3d& eye)
+		{
+			return !state.graphics->orthographic && !water.underside && eye.z >= water.surface && DrawsWater(water.material);
+		}
+
+		/// Leaves what it can of the water over the nodes drawn in this view to DrawWater. False when there's more
 		bool LeaveWaters(State& state, const math::Vector3d& frame, const math::Vector3d& eye)
 		{
-			if (state.graphics->orthographic)
-				return false;
-			std::vector<WaterSquare> squares;
+			std::vector<WaterPiece> pieces;
+			bool all = true;
 			const auto& ground = state.graphics->ground;
 			for (auto n : ground.watered)
 			{
 				for (const auto& water : ground.nodes[static_cast<std::size_t>(n)].waters)
 				{
-					if (eye.z < water.surface || (!water.underside && !DrawsWater(water.material)))
-						return false;
-					for (const auto& s : water.squares)
+					if (!LeftToWater(state, water, eye))
 					{
-						if (!water.underside)
-							squares.push_back({water.material, s.x0, s.y0, s.x1, s.y1, water.surface});
+						all = all && water.underside != (eye.z < water.surface);
+						continue;
 					}
+					for (const auto& piece : water.pieces)
+						pieces.push_back({water.material, piece, water.surface});
 				}
 			}
-			KeepWater(std::move(squares), frame);
-			return true;
+			KeepWater(std::move(pieces), frame);
+			return all;
 		}
 
 		/// The water over the nodes drawn in this view, the side the eye is on
@@ -2697,7 +2704,7 @@ namespace gmx::client
 				auto offset = node.corner - frame;
 				for (const auto& water : node.waters)
 				{
-					if (water.underside != (eye.z < water.surface))
+					if (water.underside != (eye.z < water.surface) || LeftToWater(state, water, eye))
 						continue;
 					Virtual<void (*)(void*, void*, void*)>(c, layout.bindSlot)(c, water.material, nullptr);
 					Virtual<void (*)(void*)>(c, layout.pushMatrixSlot)(c);
@@ -3538,7 +3545,7 @@ namespace gmx::client
 				math::Vector3d nearest{std::clamp(eye.x, box.min.x, box.max.x), std::clamp(eye.y, box.min.y, box.max.y), std::clamp(eye.z, box.min.z, box.max.z)};
 				bool split = node.level > 0 && math::Length(nearest - eye) < splitAt * node.size;
 				bool seen = false;
-				for (const auto& sea : level.seas)
+				for (const auto& sea : level.liquids)
 				{
 					if (!SeaOver(sea, box.min.x, box.min.y, box.max.x, box.max.y, box.min.z))
 						continue;
@@ -5048,11 +5055,10 @@ namespace gmx::client
 		const auto& level = *state.level;
 		auto at = eye + frame;
 		std::optional<SeenWater> best;
-		for (std::size_t i = 0; i < level.seas.size(); ++i)
+		for (std::size_t i = 0; i < level.liquids.size(); ++i)
 		{
-			const auto& sea = level.seas[i];
-			bool over = at.x >= sea.areaMin[0] && at.x <= sea.areaMax[0] && at.y >= sea.areaMin[1] && at.y <= sea.areaMax[1];
-			bool inside = over && at.z >= sea.bottom && at.z <= sea.surface && !level.UnderGround(at);
+			const auto& sea = level.liquids[i];
+			bool inside = at.z >= sea.bottom && at.z <= sea.surface && sea.Inside(at.x, at.y) && !level.UnderGround(at);
 			double dx = std::max({sea.areaMin[0] - at.x, 0.0, at.x - sea.areaMax[0]});
 			double dy = std::max({sea.areaMin[1] - at.y, 0.0, at.y - sea.areaMax[1]});
 			double dz = at.z - sea.surface;
@@ -5113,9 +5119,9 @@ namespace gmx::client
 	{
 		const auto& state = Current();
 		auto index = static_cast<std::size_t>(id - SeaWaterIds);
-		if (!state.level || id < SeaWaterIds || index >= state.level->seas.size())
+		if (!state.level || id < SeaWaterIds || index >= state.level->liquids.size())
 			return std::nullopt;
-		const auto& sea = state.level->seas[index];
+		const auto& sea = state.level->liquids[index];
 		return SeenWater{id, false, 0.0, sea.surface - frame.z, state.level->MaterialName(sea.surfaceMaterial)};
 	}
 
@@ -5123,12 +5129,11 @@ namespace gmx::client
 	{
 		const auto& state = Current();
 		auto index = static_cast<std::size_t>(id - SeaWaterIds);
-		if (!state.level || id < SeaWaterIds || index >= state.level->seas.size())
+		if (!state.level || id < SeaWaterIds || index >= state.level->liquids.size())
 			return false;
-		const auto& sea = state.level->seas[index];
+		const auto& sea = state.level->liquids[index];
 		auto lo = mins + frame, hi = maxs + frame;
-		return lo.x <= sea.areaMax[0] && hi.x >= sea.areaMin[0] && lo.y <= sea.areaMax[1] && hi.y >= sea.areaMin[1] && lo.z <= sea.surface &&
-			hi.z >= sea.bottom;
+		return lo.z <= sea.surface && hi.z >= sea.bottom && (sea.Over(lo.x, lo.y, hi.x, hi.y) != liquid::Area::Cover::None || sea.Inside((lo.x + hi.x) * 0.5, (lo.y + hi.y) * 0.5));
 	}
 
 	int MakeLivePlace(const math::Matrix3x4d& matrix)

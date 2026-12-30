@@ -32,6 +32,7 @@ namespace gmx::recipe
 		case Step::Faces: return Faces(*l[0], *l[1]);
 		case Step::Smooth: return Smooth(*l[0], *l[1]);
 		case Step::Mesh: return Mesh(*l[0], *l[1]);
+		case Step::LiquidAreas: return LiquidAreas(*l[0], *l[1], *l[2]);
 		}
 		return Fail("no such step");
 	}
@@ -629,5 +630,49 @@ namespace gmx::recipe
 				part->indices.push_back(base + static_cast<std::uint32_t>(c));
 		}
 		return triangles.count;
+	}
+
+	// bodies: material under contents sea height depth low high flow blend model. rings: body count. corners: x y
+	std::uint32_t BuildKit::LiquidAreas(const List& bodies, const List& rings, const List& corners)
+	{
+		if (!liquids)
+			return Fail("liquids are made for the whole map, in Whole");
+		constexpr double MostHeight = 1e11;
+		constexpr std::size_t MostBodies = 1000000;
+		if (liquids->bodies.size() + bodies.count > MostBodies || liquids->corners.size() + corners.count > MostVertices)
+			return Fail("too much liquid");
+		const auto bodyFirst = static_cast<std::uint32_t>(liquids->bodies.size()), cornerFirst = static_cast<std::uint32_t>(liquids->corners.size());
+		for (std::uint32_t i = 0; i < bodies.count; ++i)
+		{
+			const double* b = bodies.At(i);
+			std::size_t material, under, contents, sea, model;
+			if (!Index(b[0], -1.0, materials_ + 1ull, material) || !Index(b[1], -1.0, materials_ + 1ull, under) || !Index(b[2], 0.0, 1ull << 32, contents) ||
+				!Index(b[3], 0.0, 1ull << 31, sea) || !Index(b[10], 0.0, 1ull << 31, model))
+				return Fail("a liquid of no material, or that can't be");
+			for (int k = 4; k < 10; ++k)
+			{
+				if (!(std::abs(b[k]) < MostHeight))
+					return Fail("a liquid that's too far off");
+			}
+			liquids->bodies.push_back({static_cast<std::int32_t>(material) - 1, static_cast<std::int32_t>(under) - 1, static_cast<std::uint32_t>(contents), static_cast<std::uint32_t>(sea), b[4],
+				b[5], b[6], b[7], b[8], b[9], static_cast<std::uint32_t>(model)});
+		}
+		std::uint32_t first = 0;
+		for (std::uint32_t i = 0; i < rings.count; ++i)
+		{
+			std::size_t body, count;
+			if (!Index(rings.At(i)[0], 1.0, bodies.count, body) || !Index(rings.At(i)[1], 0.0, corners.count - first + 1ull, count))
+				return Fail("a ring of no liquid, or with more corners than there are");
+			liquids->rings.push_back({bodyFirst + static_cast<std::uint32_t>(body), cornerFirst + first, static_cast<std::uint32_t>(count)});
+			first += static_cast<std::uint32_t>(count);
+		}
+		for (std::uint32_t i = 0; i < corners.count; ++i)
+		{
+			const double* corner = corners.At(i);
+			if (!(std::abs(corner[0]) < MostHeight && std::abs(corner[1]) < MostHeight))
+				return Fail("a liquid that's too far off");
+			liquids->corners.push_back({corner[0], corner[1]});
+		}
+		return bodies.count;
 	}
 }

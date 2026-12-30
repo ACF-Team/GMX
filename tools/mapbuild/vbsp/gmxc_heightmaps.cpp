@@ -1005,6 +1005,25 @@ bool GmxcOnGround( const DVector &point )
 	return false;
 }
 
+bool GmxcLowestGround( const gmx::liquid::Area &area, double &height )
+{
+	height = 1e300;
+	for ( const Field &f : Fields() )
+	{
+		std::vector<double> lowest( f.pointsY, 1e300 );
+		curvegeometry::detail::ForEach( f.pointsY, 64, [&]( std::size_t j ) {
+			for ( std::uint32_t i = 0; i < f.pointsX; i++ )
+			{
+				const V3 p = f.LocalToWorld( f.PointLocal( i, (std::uint32_t)j, f.Height( i, (std::uint32_t)j ) ) );
+				if ( p.z < lowest[j] && area.Inside( p.x, p.y ) )
+					lowest[j] = p.z;
+			}
+		} );
+		height = std::min( height, *std::min_element( lowest.begin(), lowest.end() ) );
+	}
+	return height < 1e300;
+}
+
 void GmxcCompileHeightmaps( const char *pszSource, double tileSize, const std::function<std::uint32_t( const std::string & )> &materialIndex,
 	GmxcHeightmaps &out )
 {

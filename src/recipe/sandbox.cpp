@@ -126,6 +126,17 @@ namespace gmx::recipe
 		return functions;
 	}
 
+	const std::vector<Setting>& LiquidSettings()
+	{
+		static const std::vector<Setting> settings = {
+			{"width", 256.0, 1.0, 1e6},
+			{"depth", 128.0, 0.0, 1e5},
+			{"flow", 100.0, -1e5, 1e5},
+			{"downstream", 1.0, 0.0, 1.0},
+		};
+		return settings;
+	}
+
 	bool HasSetting(const std::string& key)
 	{
 		static const std::vector<std::string> keys = [] {
@@ -133,6 +144,8 @@ namespace gmx::recipe
 			std::vector<std::string> all;
 			for (const Setting& setting : SettingsOf(JunctionScripts(), error))
 				all.push_back(JunctionScripts().front().name + "." + setting.name);
+			for (const Setting& setting : LiquidSettings())
+				all.push_back("liquid." + setting.name);
 			return all;
 		}();
 		return std::ranges::find(keys, key) != keys.end();

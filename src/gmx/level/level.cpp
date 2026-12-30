@@ -321,10 +321,37 @@ namespace gmx::level
 		return Load(std::move(name), std::move(entities), source, range, use);
 	}
 
+	namespace
+	{
+		void AddLiquids(Level& level, const recipe::Liquids& liquids)
+		{
+			std::vector<std::vector<liquid::Area::Ring>> rings(liquids.bodies.size());
+			for (const auto& ring : liquids.rings)
+			{
+				const auto first = liquids.corners.begin() + ring.cornerFirst;
+				rings[ring.body].emplace_back(first, first + ring.cornerCount);
+			}
+			for (std::size_t b = 0; b < liquids.bodies.size(); ++b)
+			{
+				const auto& body = liquids.bodies[b];
+				if (rings[b].empty() || body.sea)
+					continue;
+				gmxmap::Sea sea{};
+				sea.surface = body.height;
+				sea.bottom = body.height - body.depth;
+				sea.surfaceMaterial = body.material < 0 ? gmxmap::NoIndex : static_cast<std::uint32_t>(body.material);
+				sea.undersideMaterial = body.under < 0 ? gmxmap::NoIndex : static_cast<std::uint32_t>(body.under);
+				sea.contents = body.contents;
+				level.liquids.emplace_back(sea, rings[b]);
+			}
+		}
+	}
+
 	std::expected<std::shared_ptr<Level>, std::string> Level::Load(std::string name, std::string entities, const LumpSource& source,
 		LightRange range, VertexUse use, const StretchSource& stretches)
 	{
 		auto level = std::make_shared<Level>();
+		std::vector<gmxmap::Sea> seas;
 		level->name = std::move(name);
 		level->entities = std::move(entities);
 		Lumps map(source);
@@ -351,10 +378,10 @@ namespace gmx::level
 			!Read(map, gmxmap::MeshesLump, level->meshes, error) || !Read(map, gmxmap::ModelsLump, level->models, error) ||
 			!Read(map, gmxmap::ModelMeshesLump, level->modelMeshes, error) || !Read(map, gmxmap::HullsLump, level->hulls, error) ||
 			!Read(map, gmxmap::PiecesLump, level->pieces, error) || !Read(map, gmxmap::InstancesLump, level->instances, error) ||
-			!Read(map, gmxmap::SeasLump, level->seas, error) || !Read(map, gmxmap::LodNodesLump, level->lodNodes, error) ||
+			!Read(map, gmxmap::SeasLump, seas, error) || !Read(map, gmxmap::LodNodesLump, level->lodNodes, error) ||
 			!Read(map, gmxmap::LodMeshesLump, level->lodMeshes, error))
 			return std::unexpected(error);
-		if (level->tiles.size() != world.tileCount || level->seas.size() != world.seaCount)
+		if (level->tiles.size() != world.tileCount || seas.size() != world.seaCount)
 			return std::unexpected("its counts don't match WORLD's");
 		gmxsweep::Data sweeps;
 		if (!Read(map, gmxmap::SweepProfilesLump, sweeps.profiles, error) || !Read(map, gmxmap::SweepSectionsLump, sweeps.sections, error) ||
@@ -399,9 +426,14 @@ namespace gmx::level
 			if (plant.model >= level->foliageModels.size())
 				return std::unexpected("a plant's model is past FOLIAGE_MODELS");
 		}
-		if (!level->sweeps.recipes.Load(std::move(recipes), level->strings, static_cast<std::uint32_t>(level->materials.size()), error) ||
+		if (!level->sweeps.recipes.Load(std::move(recipes), level->strings, level->materials, error) ||
 			!level->sweeps.Load(std::move(sweeps), level->materials.size(), error))
 			return std::unexpected(error);
+		for (const auto& sea : seas)
+			level->liquids.emplace_back(sea);
+		recipe::Liquids liquids;
+		level->sweeps.recipes.Whole(liquids);
+		AddLiquids(*level, liquids);
 
 		// VERTICES and INDICES stay as the map has them until what's kept of them is made
 		const auto* vertexData = map.Get(gmxmap::VerticesLump, error);
@@ -1285,10 +1317,9 @@ namespace gmx::level
 	bool Submerged(const Level& level, const Chunk& chunk, double depth)
 	{
 		const auto& b = chunk.bounds;
-		for (const auto& sea : level.seas)
+		for (const auto& area : level.liquids)
 		{
-			if (sea.areaMin[0] <= b.min.x && sea.areaMin[1] <= b.min.y && sea.areaMax[0] >= b.max.x && sea.areaMax[1] >= b.max.y &&
-				b.max.z < sea.surface - depth)
+			if (b.max.z < area.surface - depth && area.Over(b.min.x, b.min.y, b.max.x, b.max.y) == liquid::Area::Cover::All)
 				return true;
 		}
 		return false;

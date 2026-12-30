@@ -4,6 +4,8 @@
 
 #include "gmxmaplib.h"
 
+#include "gmx/liquid/area.h"
+
 #include <cstdint>
 #include <functional>
 #include <string>
@@ -46,6 +48,8 @@ bool GmxcOnGround( const class DVector &point );
 double GmxcGroundMoved( const class DVector &point );
 /// How high the ground is at x and y once curves have moved it. False without any
 bool GmxcGroundAt( double x, double y, double &height );
+/// The lowest there is of it in an area. False without any
+bool GmxcLowestGround( const gmx::liquid::Area &area, double &height );
 
 /// The heightmaps compiled. materialIndex gives MATERIALS' index of a name
 void GmxcCompileHeightmaps( const char *pszSource, double tileSize, const std::function<std::uint32_t( const std::string & )> &materialIndex,

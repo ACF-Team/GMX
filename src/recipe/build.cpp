@@ -118,6 +118,23 @@ namespace gmx::recipe
 				seconds, error);
 		}
 
+		bool Whole(double seconds, Liquids& out, std::string& error)
+		{
+			kit_.LetGo();
+			kit_.liquids = &out;
+			const bool made = state_->Call(
+				[&](lua_State* L) {
+					PushNames(L, recipe_.shared);
+					lua_createtable(L, 0, 0);
+					lua_pushnumber(L, -1.0);
+					lua_pushnumber(L, 0.0);
+					return 4;
+				},
+				seconds, error);
+			kit_.liquids = nullptr;
+			return made;
+		}
+
 	private:
 		const gmxrecipes::Recipe& recipe_;
 		BuildKit kit_;
@@ -164,6 +181,32 @@ namespace gmx::recipe
 		}
 		auto worker = std::make_unique<Worker>(recipe_, materials_, limits);
 		return worker->Start(limits, error) ? std::move(worker) : nullptr;
+	}
+
+	bool Builder::Whole(Liquids& out, std::string& error)
+	{
+		// older ones have none
+		if (recipe_.steps < 2)
+			return true;
+		if (recipe_.steps > gmxrecipes::Steps)
+		{
+			error = "it's made for a newer GMX";
+			return false;
+		}
+		auto worker = Take(error);
+		if (!worker)
+			return false;
+		const auto bodies = out.bodies.size(), rings = out.rings.size(), corners = out.corners.size();
+		if (worker->Whole(limits.seconds, out, error))
+		{
+			std::lock_guard lock(mutex_);
+			workers_.push_back(std::move(worker));
+			return true;
+		}
+		out.bodies.resize(bodies);
+		out.rings.resize(rings);
+		out.corners.resize(corners);
+		return false;
 	}
 
 	bool Builder::Build(const std::vector<std::uint8_t>& block, std::uint32_t sweeps, Detail detail, gmxsweep::Cell& out, std::string& error,

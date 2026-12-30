@@ -7,6 +7,12 @@ else()
 endif()
 configure_file(gmx/version.h.in ${CMAKE_CURRENT_BINARY_DIR}/generated/gmx/version.h @ONLY)
 
+# Where liquids are, for the game and the tools
+add_library(gmx_liquid STATIC gmx/liquid/area.cpp)
+target_include_directories(gmx_liquid PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+target_include_directories(gmx_liquid SYSTEM PUBLIC ${PROJECT_SOURCE_DIR}/tools/mapbuild/common)
+gmx_configure_target(gmx_liquid)
+
 # Levels and what reads them, and finding things in modules. Nothing of the game's is in it
 add_library(gmx_level STATIC
 	gmx/level/level.cpp
@@ -58,7 +64,7 @@ else()
 	)
 endif()
 target_include_directories(gmx_level PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
-target_link_libraries(gmx_level PUBLIC gmx_bsp gmx_recipe_build)
+target_link_libraries(gmx_level PUBLIC gmx_bsp gmx_recipe_build gmx_liquid)
 if(NOT WIN32)
 	target_link_libraries(gmx_level PRIVATE dl pthread)
 endif()

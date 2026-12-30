@@ -2,6 +2,7 @@
 #include "recipe_input.h"
 
 #include "gmx/level/recipes.h"
+#include "gmx/liquid/area.h"
 #include "gmxmaplib.h"
 
 #include <algorithm>
@@ -107,12 +108,29 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
 	};
 	gmx::level::Recipes recipes;
 	std::string error;
-	if (!recipes.Load(std::move(read), Whole().strings, Materials, error))
+	if (!recipes.Load(std::move(read), Whole().strings, std::vector<gmxmap::Material>(Materials), error))
 		return 0;
 	for (const auto material : recipes.Materials())
 	{
 		if (material >= Materials)
 			std::abort();
+	}
+	gmx::recipe::Liquids liquids;
+	recipes.Whole(liquids);
+	std::vector<std::vector<gmx::liquid::Area::Ring>> rings(liquids.bodies.size());
+	for (const auto& ring : liquids.rings)
+		rings.at(ring.body).emplace_back(liquids.corners.begin() + ring.cornerFirst, liquids.corners.begin() + ring.cornerFirst + ring.cornerCount);
+	for (const auto& ring : rings)
+	{
+		const gmx::liquid::Area area({}, ring);
+		for (const auto& piece : area.In(-1e4, -1e4, 1e4, 1e4))
+		{
+			for (const auto& corner : piece)
+			{
+				if (!(std::abs(corner[0]) <= 1e4 && std::abs(corner[1]) <= 1e4))
+					std::abort();
+			}
+		}
 	}
 	gmxsweep::Cell cell;
 	recipes.Add(0, 0, 0, 0.0, 3, gmx::recipe::Detail::Near, cell);

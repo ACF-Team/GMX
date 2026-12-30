@@ -1,6 +1,7 @@
 #pragma once
 
 #include "gmx/math/vector.h"
+#include "gmx/liquid/area.h"
 
 #include <vector>
 
@@ -10,15 +11,12 @@
 
 namespace gmx::client
 {
-	/// A level rectangle of it, in the world
-	struct WaterSquare
+	/// A level piece of it, in the world
+	struct WaterPiece
 	{
 		/// IMaterial
 		void* material = nullptr;
-		double x0 = 0.0;
-		double y0 = 0.0;
-		double x1 = 0.0;
-		double y1 = 0.0;
+		liquid::Piece corners{};
 		double surface = 0.0;
 	};
 
@@ -28,7 +26,7 @@ namespace gmx::client
 	bool MirrorsExactly(void* material);
 
 	/// The water the view being drawn has, until DrawWater. frame is where the view's own coordinates start
-	void KeepWater(std::vector<WaterSquare> squares, const math::Vector3d& frame);
+	void KeepWater(std::vector<WaterPiece> pieces, const math::Vector3d& frame);
 	/// Once all that isn't see-through is drawn in that view. False for none
 	bool DrawWater();
 }

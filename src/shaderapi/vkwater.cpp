@@ -44,9 +44,14 @@ enum WaterSampler_t
 	WATER_SAMPLER_COUNT
 };
 
-// water.hlsl's PIECES
-static const uint32_t PIECES = 8;
-// and SQUARE
+// A wide piece is drawn in this many each way, for a world that's bent
+static const uint32_t PARTS = 8;
+static uint32_t PartsOf( const GmxWaterPiece &piece )
+{
+	const float wide = MAX( fabsf( piece.corners[1][0] - piece.corners[3][0] ), fabsf( piece.corners[1][1] - piece.corners[3][1] ) );
+	return MAX( wide, fabsf( piece.corners[2][0] - piece.corners[0][0] ) ) > 2048.0f ? PARTS : 1;
+}
+// water.hlsl's SQUARE
 static const double SQUARE = 4096.0;
 // and PATCH
 static const double PATCH = 0.7;
@@ -363,8 +368,9 @@ VkPipeline CVkDevice::MakeWaterPipeline( VkFormat color, VkFormat depth, uint32_
 		stages[i].pName = "main";
 		bMade = vkCreateShaderModule( m_Device, &ci, nullptr, &stages[i].module ) == VK_SUCCESS && bMade;
 	}
-	const VkVertexInputBindingDescription binding = { 0, sizeof( WaterCorner_t ), VK_VERTEX_INPUT_RATE_INSTANCE };
-	const VkVertexInputAttributeDescription attributes[2] = { { 0, 0, VK_FORMAT_R32G32B32A32_SFLOAT, 0 }, { 1, 0, VK_FORMAT_R32_SFLOAT, offsetof( WaterCorner_t, height ) } };
+	const VkVertexInputBindingDescription binding = { 0, sizeof( WaterPiece_t ), VK_VERTEX_INPUT_RATE_INSTANCE };
+	const VkVertexInputAttributeDescription attributes[3] = { { 0, 0, VK_FORMAT_R32G32B32A32_SFLOAT, 0 }, { 1, 0, VK_FORMAT_R32G32B32A32_SFLOAT, 16 },
+		{ 2, 0, VK_FORMAT_R32G32_SFLOAT, offsetof( WaterPiece_t, height ) } };
 	VkPipelineVertexInputStateCreateInfo vi = { VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO };
 	vi.vertexBindingDescriptionCount = 1;
 	vi.pVertexBindingDescriptions = &binding;
@@ -466,7 +472,7 @@ void CVkDevice::DrawWater( const GmxWater &water, const float *pView, const floa
 	SetDepthProjection( pProjection );
 	SetAirView( pView );
 	// an orthographic view has none
-	if ( water.squareCount <= 0 || !m_bDepthRow || !m_pRenderTargets[0] || !m_bRenderingDepth || !m_Viewport.Width || !m_Viewport.Height )
+	if ( water.pieceCount <= 0 || !m_bDepthRow || !m_pRenderTargets[0] || !m_bRenderingDepth || !m_Viewport.Width || !m_Viewport.Height )
 		return;
 	WaterShaderSay();
 	EndRendering();
@@ -551,20 +557,28 @@ void CVkDevice::DrawWater( const GmxWater &water, const float *pView, const floa
 		c.ground[i][i] = 1.0f;
 		c.ground[i][3] = (float)eye[i];
 	}
-	c.surface[0] = (float)( water.squares[water.squareCount - 1].height - eye[2] );
+	c.surface[0] = (float)( water.pieces[water.pieceCount - 1].height - eye[2] );
 
 	EndRendering();
 	GpuStamp( GMX_GPU_WATER, false );
 	const VkDeviceSize nAlign = MAX( (VkDeviceSize)16, m_Props.limits.minUniformBufferOffsetAlignment );
 	UploadSlice_t view = Upload( sizeof( c ), nAlign );
 	memcpy( view.ptr, &c, sizeof( c ) );
-	UploadSlice_t corners = Upload( sizeof( WaterCorner_t ) * water.squareCount, 16 );
-	WaterCorner_t *pCorners = (WaterCorner_t *)corners.ptr;
-	for ( int i = 0; i < water.squareCount; i++ )
+	UploadSlice_t pieces = Upload( sizeof( WaterPiece_t ) * water.pieceCount, 16 );
+	WaterPiece_t *pPieces = (WaterPiece_t *)pieces.ptr;
+	for ( int i = 0; i < water.pieceCount; i++ )
 	{
 		// from the eye
-		const GmxWaterSquare &from = water.squares[i];
-		pCorners[i] = { { (float)( from.min[0] - eye[0] ), (float)( from.min[1] - eye[1] ), (float)( from.max[0] - eye[0] ), (float)( from.max[1] - eye[1] ) }, (float)( from.height - eye[2] ) };
+		const GmxWaterPiece &from = water.pieces[i];
+		WaterPiece_t to;
+		for ( int k = 0; k < 4; k++ )
+		{
+			to.corners[k][0] = (float)( from.corners[k][0] - eye[0] );
+			to.corners[k][1] = (float)( from.corners[k][1] - eye[1] );
+		}
+		to.height = (float)( from.height - eye[2] );
+		to.parts = (float)PartsOf( from );
+		pPieces[i] = to;
 	}
 	const double origin[3] = { water.origin[0] + eye[0], water.origin[1] + eye[1], water.origin[2] + eye[2] };
 	CUtlVector<UploadSlice_t> materials;
@@ -703,18 +717,19 @@ void CVkDevice::DrawWater( const GmxWater &water, const float *pView, const floa
 		vkCmdSetViewport( cmd, 0, 1, &viewport );
 		vkCmdSetScissor( cmd, 0, 1, &area );
 		vkCmdSetDepthCompareOp( cmd, bReversed ? VK_COMPARE_OP_GREATER_OR_EQUAL : VK_COMPARE_OP_LESS_OR_EQUAL );
-		vkCmdBindVertexBuffers( cmd, 0, 1, &corners.buffer, &corners.offset );
-		for ( int i = 0; i < water.squareCount; )
+		vkCmdBindVertexBuffers( cmd, 0, 1, &pieces.buffer, &pieces.offset );
+		for ( int i = 0; i < water.pieceCount; )
 		{
-			const int nLook = water.squares[i].look, first = i;
-			while ( i < water.squareCount && water.squares[i].look == nLook )
+			const int nLook = water.pieces[i].look, first = i;
+			const uint32_t nParts = PartsOf( water.pieces[i] );
+			while ( i < water.pieceCount && water.pieces[i].look == nLook && PartsOf( water.pieces[i] ) == nParts )
 				i++;
 			const GmxWaterLook &look = water.looks[nLook];
 			const VkPipeline own = bColor && look.shader && water.shaders ? WaterPipeline( colorFormat, pDepthInfo->format, nSamples, look.shader ) : VK_NULL_HANDLE;
 			if ( const VkPipeline its = own ? own : bColor ? pipeline : depthPipeline; its != bound )
 				vkCmdBindPipeline( cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, bound = its );
 			PushWater( viewInfo, { materials[nLook].buffer, materials[nLook].offset, sizeof( WaterMaterial_t ) }, *pBehind, bAir, pSky, pCascades, &textures[nLook * GMX_WATER_TEXTURES], look.asTheyAre );
-			vkCmdDraw( cmd, PIECES * PIECES * 6, i - first, 0, first );
+			vkCmdDraw( cmd, nParts * nParts * 6, i - first, 0, first );
 		}
 		vkCmdEndRendering( cmd );
 	};

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "recipe/state.h"
+#include "recipe/liquid.h"
 
 #include "gmxrecipes.h"
 #include "gmxsweep.h"
@@ -40,6 +41,9 @@ namespace gmx::recipe
 		/// A block's triangles added to out. sweeps: how many the square has. finest: what's narrower than this many units is
 		/// too small to see from where it's drawn. False with why, out as it was then
 		bool Build(const std::vector<std::uint8_t>& block, std::uint32_t sweeps, Detail detail, gmxsweep::Cell& out, std::string& error, double finest = 0.0);
+
+		/// What it has for the whole map, added to out. False with why, out as it was then
+		bool Whole(Liquids& out, std::string& error);
 
 		/// The materials it can draw with
 		const std::vector<std::uint32_t>& Materials() const { return drawn_; }

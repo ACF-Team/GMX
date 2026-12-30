@@ -32,9 +32,10 @@ struct WaterMaterial_t
 	float patches[4];
 };
 
-// A corner of a square of it
-struct WaterCorner_t
+// A piece of it
+struct WaterPiece_t
 {
-	float square[4];
+	float corners[4][2];
 	float height;
+	float parts;	// how many it's drawn in each way
 };

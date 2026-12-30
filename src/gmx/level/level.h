@@ -4,6 +4,7 @@
 #include "gmx/level/triangle_boxes.h"
 #include "gmx/math/vector.h"
 #include "gmx/partition/spatial_grid.h"
+#include "gmx/liquid/area.h"
 
 #include "gmxmaplib.h"
 
@@ -162,7 +163,8 @@ namespace gmx::level
 		gmxmap::HullData hullData;
 		std::vector<gmxmap::Piece> pieces;
 		std::vector<gmxmap::Instance> instances;
-		std::vector<gmxmap::Sea> seas;
+		/// Its level liquids: SEAS, then what a recipe has
+		std::vector<liquid::Area> liquids;
 		/// The LOD tree, the root first (gmxmap::LodNode), and its nodes' meshes. Empty for a map without one
 		std::vector<gmxmap::LodNode> lodNodes;
 		std::vector<gmxmap::Mesh> lodMeshes;

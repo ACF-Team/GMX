@@ -166,6 +166,7 @@ namespace gmx::level
 		std::vector<gmxmap::Instance> instances;
 		/// Its level liquids: SEAS, then what a recipe has
 		std::vector<liquid::Area> liquids;
+		liquid::AreaCells liquidCells;
 		/// Its rivers, and what liquids recipes have, by the body their surfaces give
 		liquid::Surfaces rivers;
 		std::vector<recipe::LiquidBody> liquidBodies;

@@ -1114,17 +1114,17 @@ namespace gmx::level
 
 		void TraceSeas(const Level& level, const Sweep& sweep, std::uint32_t mask, TraceResult& trace)
 		{
-			for (const auto& sea : level.liquids)
-			{
+			level.liquidCells.Near(sweep.bounds.min.x, sweep.bounds.min.y, sweep.bounds.max.x, sweep.bounds.max.y, [&](std::uint32_t index) {
+				const auto& sea = level.liquids[index];
 				if (!(sea.contents & mask) || trace.allSolid)
-					continue;
+					return;
 				partition::Bounds box{{sea.areaMin[0], sea.areaMin[1], sea.bottom}, {sea.areaMax[0], sea.areaMax[1], sea.surface}};
 				if (!Overlap(box, sweep.bounds))
-					continue;
+					return;
 				if (!sea.Whole())
 				{
 					TraceArea(sea, sweep, trace);
-					continue;
+					return;
 				}
 				std::array<Plane, 6> planes{
 					Plane{{0, 0, 1}, sea.surface, sea.surfaceMaterial},
@@ -1137,7 +1137,7 @@ namespace gmx::level
 				BrushClip clip(sweep, trace);
 				if (std::ranges::all_of(planes, [&](const Plane& plane) { return clip.Add(plane.normal, plane.distance); }))
 					clip.Finish(sea.contents, [&](std::uint32_t i) { return planes[i]; });
-			}
+			});
 		}
 
 		bool InsideHull(const Level& level, const gmxmap::Hull& hull, const math::Vector3d& local)
@@ -1261,11 +1261,11 @@ namespace gmx::level
 		}
 		if (!(contents & gmxmap::ContentsSolid))
 		{
-			for (const auto& sea : level.liquids)
-			{
+			level.liquidCells.Near(point.x, point.y, point.x, point.y, [&](std::uint32_t index) {
+				const auto& sea = level.liquids[index];
 				if (point.z >= sea.bottom && point.z <= sea.surface && sea.Inside(point.x, point.y))
 					contents |= sea.contents;
-			}
+			});
 			if (liquid::Place place; !level.rivers.Empty() && level.rivers.At(point.x, point.y, point.z, place) && point.z <= place.surface && point.z >= place.surface - place.depth)
 				contents |= level.liquidBodies[place.body].contents;
 		}

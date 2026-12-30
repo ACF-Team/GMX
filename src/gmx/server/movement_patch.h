@@ -1,5 +1,6 @@
 #pragma once
 
+#include "gmx/engine/liquid_current.h"
 #include "gmx/math/vector.h"
 #include "gmx/patching/patch.h"
 
@@ -20,6 +21,9 @@ namespace gmx::server
 	std::optional<math::Vector3d> MoveOrigin(const void* move);
 	void SetMoveOrigin(const void* move, const math::Vector3d& origin);
 
+	/// Where a CMoveData has m_vecAbsOrigin, from its Lua binding, which the client has too
+	std::expected<std::ptrdiff_t, std::string> FindMoveOrigin(const ModuleImage& image);
+
 	struct MovementSites
 	{
 		/// CGameMovement::ProcessMovement
@@ -28,6 +32,8 @@ namespace gmx::server
 		std::ptrdiff_t moveOrigin = 0;
 		/// CBasePlayer::PlayStepSound
 		std::uintptr_t playStepSound = 0;
+		/// None when the player's fields aren't there: rivers don't carry then
+		std::optional<engine::PlayerMoveFields> player;
 
 		static std::expected<MovementSites, std::string> Locate(const ModuleImage& image);
 	};

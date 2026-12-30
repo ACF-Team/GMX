@@ -29,14 +29,16 @@ namespace gmx::level
 // static prop's, and traces meet them through vphysics as they meet stock static props.
 // A sea is static boxes from its bottom to its surface, a stock map's extent across at most, over the parts of its rectangle
 // where the ground dips under it and around what the map has. Each is a fluid as vbsp writes a water volume's (surfaceprop
-// water, damping 0.01, the sea's contents), floating what's in it.
+// water, damping 0.01, the sea's contents), floating what's in it. A lake is the same in convex pieces of its outline, and a
+// river a prism under each triangle of its surface, in pieces 1,024 units wide with a tilted plane each. What's in them is told
+// its own place's surface and current (liquid_fluids.h).
 // Both sides have those around players (a client its own) and awake objects, by 4,096-unit cells: within 4 cells made a
 // few a tick or frame, past 6 let go without waking what lies on them. Before each step, what an awake object can reach in
 // it (its radius, twice what its speed carries it, and a margin) is made at once if it isn't yet, so nothing moves where
 // the map's objects aren't. The soups are made on worker threads (collide_maker.h), unless one's needed at once.
 // Collision let go is kept, about a million triangles of it, the longest let go freed first. With
 // -gmx_all_collision a server has all of them, and a client those within 65,536 units of its player on either axis, made and
-// let go a few a frame as it moves on, and its moving objects out of that reach sleep. A sea stays once it's made. Both are
+// let go a few a frame as it moves on, and its moving objects out of that reach sleep. A liquid stays once it's made. Both are
 // in world space (client_world.h)
 
 namespace gmx::vphysics

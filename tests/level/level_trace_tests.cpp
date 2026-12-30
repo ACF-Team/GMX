@@ -170,6 +170,8 @@ TEST(LevelTrace, OutlinedLiquidsAreOneBody)
 	}
 	box->liquids = {gmx::liquid::Area(Shallow())};
 	outlined->liquids = {gmx::liquid::Area(Shallow(), {ring})};
+	box->liquidCells.Make(box->liquids);
+	outlined->liquidCells.Make(outlined->liquids);
 	ASSERT_FALSE(outlined->liquids[0].Whole());
 
 	std::mt19937 random(7);
@@ -206,6 +208,7 @@ TEST(LevelTrace, AnIslandIsntInTheLiquid)
 	ASSERT_TRUE(level);
 	const gmx::liquid::Area::Ring shore{{-400, -400}, {400, -400}, {400, 400}, {-400, 400}}, island{{-100, -100}, {0, 120}, {100, -100}};
 	level->liquids = {gmx::liquid::Area(Shallow(), {shore, island})};
+	level->liquidCells.Make(level->liquids);
 	EXPECT_EQ(gmx::level::PointContents(*level, {-300, 0, 400}), gmxmap::ContentsWater);
 	EXPECT_EQ(gmx::level::PointContents(*level, {0, 0, 400}), 0u);
 	EXPECT_EQ(gmx::level::PointContents(*level, {0, 0, 600}), 0u);
@@ -228,6 +231,7 @@ TEST(LevelTrace, RiversAreOneBody)
 	auto level = MakeLevel();
 	ASSERT_TRUE(level);
 	level->liquids.clear();
+	level->liquidCells.Make({});
 	// 300 wide from (-600, 0) to (600, 0), down from 520 to 400, 90 deep, in uneven parts
 	gmx::recipe::LiquidSurface made;
 	const auto height = [](double x) { return 460.0 - x * 0.1; };

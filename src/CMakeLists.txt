@@ -92,6 +92,7 @@ if(WIN32)
 		gmx/client/land_look.cpp
 		gmx/client/level_renderer.cpp
 		gmx/client/level_view.cpp
+		gmx/client/movement_patch.cpp
 		gmx/client/plants.cpp
 		gmx/client/rivers.cpp
 		gmx/client/render_space.cpp
@@ -120,6 +121,7 @@ add_library(gmx STATIC
 	gmx/engine/game_files.cpp
 	gmx/engine/handshake_patch.cpp
 	gmx/engine/level_switch_patch.cpp
+	gmx/engine/liquid_current.cpp
 	gmx/engine/map_bounds.cpp
 	gmx/engine/map_files_patch.cpp
 	gmx/engine/origin_encoding_patch.cpp
@@ -181,6 +183,7 @@ add_library(gmx STATIC
 	gmx/server/weapons_patch.cpp
 	gmx/vphysics/broadphase_patch.cpp
 	gmx/vphysics/buoyancy_patch.cpp
+	gmx/vphysics/liquid_fluids.cpp
 	gmx/vphysics/client_world.cpp
 	gmx/vphysics/collide_bounds_patch.cpp
 	gmx/vphysics/collide_maker.cpp

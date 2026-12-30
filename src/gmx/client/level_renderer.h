@@ -71,7 +71,7 @@ namespace gmx::client
 	/// Binds a lightmap page for what's drawn next with material, the engine's white page for page -1. Main thread
 	void BindLightPage(void* context, void* material, int page);
 
-	/// The GMX map's seas as the view's water (client/sea_water.h), from this id up
+	/// The GMX map's seas as the view's water (client/sea_water.h), from this id up. Then its rivers, by Level::liquidBodies
 	inline constexpr int SeaWaterIds = 1 << 20;
 
 	/// A sea as a view sees it
@@ -88,7 +88,7 @@ namespace gmx::client
 		std::string material;
 	};
 
-	/// The sea an eye in the frame is in, else the nearest. Main thread
+	/// The sea or river an eye in the frame is in, else the nearest sea. Main thread
 	std::optional<SeenWater> SeaSeenFrom(const math::Vector3d& eye, const math::Vector3d& frame);
 	std::optional<SeenWater> SeaById(int id, const math::Vector3d& frame);
 	/// How far an eye can be from the last view's and still go by what that view saw of the seas

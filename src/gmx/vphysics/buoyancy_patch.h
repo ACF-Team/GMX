@@ -6,7 +6,7 @@
 
 // What floats is held against its water's surface, a plane whose distance from the origin is a float: past 2^24 things
 // float units too high or too low. Far out both the plane and what's in the water are taken relative to it for the
-// controller's run
+// controller's run. Liquids ask which controller that is (liquid_fluids.h)
 
 namespace gmx::vphysics
 {

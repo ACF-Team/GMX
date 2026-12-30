@@ -85,6 +85,8 @@ namespace gmx::liquid
 		void Add(std::int32_t x, std::int32_t y, std::shared_ptr<const Surface> surface);
 		bool Empty() const { return all_.empty(); }
 		const std::vector<std::shared_ptr<const Surface>>& All() const { return all_; }
+		/// Whether any reaches into it
+		bool Any(const Box& box) const;
 		/// Those that reach into it
 		void Near(const Box& box, const std::function<void(const Surface&)>& each) const;
 		/// Of all of them, the surface nearest to z

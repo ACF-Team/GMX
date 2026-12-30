@@ -250,4 +250,67 @@ namespace gmx::liquid
 		}
 		return pieces;
 	}
+
+	namespace
+	{
+		std::uint64_t SquareKey(double x, double y)
+		{
+			return static_cast<std::uint64_t>(static_cast<std::uint32_t>(static_cast<std::int64_t>(x))) << 32 | static_cast<std::uint32_t>(static_cast<std::int64_t>(y));
+		}
+	}
+
+	void AreaCells::Make(const std::vector<Area>& areas)
+	{
+		constexpr double Most = 64.0;
+		all_.clear();
+		wide_.clear();
+		squares_.clear();
+		for (const auto& area : areas)
+		{
+			const auto index = static_cast<std::uint32_t>(all_.size());
+			all_.push_back({area.areaMin[0], area.areaMin[1], area.areaMax[0], area.areaMax[1]});
+			const double x0 = std::floor(area.areaMin[0] / Size), y0 = std::floor(area.areaMin[1] / Size), x1 = std::floor(area.areaMax[0] / Size), y1 = std::floor(area.areaMax[1] / Size);
+			if (!((x1 - x0 + 1.0) * (y1 - y0 + 1.0) <= Most))
+			{
+				wide_.push_back(index);
+				continue;
+			}
+			for (double y = y0; y <= y1; ++y)
+			{
+				for (double x = x0; x <= x1; ++x)
+					squares_[SquareKey(x, y)].push_back(index);
+			}
+		}
+	}
+
+	void AreaCells::Find(double x0, double y0, double x1, double y1, std::vector<std::uint32_t>& found) const
+	{
+		const auto look = [&](std::uint32_t index) {
+			const auto& r = all_[index];
+			if (r.x0 <= x1 && r.x1 >= x0 && r.y0 <= y1 && r.y1 >= y0)
+				found.push_back(index);
+		};
+		const double left = std::floor(x0 / Size), front = std::floor(y0 / Size), right = std::floor(x1 / Size), back = std::floor(y1 / Size);
+		if (!((right - left + 1.0) * (back - front + 1.0) < static_cast<double>(all_.size())))
+		{
+			for (std::uint32_t index = 0; index < all_.size(); ++index)
+				look(index);
+			return;
+		}
+		for (const auto index : wide_)
+			look(index);
+		for (double y = front; y <= back && !squares_.empty(); ++y)
+		{
+			for (double x = left; x <= right; ++x)
+			{
+				if (const auto square = squares_.find(SquareKey(x, y)); square != squares_.end())
+				{
+					for (const auto index : square->second)
+						look(index);
+				}
+			}
+		}
+		std::ranges::sort(found);
+		found.erase(std::ranges::unique(found).begin(), found.end());
+	}
 }

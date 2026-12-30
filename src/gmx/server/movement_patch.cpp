@@ -2,6 +2,7 @@
 
 #include "gmx/engine/double_queries.h"
 #include "gmx/hooking/detour.h"
+#include "gmx/log.h"
 #include "gmx/memory/code.h"
 #include "gmx/memory/image_search.h"
 #include "gmx/mirror/mirror.h"
@@ -38,6 +39,7 @@ namespace gmx::server
 		struct State
 		{
 			std::ptrdiff_t moveOrigin = 0;
+			std::optional<engine::PlayerMoveFields> player;
 			std::optional<Detour> detour;
 			ProcessMovementFn original = nullptr;
 			std::optional<Detour> stepDetour;
@@ -84,6 +86,8 @@ namespace gmx::server
 			entities->NotePlayer(player);
 
 			auto origin = StartingOrigin(*entities, player, move);
+			if (state.player)
+				engine::CarryPlayer(player, *state.player, origin);
 			if (!vphysics::IsFar(origin))
 				return state.original(self, player, move);
 
@@ -126,48 +130,48 @@ namespace gmx::server
 			}
 			return false;
 		}
+	}
 
-		std::expected<std::ptrdiff_t, std::string> FindMoveOrigin(const ModuleImage& image)
+	std::expected<std::ptrdiff_t, std::string> FindMoveOrigin(const ModuleImage& image)
+	{
+		auto messages = FindStrings(image, NullMoveMessage);
+		auto names = FindStrings(image, GetOriginName);
+		if (messages.size() != 1 || names.empty())
+			return std::unexpected("CMoveData:GetOrigin's strings aren't there");
+
+		auto methodFunction = sites::MethodFunction.Get();
+		if (!methodFunction)
+			return std::unexpected(methodFunction.error());
+		auto messageReach = sites::NullMessageReach.Get();
+		if (!messageReach)
+			return std::unexpected(messageReach.error());
+		auto code = reinterpret_cast<std::uintptr_t>(image.code.data());
+		std::vector<const std::uintptr_t*> methods;
+		for (auto name : names)
+			std::ranges::copy(FindWords(image, name), std::back_inserter(methods));
+		std::optional<std::ptrdiff_t> found;
+		for (auto* method : methods)
 		{
-			auto messages = FindStrings(image, NullMoveMessage);
-			auto names = FindStrings(image, GetOriginName);
-			if (messages.size() != 1 || names.empty())
-				return std::unexpected("CMoveData:GetOrigin's strings aren't there");
-
-			auto methodFunction = sites::MethodFunction.Get();
-			if (!methodFunction)
-				return std::unexpected(methodFunction.error());
-			auto messageReach = sites::NullMessageReach.Get();
-			if (!messageReach)
-				return std::unexpected(messageReach.error());
-			auto code = reinterpret_cast<std::uintptr_t>(image.code.data());
-			std::vector<const std::uintptr_t*> methods;
-			for (auto name : names)
-				std::ranges::copy(FindWords(image, name), std::back_inserter(methods));
-			std::optional<std::ptrdiff_t> found;
-			for (auto* method : methods)
-			{
-				auto functionAt = reinterpret_cast<std::uintptr_t>(method) + *methodFunction;
-				if (!IsReadable(image, functionAt, sizeof(std::uintptr_t)))
-					continue;
-				auto function = ReadAt<std::uintptr_t>(functionAt);
-				if (function < code || function >= code + image.code.size() || !LoadsAddress(function, messages.front(), *messageReach))
-					continue;
-				std::span<const std::byte> body{reinterpret_cast<const std::byte*>(function), 0x80};
-				auto push = sites::PushOrigin.ResolveIn(body);
-				if (!push)
-					continue;
-				if (found)
-					return std::unexpected("more than one CMoveData:GetOrigin");
-				auto field = push->Capture<std::int32_t>("moveOrigin");
-				if (!field)
-					return std::unexpected(field.error());
-				found = *field;
-			}
-			if (!found)
-				return std::unexpected("no CMoveData:GetOrigin");
-			return *found;
+			auto functionAt = reinterpret_cast<std::uintptr_t>(method) + *methodFunction;
+			if (!IsReadable(image, functionAt, sizeof(std::uintptr_t)))
+				continue;
+			auto function = ReadAt<std::uintptr_t>(functionAt);
+			if (function < code || function >= code + image.code.size() || !LoadsAddress(function, messages.front(), *messageReach))
+				continue;
+			std::span<const std::byte> body{reinterpret_cast<const std::byte*>(function), 0x80};
+			auto push = sites::PushOrigin.ResolveIn(body);
+			if (!push)
+				continue;
+			if (found)
+				return std::unexpected("more than one CMoveData:GetOrigin");
+			auto field = push->Capture<std::int32_t>("moveOrigin");
+			if (!field)
+				return std::unexpected(field.error());
+			found = *field;
 		}
+		if (!found)
+			return std::unexpected("no CMoveData:GetOrigin");
+		return *found;
 	}
 
 	std::optional<math::Vector3d> MoveFrame(const void* move)
@@ -213,7 +217,12 @@ namespace gmx::server
 		auto playStepSound = sites::PlayStepSound.Resolve(image);
 		if (!playStepSound)
 			return std::unexpected(playStepSound.error());
-		return MovementSites{.processMovement = processMovement->Address(), .moveOrigin = *origin, .playStepSound = playStepSound->Address()};
+		std::optional<engine::PlayerMoveFields> player;
+		if (auto fields = engine::PlayerMoveFields::Locate(image))
+			player = *fields;
+		else
+			Log::Warning("rivers don't carry players: {}", fields.error());
+		return MovementSites{.processMovement = processMovement->Address(), .moveOrigin = *origin, .playStepSound = playStepSound->Address(), .player = player};
 	}
 
 	std::expected<void, std::string> MovementPatch::Apply(const ModuleImage& image)
@@ -232,6 +241,7 @@ namespace gmx::server
 
 		auto& state = Current();
 		state.moveOrigin = found->moveOrigin;
+		state.player = found->player;
 		state.original = detour->Original<ProcessMovementFn>();
 		state.originalStep = step->Original<PlayStepSoundFn>();
 		if (auto enabled = step->Enable(); !enabled)

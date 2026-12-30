@@ -119,3 +119,39 @@ TEST(LiquidArea, OddOutlinesDoNoHarm)
 	EXPECT_TRUE(bow.Inside(10, 50));
 	EXPECT_FALSE(bow.Inside(50, 10));
 }
+
+TEST(LiquidArea, ManyAreFoundByTheirPlace)
+{
+	std::vector<gmx::liquid::Area> areas;
+	std::mt19937 random(5);
+	std::uniform_real_distribution<double> place(-400000.0, 400000.0), size(10.0, 30000.0);
+	for (int i = 0; i < 500; ++i)
+	{
+		gmxmap::Sea sea{};
+		sea.areaMin[0] = place(random);
+		sea.areaMin[1] = place(random);
+		sea.areaMax[0] = sea.areaMin[0] + size(random);
+		sea.areaMax[1] = sea.areaMin[1] + size(random);
+		areas.emplace_back(sea);
+	}
+	// a sea over all of it
+	gmxmap::Sea wide{};
+	wide.areaMin[0] = wide.areaMin[1] = -1e8;
+	wide.areaMax[0] = wide.areaMax[1] = 1e8;
+	areas.emplace_back(wide);
+	gmx::liquid::AreaCells cells;
+	cells.Make(areas);
+	for (int i = 0; i < 2000; ++i)
+	{
+		const double x0 = place(random), y0 = place(random), wideX = i % 3 ? 0.0 : size(random) * (i % 7 ? 1.0 : 20.0), x1 = x0 + wideX, y1 = y0 + wideX * 0.5;
+		std::vector<std::uint32_t> found, there;
+		cells.Near(x0, y0, x1, y1, [&](std::uint32_t index) { found.push_back(index); });
+		for (std::uint32_t index = 0; index < areas.size(); ++index)
+		{
+			const auto& a = areas[index];
+			if (a.areaMin[0] <= x1 && a.areaMax[0] >= x0 && a.areaMin[1] <= y1 && a.areaMax[1] >= y0)
+				there.push_back(index);
+		}
+		ASSERT_EQ(found, there) << i;
+	}
+}

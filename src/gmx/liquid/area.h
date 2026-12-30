@@ -4,6 +4,7 @@
 
 #include <array>
 #include <cstdint>
+#include <unordered_map>
 #include <vector>
 
 // Seas, lakes and pools: a liquid with a level surface inside an outline. No game, engine or renderer in here: the client,
@@ -62,5 +63,35 @@ namespace gmx::liquid
 		std::vector<Edge> edges_;
 		/// Its height in even bands, and the edges in each: banded_ from bandFirst_[b] to bandFirst_[b + 1]
 		std::vector<std::uint32_t> bandFirst_, banded_;
+	};
+
+	/// Which of many areas are near a place, by even squares
+	class AreaCells
+	{
+	public:
+		void Make(const std::vector<Area>& areas);
+
+		/// fn(index) for those whose rectangles reach into it, each once and in order
+		template <class Fn>
+		void Near(double x0, double y0, double x1, double y1, Fn&& fn) const
+		{
+			std::vector<std::uint32_t> found;
+			Find(x0, y0, x1, y1, found);
+			for (const auto index : found)
+				fn(index);
+		}
+
+	private:
+		static constexpr double Size = 16384.0;
+		void Find(double x0, double y0, double x1, double y1, std::vector<std::uint32_t>& found) const;
+
+		struct Rectangle
+		{
+			double x0, y0, x1, y1;
+		};
+		std::vector<Rectangle> all_;
+		/// Those that are in more squares than are worth it
+		std::vector<std::uint32_t> wide_;
+		std::unordered_map<std::uint64_t, std::vector<std::uint32_t>> squares_;
 	};
 }

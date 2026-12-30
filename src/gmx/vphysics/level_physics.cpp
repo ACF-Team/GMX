@@ -13,6 +13,7 @@
 #include "gmx/vphysics/ivp.h"
 #include "gmx/vphysics/ivp_sites.h"
 #include "gmx/vphysics/level_physics_sites.h"
+#include "gmx/vphysics/liquid_fluids.h"
 #include "gmx/vphysics/shadow_sites.h"
 #include "gmx/vphysics/physics_object_double.h"
 #include "gmx/vphysics/placement_cells.h"
@@ -120,6 +121,8 @@ namespace gmx::vphysics
 		/// A sea's physics is cut into boxes this wide at most, a stock map's extent
 		constexpr double SeaPiece = 32768.0;
 		constexpr int MaxSeaBoxes = 65536;
+		/// And a river's into pieces this wide, each with a plane of its own
+		constexpr double RiverPiece = 1024.0;
 
 		/// A sweep cell's triangles become placements a square this wide at a time as something comes near, a quarter of that
 		/// where there are more than SweepSquareTriangles, down to SweepSquareLeast: each is made in a few milliseconds
@@ -197,8 +200,14 @@ namespace gmx::vphysics
 			/// On z, where it's known
 			double low = -1e300;
 			double high = 1e300;
-			/// The sea it's the water of, else -1
-			int sea = -1;
+			/// A liquid's: where its surface is, normal . place = distance, and Level::liquidBodies'
+			struct Liquid
+			{
+				math::Vector3d normal;
+				double distance;
+				std::uint32_t contents, body;
+			};
+			std::optional<Liquid> liquid;
 			void* object = nullptr;
 			void* fluid = nullptr;
 			/// The cells it's in
@@ -207,10 +216,10 @@ namespace gmx::vphysics
 			std::optional<Clock::time_point> idleSince;
 		};
 
-		/// A sea stays once it's made: vphysics tells the game what floated in it left with its fluid controller already gone
+		/// A liquid stays once it's made: vphysics tells the game what floated in it left with its fluid controller already gone
 		bool Releasable(const Placement& placement)
 		{
-			return placement.object && placement.sea < 0;
+			return placement.object && !placement.liquid;
 		}
 
 		/// Placed, or with nothing to place
@@ -276,6 +285,9 @@ namespace gmx::vphysics
 			/// around what the map has, and the squares made of each so far
 			std::vector<liquid::Area> seas;
 			std::set<std::tuple<std::size_t, std::int64_t, std::int64_t>> seaPieces;
+			/// The same of the rivers
+			std::set<std::tuple<const liquid::Surface*, std::int64_t, std::int64_t>> riverPieces;
+			std::shared_ptr<LiquidFluids> fluids;
 			int waterSurface = 0;
 			/// The InstancePiece squares whose solid instances are placements
 			std::set<std::pair<std::int64_t, std::int64_t>> instancePieces;
@@ -404,8 +416,8 @@ namespace gmx::vphysics
 			*dist = static_cast<float>(*dist - (normal[0] * frame->x + normal[1] * frame->y + normal[2] * frame->z));
 		}
 
-		/// A client sea's fluid, its surface at surface. The first hooks GetSurfacePlane if the slot gives that plane
-		void AddClientFluid(void* fluid, double surface)
+		/// A client's liquid's fluid. The first hooks GetSurfacePlane if the slot gives its plane
+		void AddClientFluid(void* fluid, const Placement::Liquid& its)
 		{
 			auto& fluids = Fluids();
 			std::scoped_lock lock(fluids.mutex);
@@ -416,7 +428,7 @@ namespace gmx::vphysics
 			auto* function = (*static_cast<void* const* const*>(fluid))[GetSurfacePlaneSlot];
 			float normal[3] = {}, dist = 0.0f;
 			reinterpret_cast<GetSurfacePlaneFn>(function)(fluid, normal, &dist);
-			if (normal[0] != 0.0f || normal[1] != 0.0f || normal[2] != 1.0f || std::abs(dist - surface) > 1.0)
+			if (std::abs(normal[0] - its.normal.x) > 1e-3 || std::abs(normal[1] - its.normal.y) > 1e-3 || std::abs(normal[2] - its.normal.z) > 1e-3 || std::abs(dist - its.distance) > 1.0)
 			{
 				Log::Warning("client physics: IPhysicsFluidController slot {} isn't GetSurfacePlane, splashes far up are off", GetSurfacePlaneSlot);
 				return;
@@ -647,13 +659,13 @@ namespace gmx::vphysics
 			return pieces;
 		}
 
-		/// A sea's fluid as vbsp writes a water volume's (water surface, damping 0.01, no current), filled in by vphysics' own
+		/// A liquid's fluid as vbsp writes a water volume's (water surface, damping 0.01, no current), filled in by vphysics' own
 		/// parser. False if it won't parse
-		bool SeaFluid(void* collision, const gmxmap::Sea& sea, double surface, std::byte* fluid)
+		bool FluidOf(void* collision, const Placement::Liquid& its, double distance, std::byte* fluid)
 		{
 			const auto& slots = *KnownSlots();
 			auto text = std::format("fluid\n{{\n\"index\" \"1\"\n\"surfaceprop\" \"water\"\n\"damping\" \"0.01\"\n\"contents\" \"{}\"\n"
-				"\"surfaceplane\" \"0 0 1 {}\"\n\"currentvelocity\" \"0 0 0\"\n}}\n", sea.contents, surface);
+				"\"surfaceplane\" \"{} {} {} {}\"\n\"currentvelocity\" \"0 0 0\"\n}}\n", its.contents, its.normal.x, its.normal.y, its.normal.z, distance);
 			auto* parser = Virtual<void* (*)(void*, const char*)>(collision, PhysicsSlots().keyParserCreate)(collision, text.c_str());
 			if (!parser)
 				return false;
@@ -726,24 +738,26 @@ namespace gmx::vphysics
 				DoublePhysicsObjects()->SetPosition(static_cast<GamePhysicsObject*>(object), origin,
 					{placement.turned.x, placement.turned.y, placement.turned.z}, true);
 			placement.object = object;
-			if (placement.sea < 0)
+			if (!placement.liquid)
 				return;
-			const auto& sea = state.level->liquids[static_cast<std::size_t>(placement.sea)];
+			const auto& liquid = *placement.liquid;
 			alignas(16) std::byte fluid[FluidSize]{};
 			// vphysics keeps the plane against the object, worked out in float: far out both relative to it
 			std::optional<engine::QueryFrame> frame;
-			double surface = sea.surface;
+			double distance = liquid.distance;
 			if (!state.client && IsFar(origin))
 			{
 				frame.emplace(origin);
-				surface -= origin.z;
+				distance -= math::Dot(liquid.normal, origin);
 			}
-			if (!SeaFluid(PhysicsInterfaces().collision, sea, surface, fluid))
+			if (!FluidOf(PhysicsInterfaces().collision, liquid, distance, fluid))
 				return;
 			placement.fluid = Virtual<void* (*)(void*, void*, void*)>(environment, PhysicsSlots().createFluidController)(environment, object,
 				fluid + slots.fluidParams);
 			if (placement.fluid && state.client)
-				AddClientFluid(placement.fluid, sea.surface);
+				AddClientFluid(placement.fluid, liquid);
+			if (placement.fluid && state.fluids)
+				state.fluids->Take(placement.fluid, object, liquid.body);
 		}
 
 		void Unplace(State& state, Placement& placement)
@@ -892,6 +906,8 @@ namespace gmx::vphysics
 			state.waterSurface = interfaces.surfaceProps ? std::max(Virtual<GetSurfaceIndexFn>(interfaces.surfaceProps, PhysicsSlots().getSurfaceIndex)(interfaces.surfaceProps, "water"), 0) : 0;
 			state.seas.clear();
 			state.seaPieces.clear();
+			state.riverPieces.clear();
+			state.fluids = std::make_shared<LiquidFluids>(state.level);
 			double extentMin[2] = {1e300, 1e300}, extentMax[2] = {-1e300, -1e300};
 			auto grow = [&](double x0, double y0, double x1, double y1) {
 				extentMin[0] = std::min(extentMin[0], x0);
@@ -922,13 +938,135 @@ namespace gmx::vphysics
 			return static_cast<int>(level.liquids.size());
 		}
 
+		/// The same of the rivers: under each triangle of their surfaces a prism as deep as they are, RiverPiece squares of them at
+		/// a time, each with the plane that fits its triangles
+		int RiversAround(State& state, const level::Level& level, const std::optional<partition::Bounds>& box)
+		{
+			static constexpr double Far = std::numeric_limits<double>::infinity();
+			auto* collision = PhysicsInterfaces().collision;
+			const auto& slots = *KnownSlots();
+			int made = 0;
+			const auto around = [&](const liquid::Surface& surface) {
+				const auto& bounds = surface.Bounds();
+				const auto& mesh = surface.Made();
+				const auto& corner = surface.Corner();
+				double low[2] = {bounds.min[0], bounds.min[1]}, high[2] = {bounds.max[0], bounds.max[1]};
+				if (box)
+				{
+					low[0] = std::max(low[0], box->min.x);
+					low[1] = std::max(low[1], box->min.y);
+					high[0] = std::min(high[0], box->max.x);
+					high[1] = std::min(high[1], box->max.y);
+				}
+				std::vector<std::uint32_t> near_;
+				for (auto py = static_cast<std::int64_t>(std::floor(low[1] / RiverPiece)); py * RiverPiece < high[1]; ++py)
+				{
+					for (auto px = static_cast<std::int64_t>(std::floor(low[0] / RiverPiece)); px * RiverPiece < high[0]; ++px)
+					{
+						if (!state.riverPieces.insert({&surface, px, py}).second)
+							continue;
+						const double x0 = px * RiverPiece, y0 = py * RiverPiece;
+						surface.Near(x0, y0, x0 + RiverPiece, y0 + RiverPiece, near_);
+						struct Piece
+						{
+							std::vector<void*> convexes;
+							math::Vector3d normal, middle;
+							double count = 0.0;
+							double min[3]{Far, Far, Far}, max[3]{-Far, -Far, -Far};
+							std::vector<std::array<math::Vector3d, 6>> prisms;
+						};
+						std::map<std::uint32_t, Piece> pieces;
+						for (const auto t : near_)
+						{
+							const auto& triangle = mesh.triangles[t];
+							std::array<math::Vector3d, 6> prism;
+							math::Vector3d middle{};
+							double depth = 0.0;
+							bool dry = true;
+							for (int k = 0; k < 3; ++k)
+							{
+								const auto& c = mesh.corners[triangle.corners[k]];
+								prism[static_cast<std::size_t>(k)] = {corner[0] + c.x, corner[1] + c.y, corner[2] + c.z};
+								depth = std::max(depth, double{c.depth});
+								middle = middle + prism[static_cast<std::size_t>(k)] * (1.0 / 3.0);
+							}
+							// it's another square's otherwise
+							if (middle.x < x0 || middle.x >= x0 + RiverPiece || middle.y < y0 || middle.y >= y0 + RiverPiece)
+								continue;
+							for (const auto& at : {prism[0], prism[1], prism[2], middle})
+							{
+								const auto ground = level.GroundHeightNear(at.x, at.y, at.z);
+								dry = dry && ground && *ground > at.z;
+							}
+							if (dry)
+								continue;
+							for (std::size_t k = 0; k < 3; ++k)
+								prism[k + 3] = prism[k] - math::Vector3d{0.0, 0.0, depth};
+							auto& piece = pieces[triangle.body];
+							piece.normal = piece.normal + math::Cross(prism[1] - prism[0], prism[2] - prism[0]);
+							piece.middle = piece.middle + middle;
+							++piece.count;
+							for (const auto& at : prism)
+							{
+								const double values[3]{at.x, at.y, at.z};
+								for (int axis = 0; axis < 3; ++axis)
+								{
+									piece.min[axis] = std::min(piece.min[axis], values[axis]);
+									piece.max[axis] = std::max(piece.max[axis], values[axis]);
+								}
+							}
+							piece.prisms.push_back(prism);
+						}
+						for (auto& [body, piece] : pieces)
+						{
+							const math::Vector3d from{x0 + RiverPiece * 0.5, y0 + RiverPiece * 0.5, piece.min[2]};
+							for (const auto& prism : piece.prisms)
+							{
+								Vector3f points[6];
+								Vector3f* pointers[6];
+								for (std::size_t i = 0; i < 6; ++i)
+								{
+									const auto at = prism[i] - from;
+									points[i] = {static_cast<float>(at.x), static_cast<float>(at.y), static_cast<float>(at.z)};
+									pointers[i] = &points[i];
+								}
+								// one that's too thin has none
+								if (auto* convex = Virtual<void* (*)(void*, Vector3f**, int)>(collision, slots.convexFromVerts)(collision, pointers, 6))
+									piece.convexes.push_back(convex);
+							}
+							if (piece.convexes.empty())
+								continue;
+							auto* collide = Virtual<void* (*)(void*, void**, int)>(collision, slots.convertConvexToCollide)(collision, piece.convexes.data(), static_cast<int>(piece.convexes.size()));
+							if (!collide)
+								continue;
+							const auto normal = piece.normal * (1.0 / std::sqrt(math::Dot(piece.normal, piece.normal)));
+							auto& placement = Add(state, state.waterSurface, std::nullopt, from, piece.min[0], piece.min[1], piece.max[0], piece.max[1], "gmx river");
+							placement.made = Maker().Keep(collide);
+							placement.liquid = Placement::Liquid{normal, math::Dot(normal, piece.middle * (1.0 / piece.count)), level.liquidBodies[body].contents, body};
+							if (state.aroundActivity)
+								IndexPlacement(state, state.placements.size() - 1);
+							++made;
+						}
+					}
+				}
+			};
+			if (box)
+				level.rivers.Near({{box->min.x, box->min.y, -Far}, {box->max.x, box->max.y, Far}}, around);
+			else
+			{
+				for (const auto& surface : level.rivers.All())
+					around(*surface);
+			}
+			return made;
+		}
+
 		/// The seas' water over a box seen from above, where it isn't made yet: a box of water from a sea's bottom to its
 		/// surface on each SeaPiece square where the ground dips under it, floating what's in it. All of it without a box,
 		/// up to MaxSeaBoxes. The number of boxes made
 		int SeasAround(State& state, const level::Level& level, const std::optional<partition::Bounds>& box)
 		{
 			auto* collision = PhysicsInterfaces().collision;
-			int made = 0;
+			int made = RiversAround(state, level, box);
 			// whether water's over the ground anywhere in a square: a chunk there dips under the surface, or there's none
 			auto wet = [&](const gmxmap::Sea& sea, double x0, double y0, double x1, double y1) {
 				bool any = false, under = false;
@@ -985,7 +1123,7 @@ namespace gmx::vphysics
 							continue;
 						auto& placement = Add(state, state.waterSurface, std::nullopt, {x0 + halfX, y0 + halfY, sea.bottom}, x0, y0, x1, y1, "gmx sea");
 						placement.made = Maker().Keep(collide);
-						placement.sea = static_cast<int>(s);
+						placement.liquid = Placement::Liquid{{0.0, 0.0, 1.0}, sea.surface, sea.contents, sea.body};
 						if (state.aroundActivity)
 							IndexPlacement(state, state.placements.size() - 1);
 						++made;
@@ -1822,6 +1960,7 @@ namespace gmx::vphysics
 			state.placed = false;
 			state.pending.clear();
 			state.retired.clear();
+			state.fluids.reset();
 			state.level.reset();
 			state.worldEntity = nullptr;
 			state.environment = nullptr;

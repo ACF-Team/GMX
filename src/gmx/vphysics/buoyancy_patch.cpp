@@ -7,6 +7,7 @@
 #include "gmx/vphysics/client_world.h"
 #include "gmx/vphysics/ivp.h"
 #include "gmx/vphysics/ivp_sites.h"
+#include "gmx/vphysics/liquid_fluids.h"
 
 #include <optional>
 #include <span>
@@ -46,6 +47,11 @@ namespace gmx::vphysics
 		void SimulateHook(std::byte* controller, void* event, void* cores)
 		{
 			const auto& state = Current();
+			struct Running
+			{
+				explicit Running(std::byte* its) { buoyancyController = its; }
+				~Running() { buoyancyController = nullptr; }
+			} running(controller);
 			auto* core = ReadAt<const std::byte*>(reinterpret_cast<std::uintptr_t>(controller + state.core));
 			auto* position = core ? reinterpret_cast<const double*>(core + state.position) : nullptr;
 			if (!position || !IsFarIvp(position) || IsClientEnvironment(ReadAt<const void*>(reinterpret_cast<std::uintptr_t>(core + state.environment))))

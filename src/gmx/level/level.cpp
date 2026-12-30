@@ -373,6 +373,8 @@ namespace gmx::level
 			for (std::size_t a = 0; a < outlines.size(); ++a)
 				areas.push_back({&level.liquids[a], std::move(outlines[a])});
 
+			level.liquidCells.Make(level.liquids);
+
 			auto squares = level.sweeps.recipes.Surfaces();
 			std::vector<liquid::Part> parts;
 			for (auto& square : squares)
@@ -1203,11 +1205,10 @@ namespace gmx::level
 				surface.Each(x, y, [&](const liquid::Place& other) { take(other, liquidOrder[other.body] + 1); });
 			});
 		}
-		for (const auto& area : liquids)
-		{
-			if (area.Inside(x, y))
+		liquidCells.Near(x, y, x, y, [&](std::uint32_t index) {
+			if (const auto& area = liquids[index]; area.Inside(x, y))
 				take({area.surface, area.surface - area.bottom, {}, {}, area.body}, 0);
-		}
+		});
 		return found;
 	}
 
@@ -1390,12 +1391,12 @@ namespace gmx::level
 	bool Submerged(const Level& level, const Chunk& chunk, double depth)
 	{
 		const auto& b = chunk.bounds;
-		for (const auto& area : level.liquids)
-		{
-			if (b.max.z < area.surface - depth && area.Over(b.min.x, b.min.y, b.max.x, b.max.y) == liquid::Area::Cover::All)
-				return true;
-		}
-		return false;
+		bool under = false;
+		level.liquidCells.Near(b.min.x, b.min.y, b.max.x, b.max.y, [&](std::uint32_t index) {
+			const auto& area = level.liquids[index];
+			under = under || (b.max.z < area.surface - depth && area.Over(b.min.x, b.min.y, b.max.x, b.max.y) == liquid::Area::Cover::All);
+		});
+		return under;
 	}
 
 	std::shared_ptr<const Level> CurrentLevel()

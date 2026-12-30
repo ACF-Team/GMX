@@ -195,6 +195,13 @@ namespace gmx::liquid
 		}
 	}
 
+	bool Surfaces::Any(const Box& box) const
+	{
+		bool any = false;
+		Near(box, [&](const Surface&) { any = true; });
+		return any;
+	}
+
 	bool Surfaces::At(double x, double y, double z, Place& place) const
 	{
 		bool found = false;

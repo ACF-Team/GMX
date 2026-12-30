@@ -51,7 +51,10 @@ namespace gmx::client
 				if (kind == kindOf_.end())
 				{
 					if (list_.kinds.size() == MostKinds)
+					{
+						full_ = true;
 						return;
+					}
 					kind = kindOf_.emplace(key, static_cast<unsigned>(list_.kinds.size())).first;
 					AddKind(light, record, size, scale, high);
 				}
@@ -80,6 +83,8 @@ namespace gmx::client
 					cell.reach = std::max(cell.reach, placed_[i].reach);
 					list_.lamps.push_back(placed_[i].lamp);
 				}
+				if (full_)
+					Log::Warning("map {}: it has over {} kinds of lights, the rest are dark", level_.name, MostKinds);
 				return std::move(list_);
 			}
 
@@ -115,6 +120,7 @@ namespace gmx::client
 			std::map<std::tuple<std::uint32_t, unsigned, long>, unsigned> kindOf_;
 			std::map<std::pair<std::uint32_t, unsigned>, unsigned> headOf_;
 			std::vector<Placed> placed_;
+			bool full_ = false;
 		};
 
 		void AddInWorld(List& list, const level::Level& level, const gmxmap::LightPlace& place)

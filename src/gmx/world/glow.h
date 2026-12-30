@@ -23,8 +23,8 @@
 //	"$gmx_glowamount"     how many of its windows are lit, 0 to 1 (the default). Read as it's drawn: a material proxy or
 //	                      Lua can change it
 // The mask's mips have to be made in linear light, or it's darker from afar than from near.
-// It's LightmappedGeneric's, on what GMX draws: buildings, meshes, roads, signs and foliage, whose glows are lit while the street
-// lamps are. The engine draws a stock map's walls, and the game's shader has no texture there for it. Models have Valve's own
+// It's LightmappedGeneric's, on what GMX draws: buildings, meshes, roads, signs and foliage, whose glows go with
+// the lights on it. The engine draws a stock map's walls, and the game's shader has no texture there for it. Models have Valve's own
 // $selfillummask
 
 namespace gmx::world

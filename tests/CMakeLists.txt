@@ -22,6 +22,7 @@ add_executable(gmx_tests
 	engine/ear_checks_tests.cpp
 	engine/trace_memo_tests.cpp
 	level/level_trace_tests.cpp
+	level/plant_index_tests.cpp
 	level/trace_reference_tests.cpp
 	level/surface_patches_tests.cpp
 	lua/addon_fixes_tests.cpp

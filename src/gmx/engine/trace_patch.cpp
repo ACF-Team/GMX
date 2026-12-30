@@ -318,10 +318,10 @@ namespace gmx::engine
 			PutTrace(trace, start + DoubleAt(ray, Offsets().rayStartOffset), delta, hit.distance);
 		}
 
-		/// The map's solid instances and solid plants, where nearer, each traced in its own coordinates through vphysics as
-		/// the engine traces static props
-		void TraceInstances(const level::Level&, const std::byte* ray, int mask, std::byte* trace, const math::Vector3d& start,
-			const math::Vector3d& delta, const partition::Bounds&)
+		/// The map's solid instances, where nearer, each traced in its own coordinates through vphysics as the engine traces
+		/// static props
+		void TraceInstances(const level::Level& level, const std::byte* ray, int mask, std::byte* trace, const math::Vector3d& start,
+			const math::Vector3d& delta, const partition::Bounds& swept)
 		{
 			if (!(mask & ContentsSolid))
 				return;
@@ -330,6 +330,11 @@ namespace gmx::engine
 				return;
 			auto startPos = start + DoubleAt(ray, Offsets().rayStartOffset);
 			auto extents = DoubleAt(ray, Offsets().rayExtents);
+			double enter = 0.0, leave = 0.0;
+			if (!level::SweepWithin(level, start, delta, extents, enter, leave))
+				return;
+			// a tile's worth of the sweep at a time, as level::Trace walks it: a long sweep's box holds most of the map
+			int pieces = level::PiecesOf(level, delta, enter, leave, extents);
 			double reach = math::Length(extents);
 			double lengthSquared = math::Dot(delta, delta);
 			auto traceSolid = [&](const vphysics::InstanceShapes::Solid& solid) {
@@ -367,8 +372,21 @@ namespace gmx::engine
 				Put(trace, Offsets().traceSurfaceFlags, std::uint16_t{0});
 				PutTrace(trace, startPos, delta, math::Dot(normal, origin));
 			};
-			auto getLimit = [&] { return Get<bool>(trace, Offsets().traceAllSolid) ? -1.0 : static_cast<double>(Get<float>(trace, Offsets().traceFraction)); };
-			shapes->ForEachSolidAlong(start, delta, extents, getLimit, traceSolid);
+			for (int k = 0; k < pieces && !Get<bool>(trace, Offsets().traceAllSolid); ++k)
+			{
+				double from = enter + (leave - enter) * k / pieces, to = enter + (leave - enter) * (k + 1) / pieces;
+				// what's nearer than this piece is found already
+				if (Get<float>(trace, Offsets().traceFraction) < from)
+					break;
+				auto a = start + delta * from, b = start + delta * to;
+				partition::Bounds region;
+				for (std::size_t axis = 0; axis < 3; ++axis)
+				{
+					region.min[axis] = std::max(std::min(a[axis], b[axis]) - extents[axis] - 1.0, swept.min[axis]);
+					region.max[axis] = std::min(std::max(a[axis], b[axis]) + extents[axis] + 1.0, swept.max[axis]);
+				}
+				shapes->ForEachSolidNear(region, traceSolid);
+			}
 		}
 
 		WorldRay WorldRayOf(const std::byte* ray, int mask, const math::Vector3d& start, const math::Vector3d& delta)

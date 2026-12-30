@@ -12,6 +12,7 @@ add_library(gmx_level STATIC
 	gmx/level/level.cpp
 	gmx/level/level_file.cpp
 	gmx/level/level_trace.cpp
+	gmx/level/plant_index.cpp
 	gmx/level/recipes.cpp
 	gmx/level/surface_patches.cpp
 	gmx/level/sweeps.cpp

@@ -10,6 +10,7 @@
 #include "gmx/level/level.h"
 #include "gmx/level/level_trace.h"
 #include "gmx/log.h"
+#include "gmx/lua/addon_fixes.h"
 #include "gmx/platform/module.h"
 #include "gmx/platform/process.h"
 
@@ -89,6 +90,12 @@ namespace gmx::client
 			std::size_t entrySize = 0;
 			int castTypeSlot = 0;
 			int boundsSlot = 0;
+			/// Unset, invisible entities cast
+			std::optional<int> blendSlot;
+			int unknownSlot = 0;
+			int entitySlot = 0;
+			/// m_fEffects, from the renderable. Unset, lua::SunCasterEffect does nothing
+			std::optional<std::ptrdiff_t> effects;
 			/// A cascade is being drawn
 			bool casting = false;
 			void* view = nullptr;
@@ -586,7 +593,28 @@ namespace gmx::client
 			return leftOut.LeavesOut(math::Vector3d(low) + half + frame, half);
 		}
 
-		/// Entities without a shadow (Entity:DrawShadow(false), EF_NOSHADOW) are left out of the sun's
+		bool SunCaster(const State& patch, void* renderable)
+		{
+			if (!patch.effects)
+				return false;
+			auto* unknown = Virtual<void* (*)(void*)>(renderable, patch.unknownSlot)(renderable);
+			if (!unknown || !Virtual<void* (*)(void*)>(unknown, patch.entitySlot)(unknown))
+				return false;
+			std::uint32_t effects;
+			std::memcpy(&effects, static_cast<const std::byte*>(renderable) + *patch.effects, sizeof(effects));
+			return (effects & lua::SunCasterEffect) != 0;
+		}
+
+		/// Entities without a shadow (Entity:DrawShadow(false), EF_NOSHADOW) have none from the sun, unless they're
+		/// marked with lua::SunCasterEffect. Invisible ones don't either: Source leaves them out of the main view, but not
+		/// out of a shadow map
+		bool Casts(const State& patch, void* renderable)
+		{
+			if (patch.blendSlot && Virtual<std::uint8_t (*)(void*)>(renderable, *patch.blendSlot)(renderable) == 0)
+				return false;
+			return Virtual<int (*)(void*)>(renderable, patch.castTypeSlot)(renderable) != 0 || SunCaster(patch, renderable);
+		}
+
 		void DrawOpaqueRangeHook(std::byte* begin, std::byte* end, int depthMode)
 		{
 			auto& patch = Current();
@@ -599,7 +627,7 @@ namespace gmx::client
 					auto*& renderable = *reinterpret_cast<void**>(entry);
 					if (!renderable)
 						continue;
-					if (Virtual<int (*)(void*)>(renderable, patch.castTypeSlot)(renderable) == 0 || (leftOut && LeavesOut(patch, *leftOut, renderable, frame)))
+					if (!Casts(patch, renderable) || (leftOut && LeavesOut(patch, *leftOut, renderable, frame)))
 						renderable = nullptr;
 				}
 			}
@@ -631,6 +659,21 @@ namespace gmx::client
 				return enabled;
 			state.rangeDetour = std::move(*detour);
 			state.sun.leavesOut = true;
+			if (auto blend = sites::FxBlend.Resolve(image))
+				state.blendSlot = sites::FxBlendSlot;
+			else
+				Log::Warning("sun shadows: invisible entities have one: {}", blend.error());
+			auto unknown = sites::ClientUnknownSlot.Get();
+			auto entity = sites::BaseEntitySlot.Get();
+			auto effects = sites::EntityShadowCastType.Resolve(image).and_then([](const auto& site) { return site.template Capture<std::int32_t>("effects"); });
+			if (unknown && entity && effects)
+			{
+				state.unknownSlot = *unknown;
+				state.entitySlot = *entity;
+				state.effects = *effects;
+			}
+			else
+				Log::Warning("sun shadows: Prop2Mesh has none: {}", !effects ? effects.error() : !unknown ? unknown.error() : entity.error());
 			return {};
 		}
 

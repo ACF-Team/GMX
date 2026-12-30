@@ -2,6 +2,7 @@
 
 #include "gmx/patching/patch.h"
 
+#include <cstdint>
 #include <optional>
 #include <span>
 #include <string>
@@ -9,12 +10,16 @@
 
 // Some addons hold positions to stock's world. They clamp them to +-16,384, or send them as 32-bit floats, which
 // are a whole unit apart from 16.7M units out. On a GMX server and its clients those lines are changed as the files
-// load (lua/chunk_loader.h).
+// load (lua/chunk_loader.h). So is what Prop2Mesh draws, to have a shadow from the sun.
 // Each fix names the exact text it changes. A file that doesn't have each of them exactly once is a version GMX
 // doesn't know, so it's left alone and the log says so
 
 namespace gmx::lua
 {
+	/// In an entity's effects, past Source's own: the sun's shadow maps have it even with EF_NOSHADOW
+	/// (client/sun_shadows_patch.h)
+	inline constexpr std::uint32_t SunCasterEffect = 1u << 24;
+
 	struct SourceEdit
 	{
 		std::string_view find;

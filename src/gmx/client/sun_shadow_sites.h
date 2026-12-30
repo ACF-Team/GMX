@@ -30,6 +30,22 @@ namespace gmx::client::sites
 	inline constexpr Value<std::size_t> RenderableEntrySize = Value<std::size_t>("CClientRenderablesList::CEntry size").With(Windows64, 0x10);
 	inline constexpr Value<int> ShadowCastTypeSlot = Value<int>("IClientRenderable::ShadowCastType slot").With(Windows64, 31);
 	inline constexpr Value<int> RenderBoundsSlot = Value<int>("IClientRenderable::GetRenderBoundsWorldspace slot").With(Windows64, 21);
+	inline constexpr Value<int> ClientUnknownSlot = Value<int>("IClientRenderable::GetIClientUnknown slot").With(Windows64, 0);
+	/// Null for a static prop
+	inline constexpr Value<int> BaseEntitySlot = Value<int>("IClientUnknown::GetBaseEntity slot").With(Windows64, 7);
+	/// IClientRenderable's place in C_BaseEntity. A plain number: InVTable takes it as one
+	inline constexpr std::uint32_t EntityRenderableBase = 8;
+	inline constexpr int FxBlendSlot = 13;
+	/// How solid an entity is, 0 to 255: movzx eax, byte ptr [rcx + m_nRenderFXBlend]; ret (client.dll 0x1801b4810 in 2026.12.03)
+	inline constexpr Site FxBlend = Site("C_BaseEntity::GetFxBlend")
+		.InVTable("C_BaseEntity", EntityRenderableBase)
+		.WithSlot(Windows64, FxBlendSlot)
+		.WithSignature(Windows64, "0F B6 81 ?? ?? ?? ?? C3");
+	/// Tests m_fEffects for EF_NODRAW and EF_NOSHADOW first, its offset from the renderable (client.dll 0x1801bba80 in 2026.12.03)
+	inline constexpr Site EntityShadowCastType = Site("C_BaseEntity::ShadowCastType")
+		.InVTable("C_BaseEntity", EntityRenderableBase)
+		.WithSlot(Windows64, 31)
+		.WithSignature(Windows64, "48 83 EC 28 F6 81 {effects:i32} 30");
 
 	/// CVRenderView::Push3DView(view, flags, renderTarget, frustum, depthTexture), which starts any 3D view, and the one without the
 	/// last (engine.dll 0x180153ea0 and 0x180153d50 in 2026.09.17)

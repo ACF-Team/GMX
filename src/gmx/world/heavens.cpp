@@ -78,8 +78,8 @@ namespace gmx::world
 		}};
 
 		constexpr std::array<HeavenKey, clouds_key::Count> CloudsKeys{{
-			{"cover", "Cover", Number, One(0.5)},
-			{"kind", "Kind", Number, One(1.0)},
+			{"cover", "Cover", Number, One(0.15)},
+			{"kind", "Kind", Number, One(0.05)},
 			{"base", "Base", Number, One(0.0)},
 			{"thickness", "Thickness", Number, One(0.0)},
 			{"size", "Size", Number, One(0.0)},

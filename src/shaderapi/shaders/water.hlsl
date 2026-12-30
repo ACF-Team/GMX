@@ -634,9 +634,9 @@ float FoamAt( float2 place, float deep )
 //-----------------------------------------------------------------------------
 float3 SkyAt( float3 way )
 {
-	const float up = max( dot( way, view_ground[2].xyz ), 0.01 );
+	const float up = max( dot( way, view_ground[2].xyz ), 0.003 );
 	if ( HasAir() )
-		return AirAround( dot( view_airWorld[0].xyz, way ), dot( view_airWorld[1].xyz, way ), max( dot( view_airWorld[2].xyz, way ), 0.01 ) );
+		return AirAround( dot( view_airWorld[0].xyz, way ), dot( view_airWorld[1].xyz, way ), max( dot( view_airWorld[2].xyz, way ), 0.003 ) );
 	if ( view_quality.z == 1.0 )
 		return skyCube.SampleLevel( clamped, way, 0.0 ).rgb * view_quality.w;
 	if ( view_quality.z == 0.0 )
@@ -754,7 +754,7 @@ float3 Behind( Water w, float3 normal )
 float Fresnel( Water w, float3 normal )
 {
 	// slopes too small to see make it less even at a flat angle: E. Bruneton, 2010
-	return 0.02 + 0.98 * pow( 1.0 - saturate( dot( w.toEye, normal ) ), 5.0 * exp( -2.69 * w.rough ) ) / ( 1.0 + 4.0 * pow( w.rough, 1.5 ) );
+	return 0.02 + 0.98 * pow( 1.0 - saturate( dot( w.toEye, normal ) ), 5.0 * exp( -2.69 * w.rough ) ) / ( 1.0 + 2.0 * pow( w.rough, 1.5 ) );
 }
 
 float3 Sky( float3 way )
@@ -775,13 +775,16 @@ float3 Mirrored( Water w, float3 normal )
 		const float2 at = w.screen + InView( normal - w.up ).xy * 0.5 / float2( view_across.w, view_up.w ) * float2( 1.0, -1.0 );
 		return mirrorView.SampleLevel( clamped, float2( at.x, 1.0 - at.y ), 0.0 ).rgb * view_quality.y / view_light.x;
 	}
-	// slopes that aren't seen face the eye more often than not
-	float3 way = reflect( -w.toEye, normalize( normal + w.toEye * w.rough * 0.15 ) );
-	way = normalize( way + w.up * max( 0.02 - dot( way, w.up ), 0.0 ) );
-	const float3 sky = Over( its_air, 0.5 * ( SkyAt( normalize( way + w.up * w.rough * 0.5 ) ) + SkyAt( normalize( way - w.up * min( w.rough, dot( way, w.up ) * 0.8 ) ) ) ) );
-	if ( view_quality.x <= 0.0 )
+	float3 way = reflect( -w.toEye, normalize( normal ) );
+	way = normalize( way + w.up * max( 0.005 - dot( way, w.up ), 0.0 ) );
+	// slopes that aren't seen here have it from a bit higher and lower too
+	const float3 sky = Over( its_air, 0.5 * ( SkyAt( normalize( way + w.up * w.rough * 0.2 ) ) + SkyAt( normalize( way - w.up * min( w.rough, dot( way, w.up ) * 0.8 ) ) ) ) );
+	// from steeply over it too little is mirrored for more than the sky to show
+	const float shows = view_quality.x > 0.0 ? saturate( 5.0 - 7.0 * dot( w.toEye, w.up ) ) : 0.0;
+	if ( shows <= 0.0 )
 		return sky;
-	const float4 screen = ScreenAt( InView( its_place ), InView( way ), w.rough );
+	way = normalize( way + w.up * max( 0.02 - dot( way, w.up ), 0.0 ) );
+	const float4 screen = ScreenAt( InView( its_place ), InView( way ), w.rough ) * shows;
 	return sky * ( 1.0 - screen.w ) + screen.rgb;
 }
 

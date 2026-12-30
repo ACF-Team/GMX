@@ -798,15 +798,13 @@ float3 SkyAt( float3 way )
 }
 
 // How far along the way from start to stop, both pixels, the screen has something. Nearness goes evenly from one to the other's.
-// Under 0 for nothing, and past then gets how far it is where it goes by over the last of what it was in front of.
-// Squares that have nothing near enough are gone past whole: Y. Uludag, Hi-Z Screen-Space Cone-Traced Reflections, 2014
-float Along( float2 start, float2 stop, float nearStart, float nearStop, float most, out float past )
+// Under 0 for nothing. Squares that have nothing near enough are gone past whole: Y. Uludag, Hi-Z Screen-Space Cone-Traced Reflections, 2014
+float Along( float2 start, float2 stop, float nearStart, float nearStop, float most )
 {
 	const float2 from = ( start - view_port.xy ) * 0.5, go = ( stop - start ) * 0.5, way = abs( go ) < 1e-4 ? 1e-4 : go;
 	const float texel = 1.0 / max( max( abs( go.x ), abs( go.y ) ), 1e-3 );
-	float s = 1.5 * texel, last = 0.0;
+	float s = 1.5 * texel;
 	int level = 1;
-	past = 0.0;
 	for ( int i = 0; i < int( view_quality.x ) && s < most; i++ )
 	{
 		const float size = exp2( float( level ) );
@@ -826,10 +824,8 @@ float Along( float2 start, float2 stop, float nearStart, float nearStop, float m
 		}
 		else
 			level = min( level + 1, 5 );
-		last = seen > 0.0 ? seen : last;
 		s = next;
 	}
-	past = last > 0.0 ? clamp( ( last - nearStart ) / min( nearStop - nearStart, -1e-9 ), 0.0, most ) : 0.0;
 	return -1.0;
 }
 
@@ -845,14 +841,12 @@ float4 ScreenAt( float3 from, float3 way, float rough )
 	const float2 go = stop - start, low = view_port.xy, high = view_port.xy + view_port.zw;
 	const float2 edges = float2( go.x > 0.0 ? high.x - start.x : low.x - start.x, go.y > 0.0 ? high.y - start.y : low.y - start.y ) / ( abs( go ) < 1e-3 ? 1e-3 : go );
 	const float most = saturate( min( edges.x, edges.y ) );
-	float past;
-	const float hit = Along( start, stop, nearStart, nearStop, most, past );
+	const float hit = Along( start, stop, nearStart, nearStop, most );
 	// into a sky that's only on the screen
-	if ( hit < 0.0 && !HasAir() && view_quality.z == 0.0 )
-		past = most >= 1.0 && nearStop == 0.0 ? 1.0 : 0.0;
-	if ( hit < 0.0 && past <= 0.0 )
+	const bool sky = hit < 0.0 && !HasAir() && view_quality.z == 0.0 && most >= 1.0 && nearStop == 0.0;
+	if ( hit < 0.0 && !sky )
 		return 0.0;
-	const float s = hit < 0.0 ? past : hit, ray = 1.0 / max( lerp( nearStart, nearStop, s ), 1e-7 );
+	const float s = sky ? 1.0 : hit, ray = 1.0 / max( lerp( nearStart, nearStop, s ), 1e-7 );
 	const float2 at = start + go * s;
 	float close = 1.0;
 	if ( hit > 0.0 )
@@ -864,7 +858,65 @@ float4 ScreenAt( float3 from, float3 way, float rough )
 	// the further from the water, the more blurred by slopes that aren't seen
 	const float far = ( ray - from.z ) / ray, blur = max( sqrt( rough * rough + 0.001 * water_ripples.x * water_ripples.x ) * far / view_up.w * view_port.w, apart * s );
 	const float2 inward = min( at - low, high - at ) / view_port.zw;
-	return mirror.SampleLevel( clamped, ( at - low ) * view_middle.zw, log2( max( blur * 0.5, 1.0 ) ) ) * ( close * saturate( inward.x * 12.0 ) * saturate( inward.y * 12.0 ) / float4( view_light.xxx, 1.0 ) );
+	const float4 its = mirror.SampleLevel( clamped, ( at - low ) * view_middle.zw, log2( max( blur * 0.5, 1.0 ) ) );
+	// softly out at the edge of what's there
+	return its * ( smoothstep( 0.0, 0.6, its.w ) * close * saturate( inward.x * 12.0 ) * saturate( inward.y * 12.0 ) / float4( view_light.xxx, 1.0 ) );
+}
+
+// How many of the slopes too small to see send it lower than u spreads over the middle: C. Cox and W. Munk's, seen from the side
+float2 Lower( float2 u, float spread, float grazing )
+{
+	return 2.507 * grazing * sign( u ) * sqrt( 1.0 - exp( -0.6366 * u * u ) ) - spread * exp( -0.5 * u * u );
+}
+
+// ScreenAt for slopes too small to see that send it far up and down. What they mirror is all on one line up the screen, and each
+// piece of it counts by how many slopes there are for it. grazing: the sine of the angle it's looked at
+float4 ScreenOver( float3 from, float3 way, float3 up, float rough, float grazing )
+{
+	const float spread = 2.0 * rough, middle = dot( way, up ), highest = min( middle + 2.5 * spread, 0.95 );
+	const float3 top = normalize( way - up * middle ) * sqrt( 1.0 - highest * highest ) + up * highest;
+	if ( top.z < 0.1 )
+		return 0.0;
+	const float3 first = from / from.z, along = top / top.z - first;
+	const float2 height = float2( dot( first, up ), dot( along, up ) );
+	const float3 square = float3( dot( first, first ), 2.0 * dot( first, along ), dot( along, along ) );
+	const float2 start = PixelOf( from ), go = PixelOf( top ) - start, low = view_port.xy, high = view_port.xy + view_port.zw;
+	const float2 edges = float2( go.x > 0.0 ? high.x - start.x : low.x - start.x, go.y > 0.0 ? high.y - start.y : low.y - start.y ) / ( abs( go ) < 1e-3 ? 1e-3 : go );
+	const float most = saturate( min( edges.x, edges.y ) ), wide = length( go ), nearStart = 1.0 / from.z;
+	// most of an open sea has nothing on all of it
+	float some = 0.0;
+	for ( int k = 0; k < 3; k++ )
+		some += mirror.SampleLevel( clamped, ( start + go * ( most * ( float( k ) * 2.0 + 1.0 ) / 6.0 ) - low ) * view_middle.zw, 6.0 ).w;
+	if ( some <= 0.0 )
+		return 0.0;
+	const float2 all_ = Lower( float2( -middle / spread, 8.0 ), spread, grazing );
+	float before = all_.x, s = 0.0;
+	float4 sum = 0.0;
+	// wider ones further up
+	const float piece = view_port.w / ( 70.0 * wide );
+	for ( int i = 1; i <= 13 && s < most; i++ )
+	{
+		const float end = min( piece * float( i ) * sqrt( float( i ) ), most ), half_ = 0.5 * ( s + end );
+		const float2 at = start + go * half_;
+		const float seen = mirrorNearness.Load( int3( ( at - low ) * 0.5, 0 ) );
+		// how high its two ends are, in spreads from the middle. The lower one a bit nearer: what's under something that hangs isn't known
+		const float2 left = 1.0 - seen * float2( 0.9, 1.0 ) / nearStart, ends = float2( s, end );
+		const float2 u = ( ( left * height.x + ends * height.y ) / sqrt( left * left * square.x + left * ends * square.y + ends * ends * square.z ) - middle ) / spread;
+		// nothing from under where it starts
+		const float blur = min( wide * ( end - s ), wide * half_ / 1.5 );
+		s = end;
+		// too few slopes, or something nearer than the water is in front of it
+		if ( u.y < -2.6 || seen >= nearStart )
+			continue;
+		const float4 its = mirror.SampleLevel( clamped, ( at - low ) * view_middle.zw, log2( max( blur * 0.5, 1.0 ) ) );
+		if ( its.w <= 0.002 )
+			continue;
+		const float2 lower = Lower( u, spread, grazing ), inward = min( at - low, high - at ) / view_port.zw;
+		const float under = max( lower.x, before ), now = max( lower.y, under );
+		sum += its * ( ( now - under ) * saturate( inward.x * 24.0 ) * saturate( inward.y * 12.0 ) );
+		before = now;
+	}
+	return sum / ( all_.y - all_.x ) / float4( view_light.xxx, 1.0 );
 }
 
 //-----------------------------------------------------------------------------
@@ -929,14 +981,23 @@ float3 Mirrored( Water w, float3 normal )
 	}
 	float3 way = reflect( -w.toEye, normalize( normal ) );
 	way = normalize( way + w.up * max( 0.005 - dot( way, w.up ), 0.0 ) );
+	// from steeply over it too little is mirrored for more than the sky to show
+	const float steep = dot( w.toEye, w.up ), shows = view_quality.x > 0.0 ? saturate( 5.0 - 7.0 * steep ) : 0.0;
+	// how far the screen's upper edge is over it, in spreads of the slopes that aren't seen
+	const float over = ( dot( view_ahead.xyz + view_up.xyz * view_up.w, w.up ) / sqrt( 1.0 + view_up.w * view_up.w ) - dot( way, w.up ) ) / ( 2.0 * max( w.rough, 1e-3 ) );
+	const float unseen = smoothstep( 0.015, 0.019, w.rough ) * saturate( 10.0 - 27.0 * steep ) * smoothstep( -2.5, -1.2, over );
+	float4 screen = 0.0;
+	if ( shows > 0.0 )
+	{
+		const float3 from = InView( its_place ), to = InView( normalize( way + w.up * max( 0.02 - dot( way, w.up ), 0.0 ) ) );
+		if ( unseen < 1.0 )
+			screen = ScreenAt( from, to, w.rough ) * ( 1.0 - unseen );
+		if ( unseen > 0.0 )
+			screen += ScreenOver( from, to, InView( w.up ), w.rough, saturate( dot( w.toEye, normalize( normal ) ) ) ) * unseen;
+		screen *= shows;
+	}
 	// slopes that aren't seen here have it from a bit higher and lower too
 	const float3 sky = Over( its_air, 0.5 * ( SkyAt( normalize( way + w.up * w.rough * 0.2 ) ) + SkyAt( normalize( way - w.up * min( w.rough, dot( way, w.up ) * 0.8 ) ) ) ) );
-	// from steeply over it too little is mirrored for more than the sky to show
-	const float shows = view_quality.x > 0.0 ? saturate( 5.0 - 7.0 * dot( w.toEye, w.up ) ) : 0.0;
-	if ( shows <= 0.0 )
-		return sky;
-	way = normalize( way + w.up * max( 0.02 - dot( way, w.up ), 0.0 ) );
-	const float4 screen = ScreenAt( InView( its_place ), InView( way ), w.rough ) * shows;
 	return sky * ( 1.0 - screen.w ) + screen.rgb;
 }
 

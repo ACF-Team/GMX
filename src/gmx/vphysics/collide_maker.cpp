@@ -24,7 +24,7 @@ namespace gmx::vphysics
 
 	std::size_t CollisionThreads(const std::optional<std::string>& value)
 	{
-		if (DefaultWorkers == 0)
+		if constexpr (DefaultWorkers == 0)
 			return 0;
 		int count = -1;
 		if (value)

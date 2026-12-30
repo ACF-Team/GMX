@@ -179,11 +179,25 @@ namespace gmx::level
 		std::vector<partition::Bounds> meshBounds;
 		/// By LOD_MESHES record, the same
 		std::vector<partition::Bounds> lodMeshBounds;
-		/// By MESHES record, its first run in triangleRuns. Only colliding meshes have any
-		std::vector<std::uint32_t> meshRuns;
-		/// In their tiles
-		std::vector<TriangleBox> triangleRuns;
-		std::vector<TriangleBox> triangleParts;
+		/// A box in a mesh's tree, in its tile. With a count, that many triangles from meshBvhTriangles[first] on. Without, two
+		/// boxes: the next node, and the one at first
+		struct MeshBvhNode
+		{
+			float min[3];
+			float max[3];
+			std::uint32_t first;
+			std::uint32_t count;
+		};
+		static constexpr std::uint32_t MeshBvhLeafTriangles = 8;
+		/// By MESHES record, its tree's first node. NoIndex for one without triangles, or that's translucent and doesn't collide
+		std::vector<std::uint32_t> meshBvhRoots;
+		/// The same for its slivers, which a trace can hit outside their boxes. Few meshes have any
+		std::vector<std::uint32_t> meshSliverBvhRoots;
+		/// By TILES record, 1 when a colliding mesh in it has slivers
+		std::vector<std::uint8_t> tileHasSlivers;
+		std::vector<MeshBvhNode> meshBvhNodes;
+		/// Triangles in their meshes
+		std::vector<std::uint32_t> meshBvhTriangles;
 		/// What its tiles, its heightmap chunks and its sweeps reach, in the world. Min past max for none.
 		/// Seas aren't in it: a map's sea can reach far past its land
 		partition::Bounds extent{{1e300, 1e300, 1e300}, {-1e300, -1e300, -1e300}};

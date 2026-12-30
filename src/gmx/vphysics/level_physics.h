@@ -1,6 +1,7 @@
 #pragma once
 
 #include "gmx/level/cell_grid.h"
+#include "gmx/level/plant_index.h"
 #include "gmx/math/vector.h"
 #include "gmx/partition/spatial_grid.h"
 
@@ -153,9 +154,8 @@ namespace gmx::vphysics
 		};
 		std::vector<Model> models_;
 		std::vector<Kept> solids_;
-		/// By FOLIAGE_MODELS: how far a trunk reaches at its model's size, 0 for one that isn't solid
-		std::vector<float> plantReach_;
-		float mostPlantReach_ = 0.0f;
+		/// The solid plants
+		level::PlantIndex plants_;
 		/// The cells solids reach into, by key: where their solids' indices are in cellSolids_ and how many
 		struct Cell
 		{

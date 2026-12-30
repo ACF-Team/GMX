@@ -4,6 +4,7 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <optional>
 #include <type_traits>
 
 #include <emmintrin.h>
@@ -31,17 +32,65 @@ namespace gmx::level
 		{
 			math::Vector3d start;
 			math::Vector3d end;
+			math::Vector3d delta;
 			math::Vector3d extents;
 			bool ray = false;
 			partition::Bounds bounds;
 		};
+
+		/// How far along the sweep, 0 to limit, it gets within pad of a box. Nullopt when it doesn't
+		std::optional<double> SweepEnterLocal(const math::Vector3d& localStart, const math::Vector3d& delta, const math::Vector3d& extents,
+			const double bmin[3], const double bmax[3], double pad, double limit)
+		{
+			double enter = 0.0;
+			double leave = limit;
+			for (std::size_t axis = 0; axis < 3; ++axis)
+			{
+				double reach = extents[axis] + pad;
+				double low = bmin[axis] - reach;
+				double high = bmax[axis] + reach;
+				double d = delta[axis];
+				if (std::abs(d) < 1e-12)
+				{
+					if (localStart[axis] < low || localStart[axis] > high)
+						return std::nullopt;
+					continue;
+				}
+				double t0 = (low - localStart[axis]) / d;
+				double t1 = (high - localStart[axis]) / d;
+				if (!std::isfinite(t0) || !std::isfinite(t1))
+					continue;
+				if (t0 > t1)
+					std::swap(t0, t1);
+				enter = std::max(enter, t0);
+				leave = std::min(leave, t1);
+				if (enter > leave)
+					return std::nullopt;
+			}
+			return enter;
+		}
+
+		std::optional<double> SweepEnterLocalFloat(const math::Vector3d& localStart, const math::Vector3d& delta, const math::Vector3d& extents,
+			const float bmin[3], const float bmax[3], double pad, double limit)
+		{
+			const double lo[3] = {bmin[0], bmin[1], bmin[2]};
+			const double hi[3] = {bmax[0], bmax[1], bmax[2]};
+			return SweepEnterLocal(localStart, delta, extents, lo, hi, pad, limit);
+		}
+
+		std::optional<double> SweepEnterBox(const Sweep& sweep, const partition::Bounds& box, double pad, double limit)
+		{
+			const double lo[3] = {box.min.x, box.min.y, box.min.z};
+			const double hi[3] = {box.max.x, box.max.y, box.max.z};
+			return SweepEnterLocal(sweep.start, sweep.delta, sweep.extents, lo, hi, pad, limit);
+		}
 
 		/// CM_ClipBoxToBrush (engine/cmodel.cpp), a plane at a time. A plane the sweep stays in front of, or a way in past the
 		/// way out or the nearest hit, and the rest of the brush's planes make no difference: they needn't be worked out
 		class BrushClip
 		{
 		public:
-			BrushClip(const Sweep& sweep, TraceResult& trace) : sweep_(sweep), trace_(trace) {}
+			BrushClip(const Sweep& sweep, TraceResult& trace, bool allowTie = false) : sweep_(sweep), trace_(trace), allowTie_(allowTie) {}
 
 			/// False when it doesn't hit the brush, whatever its other planes
 			bool Add(const math::Vector3d& normal, double distance)
@@ -79,7 +128,7 @@ namespace gmx::level
 					double fraction = std::min((d1 + DistEpsilon) / (d1 - d2), 1.0);
 					leave_ = std::min(leave_, fraction);
 				}
-				return !startOut_ || (enter_ < leave_ && enter_ < trace_.fraction);
+				return !startOut_ || (enter_ < leave_ && (allowTie_ ? enter_ <= trace_.fraction : enter_ < trace_.fraction));
 			}
 
 			/// After the last plane. True when it's the nearest hit. planeAt(i) is the i-th plane added
@@ -107,7 +156,7 @@ namespace gmx::level
 					}
 					return false;
 				}
-				if (!(enter_ < leave_ && enter_ > NeverUpdated && enter_ < trace_.fraction))
+				if (!(enter_ < leave_ && enter_ > NeverUpdated && (allowTie_ ? enter_ <= trace_.fraction : enter_ < trace_.fraction)))
 					return false;
 				trace_.fraction = std::max(enter_, 0.0);
 				const Plane plane = planeAt(entered_);
@@ -127,13 +176,14 @@ namespace gmx::level
 			std::uint32_t entered_ = 0;
 			bool getOut_ = false;
 			bool startOut_ = false;
+			bool allowTie_ = false;
 		};
 
 		/// A brush's planes so far, clipped against as they come. Two never face nearly the same way
 		class BrushPlanes
 		{
 		public:
-			BrushPlanes(const Sweep& sweep, TraceResult& trace) : clip_(sweep, trace) {}
+			BrushPlanes(const Sweep& sweep, TraceResult& trace, bool allowTie = false) : clip_(sweep, trace, allowTie) {}
 
 			/// False when the brush isn't hit
 			bool Add(const math::Vector3d& normal, double distance)
@@ -174,7 +224,7 @@ namespace gmx::level
 		void TracePieces(const Level& level, const Sweep& sweep, const partition::Bounds& region, std::uint32_t mask, TraceResult& trace)
 		{
 			level.ForEachTileTouching(region, [&](const gmxmap::Tile& tile) {
-				if (trace.allSolid)
+				if (trace.allSolid || tile.pieceCount == 0)
 					return;
 				auto corner = level.Corner(tile);
 				for (std::uint32_t p = 0; p < tile.pieceCount && !trace.allSolid; ++p)
@@ -366,7 +416,8 @@ namespace gmx::level
 
 		/// A colliding mesh's triangle as a slab depth thick behind its front (the way facing faces), with the bevels a box needs.
 		/// None for a ray. True when it's the nearest hit
-		bool ClipToSlab(const Sweep& sweep, const std::array<math::Vector3d, 3>& front, const math::Vector3d& facing, double depth, TraceResult& trace)
+		bool ClipToSlab(const Sweep& sweep, const std::array<math::Vector3d, 3>& front, const math::Vector3d& facing, double depth,
+			TraceResult& trace, bool allowTie = false)
 		{
 			auto normal = math::Cross(front[1] - front[0], front[2] - front[0]);
 			if (PassesBy(sweep, front, normal, facing, depth, trace.fraction))
@@ -377,7 +428,7 @@ namespace gmx::level
 			normal = normal / length;
 			if (math::Dot(normal, facing) < 0.0)
 				normal = -normal;
-			BrushPlanes planes(sweep, trace);
+			BrushPlanes planes(sweep, trace, allowTie);
 			if (!planes.Add(normal, math::Dot(normal, front[0])) || !planes.Add(-normal, -math::Dot(normal, front[0]) + depth))
 				return false;
 			for (std::size_t e = 0; e < 3; ++e)
@@ -405,8 +456,254 @@ namespace gmx::level
 			return planes.Finish(gmxmap::ContentsSolid);
 		}
 
+		/// A colliding mesh's triangles by its trees, the nearest boxes first, then its slivers. Hits the same as going through
+		/// its triangles in order: the first of two as near is the hit
+		void TraceMeshBvh(const Level& level, const gmxmap::Mesh& mesh, std::uint32_t mainRoot, std::uint32_t sliverRoot, const Sweep& sweep,
+			const partition::Bounds& region, const math::Vector3d& corner, double pad, TraceResult& trace)
+		{
+			auto localStart = sweep.start - corner;
+
+			// the region from the corner in floats, a little bigger
+			alignas(16) float low[4]{}, high[4]{};
+			for (std::size_t axis = 0; axis < 3; ++axis)
+			{
+				low[axis] = static_cast<float>(region.min[axis] - corner[axis] - MeshSlab) - 1.0f;
+				high[axis] = static_cast<float>(region.max[axis] - corner[axis] + MeshSlab) + 1.0f;
+			}
+			const auto lo = _mm_load_ps(low), hi = _mm_load_ps(high);
+			auto outside = [&](__m128 min, __m128 max) {
+				return (_mm_movemask_ps(_mm_or_ps(_mm_cmplt_ps(max, lo), _mm_cmpgt_ps(min, hi))) & 7) != 0;
+			};
+			auto nodeOutside = [&](const Level::MeshBvhNode& node) {
+				static_assert(sizeof(node) >= 6 * sizeof(float) && offsetof(Level::MeshBvhNode, max) == 3 * sizeof(float));
+				auto max = _mm_loadu_ps(node.min + 2);
+				return outside(_mm_loadu_ps(node.min), _mm_shuffle_ps(max, max, _MM_SHUFFLE(0, 3, 2, 1)));
+			};
+			auto mainEnter = [&](const Level::MeshBvhNode& node, double limit) -> std::optional<double> {
+				if (nodeOutside(node))
+					return std::nullopt;
+				return SweepEnterLocalFloat(localStart, sweep.delta, sweep.extents, node.min, node.max, pad, limit);
+			};
+
+			std::optional<double> rootEnter;
+			if (mainRoot != gmxmap::NoIndex)
+				rootEnter = mainEnter(level.meshBvhNodes[mainRoot], trace.fraction);
+			const bool visitSlivers = sliverRoot != gmxmap::NoIndex && !nodeOutside(level.meshBvhNodes[sliverRoot]);
+			if (!rootEnter && !visitSlivers)
+				return;
+
+			const TraceResult before = trace;
+			std::uint32_t bestTri = gmxmap::NoIndex;
+			bool changed = false;
+			std::array<std::pair<std::uint32_t, double>, 96> fixedStack;
+			std::size_t sp = 0;
+			std::vector<std::pair<std::uint32_t, double>> overflow;
+			auto push = [&](std::uint32_t nodeIdx, double enter) {
+				if (sp < fixedStack.size())
+					fixedStack[sp++] = {nodeIdx, enter};
+				else
+					overflow.emplace_back(nodeIdx, enter);
+			};
+			auto empty = [&] { return sp == 0 && overflow.empty(); };
+			auto pop = [&] {
+				if (!overflow.empty())
+				{
+					auto top = overflow.back();
+					overflow.pop_back();
+					return top;
+				}
+				return fixedStack[--sp];
+			};
+			auto clipTriangle = [&](std::uint32_t triIdx, bool allowSweepCull) {
+				std::uint32_t t = triIdx * 3;
+				const std::array shapes{
+					&level.shapeVertices[mesh.vertexFirst + level.indices[mesh.indexFirst + t]],
+					&level.shapeVertices[mesh.vertexFirst + level.indices[mesh.indexFirst + t + 1]],
+					&level.shapeVertices[mesh.vertexFirst + level.indices[mesh.indexFirst + t + 2]],
+				};
+				static_assert(sizeof(*shapes[0]) >= 4 * sizeof(float) && offsetof(ShapeVertex, position) == 0);
+				const auto a = _mm_loadu_ps(shapes[0]->position), b = _mm_loadu_ps(shapes[1]->position), c = _mm_loadu_ps(shapes[2]->position);
+				const auto tminV = _mm_min_ps(_mm_min_ps(a, b), c), tmaxV = _mm_max_ps(_mm_max_ps(a, b), c);
+				if (outside(tminV, tmaxV))
+					return;
+				if (allowSweepCull)
+				{
+					alignas(16) float tmin[4], tmax[4];
+					_mm_store_ps(tmin, tminV);
+					_mm_store_ps(tmax, tmaxV);
+					if (!SweepEnterLocalFloat(localStart, sweep.delta, sweep.extents, tmin, tmax, pad, trace.fraction))
+						return;
+				}
+				std::array<math::Vector3d, 3> front;
+				math::Vector3d facing{};
+				partition::Bounds bounds{{1e300, 1e300, 1e300}, {-1e300, -1e300, -1e300}};
+				for (std::uint32_t k = 0; k < 3; ++k)
+				{
+					const auto& v = *shapes[k];
+					front[k] = corner + math::Vector3d{v.position[0], v.position[1], v.position[2]};
+					float nx = 0, ny = 0, nz = 0;
+					gmxmap::UnpackNormal(v.normal, nx, ny, nz);
+					facing += math::Vector3d{nx, ny, nz};
+					for (std::size_t axis = 0; axis < 3; ++axis)
+					{
+						bounds.min[axis] = std::min(bounds.min[axis], front[k][axis] - MeshSlab);
+						bounds.max[axis] = std::max(bounds.max[axis], front[k][axis] + MeshSlab);
+					}
+				}
+				if (!Overlap(bounds, region))
+					return;
+				const bool prevStart = trace.startSolid, prevAll = trace.allSolid;
+				const double prevFrac = trace.fraction, prevLeft = trace.fractionLeftSolid;
+				const bool allowTie = bestTri != gmxmap::NoIndex && triIdx < bestTri;
+				if (ClipToSlab(sweep, front, facing, MeshSlab, trace, allowTie))
+				{
+					trace.material = mesh.material;
+					bestTri = triIdx;
+					changed = true;
+				}
+				else if (trace.startSolid != prevStart || trace.allSolid != prevAll || trace.fraction != prevFrac ||
+					trace.fractionLeftSolid != prevLeft)
+				{
+					changed = true;
+				}
+			};
+
+			if (rootEnter)
+			{
+				push(mainRoot, *rootEnter);
+				while (!empty() && !trace.allSolid)
+				{
+					auto [at, entered] = pop();
+					if (entered > trace.fraction)
+						continue;
+					const auto& node = level.meshBvhNodes[at];
+					if (node.count == 0)
+					{
+						std::uint32_t leftIdx = at + 1;
+						std::uint32_t rightIdx = node.first;
+						auto leftEnter = mainEnter(level.meshBvhNodes[leftIdx], trace.fraction);
+						auto rightEnter = mainEnter(level.meshBvhNodes[rightIdx], trace.fraction);
+						if (leftEnter && rightEnter)
+						{
+							if (*leftEnter < *rightEnter)
+							{
+								push(rightIdx, *rightEnter);
+								push(leftIdx, *leftEnter);
+							}
+							else
+							{
+								push(leftIdx, *leftEnter);
+								push(rightIdx, *rightEnter);
+							}
+						}
+						else if (leftEnter)
+						{
+							push(leftIdx, *leftEnter);
+						}
+						else if (rightEnter)
+						{
+							push(rightIdx, *rightEnter);
+						}
+						continue;
+					}
+					for (std::uint32_t i = node.first; i < node.first + node.count && !trace.allSolid; ++i)
+						clipTriangle(level.meshBvhTriangles[i], true);
+				}
+			}
+
+			// slivers
+			if (visitSlivers && !trace.allSolid)
+			{
+				sp = 0;
+				overflow.clear();
+				push(sliverRoot, 0.0);
+				while (!empty() && !trace.allSolid)
+				{
+					auto [at, entered] = pop();
+					const auto& node = level.meshBvhNodes[at];
+					if (node.count == 0)
+					{
+						std::uint32_t leftIdx = at + 1;
+						std::uint32_t rightIdx = node.first;
+						if (!nodeOutside(level.meshBvhNodes[rightIdx]))
+							push(rightIdx, 0.0);
+						if (!nodeOutside(level.meshBvhNodes[leftIdx]))
+							push(leftIdx, 0.0);
+						continue;
+					}
+					for (std::uint32_t i = node.first; i < node.first + node.count && !trace.allSolid; ++i)
+						clipTriangle(level.meshBvhTriangles[i], false);
+				}
+			}
+
+			if (!changed || !trace.startSolid)
+				return;
+
+			// starting in one resets the hits before it, and then the order counts: again, in the mesh's
+			trace = before;
+			bestTri = gmxmap::NoIndex;
+			thread_local std::vector<std::uint32_t> candidates;
+			candidates.clear();
+			sp = 0;
+			overflow.clear();
+			if (mainRoot != gmxmap::NoIndex)
+			{
+				if (auto fullEnter = mainEnter(level.meshBvhNodes[mainRoot], 1.0))
+				{
+					push(mainRoot, *fullEnter);
+					while (!empty())
+					{
+						auto [at, entered] = pop();
+						const auto& node = level.meshBvhNodes[at];
+						if (node.count == 0)
+						{
+							std::uint32_t leftIdx = at + 1;
+							std::uint32_t rightIdx = node.first;
+							if (auto e = mainEnter(level.meshBvhNodes[leftIdx], 1.0))
+								push(leftIdx, *e);
+							if (auto e = mainEnter(level.meshBvhNodes[rightIdx], 1.0))
+								push(rightIdx, *e);
+							continue;
+						}
+						for (std::uint32_t i = node.first; i < node.first + node.count; ++i)
+							candidates.push_back(level.meshBvhTriangles[i]);
+					}
+				}
+			}
+			if (visitSlivers)
+			{
+				sp = 0;
+				overflow.clear();
+				push(sliverRoot, 0.0);
+				while (!empty())
+				{
+					auto [at, entered] = pop();
+					const auto& node = level.meshBvhNodes[at];
+					if (node.count == 0)
+					{
+						std::uint32_t leftIdx = at + 1;
+						std::uint32_t rightIdx = node.first;
+						if (!nodeOutside(level.meshBvhNodes[rightIdx]))
+							push(rightIdx, 0.0);
+						if (!nodeOutside(level.meshBvhNodes[leftIdx]))
+							push(leftIdx, 0.0);
+						continue;
+					}
+					for (std::uint32_t i = node.first; i < node.first + node.count; ++i)
+						candidates.push_back(level.meshBvhTriangles[i]);
+				}
+			}
+			std::sort(candidates.begin(), candidates.end());
+			for (std::uint32_t triIdx : candidates)
+			{
+				if (trace.allSolid)
+					break;
+				clipTriangle(triIdx, false);
+			}
+		}
+
 		/// A triangle soup's triangles from a corner, each a slab MeshSlab thick. vertex(i) is the i-th index's, with its position
-		/// and packed normal. runs and parts are its boxes (triangle_boxes.h)
+		/// and packed normal. runs and parts are its boxes (triangle_boxes.h), or null without boxes
 		template <class VertexAt>
 		void TraceTriangles(const Sweep& sweep, const partition::Bounds& region, const math::Vector3d& corner, std::uint32_t material,
 			std::uint32_t indexCount, const TriangleBox* runs, const TriangleBox* parts, VertexAt&& vertex, TraceResult& trace)
@@ -432,7 +729,7 @@ namespace gmx::level
 			{
 				// a whole run of triangles at a time where it's away from the region, or a part of one
 				auto triangle = t / 3;
-				if (triangle % TrianglesPerPart == 0)
+				if (runs && parts && triangle % TrianglesPerPart == 0)
 				{
 					if (triangle % TrianglesPerRun == 0 && boxOutside(runs[triangle / TrianglesPerRun]))
 					{
@@ -477,8 +774,15 @@ namespace gmx::level
 		{
 			if (!(mask & gmxmap::ContentsSolid))
 				return;
+			const double pad = MeshSlab + 4.0 + 0.02 * Reach(sweep.extents);
 			math::Vector3d slab{MeshSlab, MeshSlab, MeshSlab};
 			level.ForEachTileTouching(region, [&](const gmxmap::Tile& tile) {
+				if (trace.allSolid || tile.meshCount == 0)
+					return;
+				const auto tileIndex = static_cast<std::size_t>(&tile - level.tiles.data());
+				if (tileIndex < level.tileHasSlivers.size() && !level.tileHasSlivers[tileIndex] &&
+					!SweepEnterBox(sweep, level.BoundsOf(tile), pad, trace.fraction))
+					return;
 				auto corner = level.Corner(tile);
 				for (std::uint32_t m = 0; m < tile.meshCount && !trace.allSolid; ++m)
 				{
@@ -487,13 +791,26 @@ namespace gmx::level
 					if (!(mesh.flags & gmxmap::MeshCollides))
 						continue;
 					const auto& local = level.meshBounds[meshIndex];
-					if (!Overlap({local.min + corner - slab, local.max + corner + slab}, region))
+					partition::Bounds worldBounds{local.min + corner, local.max + corner};
+					if (!Overlap({worldBounds.min - slab, worldBounds.max + slab}, region))
 						continue;
-					const auto run = level.meshRuns[meshIndex];
-					TraceTriangles(
-						sweep, region, corner, mesh.material, mesh.indexCount, level.triangleRuns.data() + run,
-						level.triangleParts.data() + std::size_t{run} * PartsPerRun,
-						[&](std::uint32_t i) -> const auto& { return level.shapeVertices[mesh.vertexFirst + level.indices[mesh.indexFirst + i]]; }, trace);
+					const std::uint32_t mainRoot =
+						meshIndex < level.meshBvhRoots.size() ? level.meshBvhRoots[meshIndex] : gmxmap::NoIndex;
+					const std::uint32_t sliverRoot =
+						meshIndex < level.meshSliverBvhRoots.size() ? level.meshSliverBvhRoots[meshIndex] : gmxmap::NoIndex;
+					if (mainRoot != gmxmap::NoIndex || sliverRoot != gmxmap::NoIndex)
+					{
+						if (sliverRoot == gmxmap::NoIndex && !SweepEnterBox(sweep, worldBounds, pad, trace.fraction))
+							continue;
+						TraceMeshBvh(level, mesh, mainRoot, sliverRoot, sweep, region, corner, pad, trace);
+					}
+					else
+					{
+						TraceTriangles(
+							sweep, region, corner, mesh.material, mesh.indexCount, nullptr, nullptr,
+							[&](std::uint32_t i) -> const auto& { return level.shapeVertices[mesh.vertexFirst + level.indices[mesh.indexFirst + i]]; },
+							trace);
+					}
 				}
 			});
 			// the sweeps' cells, made for the trace when they aren't held
@@ -691,6 +1008,7 @@ namespace gmx::level
 		Sweep sweep;
 		sweep.start = start;
 		sweep.end = start + delta;
+		sweep.delta = delta;
 		sweep.extents = extents;
 		sweep.ray = extents.x == 0.0 && extents.y == 0.0 && extents.z == 0.0;
 		for (std::size_t axis = 0; axis < 3; ++axis)

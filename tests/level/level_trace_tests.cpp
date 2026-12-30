@@ -437,4 +437,57 @@ TEST(LevelTrace, CompiledMapLoadsAndTraces)
 			tile.index[1], tile.index[2], tile.meshCount, tile.pieceCount, tile.instanceCount, bounds.min.x, bounds.min.y, bounds.min.z,
 			bounds.max.x, bounds.max.y, bounds.max.z);
 	}
+
+	// the same with the meshes' trees as without
+	const double groundZ = 4096.0 - 8192.0 * hit.fraction;
+	auto& mutableLevel = const_cast<gmx::level::Level&>(**level);
+	std::vector<std::uint32_t> savedRoots;
+	std::vector<std::uint32_t> savedSliverRoots;
+	struct Probe
+	{
+		gmx::math::Vector3d start, delta, extents;
+		gmx::level::TraceResult bvhHit;
+	};
+	std::vector<Probe> probes;
+	probes.reserve(300);
+	std::uint64_t rng = 0x9e3779b97f4a7c15ull;
+	auto nextUnit = [&] {
+		rng ^= rng >> 12;
+		rng ^= rng << 25;
+		rng ^= rng >> 27;
+		return static_cast<double>((rng * 2685821657736338717ull) >> 11) * (1.0 / 9007199254740992.0) * 2.0 - 1.0;
+	};
+	for (int i = 0; i < 300; ++i)
+	{
+		gmx::math::Vector3d start{nextUnit() * 6000.0, nextUnit() * 6000.0, groundZ + 200.0 + nextUnit() * 400.0};
+		gmx::math::Vector3d delta = i < 100
+			? gmx::math::Vector3d{nextUnit() * 30000.0, nextUnit() * 30000.0, 20000.0 + nextUnit() * 20000.0}
+			: gmx::math::Vector3d{nextUnit() * 1500.0, nextUnit() * 1500.0, -500.0 + nextUnit() * 500.0};
+		gmx::math::Vector3d extents = i >= 200 ? gmx::math::Vector3d{16.0, 16.0, 36.0} : gmx::math::Vector3d{};
+		probes.push_back({start, delta, extents, gmx::level::Trace(**level, start, delta, extents, MaskSolid)});
+	}
+	savedRoots.swap(mutableLevel.meshBvhRoots);
+	savedSliverRoots.swap(mutableLevel.meshSliverBvhRoots);
+	for (std::size_t i = 0; i < probes.size(); ++i)
+	{
+		auto ref = gmx::level::Trace(**level, probes[i].start, probes[i].delta, probes[i].extents, MaskSolid);
+		EXPECT_EQ(probes[i].bvhHit.startSolid, ref.startSolid) << "probe " << i;
+		EXPECT_EQ(probes[i].bvhHit.allSolid, ref.allSolid) << "probe " << i;
+		EXPECT_EQ(probes[i].bvhHit.contents, ref.contents) << "probe " << i;
+		if (!ref.startSolid)
+		{
+			EXPECT_NEAR(probes[i].bvhHit.fraction, ref.fraction, 1e-9) << "probe " << i;
+		}
+		else
+		{
+			EXPECT_NEAR(probes[i].bvhHit.fractionLeftSolid, ref.fractionLeftSolid, 1e-9) << "probe " << i;
+			if (std::abs(probes[i].bvhHit.fraction - ref.fraction) > 1e-9)
+			{
+				// a hit nearer than where it gets out is only reset by a triangle after it
+				EXPECT_LE(std::min(probes[i].bvhHit.fraction, ref.fraction), ref.fractionLeftSolid + 1e-9) << "probe " << i;
+			}
+		}
+	}
+	savedRoots.swap(mutableLevel.meshBvhRoots);
+	savedSliverRoots.swap(mutableLevel.meshSliverBvhRoots);
 }

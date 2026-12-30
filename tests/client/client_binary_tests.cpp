@@ -1,5 +1,6 @@
 #include "gmx/client/client_binary.h"
 #include "gmx/client/client_frame_patch.h"
+#include "gmx/client/model_lighting_sites.h"
 #include "gmx/client/sun_shadow_sites.h"
 #include "gmx/lua/networked_vectors_patch.h"
 #include "gmx/platform/windows/pe_image.h"
@@ -9,22 +10,24 @@
 #include <filesystem>
 #include <windows.h>
 
-// Maps the game's own client.dll without running it, then finds what GMX uses in it
+// Maps the game's own client.dll and engine.dll without running them, then finds what GMX uses in them
 
 namespace
 {
-	class ShippedClient : public testing::Test
+	class ShippedModule : public testing::Test
 	{
 	protected:
+		explicit ShippedModule(std::filesystem::path path) : path_(std::move(path)) {}
+
 		void SetUp() override
 		{
-			auto path = std::filesystem::path(GMX_CLIENT_GAME_BIN_DIR) / "client.dll";
+			const auto& path = path_;
 			if (!std::filesystem::exists(path))
 				GTEST_SKIP() << path << " not found";
 
 			module_ = LoadLibraryExW(path.c_str(), nullptr, DONT_RESOLVE_DLL_REFERENCES);
 			ASSERT_NE(module_, nullptr);
-			image_ = gmx::platform::windows::ImageFromBase(module_, "client.dll");
+			image_ = gmx::platform::windows::ImageFromBase(module_, path.filename().string());
 		}
 
 		void TearDown() override
@@ -35,8 +38,21 @@ namespace
 
 		std::uintptr_t Rva(std::uintptr_t address) const { return address - image_.base; }
 
+		std::filesystem::path path_;
 		HMODULE module_ = nullptr;
 		gmx::ModuleImage image_;
+	};
+
+	class ShippedClient : public ShippedModule
+	{
+	protected:
+		ShippedClient() : ShippedModule(std::filesystem::path(GMX_CLIENT_GAME_BIN_DIR) / "client.dll") {}
+	};
+
+	class ShippedClientEngine : public ShippedModule
+	{
+	protected:
+		ShippedClientEngine() : ShippedModule(std::filesystem::path(GMX_CLIENT_GAME_BIN_DIR) / "../../../bin/win64/engine.dll") {}
 	};
 }
 
@@ -65,6 +81,13 @@ TEST_F(ShippedClient, FindsWhatCastsAShadow)
 	ASSERT_TRUE(castType) << castType.error();
 	EXPECT_EQ(Rva(castType->Address()), 0x1BBA80u);
 	EXPECT_EQ(castType->Capture<std::int32_t>("effects"), 0xBC);
+}
+
+TEST_F(ShippedClientEngine, FindsWhereAPropsVerticesAreLit)
+{
+	auto lighting = gmx::client::sites::ComputeVertexLighting.Resolve(image_);
+	ASSERT_TRUE(lighting) << lighting.error();
+	EXPECT_EQ(Rva(lighting->Address()), 0x108F10u);
 }
 
 TEST_F(ShippedClient, FindsTheEntityLayout)

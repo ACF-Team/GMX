@@ -1,12 +1,16 @@
 #include "gmx/client/model_lighting_patch.h"
 
+#include "gmx/client/draw_host.h"
 #include "gmx/client/model_lighting_sites.h"
+#include "gmx/client/render_thread.h"
 #include "gmx/client/sun_shadows.h"
 #include "gmx/engine/double_queries.h"
 #include "gmx/engine/trace_patch.h"
 #include "gmx/hooking/detour.h"
 #include "gmx/level/level.h"
+#include "gmx/log.h"
 #include "gmx/world/model_lighting.h"
+#include "gmx/world/sky_light.h"
 
 #include <algorithm>
 #include <atomic>
@@ -50,6 +54,12 @@ namespace gmx::client
 		using AddWorldLightFn = const std::byte* (*)(void* light, void* zBuffer, std::byte* state, std::byte* info, const float* origin,
 			const std::byte* vis, bool dynamic, bool ignoreVis, bool ignoreVisTest);
 		using InitCacheFn = void (*)();
+		using ComputeVertexLightingFn = void (*)(void* self, void* model, const void* matrix, const std::byte* lightingState, void* colors,
+			bool useConstDir, float constDir);
+
+		/// LightingState_t's
+		constexpr int MaxLocalLights = 4;
+		constexpr std::size_t MaxLightingStateBytes = 0x80;
 
 		struct Snapshot
 		{
@@ -58,11 +68,16 @@ namespace gmx::client
 			std::shared_ptr<const level::Level> level;
 			/// The ambient light everywhere, on a map that's lit live
 			std::optional<level::Level::Cube> live;
-			std::vector<EngineLight> lights;
+			/// The ambient light where there's no baked sample near
+			std::optional<level::Level::Cube> fallback;
+			/// The same ones for as long as the level's there: with r_lightaverage the engine keeps pointers to a model's lights
+			/// from frame to frame, and tells them apart by those (engine.dll 0x18010e9b0 in 2026.12.03)
+			std::shared_ptr<const std::vector<EngineLight>> lights;
 		};
 
-		/// A replaced snapshot's lights stay alive this many updates: lighting states copied out of the cache point at them
-		constexpr int RetiredUpdates = 8;
+		/// A replaced snapshot stays alive this many updates, two a frame: lighting states copied out of the cache point at its
+		/// lights
+		constexpr int RetiredUpdates = 16;
 
 		/// Where CBaseLightCache keeps what's set, from model_lighting_sites.h
 		struct CacheLayout
@@ -70,6 +85,8 @@ namespace gmx::client
 			std::ptrdiff_t hasSkylight = 0;
 			std::ptrdiff_t staticState = 0;
 			std::ptrdiff_t stateLightCount = 0;
+			std::ptrdiff_t stateLocalLights = 0;
+			std::size_t lightingStateSize = 0;
 			std::ptrdiff_t lightingFlags = 0;
 			std::ptrdiff_t lightStyles = 0;
 			std::size_t lightStyleBytes = 0;
@@ -80,9 +97,11 @@ namespace gmx::client
 			CacheLayout layout;
 			std::optional<Detour> detour;
 			std::optional<Detour> addWorldLightDetour;
+			std::optional<Detour> computeVertexLightingDetour;
 			ComputeStaticFn original = nullptr;
 			AddWorldLightFn addWorldLight = nullptr;
 			InitCacheFn initCache = nullptr;
+			ComputeVertexLightingFn computeVertexLighting = nullptr;
 			std::atomic<std::shared_ptr<const Snapshot>> snapshot;
 
 			// main thread
@@ -90,8 +109,39 @@ namespace gmx::client
 			std::optional<math::Vector3d> frame;
 			std::shared_ptr<const level::Level> keyLevel;
 			std::optional<world::SkyLight> keySky;
+			/// keyLevel's, moved in place with the frame
+			std::shared_ptr<std::vector<EngineLight>> levelLights;
 			std::deque<std::pair<std::shared_ptr<const Snapshot>, int>> retired;
 		};
+
+		/// The sky's light by the map's own sun and sky, for before the first view has one and where nothing's baked. The stub's
+		/// is black
+		std::optional<world::SkyLight> DefaultSkyOf(const level::Level& level)
+		{
+			math::Vector3d ambient;
+			math::Vector3d sunlight;
+			math::Vector3d mapSun{0.0, 0.0, -1.0};
+			bool hasSun = false;
+			for (const auto& light : level.light.worldLights)
+			{
+				math::Vector3d intensity{light.intensity[0], light.intensity[1], light.intensity[2]};
+				if (light.type == world::EmitSkylight && !hasSun)
+				{
+					hasSun = true;
+					sunlight = intensity;
+					auto dir = math::Vector3d{light.normal[0], light.normal[1], light.normal[2]};
+					if (math::LengthSqr(dir) > 1e-6)
+						mapSun = math::Normalized(dir);
+				}
+				else if (light.type == world::EmitSkyAmbient)
+				{
+					ambient += intensity;
+				}
+			}
+			if (math::Dot(ambient, ambient) <= 0.0 && math::Dot(sunlight, sunlight) <= 0.0)
+				return std::nullopt;
+			return world::SkyLightOf(ambient, -mapSun, -mapSun, sunlight);
+		}
 
 		State& Current()
 		{
@@ -149,9 +199,13 @@ namespace gmx::client
 			auto at = math::Vector3d{origin[0], origin[1], origin[2]} + snapshot.frame;
 			auto cube = snapshot.live ? snapshot.live : snapshot.level->AmbientAt(at);
 			if (!cube)
+				cube = snapshot.fallback;
+			if (!cube)
 				return vis;
 			auto* lightingState = SetAmbient(state.layout, cache, *cube, staticProp);
-			for (const auto& light : snapshot.lights)
+			if (!snapshot.lights)
+				return vis;
+			for (const auto& light : *snapshot.lights)
 			{
 				if (light.type == world::EmitSkyAmbient)
 					continue;
@@ -199,6 +253,42 @@ namespace gmx::client
 			return vis;
 		}
 
+		/// On a map that's lit live the shaders add the sun themselves, and GMX's shader API leaves it out of a model's lights.
+		/// The light in a resting prop's vertices doesn't go through there, so the sun is taken out of it here
+		void ComputeVertexLightingHook(void* self, void* model, const void* matrix, const std::byte* lightingState, void* colors,
+			bool useConstDir, float constDir)
+		{
+			auto& state = Current();
+			auto snapshot = state.snapshot.load();
+			if (!lightingState || !snapshot || !snapshot->live || !HasDrawHost() || !HostNow().ShaderApi())
+				return state.computeVertexLighting(self, model, matrix, lightingState, colors, useConstDir, constDir);
+
+			const auto& layout = state.layout;
+			std::int32_t count = 0;
+			std::memcpy(&count, lightingState + layout.stateLightCount, sizeof(count));
+			if (count <= 0 || count > MaxLocalLights || layout.lightingStateSize > MaxLightingStateBytes)
+				return state.computeVertexLighting(self, model, matrix, lightingState, colors, useConstDir, constDir);
+
+			const EngineLight* kept[MaxLocalLights]{};
+			std::int32_t keptCount = 0;
+			for (std::int32_t i = 0; i < count; ++i)
+			{
+				const EngineLight* light = nullptr;
+				std::memcpy(&light, lightingState + layout.stateLocalLights + static_cast<std::ptrdiff_t>(i) * sizeof(light), sizeof(light));
+				if (light && light->type == world::EmitSkylight)
+					continue;
+				kept[keptCount++] = light;
+			}
+			if (keptCount == count)
+				return state.computeVertexLighting(self, model, matrix, lightingState, colors, useConstDir, constDir);
+
+			alignas(16) std::byte filtered[MaxLightingStateBytes];
+			std::memcpy(filtered, lightingState, layout.lightingStateSize);
+			std::memcpy(filtered + layout.stateLightCount, &keptCount, sizeof(keptCount));
+			std::memcpy(filtered + layout.stateLocalLights, kept, sizeof(kept));
+			state.computeVertexLighting(self, model, matrix, filtered, colors, useConstDir, constDir);
+		}
+
 		std::expected<CacheLayout, std::string> LocateLayout()
 		{
 			CacheLayout layout;
@@ -212,6 +302,8 @@ namespace gmx::client
 			read(sites::CacheHasSkylight, layout.hasSkylight);
 			read(sites::CacheStaticState, layout.staticState);
 			read(sites::StateLightCount, layout.stateLightCount);
+			read(sites::StateLocalLights, layout.stateLocalLights);
+			read(sites::LightingStateSize, layout.lightingStateSize);
 			read(sites::CacheLightingFlags, layout.lightingFlags);
 			read(sites::CacheLightStyles, layout.lightStyles);
 			read(sites::LightStyleBytes, layout.lightStyleBytes);
@@ -256,6 +348,24 @@ namespace gmx::client
 		if (auto enabled = detour->Enable(); !enabled)
 			return enabled;
 		state.detour = std::move(*detour);
+
+		if (auto computeVertex = sites::ComputeVertexLighting.Resolve(image))
+		{
+			auto vertexDetour = Detour::Create(reinterpret_cast<void*>(computeVertex->Address()), reinterpret_cast<void*>(&ComputeVertexLightingHook));
+			if (vertexDetour)
+			{
+				state.computeVertexLighting = vertexDetour->Original<ComputeVertexLightingFn>();
+				if (auto enabled = vertexDetour->Enable())
+					state.computeVertexLightingDetour = std::move(*vertexDetour);
+				else
+					Log::Warning("model lighting: static vertex lighting filter failed to enable: {}", enabled.error());
+			}
+			else
+				Log::Warning("model lighting: static vertex lighting filter detour failed: {}", vertexDetour.error());
+		}
+		else
+			Log::Warning("model lighting: static vertex lighting filter skipped: {}", computeVertex.error());
+
 		return {};
 	}
 
@@ -271,8 +381,15 @@ namespace gmx::client
 
 		auto frame = engine::ClientFrame().value_or(math::Vector3d{});
 		auto level = level::CurrentLevel();
-		// nothing that goes into the key changed
-		auto sky = level && level->light.live ? CurrentSkyLight() : std::nullopt;
+		std::optional<world::SkyLight> sky;
+		if (level && level->light.live)
+		{
+			sky = CurrentSkyLight();
+			if (!sky && level == state.keyLevel && state.keySky)
+				sky = state.keySky;
+			if (!sky)
+				sky = DefaultSkyOf(*level);
+		}
 		// a sky that changes less than this share of itself is the same one
 		constexpr double Same = 0.02;
 		auto close = [](const math::Vector3d& a, const math::Vector3d& b) { return math::Distance(a, b) <= Same * std::max(math::Length(a), math::Length(b)); };
@@ -280,23 +397,35 @@ namespace gmx::client
 		if (state.keyed && state.frame == frame && level == state.keyLevel && sameSky)
 			return;
 
-		auto snapshot = std::make_shared<Snapshot>();
-		snapshot->frame = frame;
+		auto next = std::make_shared<Snapshot>();
+		next->frame = frame;
 		if (level && (level->light.Baked() || sky))
 		{
 			if (sky)
-				snapshot->live = sky->Cube();
-			snapshot->level = level;
-			for (const auto& light : level->light.worldLights)
-				snapshot->lights.push_back(Placed(light, frame));
+				next->live = sky->Cube();
+			else if (auto fallback = DefaultSkyOf(*level))
+				next->fallback = fallback->Cube();
+			next->level = level;
 		}
-		if (auto old = state.snapshot.exchange(std::move(snapshot)))
-			state.retired.emplace_back(std::move(old), RetiredUpdates);
+		// the lights are moved where they are, and its entries are keyed by frame-relative position and point at them
+		std::shared_ptr<const Snapshot> old;
+		WithRenderThreadSynced([&] {
+			if (next->level)
+			{
+				const auto& lights = level->light.worldLights;
+				if (!state.levelLights || level != state.keyLevel)
+					state.levelLights = std::make_shared<std::vector<EngineLight>>(lights.size());
+				std::ranges::transform(lights, state.levelLights->begin(), [&](const auto& light) { return Placed(light, frame); });
+				next->lights = state.levelLights;
+			}
+			old = state.snapshot.exchange(std::move(next));
+			state.initCache();
+		});
 		state.keyed = true;
 		state.frame = frame;
 		state.keyLevel = level;
 		state.keySky = sky;
-		// its entries are keyed by frame-relative position, and hold the old lights
-		state.initCache();
+		if (old)
+			state.retired.emplace_back(std::move(old), RetiredUpdates);
 	}
 }

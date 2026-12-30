@@ -73,6 +73,57 @@ namespace gmx::level
 			}
 		}
 
+		/// A mesh's triangles reaching into the box, by their first index, in the mesh's order
+		void MeshTrianglesNear(const Level& level, std::uint32_t meshIndex, const partition::Bounds& box, const math::Vector3d& corner,
+			std::vector<std::uint32_t>& found)
+		{
+			found.clear();
+			const auto& mesh = level.meshes[meshIndex];
+			// the box from the corner in floats, a little bigger
+			float low[3], high[3];
+			for (std::size_t axis = 0; axis < 3; ++axis)
+			{
+				low[axis] = static_cast<float>(box.min[axis] - corner[axis]) - 1.0f;
+				high[axis] = static_cast<float>(box.max[axis] - corner[axis]) + 1.0f;
+			}
+			auto outside = [&](const Level::MeshBvhNode& node) {
+				return node.max[0] < low[0] || node.max[1] < low[1] || node.max[2] < low[2] || node.min[0] > high[0] || node.min[1] > high[1] ||
+					node.min[2] > high[2];
+			};
+			auto at = [&](std::uint32_t i) {
+				const auto& p = level.shapeVertices[mesh.vertexFirst + level.indices[mesh.indexFirst + i]].position;
+				return corner + math::Vector3d{p[0], p[1], p[2]};
+			};
+			thread_local std::vector<std::uint32_t> nodes;
+			nodes.clear();
+			for (auto root : {level.meshBvhRoots[meshIndex], level.meshSliverBvhRoots[meshIndex]})
+			{
+				if (root != gmxmap::NoIndex)
+					nodes.push_back(root);
+			}
+			while (!nodes.empty())
+			{
+				const auto index = nodes.back();
+				nodes.pop_back();
+				const auto& node = level.meshBvhNodes[index];
+				if (outside(node))
+					continue;
+				if (node.count == 0)
+				{
+					nodes.push_back(node.first);
+					nodes.push_back(index + 1);
+					continue;
+				}
+				for (auto k = node.first; k < node.first + node.count; ++k)
+				{
+					const auto first = level.meshBvhTriangles[k] * 3;
+					if (Overlaps(box, at(first), at(first + 1), at(first + 2)))
+						found.push_back(first);
+				}
+			}
+			std::ranges::sort(found);
+		}
+
 		/// Each triangle reaching into the box: its corners, front, page and bumped map width
 		template <class Fn>
 		void ForEachTriangle(const Level& level, const LightLayout* light, const partition::Bounds& box, Fn&& fn)
@@ -101,16 +152,22 @@ namespace gmx::level
 					auto [width, height] = pageSize(place.page);
 					// which ones first, by what traces have of it: the rest is packed
 					thread_local std::vector<std::uint32_t> reaching;
-					reaching.clear();
-					const bool boxes = (mesh.flags & gmxmap::MeshCollides) && meshIndex < level.meshRuns.size();
-					const auto run = boxes ? level.meshRuns[meshIndex] : 0;
-					ForEachSoupTriangle(
-						box, corner, mesh.indexCount, boxes ? level.triangleRuns.data() + run : nullptr,
-						boxes ? level.triangleParts.data() + std::size_t{run} * PartsPerRun : nullptr,
-						[&](std::uint32_t i) { return level.shapeVertices[mesh.vertexFirst + level.indices[mesh.indexFirst + i]].position; },
-						[&](std::uint32_t first, const math::Vector3d&, const math::Vector3d&, const math::Vector3d&) { reaching.push_back(first); });
+					MeshTrianglesNear(level, meshIndex, box, corner, reaching);
 					if (reaching.empty())
 						continue;
+					auto add = [&](const Corner& a, const Corner& b, const Corner& c) {
+						fn(a, b, c, FrontOf(a.position, b.position, c.position), place.page, place.mapWidth, width);
+					};
+					if (place.page < 0)
+					{
+						auto at = [&](std::uint32_t index) {
+							const auto& p = level.shapeVertices[mesh.vertexFirst + level.indices[mesh.indexFirst + index]].position;
+							return Corner{corner + math::Vector3d{p[0], p[1], p[2]}};
+						};
+						for (const auto i : reaching)
+							add(at(i), at(i + 1), at(i + 2));
+						continue;
+					}
 					thread_local std::vector<gmxmap::Vertex> vertices;
 					thread_local std::vector<std::uint16_t> indices;
 					level.MeshGeometry(meshIndex, false, vertices, indices);
@@ -125,10 +182,7 @@ namespace gmx::level
 						return out;
 					};
 					for (const auto i : reaching)
-					{
-						auto a = at(i), b = at(i + 1), c = at(i + 2);
-						fn(a, b, c, FrontOf(a.position, b.position, c.position), place.page, place.mapWidth, width);
-					}
+						add(at(i), at(i + 1), at(i + 2));
 				}
 			});
 
@@ -277,12 +331,12 @@ namespace gmx::level
 		}
 	}
 
-	std::vector<Patch> ClipSurfaces(const Level& level, const LightLayout& light, const partition::Bounds& box,
+	std::vector<Patch> ClipSurfaces(const Level& level, const LightLayout* light, const partition::Bounds& box,
 		std::span<const ClipPlane> planes, const math::Vector3d& facing, double minFacing)
 	{
 		std::vector<Patch> patches;
 		std::vector<Corner> polygon;
-		ForEachTriangle(level, &light, box,
+		ForEachTriangle(level, light, box,
 			[&](const Corner& a, const Corner& b, const Corner& c, const math::Vector3d& normal, int page, int mapWidth, int pageWidth) {
 				if (math::Dot(normal, facing) < minFacing)
 					return;

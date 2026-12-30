@@ -15,4 +15,6 @@ namespace gmx::client
 	bool OnRenderThread(std::function<void(IDirect3DDevice9& device)> work);
 	/// Work that leaves the device alone, in order with the frame's drawing the same way, with nothing put back after it
 	bool QueueOnRenderThread(std::function<void()> work);
+	/// Main thread. Runs work once the render thread is done with the last frame
+	void WithRenderThreadSynced(const std::function<void()>& work);
 }

@@ -220,7 +220,7 @@ namespace gmx::client
 			std::array planes{plane(s, width * 0.5), plane(-s, width * 0.5), plane(t, height * 0.5), plane(-t, height * 0.5),
 				plane(*normal, depth), plane(-*normal, depth)};
 			math::Vector3d extent{reach + depth, reach + depth, reach + depth};
-			auto patches = level::ClipSurfaces(level, light, {shot.position - extent, shot.position + extent}, planes, *normal, DecalFacing);
+			auto patches = level::ClipSurfaces(level, &light, {shot.position - extent, shot.position + extent}, planes, *normal, DecalFacing);
 			if (patches.empty())
 				return;
 
@@ -324,7 +324,7 @@ namespace gmx::client
 		}
 
 		/// Its triangles
-		void MakeShadow(Shadow& shadow, const level::Level& level, const level::LightLayout& light)
+		void MakeShadow(Shadow& shadow, const level::Level& level)
 		{
 			shadow.made = true;
 			const auto& info = shadow.info;
@@ -333,7 +333,7 @@ namespace gmx::client
 			auto [zAxis, z0] = ShadowRow(shadow, 2);
 			double maxDist = info.maxDist;
 			auto toward = -math::Normalized(zAxis);
-			auto patches = level::ClipSurfaces(level, light, shadow.bounds, shadow.planes, toward, 0.0);
+			auto patches = level::ClipSurfaces(level, nullptr, shadow.bounds, shadow.planes, toward, 0.0);
 			double span = std::max(maxDist - info.falloffOffset, 1e-3);
 			for (const auto& patch : patches)
 			{
@@ -471,7 +471,7 @@ namespace gmx::client
 			if (White(slots, found->second.material))
 				continue;
 			if (!made.made)
-				MakeShadow(made, *level, *light);
+				MakeShadow(made, *level);
 			if (made.vertices.empty())
 				continue;
 			// the engine's own world shadows would have precached it, and a map with no BSP surfaces draws none

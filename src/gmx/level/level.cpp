@@ -585,20 +585,152 @@ namespace gmx::level
 			}
 			level->meshBounds.push_back(bounds);
 		}
-		level->meshRuns.resize(level->meshes.size());
+		level->meshBvhRoots.assign(level->meshes.size(), gmxmap::NoIndex);
+		level->meshSliverBvhRoots.assign(level->meshes.size(), gmxmap::NoIndex);
+		struct TriBox
+		{
+			float min[3];
+			float max[3];
+			float center[3];
+			bool sliver = false;
+		};
+		std::vector<TriBox> triBoxes;
+		std::size_t totalBvhTriangles = 0;
+		for (const auto& mesh : level->meshes)
+		{
+			if (mesh.indexCount >= 3 && ((mesh.flags & gmxmap::MeshCollides) || !(mesh.flags & gmxmap::MeshTranslucent)))
+				totalBvhTriangles += mesh.indexCount / 3;
+		}
+		level->meshBvhTriangles.reserve(totalBvhTriangles);
+		level->meshBvhNodes.reserve(totalBvhTriangles / (Level::MeshBvhLeafTriangles / 2) + level->meshes.size());
+
+		auto buildMeshBvh = [&](auto&& self, std::uint32_t begin, std::uint32_t end) -> std::uint32_t {
+			auto nodeIndex = static_cast<std::uint32_t>(level->meshBvhNodes.size());
+			level->meshBvhNodes.emplace_back();
+			float bmin[3] = {1e30f, 1e30f, 1e30f};
+			float bmax[3] = {-1e30f, -1e30f, -1e30f};
+			float cmin[3] = {1e30f, 1e30f, 1e30f};
+			float cmax[3] = {-1e30f, -1e30f, -1e30f};
+			for (std::uint32_t i = begin; i < end; ++i)
+			{
+				const auto& tb = triBoxes[level->meshBvhTriangles[i]];
+				for (std::size_t axis = 0; axis < 3; ++axis)
+				{
+					bmin[axis] = std::min(bmin[axis], tb.min[axis]);
+					bmax[axis] = std::max(bmax[axis], tb.max[axis]);
+					cmin[axis] = std::min(cmin[axis], tb.center[axis]);
+					cmax[axis] = std::max(cmax[axis], tb.center[axis]);
+				}
+			}
+			for (std::size_t axis = 0; axis < 3; ++axis)
+			{
+				level->meshBvhNodes[nodeIndex].min[axis] = bmin[axis];
+				level->meshBvhNodes[nodeIndex].max[axis] = bmax[axis];
+			}
+			std::uint32_t count = end - begin;
+			if (count <= Level::MeshBvhLeafTriangles)
+			{
+				level->meshBvhNodes[nodeIndex].first = begin;
+				level->meshBvhNodes[nodeIndex].count = count;
+				return nodeIndex;
+			}
+			std::size_t axis = 0;
+			float span = cmax[0] - cmin[0];
+			if (cmax[1] - cmin[1] > span)
+			{
+				axis = 1;
+				span = cmax[1] - cmin[1];
+			}
+			if (cmax[2] - cmin[2] > span)
+			{
+				axis = 2;
+				span = cmax[2] - cmin[2];
+			}
+			std::uint32_t mid = begin + count / 2;
+			if (span > 1e-6f)
+			{
+				float split = 0.5f * (cmin[axis] + cmax[axis]);
+				auto it = std::partition(level->meshBvhTriangles.begin() + begin, level->meshBvhTriangles.begin() + end,
+					[&](std::uint32_t t) { return triBoxes[t].center[axis] < split; });
+				auto splitIdx = static_cast<std::uint32_t>(it - level->meshBvhTriangles.begin());
+				if (splitIdx > begin && splitIdx < end)
+				{
+					mid = splitIdx;
+				}
+				else
+				{
+					std::nth_element(level->meshBvhTriangles.begin() + begin, level->meshBvhTriangles.begin() + mid,
+						level->meshBvhTriangles.begin() + end,
+						[&](std::uint32_t a, std::uint32_t b) { return triBoxes[a].center[axis] < triBoxes[b].center[axis]; });
+				}
+			}
+			self(self, begin, mid);
+			std::uint32_t right = self(self, mid, end);
+			level->meshBvhNodes[nodeIndex].first = right;
+			level->meshBvhNodes[nodeIndex].count = 0;
+			return nodeIndex;
+		};
+
 		for (std::size_t m = 0; m < level->meshes.size(); ++m)
 		{
 			const auto& mesh = level->meshes[m];
-			level->meshRuns[m] = static_cast<std::uint32_t>(level->triangleRuns.size());
-			if (!(mesh.flags & gmxmap::MeshCollides))
+			if (mesh.indexCount < 3 || (!(mesh.flags & gmxmap::MeshCollides) && (mesh.flags & gmxmap::MeshTranslucent)))
 				continue;
-			AddTriangleBoxes(
-				mesh.indexCount / 3,
-				[&](std::uint32_t i) -> const auto& { return level->shapeVertices[mesh.vertexFirst + level->indices[mesh.indexFirst + i]].position; },
-				level->triangleRuns, level->triangleParts);
+			std::uint32_t triangles = mesh.indexCount / 3;
+			triBoxes.resize(triangles);
+			auto triBegin = static_cast<std::uint32_t>(level->meshBvhTriangles.size());
+			level->meshBvhTriangles.resize(triBegin + triangles);
+			for (std::uint32_t t = 0; t < triangles; ++t)
+			{
+				TriBox tb{{1e30f, 1e30f, 1e30f}, {-1e30f, -1e30f, -1e30f}, {}, false};
+				math::Vector3d p[3];
+				for (std::uint32_t k = 0; k < 3; ++k)
+				{
+					const auto shape = level->Shape(mesh.vertexFirst + level->indices[mesh.indexFirst + t * 3 + k]);
+					p[k] = {shape.position[0], shape.position[1], shape.position[2]};
+					for (std::size_t axis = 0; axis < 3; ++axis)
+					{
+						tb.min[axis] = std::min(tb.min[axis], shape.position[axis]);
+						tb.max[axis] = std::max(tb.max[axis], shape.position[axis]);
+					}
+				}
+				const auto e0 = p[1] - p[0], e1 = p[2] - p[1], e2 = p[0] - p[2];
+				const auto n = math::Cross(e0, p[2] - p[0]);
+				const double n2 = math::Dot(n, n);
+				const double l0 = math::Dot(e0, e0), l1 = math::Dot(e1, e1), l2 = math::Dot(e2, e2);
+				// a sliver has an angle under about a degree. A trace hits the others less than 4 units out of their boxes
+				tb.sliver = !(n2 > 0.0 && n2 >= 3e-4 * l0 * l1 && n2 >= 3e-4 * l1 * l2 && n2 >= 3e-4 * l2 * l0);
+				for (std::size_t axis = 0; axis < 3; ++axis)
+					tb.center[axis] = 0.5f * (tb.min[axis] + tb.max[axis]);
+				triBoxes[t] = tb;
+				level->meshBvhTriangles[triBegin + t] = t;
+			}
+			// slivers have their own tree
+			auto triEnd = triBegin + triangles;
+			auto sliverIt = std::partition(level->meshBvhTriangles.begin() + triBegin, level->meshBvhTriangles.begin() + triEnd,
+				[&](std::uint32_t t) { return !triBoxes[t].sliver; });
+			auto sliverBegin = static_cast<std::uint32_t>(sliverIt - level->meshBvhTriangles.begin());
+			if (sliverBegin > triBegin)
+				level->meshBvhRoots[m] = buildMeshBvh(buildMeshBvh, triBegin, sliverBegin);
+			if (sliverBegin < triEnd)
+				level->meshSliverBvhRoots[m] = buildMeshBvh(buildMeshBvh, sliverBegin, triEnd);
 		}
-		level->triangleRuns.shrink_to_fit();
-		level->triangleParts.shrink_to_fit();
+		level->meshBvhNodes.shrink_to_fit();
+		level->meshBvhTriangles.shrink_to_fit();
+		level->tileHasSlivers.assign(level->tiles.size(), 0);
+		for (std::size_t t = 0; t < level->tiles.size(); ++t)
+		{
+			const auto& tile = level->tiles[t];
+			for (std::uint32_t m = 0; m < tile.meshCount; ++m)
+			{
+				auto meshIndex = tile.meshFirst + m;
+				if ((level->meshes[meshIndex].flags & gmxmap::MeshCollides) && level->meshSliverBvhRoots[meshIndex] != gmxmap::NoIndex)
+				{
+					level->tileHasSlivers[t] = 1;
+					break;
+				}
+			}
+		}
 
 		for (std::uint32_t i = 0; i < level->tiles.size(); ++i)
 		{
@@ -1090,7 +1222,8 @@ namespace gmx::level
 		for (const auto& colours : light.instances)
 			instanceLight += capacity(colours);
 		std::size_t lookups = capacity(ambientCells_) + capacity(ambientSlots_) + capacity(surfaceIndices) + capacity(tileBounds_) +
-			capacity(tileCells_) + capacity(tileCellTiles_) + capacity(meshRuns) + capacity(triangleRuns) + capacity(triangleParts);
+			capacity(tileCells_) + capacity(tileCellTiles_) + capacity(meshBvhRoots) + capacity(meshSliverBvhRoots) + capacity(tileHasSlivers) +
+			capacity(meshBvhNodes) + capacity(meshBvhTriangles);
 		lookups += tileIndex_.size() * (sizeof(Key) + sizeof(std::uint32_t) + 2 * sizeof(void*)) + tileIndex_.bucket_count() * sizeof(void*);
 		lookups += chunkIndex_.size() * (sizeof(Key) + 8 + 2 * sizeof(void*)) + chunkIndex_.bucket_count() * sizeof(void*) +
 			capacity(chunksAt_);

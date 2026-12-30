@@ -37,8 +37,11 @@ namespace gmx::lua
 		{
 			auto& state = Current<Client>();
 			state.original(self, luaInterface);
-			if (Client && !engine::WideOrigins())
-				return;
+			if constexpr (Client)
+			{
+				if (!engine::WideOrigins())
+					return;
+			}
 			const auto* api = LoadedApi();
 			auto* L = StateOf(luaInterface);
 			if (!api || !L)

@@ -13,6 +13,9 @@ namespace gmx::client::sites
 	// IMaterialSystem
 	inline constexpr Value<int> FindMaterialSlot = Value<int>("IMaterialSystem::FindMaterial slot").With(Windows64, 71);
 	inline constexpr Value<int> GetRenderContextSlot = Value<int>("IMaterialSystem::GetRenderContext slot").With(Windows64, 98);
+	/// Lock waits for the frame queued on the render thread (materialsystem.dll 0x18001e590 in 2026.12.03), Unlock takes what it gave
+	inline constexpr Value<int> MaterialSystemLockSlot = Value<int>("IMaterialSystem::Lock slot").With(Windows64, 102);
+	inline constexpr Value<int> MaterialSystemUnlockSlot = Value<int>("IMaterialSystem::Unlock slot").With(Windows64, 103);
 	/// CreateNamedTextureFromBitsEx(name, group, width, height, mips, format, size, bits, flags), which copies the bits
 	inline constexpr Value<int> CreateTextureFromBitsSlot =
 		Value<int>("IMaterialSystem::CreateNamedTextureFromBitsEx slot").With(Windows64, 127);

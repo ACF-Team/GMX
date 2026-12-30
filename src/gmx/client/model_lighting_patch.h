@@ -20,7 +20,7 @@ namespace gmx::client
 		std::expected<void, std::string> Apply(const ModuleImage& image) override;
 	};
 
-	/// Main thread, after the level renderer's update. Places the GMX map's lights in the client frame, and empties the
-	/// engine's light cache when they or the frame change
+	/// Main thread, at the start of a frame and again once the view's sun is known. Places the GMX map's lights in the client
+	/// frame, and empties the engine's light cache when they, the sky or the frame change
 	void UpdateModelLighting();
 }

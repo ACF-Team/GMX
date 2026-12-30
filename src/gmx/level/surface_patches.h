@@ -62,8 +62,8 @@ namespace gmx::level
 	};
 
 	/// The triangles reaching into box, those facing so that normal . facing >= minFacing, cut by the planes. Translucent
-	/// meshes are left out
-	std::vector<Patch> ClipSurfaces(const Level& level, const LightLayout& light, const partition::Bounds& box,
+	/// meshes are left out. Without light they have no page or place on one
+	std::vector<Patch> ClipSurfaces(const Level& level, const LightLayout* light, const partition::Bounds& box,
 		std::span<const ClipPlane> planes, const math::Vector3d& facing, double minFacing);
 
 	/// The front of the triangle nearest a point, within reach. Nullopt with none

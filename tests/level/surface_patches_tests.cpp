@@ -37,7 +37,7 @@ namespace gmx::level
 		LightLayout light;
 		math::Vector3d min{-150, -150, -110}, max{150, 150, -90};
 		auto planes = BoxPlanes(min, max);
-		auto patches = ClipSurfaces(*level, light, {min, max}, planes, {0, 0, 1}, 0.5);
+		auto patches = ClipSurfaces(*level, &light, {min, max}, planes, {0, 0, 1}, 0.5);
 		ASSERT_EQ(patches.size(), 1u);
 		EXPECT_NEAR(Area(patches[0]), 300.0 * 300.0, 1e-6);
 		for (const auto& vertex : patches[0].vertices)
@@ -57,7 +57,7 @@ namespace gmx::level
 		LightLayout light;
 		math::Vector3d min{-150, -150, -110}, max{150, 150, -90};
 		auto planes = BoxPlanes(min, max);
-		EXPECT_TRUE(ClipSurfaces(*level, light, {min, max}, planes, {0, 0, -1}, 0.0).empty());
+		EXPECT_TRUE(ClipSurfaces(*level, &light, {min, max}, planes, {0, 0, -1}, 0.0).empty());
 	}
 
 	TEST(SurfacePatches, MeshesAndTheirLight)
@@ -70,7 +70,7 @@ namespace gmx::level
 		// over the ramp's middle, above the ground
 		math::Vector3d min{1050, 1050, -50}, max{1150, 1150, 200};
 		auto planes = BoxPlanes(min, max);
-		auto patches = ClipSurfaces(*level, light, {min, max}, planes, {0, 0, 1}, 0.5);
+		auto patches = ClipSurfaces(*level, &light, {min, max}, planes, {0, 0, 1}, 0.5);
 		ASSERT_EQ(patches.size(), 1u);
 		EXPECT_EQ(patches[0].page, 0);
 		// 100 by 100 across, rising 50 over its 100: the slope's length

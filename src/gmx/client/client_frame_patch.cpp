@@ -5,6 +5,7 @@
 #include "gmx/client/detail_objects.h"
 #include "gmx/client/game_drawing.h"
 #include "gmx/client/model_lighting_patch.h"
+#include "gmx/client/render_thread.h"
 #include "gmx/client/sea_water.h"
 #include "gmx/client/water_reflections.h"
 #include "gmx/client/sky_cubemap.h"
@@ -445,6 +446,8 @@ namespace gmx::client
 
 		void MoveFrame(State& state, const math::Vector3d& from, const math::Vector3d& to)
 		{
+			// the render thread can still be drawing the last frame in the old one
+			WithRenderThreadSynced([] {});
 			auto delta = to - from;
 			engine::SetClientFrame(to);
 			auto* list = state.entityList;

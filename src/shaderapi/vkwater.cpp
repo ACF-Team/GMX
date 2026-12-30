@@ -49,7 +49,7 @@ static const uint32_t PIECES = 8;
 static const double SQUARE = 4096.0;
 // How often the half size picture of what's behind it is halved again
 static const uint32_t MIRROR_LEVELS = 7;
-static const uint32_t FOAM_SIZE = 512, FOAM_LEVELS = 8;
+static const uint32_t FOAM_SIZE = 1024, FOAM_LEVELS = 9;
 
 // The usual foam, for a material without its own
 bool CVkDevice::MakeWaterFoam()

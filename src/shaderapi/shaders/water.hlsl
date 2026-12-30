@@ -192,6 +192,20 @@ float Threads( float2 p, int cells, uint seed )
 	return saturate( 1.0 - ( second - first ) * 1.6 );
 }
 
+// How far off the nearest is, 0 to 1
+float Nearest( float2 p, int cells, uint seed )
+{
+	p *= float( cells );
+	const int2 i = int2( floor( p ) );
+	float first = 1.0;
+	for ( int y = -1; y <= 1; y++ )
+	{
+		for ( int x = -1; x <= 1; x++ )
+			first = min( first, length( float2( i + int2( x, y ) ) + Random( i + int2( x, y ), cells, seed ) - p ) );
+	}
+	return first;
+}
+
 float Slow( float2 p, int cells, uint seed )
 {
 	p *= float( cells );
@@ -209,10 +223,15 @@ void main( uint3 at : SV_DispatchThreadID )
 	float2 p = ( float2( at.xy ) + 0.5 ) / float2( w, h );
 	const float slow = Slow( p, 4, 1u ) * 0.6 + Slow( p, 8, 2u ) * 0.3 + Slow( p, 16, 3u ) * 0.1;
 	// drawn out here and there
-	p += 0.02 * float2( Slow( p, 8, 4u ), Slow( p, 8, 5u ) ) + 0.006 * float2( Slow( p, 32, 6u ), Slow( p, 32, 7u ) );
-	const float large = Threads( p, 11, 8u ), middle = Threads( p, 24, 9u ), small_ = Threads( p, 53, 10u );
-	const float threads = max( large * large, max( middle * middle * 0.85, small_ * 0.6 ) * ( 0.35 + 0.65 * Slow( p, 12, 11u ) ) );
-	foamMade[at.xy] = float4( saturate( threads * ( 0.55 + 0.45 * Slow( p, 64, 12u ) ) * 0.75 + slow * 0.35 ), slow, 0.0, 1.0 );
+	p += 0.035 * float2( Slow( p, 8, 4u ), Slow( p, 8, 5u ) ) + 0.014 * float2( Slow( p, 32, 6u ), Slow( p, 32, 7u ) ) + 0.004 * float2( Slow( p, 96, 17u ), Slow( p, 96, 18u ) );
+	// uneven: thick where threads meet, thin or gone elsewhere, with bubbles in between
+	const float uneven = Slow( p, 23, 11u ), fine = Slow( p, 90, 12u ) * 0.6 + Slow( p, 180, 13u ) * 0.4;
+	const float large = Threads( p, 11, 8u ), middle = Threads( p, 26, 9u ), small_ = Threads( p, 61, 10u );
+	const float bubbles = pow( saturate( 1.0 - 2.4 * Nearest( p, 74, 14u ) ), 0.7 ) * step( 0.45, Slow( p, 40, 15u ) );
+	float threads = max( pow( large, lerp( 1.2, 5.0, uneven ) ), 0.9 * pow( middle, lerp( 5.0, 1.4, uneven ) ) );
+	threads = max( threads, 0.75 * small_ * small_ * smoothstep( 0.35, 0.75, Slow( p, 17, 16u ) ) );
+	threads = max( threads, 0.6 * bubbles );
+	foamMade[at.xy] = float4( saturate( threads * ( 0.45 + 0.75 * fine ) * 0.8 + slow * 0.3 ), slow, 0.0, 1.0 );
 }
 
 #else

@@ -91,10 +91,20 @@ namespace gmx::client
 		/// How long until a shader's file is looked at again: what's saved in it shows
 		constexpr auto ShaderLook = std::chrono::milliseconds(500);
 
-		struct State
+		struct KeptWater
 		{
+			std::array<float, 16> view{};
+			std::array<float, 16> projection{};
 			std::vector<WaterSquare> squares;
 			math::Vector3d frame;
+		};
+		/// Views in views at most
+		constexpr std::size_t ViewsKept = 8;
+
+		struct State
+		{
+			/// A view's, until it's drawn: another one can be drawn in the middle of it
+			std::vector<KeptWater> kept;
 			/// By name, ITextures a material names in a key the game's shader doesn't know. Null for one that isn't there
 			std::map<std::string, void*, std::less<>> textures;
 			std::map<std::string, Shader, std::less<>> shaders;
@@ -240,7 +250,7 @@ namespace gmx::client
 			else
 			{
 				// what light goes far in it is what it's the colour of
-				const float sees = std::max(keys.Number("$fogend").value_or(400.0f), 1.0f), most = std::max({color[0], color[1], color[2], 1e-3f});
+				const float end = keys.Number("$fogend").value_or(0.0f), sees = end > 1.0f ? end : 400.0f, most = std::max({color[0], color[1], color[2], 1e-3f});
 				for (std::size_t i = 0; i < 3; ++i)
 					look.clear[i] = 0.5f * sees * (0.3f + 0.7f * color[i] / most);
 			}
@@ -307,26 +317,38 @@ namespace gmx::client
 
 	void KeepWater(std::vector<WaterSquare> squares, const math::Vector3d& frame)
 	{
-		auto& state = Current();
-		state.squares = std::move(squares);
-		state.frame = frame;
+		auto& kept = Current().kept;
+		const auto view = CurrentView(), projection = CurrentProjection();
+		if (!view || !projection)
+			return;
+		std::erase_if(kept, [&](const KeptWater& other) { return other.view == *view && other.projection == *projection; });
+		// what nobody came back for
+		if (kept.size() >= ViewsKept)
+			kept.erase(kept.begin());
+		if (!squares.empty())
+			kept.push_back({*view, *projection, std::move(squares), frame});
 	}
 
 	bool DrawWater()
 	{
-		auto& state = Current();
-		const auto squares = std::exchange(state.squares, {});
+		auto& kept = Current().kept;
 		auto* api = HostNow().ShaderApi();
 		const auto view = CurrentView(), projection = CurrentProjection();
-		if (squares.empty() || !api || !view || !projection)
+		if (kept.empty() || !api || !view || !projection)
 			return false;
+		const auto found = std::ranges::find_if(kept, [&](const KeptWater& each) { return each.view == *view && each.projection == *projection; });
+		if (found == kept.end())
+			return false;
+		const KeptWater water = std::move(*found);
+		kept.erase(found);
+		const auto& frame = water.frame;
 		struct Drawn
 		{
 			std::vector<GmxWaterLook> looks;
 			std::vector<GmxWaterSquare> squares;
 		} drawn;
 		std::vector<void*> materials;
-		for (const auto& square : squares)
+		for (const auto& square : water.squares)
 		{
 			auto material = std::ranges::find(materials, square.material);
 			if (material == materials.end())
@@ -335,15 +357,15 @@ namespace gmx::client
 				drawn.looks.push_back(LookOf(square.material));
 				material = materials.end() - 1;
 			}
-			const auto& f = state.frame;
+			const auto& f = frame;
 			drawn.squares.push_back({{static_cast<float>(square.x0 - f.x), static_cast<float>(square.y0 - f.y)}, {static_cast<float>(square.x1 - f.x), static_cast<float>(square.y1 - f.y)},
 				static_cast<float>(square.surface - f.z), static_cast<int>(material - materials.begin())});
 		}
 		// the ones further down are behind the others
 		std::ranges::stable_sort(drawn.squares, [](const GmxWaterSquare& a, const GmxWaterSquare& b) { return a.height != b.height ? a.height < b.height : a.look < b.look; });
-		return QueueOnRenderThread([api, drawn = std::move(drawn), frame = state.frame, time = Now(), view = *view, projection = *projection, scale = ToneMappingScale()] {
-			const GmxWater water{drawn.looks.data(), static_cast<int>(drawn.looks.size()), drawn.squares.data(), static_cast<int>(drawn.squares.size()), {frame.x, frame.y, frame.z}, time, api->WaterQuality() > 1};
-			api->DrawWater(water, view.data(), projection.data(), scale);
+		return QueueOnRenderThread([api, drawn = std::move(drawn), frame, time = Now(), view = *view, projection = *projection, scale = ToneMappingScale()] {
+			const GmxWater all{drawn.looks.data(), static_cast<int>(drawn.looks.size()), drawn.squares.data(), static_cast<int>(drawn.squares.size()), {frame.x, frame.y, frame.z}, time, api->WaterQuality() > 1};
+			api->DrawWater(all, view.data(), projection.data(), scale);
 		});
 	}
 }

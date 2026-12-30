@@ -4158,9 +4158,7 @@ namespace gmx::client
 		/// How many of the squares of the map of light are for what's nearer than any box. One more for each level of them
 		constexpr int GlowSquares = 3;
 
-		/// The walls that light the ground: a far node's from as far as it's drawn, nearer its blocks' in full, or what of those there
-		/// is until they're made
-		/// A material's run when it's bound, and nothing binds that of houses which are only boxes far off
+		/// A material's proxies run when it's bound, and nothing binds that of houses which are only boxes far off
 		void RunGlowProxies(State& state)
 		{
 			const auto& looks = state.graphics->farGlows;
@@ -4188,6 +4186,8 @@ namespace gmx::client
 				graphics.lightAbove->Switch(graphics.switches->Amounts());
 		}
 
+		/// The walls that light the ground: a far node's from as far as it's drawn, nearer its blocks' in full, or what of those there
+		/// is until they're made
 		void UpdateGlowWalls(State& state)
 		{
 			auto& graphics = *state.graphics;

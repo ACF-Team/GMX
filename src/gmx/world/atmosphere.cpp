@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <numbers>
 
 namespace gmx::world
 {
@@ -190,6 +191,24 @@ namespace gmx::world
 			}
 			return thickest;
 		}
+	}
+
+	std::optional<double> StarHeightAt(const Heavens& heavens, const math::Vector3d& position)
+	{
+		math::Vector3d up{0.0, 0.0, 1.0};
+		for (const auto& air : heavens.atmospheres)
+		{
+			if (air.shape == AirShape::Planet && AirCoverAt(air, position) > 0.0)
+				up = math::Normalized(position - air.place.Origin());
+		}
+		std::optional<double> highest;
+		for (const auto& star : heavens.stars)
+		{
+			const auto toward = math::Normalized(star.position ? *star.position - position : star.direction);
+			const double height = std::asin(std::clamp(math::Dot(toward, up), -1.0, 1.0)) * 180.0 / std::numbers::pi;
+			highest = std::max(highest.value_or(height), height);
+		}
+		return highest;
 	}
 
 	double HeightIn(const Atmosphere& air, const math::Vector3d& position)

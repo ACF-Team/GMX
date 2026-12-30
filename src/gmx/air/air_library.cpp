@@ -6,6 +6,7 @@
 #include "gmx/lua/chunk_loader.h"
 #include "gmx/lua/editor_play.h"
 #include "gmx/lua/userdata.h"
+#include "gmx/lua/values.h"
 #include "gmx/math/transform.h"
 
 #if defined(_WIN32)
@@ -159,6 +160,15 @@ namespace gmx::air
 			return 0;
 		}
 
+		int SunHeight(lua_State* L)
+		{
+			if (const auto height = world::StarHeightAt(HeavensNow(Realm::Server), CheckVector(L, 1)))
+				Lua().pushnumber(L, *height);
+			else
+				Lua().pushnil(L);
+			return 1;
+		}
+
 		int TickInterval(lua_State* L)
 		{
 			SetTickInterval(Lua().tonumber(L, 1));
@@ -286,6 +296,8 @@ namespace gmx::air
 			api.setfield(L, lua::GlobalsIndex, StartName);
 			if (auto started = StartAirLua(api, L); !started)
 				Log::Error("atmospheres: {}", started.error());
+			if (auto started = lua::StartValues(api, L, &SunHeight); !started)
+				Log::Error("named values: {}", started.error());
 			api.getfield(L, lua::RegistryIndex, RealmField);
 			const bool server = RealmAt(L, -1) == Realm::Server;
 			api.settop(L, -2);

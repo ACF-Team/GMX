@@ -137,6 +137,7 @@ add_library(gmx STATIC
 	gmx/lua/networked_vectors_patch.cpp
 	gmx/lua/precision_tracer.cpp
 	gmx/lua/userdata.cpp
+	gmx/lua/values.cpp
 	gmx/lua/userdata_patch.cpp
 	gmx/lua/vector_library.cpp
 	gmx/hooking/detour.cpp

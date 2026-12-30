@@ -1,5 +1,6 @@
 #include "gmx/client/model_lighting_patch.h"
 
+#include "gmx/client/draw_host.h"
 #include "gmx/client/model_lighting_sites.h"
 #include "gmx/client/render_thread.h"
 #include "gmx/client/sun_shadows.h"
@@ -7,6 +8,7 @@
 #include "gmx/engine/trace_patch.h"
 #include "gmx/hooking/detour.h"
 #include "gmx/level/level.h"
+#include "gmx/log.h"
 #include "gmx/world/model_lighting.h"
 #include "gmx/world/sky_light.h"
 
@@ -52,6 +54,12 @@ namespace gmx::client
 		using AddWorldLightFn = const std::byte* (*)(void* light, void* zBuffer, std::byte* state, std::byte* info, const float* origin,
 			const std::byte* vis, bool dynamic, bool ignoreVis, bool ignoreVisTest);
 		using InitCacheFn = void (*)();
+		using ComputeVertexLightingFn = void (*)(void* self, void* model, const void* matrix, const std::byte* lightingState, void* colors,
+			bool useConstDir, float constDir);
+
+		/// Max local world lights in LightingState_t::locallight
+		constexpr int MaxLocalLights = 4;
+		constexpr std::size_t MaxLightingStateBytes = 0x80;
 
 		struct Snapshot
 		{
@@ -76,6 +84,8 @@ namespace gmx::client
 			std::ptrdiff_t hasSkylight = 0;
 			std::ptrdiff_t staticState = 0;
 			std::ptrdiff_t stateLightCount = 0;
+			std::ptrdiff_t stateLocalLights = 0;
+			std::size_t lightingStateSize = 0;
 			std::ptrdiff_t lightingFlags = 0;
 			std::ptrdiff_t lightStyles = 0;
 			std::size_t lightStyleBytes = 0;
@@ -86,9 +96,11 @@ namespace gmx::client
 			CacheLayout layout;
 			std::optional<Detour> detour;
 			std::optional<Detour> addWorldLightDetour;
+			std::optional<Detour> computeVertexLightingDetour;
 			ComputeStaticFn original = nullptr;
 			AddWorldLightFn addWorldLight = nullptr;
 			InitCacheFn initCache = nullptr;
+			ComputeVertexLightingFn computeVertexLighting = nullptr;
 			std::atomic<std::shared_ptr<const Snapshot>> snapshot;
 
 			// main thread
@@ -242,6 +254,43 @@ namespace gmx::client
 			return vis;
 		}
 
+		/// On a realtime GMX map drawn with GMX's shader API, the shaders draw the sun themselves and SetLight suppresses
+		/// the engine's EmitSkylight. CPU-baked static vertex lighting (r_PhysPropStaticLighting / static props) bypasses
+		/// SetLight, so strip EmitSkylight here to prevent baking a duplicate unshadowed sun into ColorMesh
+		void ComputeVertexLightingHook(void* self, void* model, const void* matrix, const std::byte* lightingState, void* colors,
+			bool useConstDir, float constDir)
+		{
+			auto& state = Current();
+			auto snapshot = state.snapshot.load();
+			if (!lightingState || !snapshot || !snapshot->live || !HasDrawHost() || !HostNow().ShaderApi())
+				return state.computeVertexLighting(self, model, matrix, lightingState, colors, useConstDir, constDir);
+
+			const auto& layout = state.layout;
+			std::int32_t count = 0;
+			std::memcpy(&count, lightingState + layout.stateLightCount, sizeof(count));
+			if (count <= 0 || count > MaxLocalLights || layout.lightingStateSize > MaxLightingStateBytes)
+				return state.computeVertexLighting(self, model, matrix, lightingState, colors, useConstDir, constDir);
+
+			const EngineLight* kept[MaxLocalLights]{};
+			std::int32_t keptCount = 0;
+			for (std::int32_t i = 0; i < count; ++i)
+			{
+				const EngineLight* light = nullptr;
+				std::memcpy(&light, lightingState + layout.stateLocalLights + static_cast<std::ptrdiff_t>(i) * sizeof(light), sizeof(light));
+				if (light && light->type == world::EmitSkylight)
+					continue;
+				kept[keptCount++] = light;
+			}
+			if (keptCount == count)
+				return state.computeVertexLighting(self, model, matrix, lightingState, colors, useConstDir, constDir);
+
+			alignas(16) std::byte filtered[MaxLightingStateBytes];
+			std::memcpy(filtered, lightingState, layout.lightingStateSize);
+			std::memcpy(filtered + layout.stateLightCount, &keptCount, sizeof(keptCount));
+			std::memcpy(filtered + layout.stateLocalLights, kept, sizeof(kept));
+			state.computeVertexLighting(self, model, matrix, filtered, colors, useConstDir, constDir);
+		}
+
 		std::expected<CacheLayout, std::string> LocateLayout()
 		{
 			CacheLayout layout;
@@ -255,6 +304,8 @@ namespace gmx::client
 			read(sites::CacheHasSkylight, layout.hasSkylight);
 			read(sites::CacheStaticState, layout.staticState);
 			read(sites::StateLightCount, layout.stateLightCount);
+			read(sites::StateLocalLights, layout.stateLocalLights);
+			read(sites::LightingStateSize, layout.lightingStateSize);
 			read(sites::CacheLightingFlags, layout.lightingFlags);
 			read(sites::CacheLightStyles, layout.lightStyles);
 			read(sites::LightStyleBytes, layout.lightStyleBytes);
@@ -299,6 +350,24 @@ namespace gmx::client
 		if (auto enabled = detour->Enable(); !enabled)
 			return enabled;
 		state.detour = std::move(*detour);
+
+		if (auto computeVertex = sites::ComputeVertexLighting.Resolve(image))
+		{
+			auto vertexDetour = Detour::Create(reinterpret_cast<void*>(computeVertex->Address()), reinterpret_cast<void*>(&ComputeVertexLightingHook));
+			if (vertexDetour)
+			{
+				state.computeVertexLighting = vertexDetour->Original<ComputeVertexLightingFn>();
+				if (auto enabled = vertexDetour->Enable())
+					state.computeVertexLightingDetour = std::move(*vertexDetour);
+				else
+					Log::Warning("model lighting: static vertex lighting filter failed to enable: {}", enabled.error());
+			}
+			else
+				Log::Warning("model lighting: static vertex lighting filter detour failed: {}", vertexDetour.error());
+		}
+		else
+			Log::Warning("model lighting: static vertex lighting filter skipped: {}", computeVertex.error());
+
 		return {};
 	}
 

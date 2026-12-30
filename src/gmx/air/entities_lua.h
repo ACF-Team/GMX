@@ -56,6 +56,7 @@ local function lookAtSprites()
 	end )
 end
 
+-- An entity's own functions come before a class's of the same name, whatever that has
 local function makeClass( class )
 	local ENT = {
 		Type = "anim",
@@ -106,7 +107,7 @@ local function makeClass( class )
 		end
 		for i = 1, count do values[ i ] = self[ getters[ i ] ]( self ) end
 		local star, since = NULL, 0
-		if ( self.GetCycle ) then star, since = self:GetCycle() end
+		if ( self.StarAndSince ) then star, since = self:StarAndSince() end
 		native.Describe( self, class.kind, CurTime(), self:GetParent(), star, since, self:GetPos(), self:GetAngles(), unpack( values, 1, count ) )
 	end
 
@@ -207,7 +208,7 @@ local function cycleMethods( ENT )
 	end
 
 	-- its GetTimeOfDay is the hour now
-	function ENT:GetCycle() return self:GetStar(), CurTime() end
+	function ENT:StarAndSince() return self:GetStar(), CurTime() end
 
 	function ENT:PreEntityCopy() self:SetTimeOfDay( self:GetTimeOfDay() ) end
 

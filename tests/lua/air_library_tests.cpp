@@ -53,28 +53,43 @@ GetConVar = function() end
 SetGlobal2Float = function( k, v ) globals[ k ] = v end
 GetGlobal2Float = function( k, v ) return globals[ k ] or v end
 engine = { TickInterval = function() return 1 / 66 end }
+timer = { Simple = function() end }
 all = {}
 ents = { FindByClass = function( name ) local t = {} for _, e in ipairs( all ) do if e.ClassName == name then t[ #t + 1 ] = e end end return t end }
 MOVETYPE_NONE, SOLID_NONE, TRANSMIT_ALWAYS = 0, 0, 0
 local handles = 100
+-- what the game's entities have themselves, which comes before a class's of the same name
+own = {}
+for name in string.gmatch( [[ GetAbsVelocity GetAngles GetClass GetCollisionBounds GetCollisionGroup GetColor GetCreationTime GetCreator GetCycle GetEffects
+	GetElasticity GetFlags GetForward GetFriction GetGravity GetGroundEntity GetInternalVariable GetKeyValues GetMaterial GetModel GetModelScale GetMoveParent
+	GetMoveType GetName GetNoDraw GetOwner GetParent GetPlaybackRate GetPos GetRenderMode GetRight GetSaveTable GetSequence GetSkin GetSolid GetSpawnFlags
+	GetTable GetUp GetVar GetVelocity SetAngles SetColor SetCreator SetCycle SetElasticity SetFriction SetGravity SetMaterial SetModel SetModelScale SetMoveType
+	SetName SetNoDraw SetOwner SetParent SetPlaybackRate SetPos SetSequence SetSkin SetSolid SetVar SetVelocity Activate Fire Health IsValid Remove Spawn ]], "%w+" ) do
+	own[ name ] = function() return 0 end
+end
 -- as much of an entity as those use, its network variables in a table
 function make( name )
 	handles = handles + 1
+	local games = {}
 	local t = { ClassName = name, pos = Vector( 0, 0, 0 ), ang = Angle( 0, 0, 0 ), parent = NULL, vars = {} }
-	for k, v in pairs( classes[ name ] ) do t[ k ] = v end
-	local e = EntityOf( handles, { __index = t, __newindex = t } )
+	for k, v in pairs( classes[ name ] ) do
+		assert( not own[ k ], k )
+		t[ k ] = v
+	end
+	local e = EntityOf( handles, { __index = function( _, k ) return games[ k ] or own[ k ] or t[ k ] end, __newindex = t } )
 	t.NetworkVar = function( _, kind, slot, var )
 		assert( slot >= 0 and slot < 32 and not t.vars[ kind .. slot ], kind .. slot )
+		assert( not own[ "Get" .. var ] and not own[ "Set" .. var ], var )
 		t.vars[ kind .. slot ] = var
 		local value = kind == "Entity" and NULL or nil
 		t[ "Set" .. var ] = function( _, v ) value = v end
 		t[ "Get" .. var ] = function() return value end
 	end
-	t.GetPos = function() return t.pos end
-	t.GetAngles = function() return t.ang end
-	t.GetParent = function() return t.parent end
+	games.GetPos = function() return t.pos end
+	games.GetAngles = function() return t.ang end
+	games.GetParent = function() return t.parent end
 	t.IsMarkedForDeletion = function() return false end
-	for _, f in ipairs{ "SetModel", "SetSolid", "SetMoveType", "DrawShadow", "NextThink", "RestoreNetworkVars" } do t[ f ] = function() end end
+	for _, f in ipairs{ "DrawShadow", "NextThink", "RestoreNetworkVars" } do t[ f ] = function() end end
 	e:SetupDataTables()
 	if ( SERVER ) then e:Initialize() end
 	all[ #all + 1 ] = e
@@ -181,4 +196,25 @@ hooks.Think()
 	EXPECT_TRUE(air::HeavensNow(air::Realm::Client).atmospheres.empty());
 	EXPECT_TRUE(air::HeavensNow(air::Realm::Server).atmospheres.empty());
 	air::ForgetHeavens(air::Realm::Client);
+}
+
+TEST(AirLibrary, TheServersSunGoesByTheHour)
+{
+	std::string error;
+	auto harness = Start(air::Realm::Server, error);
+	if (!harness)
+		GTEST_SKIP() << "the game isn't installed";
+	ASSERT_EQ(error, "");
+	auto height = [] { return world::StarHeightAt(air::HeavensNow(air::Realm::Server), {}).value_or(-999.0); };
+	// overhead at noon, standing still
+	ASSERT_EQ(harness->Run("s = make( 'gmx_star' ) s.ang = Angle( 90, 0, 0 ) s:Describe() gmx.SetTimeOfDay( 12 ) gmx.SetDayLength( 0 ) gmx.SetDayRunning( false )"), "");
+	EXPECT_NEAR(height(), 90.0, 0.01);
+	// 24 hours in 12 minutes from here on, long after the map started
+	ASSERT_EQ(harness->Run("now = 400 for _, e in ipairs( all ) do if e.Think then e:Think() end end gmx.SetTimeOfDay( 17 ) gmx.SetDayLength( 12 ) gmx.SetDayRunning( true )"), "");
+	EXPECT_EQ(harness->Run("assert( math.abs( gmx.GetTimeOfDay() - 17 ) < 1e-6, gmx.GetTimeOfDay() )"), "");
+	EXPECT_NEAR(height(), 15.0, 0.01);
+	ASSERT_EQ(harness->Run("now = 415 for _, e in ipairs( all ) do if e.Think then e:Think() end end"), "");
+	EXPECT_EQ(harness->Run("assert( math.abs( gmx.GetTimeOfDay() - 17.5 ) < 1e-6, gmx.GetTimeOfDay() )"), "");
+	EXPECT_NEAR(height(), 7.5, 0.01);
+	air::ForgetHeavens(air::Realm::Server);
 }

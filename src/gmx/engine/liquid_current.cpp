@@ -29,6 +29,8 @@ namespace gmx::engine
 			if (!found)
 				found = server::FindSendPropOffset(image, name);
 			if (!found)
+				found = server::FindSavedAndSentOffset(image, name);
+			if (!found)
 				return std::unexpected(found.error());
 			*offset = *found;
 		}

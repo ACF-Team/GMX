@@ -297,6 +297,16 @@ namespace gmx::liquid
 		}
 	}
 
+	std::optional<std::array<double, 2>> TouchAt(const std::vector<Area::Ring>& a, const std::vector<Area::Ring>& b)
+	{
+		for (const auto& ring : a)
+		{
+			if (const auto lines = Shared(ring, b); !lines.empty())
+				return std::array{(lines[0].from[0] + lines[0].to[0]) * 0.5, (lines[0].from[1] + lines[0].to[1]) * 0.5};
+		}
+		return std::nullopt;
+	}
+
 	std::vector<Part> Between(const std::vector<Outlined>& areas, const std::vector<recipe::LiquidBody>& bodies, const std::array<double, 2>& low, const std::array<double, 2>& high)
 	{
 		/// The furthest corners of a strip are apart

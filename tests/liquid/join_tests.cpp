@@ -159,6 +159,17 @@ TEST(LiquidJoin, WhatsFurtherUpHasNothingToDoWithIt)
 	EXPECT_EQ(order[0], 0);
 }
 
+TEST(LiquidJoin, KnowsWhereOutlinesTouch)
+{
+	const std::vector<Area::Ring> left{{{0, 0}, {100, 0}, {100, 200}, {0, 200}}}, right{{{100, 50}, {300, 50}, {300, 150}, {100, 150}}}, away{{{101.5, 0}, {300, 0}, {300, 200}, {101.5, 200}}};
+	const auto at = TouchAt(left, right);
+	ASSERT_TRUE(at);
+	EXPECT_EQ((*at)[0], 100.0);
+	EXPECT_EQ((*at)[1], 100.0);
+	EXPECT_FALSE(TouchAt(left, away));
+	EXPECT_FALSE(TouchAt({}, right));
+}
+
 TEST(LiquidJoin, SeasFadeOverTheirLine)
 {
 	// they share the line from (0, -3000) over (0, 0) to (2000, 1000)

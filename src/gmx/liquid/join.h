@@ -6,6 +6,7 @@
 #include <array>
 #include <cstdint>
 #include <functional>
+#include <optional>
 #include <vector>
 
 // Where liquids run into each other: a surface fades into what other liquid there is at its place, with that one's height
@@ -34,6 +35,9 @@ namespace gmx::liquid
 	/// it, and an open side that lies on another liquid is all of that one's. order gets a number for each body: a higher one's
 	/// drawn over a lower one
 	void Join(std::vector<Part>& parts, const std::vector<Outlined>& areas, const std::vector<recipe::LiquidBody>& bodies, const Ground& ground, std::vector<int>& order);
+
+	/// Where outlines have a side in common, in the middle of the first one
+	std::optional<std::array<double, 2>> TouchAt(const std::vector<Area::Ring>& a, const std::vector<Area::Ring>& b);
 
 	/// Strips along the lines two areas of different materials touch at, each drawn over the other's side: half of it there, and
 	/// less and less away from it. Within a rectangle from low to high

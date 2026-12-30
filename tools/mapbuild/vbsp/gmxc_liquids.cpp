@@ -5,6 +5,7 @@
 #include "gmxc_heightmaps.h"
 
 #include "gmx/liquid/area.h"
+#include "gmx/liquid/join.h"
 #include "gmx/liquid/river.h"
 #include "hammer/curvegeometry.h"
 #include "recipe/builtin.h"
@@ -371,6 +372,14 @@ namespace
 			}
 			GoTo( river.rows, start, want, [&]( const RiverRow &row, double &its ) { its = surface; return fabs( row.z - surface ) <= Reach && level.area->Inside( row.x, row.y ); } );
 		}
+		// a little too high or low to run into it
+		for ( std::size_t l = 0; l < levels.size() && into.None(); l++ )
+		{
+			if ( fabs( levels[l].area->surface - end.z ) > 256.0 || !levels[l].area->Inside( end.x, end.y ) )
+				continue;
+			Warning( "gmxbsp: two waters touch at different heights at %g %g %g\n", end.x, end.y, end.z );
+			break;
+		}
 		if ( start )
 			std::reverse( river.rows.begin(), river.rows.end() );
 		return into.None() ? 0.0 : std::clamp( joined, 16.0, want );
@@ -425,6 +434,17 @@ namespace
 			body.sea = (std::uint32_t)s + 1;
 			levels.push_back( { &areas.emplace_back( seas[s] ), Bodies().size() } );
 			Bodies().push_back( std::move( body ) );
+		}
+		for ( std::size_t a = 0; a < levels.size(); a++ )
+		{
+			for ( std::size_t b = a + 1; b < levels.size(); b++ )
+			{
+				const Body &one = Bodies()[levels[a].body], &other = Bodies()[levels[b].body];
+				if ( fabs( one.height - other.height ) <= 0.5 || one.rings.empty() || other.rings.empty() )
+					continue;
+				if ( const auto at = gmx::liquid::TouchAt( one.rings, other.rings ) )
+					Warning( "gmxbsp: two waters touch at different heights at %g %g %g\n", ( *at )[0], ( *at )[1], std::max( one.height, other.height ) );
+			}
 		}
 		std::vector<Target> into( Rivers().size() ), outOf( Rivers().size() );
 		std::vector<double> blend( Rivers().size() );

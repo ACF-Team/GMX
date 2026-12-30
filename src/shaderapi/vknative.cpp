@@ -112,7 +112,7 @@ CVkShader::CVkShader( CVkDevice *pDevice, const NativeShader_t *pNative, int nCo
 	}
 	m_Info.major = 3;
 	m_bGlows = pNative->bPixel && !V_strncmp( pNative->name, "lightmappedgeneric_ps", 21 );
-	m_bLamps = m_bGlows || ( pNative->bPixel && !V_strncmp( pNative->name, "lightmapped_4wayblend_ps", 24 ) );
+	m_bLamps = pNative->bLamps;
 	for ( int i = 0; i < v->nInputs; i++ )
 		m_Info.inputs.push_back( { v->inputs[i].usage, v->inputs[i].usageIndex, v->inputs[i].location } );
 	for ( int i = 0; i < v->nSamplers; i++ )

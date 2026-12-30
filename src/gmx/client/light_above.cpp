@@ -15,6 +15,24 @@ namespace gmx::client
 	{
 		/// How far a view goes in a frame and is still the same one
 		constexpr double NearView = 8192.0;
+
+		/// What the views being drawn are lit by, one in the other
+		std::vector<std::optional<GmxLampView>> litViews;
+
+		void Give(const std::optional<GmxLampView>& view)
+		{
+			QueueOnRenderThread([view] {
+				if (auto* api = HostNow().ShaderApi())
+					api->SetLamps(view ? &*view : nullptr);
+			});
+		}
+
+		void Set(const std::optional<GmxLampView>& view)
+		{
+			if (view || litViews.back())
+				Give(view);
+			litViews.back() = view;
+		}
 	}
 
 	LightAbove::~LightAbove()
@@ -61,25 +79,42 @@ namespace gmx::client
 		});
 	}
 
-	LightAbove::Lighting::Lighting(LightAbove* light, const math::Vector3d& eye, const math::Vector3d& frame, float unit, std::uint64_t frameCount, bool water)
+	void LightAbove::Light(const math::Vector3d& eye, const math::Vector3d& frame, float unit, std::uint64_t frameCount, bool water)
 	{
-		const float lamps = light && light->lamps_ ? HostNow().LampAmount() : 0.0f, glow = light && !light->walls_.empty() ? HostNow().GlowLight() : 0.0f;
-		if (lamps <= 0.0f && glow <= 0.0f)
+		if (litViews.empty())
 			return;
+		const float lamps = lamps_ ? HostNow().LampAmount() : 0.0f, glow = walls_.empty() ? 0.0f : HostNow().GlowLight();
+		if (lamps <= 0.0f && glow <= 0.0f)
+		{
+			Set(std::nullopt);
+			return;
+		}
 		// a camera far off has the wider squares of the player's
-		const bool moves = !water && (!light->seen_ || std::hypot(eye.x - light->eye_.x, eye.y - light->eye_.y) < NearView || frameCount > *light->seen_ + 1);
+		const bool moves = !water && (!seen_ || std::hypot(eye.x - eye_.x, eye.y - eye_.y) < NearView || frameCount > *seen_ + 1);
 		if (moves)
 		{
-			light->eye_ = eye;
-			light->seen_ = frameCount;
+			eye_ = eye;
+			seen_ = frameCount;
 		}
-		const GmxLampView view{{eye.x, eye.y, eye.z}, {frame.x, frame.y, frame.z}, unit, lamps, glow, moves};
-		set_ = QueueOnRenderThread([view] { HostNow().ShaderApi()->SetLamps(&view); });
+		Set(GmxLampView{{eye.x, eye.y, eye.z}, {frame.x, frame.y, frame.z}, unit, lamps, glow, moves});
 	}
 
-	LightAbove::Lighting::~Lighting()
+	void BeginLitView()
 	{
-		if (set_)
-			QueueOnRenderThread([] { HostNow().ShaderApi()->SetLamps(nullptr); });
+		const bool lit = !litViews.empty() && litViews.back();
+		litViews.emplace_back();
+		if (lit)
+			Give(std::nullopt);
+	}
+
+	void EndLitView()
+	{
+		if (litViews.empty())
+			return;
+		const bool lit = litViews.back().has_value();
+		litViews.pop_back();
+		const auto around = litViews.empty() ? std::nullopt : litViews.back();
+		if (lit || around)
+			Give(around);
 	}
 }

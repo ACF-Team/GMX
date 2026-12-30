@@ -32,6 +32,7 @@ sampler2D sunCascade0 : register(s8);
 sampler2D sunCascade1 : register(s9);
 sampler2D sunCascade2 : register(s10);
 sampler2D sunCascade3 : register(s11);
+sampler2D lampLight : register(s12);
 #endif
 
 // Where a point is in a cascade, off its surface by a texel or two, and how much of its light is this one's to say. False
@@ -80,13 +81,18 @@ void SunCascade(int c, sampler2D map, float3 position, float3 normal, float faci
 	}
 }
 
-#ifdef SUN_BY_VERTEX
-// The street lamps' light on what faces up there
-float3 LampLight(float3 position)
+// The street lamps' light and the windows', IGmxShaderApi's LampsForShaders
+float3 LampLight(float3 position, float3 normal)
 {
-	return tex2Dlod(lampLight, float4(position, 0)).rgb;
+	return tex2Dlod(lampLight, float4(position, dot(floor(saturate(normal * 0.5 + 0.5) * 255.0 + 0.5), float3(65536.0, 256.0, 1.0)))).rgb;
 }
-#endif
+
+// On models, whose light parts would go white where the ground doesn't
+float3 LampModelLight(float3 position, float3 normal)
+{
+	float3 light = LampLight(position, normal);
+	return light / (1.0 + 0.4 * max(light.r, max(light.g, light.b)));
+}
 
 float3 SkyLight(float3 normal)
 {
@@ -123,6 +129,7 @@ namespace gmx::client
 	inline constexpr unsigned SunRegisterCount = 18;
 	inline constexpr int SunFirstSampler = 8;
 	inline constexpr int SunFirstVertexSampler = D3DVERTEXTEXTURESAMPLER0;
+	inline constexpr int LampSampler = 12;
 	inline constexpr int LampVertexSampler = D3DVERTEXTEXTURESAMPLER3;
 
 	/// GMX_SUN_LIGHT_HLSL's registers. cascades: whether its shadow maps are there to read

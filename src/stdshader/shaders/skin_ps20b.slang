@@ -68,6 +68,7 @@
 // Valve's shader_constant_register_map.h includes this
 #include "common_vertexlitgeneric_dx9.slang"
 #include "gmx_sun.slang"
+#include "gmx_lamps.slang"
 
 #define g_SelfIllumTint_and_DetailBlendFactor	c[PSREG_SELFILLUMTINT]
 #define g_SelfIllumScaleBiasExpBrightness		c[PSREG_SELFILLUM_SCALE_BIAS_EXP]
@@ -242,6 +243,8 @@ float4 main( PS_INPUT i ) : SV_Target
 			bDoDiffuseWarp, DiffuseWarpSampler );
 		diffuseLighting += gmxSun * DiffuseTerm( PHONG_HALFLAMBERT ? true : false, worldSpaceNormal, gmx_sunDirection.xyz, false, 1.0f,
 			bDoDiffuseWarp, DiffuseWarpSampler );
+		if ( GMX_LAMPS != 0 )
+			diffuseLighting += GmxLampModelLight( vWorldPos, worldSpaceNormal, vProjPos.z, i.fragCoord.xy );
 
 		if( bCubemap )
 		{

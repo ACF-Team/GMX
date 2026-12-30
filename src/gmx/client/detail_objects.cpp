@@ -807,7 +807,7 @@ VsOut Vs(VsIn v)
 		// as the ground it's on is, all of it by its middle. The corners turn with the eye, and on a slope they're in the ground
 		const float3 up = float3(0, 0, 1);
 		light = sunTerms.z > 0.5 ? SkyLight(up) + SunLight(base + up * (v.extent.w * 0.5), up) : liveLight.rgb + liveLight.w;
-		light += LampLight(base + up * (v.extent.w * 0.5));
+		light += LampLight(base + up * (v.extent.w * 0.5), up);
 	}
 	o.uvFog = float4(lerp(v.uv.x, v.uv.z, v.corner.x), lerp(v.uv.w, v.uv.y, v.corner.y), o.position.z, world.z);
 	// darker down among the rest

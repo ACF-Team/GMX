@@ -761,11 +761,11 @@ float4 Ps(VsOut i, float2 pixel : VPOS) : COLOR
 	float lampLength = length(i.lampDirection);
 	if (lampLength > 0)
 		light += i.light.rgb * Facing(turned, i.lampDirection / lampLength, detailAndAlpha.w);
-	light += SkyLight(turned) + SunLight(float3(i.cube[4].zw, i.uvFog.w), turned);
+	light += SkyLight(turned) + SunLight(float3(i.cube[4].zw, i.uvFog.w), turned) + LampModelLight(float3(i.cube[4].zw, i.uvFog.w), turned);
 #else
 	float3 light = i.light.rgb;
 #ifndef UNLIT
-	light += SkyLight(normalize(i.facing)) + SunLight(float3(i.at.xy, i.uvFog.w), normalize(i.facing));
+	light += SkyLight(normalize(i.facing)) + SunLight(float3(i.at.xy, i.uvFog.w), normalize(i.facing)) + LampModelLight(float3(i.at.xy, i.uvFog.w), normalize(i.facing));
 #endif
 #endif
 	float3 colour = albedo.rgb * light;
@@ -925,7 +925,7 @@ float4 ImpostorPs(ImpostorOut i, float2 pixel : VPOS) : COLOR
 		float3 mean = (cube[0] + cube[1] + cube[2] + cube[3] + cube[4] + cube[5]) / 6.0;
 		light = i.light.rgb * min(light / max(mean, 0.0001), 2.0);
 	}
-	light += SkyLight(normal) + SunLight(float3(i.cube[4].zw, i.uvFog.w), normal);
+	light += SkyLight(normal) + SunLight(float3(i.cube[4].zw, i.uvFog.w), normal) + LampModelLight(float3(i.cube[4].zw, i.uvFog.w), normal);
 	light = lerp(light, float3(1, 1, 1), saturate(packed.a));
 	return float4(Fogged(albedo.rgb * light * eyeAndScale.y, i.uvFog), 1.0);
 }
@@ -2766,7 +2766,11 @@ CaptureTargets CapturePs(CaptureOut i)
 				auto* api = HostNow().ShaderApi();
 				bool cascades = api && !depthOnly && api->SunForShaders(sun, SunFirstSampler);
 				if (api && !depthOnly)
+				{
 					SunRegisters(sun, cascades, constants);
+					device.SetTexture(LampSampler, nullptr);
+					api->LampsForShaders(LampSampler);
+				}
 				device.SetPixelShaderConstantF(SunFirstRegister, constants[0], SunRegisterCount);
 				static bool said = false;
 				if (cascades && sun.mode[1] > 0.5f && !said)
@@ -2910,6 +2914,8 @@ CaptureTargets CapturePs(CaptureOut i)
 			}
 			device.SetStreamSource(1, nullptr, 0, 0);
 			device.SetTexture(D3DVERTEXTEXTURESAMPLER0, nullptr);
+			if (auto* api = HostNow().ShaderApi())
+				api->LampsForShaders(-1);
 			modelsTimer.reset();
 			{
 				ProfileTimer timer(ProfilePart::PropImpostors);

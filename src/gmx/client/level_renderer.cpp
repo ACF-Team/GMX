@@ -5188,8 +5188,11 @@ namespace gmx::client
 		}
 		bool waterView = (flags & (ReflectionPass | RefractionPass)) != 0;
 		auto* lightAbove = sunEye ? nullptr : state.graphics->lightAbove.get();
-		const auto clip = lightAbove && !orthographic ? CurrentViewProjection() : std::nullopt;
-		const LightAbove::Lighting lighting(lightAbove, eye, frame, clip ? PlantPixels(*clip, false) : 0.0f, state.graphics->ground.frame, waterView);
+		if (lightAbove)
+		{
+			const auto clip = orthographic ? std::nullopt : CurrentViewProjection();
+			lightAbove->Light(eye, frame, clip ? PlantPixels(*clip, false) : 0.0f, state.graphics->ground.frame, waterView);
+		}
 		// in the water's reflection and refraction, what shows through the seas the view saw. A reflection's eye is under
 		// the surface
 		const std::vector<SeaArea>* through = nullptr;

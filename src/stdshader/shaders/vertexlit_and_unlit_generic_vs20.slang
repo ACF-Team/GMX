@@ -29,6 +29,7 @@
 // SKIP: ( $TREESWAY ) && ( $SEAMLESS_DETAIL || $SEAMLESS_BASE )
 #include "common_vs_fxc.slang"
 #include "gmx_sun.slang"
+#include "gmx_lamps.slang"
 
 static const bool g_bSkinning		= SKINNING ? true : false;
 static const int  g_FogType			= DOWATERFOG;
@@ -226,6 +227,7 @@ VS_OUTPUT main( const VS_INPUT v )
 			}
 			o.gmxSunTerm.x = max( 0.0f, NDotL );
 			o.gmxSunTerm.y = dot( worldNormal, gmx_sunDirection.xyz );
+			o.color.xyz += GmxLampVertexLight( worldPos, worldNormal, vProjPos.z );
 		}
 	}
 

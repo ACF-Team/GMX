@@ -1,4 +1,4 @@
-// The street lamps' light, from a map of it seen from above that gmx_shaderapi draws (vklamps.cpp): squares round the eye, each
+// The street lamps' light and the windows', from a map of it seen from above that gmx_shaderapi draws (vklamps.cpp): squares round the eye, each
 // twice as wide as the one before. Positions are in the frame the engine draws in
 
 #ifndef GMX_LAMPS_SLANG
@@ -28,22 +28,22 @@
 // How far from the first one's middle the next one has taken over, in units: 205 of its texels
 #define GMX_LAMP_REACH 13120.0
 
-// ahead: how far it is from the eye along the view
-float3 GmxLampLight( float3 position, float3 normal, float ahead, float2 pixel )
+// The finest square that reaches here with texels no smaller than the pixel. next: over 0 where the next one's taking over, 1 where
+// it has. ahead: how far it is from the eye along the view
+int GmxLampSquare( float3 position, float ahead, out float next )
 {
-	// the nearest square that reaches here with texels no smaller than the pixel
 	float2 away = abs( position.xy - gmx_lampMiddle.xy );
 	float far = max( max( away.x, away.y ) * ( 1.0 / GMX_LAMP_REACH ), ahead * gmx_lampMiddle.w );
 	// 0 up to 1, 1 up to 2, 2 up to 4 and so on, from its exponent
 	int square = clamp( ( asint( far ) >> 23 ) - 126, gmx_lampFirst.x, GMX_LAMP_SQUARES - 1 );
-	// towards the end of what it's for more and more pixels take the next one
-	float next = far * gmx_lampSquares[square].w - 0.825;
-	if ( next > 0.0 && next > 0.175 * frac( 52.9829189 * frac( dot( pixel, float2( 0.06711056, 0.00583715 ) ) ) ) )
-	{
-		if ( ++square >= GMX_LAMP_SQUARES )
-			return float3( 0.0, 0.0, 0.0 );
-	}
+	next = far * gmx_lampSquares[square].w * ( 1.0 / 0.175 ) - 0.825 / 0.175;
+	return square;
+}
 
+float3 GmxLampLightOn( int square, float3 position, float3 normal )
+{
+	if ( square >= GMX_LAMP_SQUARES )
+		return float3( 0.0, 0.0, 0.0 );
 	float3 at = float3( position.xy * gmx_lampSquares[square].z + gmx_lampSquares[square].xy, float( square ) );
 	float high = position.z + gmx_lampMiddle.z;
 	float4 light = gmx_lampLight.SampleLevel( at, 0.0 );
@@ -55,10 +55,10 @@ float3 GmxLampLight( float3 position, float3 normal, float ahead, float2 pixel )
 	// bridge or the ground in between
 	float under = 1.0 - ( high - lamp.x ) * lamp.y, near = max( under, 0.65 );
 	float falls = 1.0 / ( near * near + light.w );
-	falls = min( falls, 8.0 * near * near * falls * falls ) * saturate( min( under * 8.0, 4.0 - 2.5 * under ) );
+	falls = min( falls, 8.0 * near * near * falls * falls ) * saturate( min( under * 2.5, 4.0 - 2.5 * under ) );
 	light.rgb *= falls;
-	// a tenth comes back up from the ground
-	float facing = max( normal.z, 0.1 );
+	// a tenth comes back up from the ground, which isn't over it
+	float facing = max( normal.z, 0.1 * saturate( ( high - lamp.x ) * ( 1.0 / 32.0 ) + 1.0 ) );
 	if ( dot( normal.xy, normal.xy ) > 1e-4 )
 	{
 		// a wall right beside a lamp would go white, whatever lights it
@@ -66,6 +66,40 @@ float3 GmxLampLight( float3 position, float3 normal, float ahead, float2 pixel )
 		facing += wall / ( 1.0 + 0.4 * wall * light.g );
 	}
 	return light.rgb * facing;
+}
+
+float3 GmxLampLight( float3 position, float3 normal, float ahead, float2 pixel )
+{
+	float next;
+	int square = GmxLampSquare( position, ahead, next );
+	// more and more pixels take the next one
+	if ( next > 0.0 && next > frac( 52.9829189 * frac( dot( pixel, float2( 0.06711056, 0.00583715 ) ) ) ) )
+		square++;
+	return GmxLampLightOn( square, position, normal );
+}
+
+// On models, whose light parts would go white where the ground doesn't
+float3 GmxLampModelLight( float3 light )
+{
+	return light / ( 1.0 + 0.4 * max( light.r, max( light.g, light.b ) ) );
+}
+
+float3 GmxLampModelLight( float3 position, float3 normal, float ahead, float2 pixel )
+{
+	return GmxLampModelLight( GmxLampLight( position, normal, ahead, pixel ) );
+}
+
+// For a model's vertex
+float3 GmxLampVertexLight( float3 position, float3 normal, float ahead )
+{
+	if ( GMX_LAMPS == 0 )
+		return float3( 0.0, 0.0, 0.0 );
+	float next;
+	int square = GmxLampSquare( position, ahead, next );
+	float3 light = GmxLampLightOn( square, position, normal );
+	if ( next > 0.0 )
+		light = lerp( light, GmxLampLightOn( square + 1, position, normal ), saturate( next ) );
+	return GmxLampModelLight( light );
 }
 
 #endif // GMX_LAMPS_SLANG

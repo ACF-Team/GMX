@@ -43,7 +43,7 @@ struct DxsoVariant_t
 	uint32_t air = 0;					// GMX_AIR_BY_PIXEL (ps) or GMX_AIR_BY_VERTEX (both) with an atmosphere's haze
 	uint32_t plants = 0;				// ps: the target's samples for plants, which blend from one level of detail into the next
 	uint32_t glow = 0;					// native ps: GMX_GLOW_MASK or GMX_GLOW_FAR for one that glows
-	uint32_t lamps = 0;					// native ps: 1 for one the street lamps light. Others: 1 + the sampler a lookup by a place in
+	uint32_t lamps = 0;					// native: 1 for one the street lamps light. Others: 1 + the sampler a lookup by a place in
 										// the frame gets their light there from
 };
 

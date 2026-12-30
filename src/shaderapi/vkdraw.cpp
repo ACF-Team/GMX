@@ -695,6 +695,7 @@ bool CVkDevice::PrepareDraw( D3DPRIMITIVETYPE type )
 	if ( m_bLamps && bColor && !bPlain )
 	{
 		psVar.lamps = m_pPixelShader->TakesLamps();
+		vsVar.lamps = m_pVertexShader->TakesLamps();
 		if ( m_nLampSampler >= D3DVERTEXTEXTURESAMPLER0 && !m_pVertexShader->IsNative() )
 			vsVar.lamps = m_nLampSampler - D3DVERTEXTEXTURESAMPLER0 + 1;
 		else if ( m_nLampSampler >= 0 && m_nLampSampler < 16 && !m_pPixelShader->IsNative() )
@@ -907,7 +908,7 @@ bool CVkDevice::PrepareDraw( D3DPRIMITIVETYPE type )
 		stages[1].module = ps;
 		stages[1].pName = "main";
 		CVkShader::SpecData_t vsSpec, psSpec;
-		stages[0].pSpecializationInfo = m_pVertexShader->SpecInfo( vsSpec, false );
+		stages[0].pSpecializationInfo = m_pVertexShader->SpecInfo( vsSpec, false, 0, vsVar.lamps != 0 );
 		if ( bPlain )
 			stages[1].module = m_PlainModule;
 		else if ( !bDepthOnly )

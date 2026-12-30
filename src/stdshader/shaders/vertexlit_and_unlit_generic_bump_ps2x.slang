@@ -71,6 +71,7 @@
 #include "common_flashlight_fxc.slang"
 #include "common_vertexlitgeneric_dx9.slang"
 #include "gmx_sun.slang"
+#include "gmx_lamps.slang"
 
 #define g_EnvmapTint_TintReplaceFactor		c[0]
 #define g_DiffuseModulation					c[1]
@@ -238,6 +239,8 @@ float4 main( PS_INPUT i ) : SV_Target
 				false, 1.0f, bDoDiffuseWarp, DiffuseWarpSampler );
 		diffuseLighting += GmxSunModelLight( i.worldPos_projPosZ.xyz, g_EyePos, dot( worldSpaceNormal, gmx_sunDirection.xyz ) ) *
 			DiffuseTerm( bHalfLambert, worldSpaceNormal, gmx_sunDirection.xyz, false, 1.0f, bDoDiffuseWarp, DiffuseWarpSampler );
+		if ( GMX_LAMPS != 0 )
+			diffuseLighting += GmxLampModelLight( i.worldPos_projPosZ.xyz, worldSpaceNormal, i.worldPos_projPosZ.w, i.fragCoord.xy );
 	}
 
 	float3 albedo = baseColor.xyz;

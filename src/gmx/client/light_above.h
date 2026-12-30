@@ -40,19 +40,9 @@ namespace gmx::client
 		/// what they glow like
 		void SetWalls(std::vector<Walls> walls, std::vector<GmxGlowLight> lights, std::vector<GmxLightChange> changes);
 
-		/// What's drawn while it's there is lit by them. unit is how high one is, one ahead, over the view's height. frameCount
-		/// goes up every frame, and water's views only see the light there is
-		class Lighting
-		{
-		public:
-			Lighting(LightAbove* light, const math::Vector3d& eye, const math::Vector3d& frame, float unit, std::uint64_t frameCount, bool water);
-			~Lighting();
-			Lighting(const Lighting&) = delete;
-			Lighting& operator=(const Lighting&) = delete;
-
-		private:
-			bool set_ = false;
-		};
+		/// What's drawn from here on is lit by them, until the view is over. unit is how high one is, one ahead, over the view's
+		/// height. frameCount goes up every frame, and water's views only see the light there is
+		void Light(const math::Vector3d& eye, const math::Vector3d& frame, float unit, std::uint64_t frameCount, bool water);
 
 	private:
 		bool lamps_ = false;
@@ -62,4 +52,9 @@ namespace gmx::client
 		math::Vector3d eye_{};
 		std::optional<std::uint64_t> seen_;
 	};
+
+	/// Before a view and after it: what a level's light is on goes back to what it was before. Views can be drawn in each other. Main
+	/// thread
+	void BeginLitView();
+	void EndLitView();
 }

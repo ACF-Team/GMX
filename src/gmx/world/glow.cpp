@@ -92,6 +92,49 @@ namespace gmx::world
 		}
 	}
 
+	namespace
+	{
+		void MeasureWindows(const std::vector<std::uint8_t>& texels, int width, int height, GlowMask& mask)
+		{
+			static const auto linear = [] {
+				std::array<float, 256> table{};
+				for (std::size_t i = 0; i < table.size(); ++i)
+					table[i] = static_cast<float>(Linear(static_cast<std::uint8_t>(i)));
+				return table;
+			}();
+			const int across = std::max(static_cast<int>(std::lround(mask.windows[0])), 1), down = std::max(static_cast<int>(std::lround(mask.windows[1])), 1);
+			if (across > width || down > height || across * down > GlowWindows)
+				return;
+			mask.grid = {across, down};
+			for (int row = 0; row < down; ++row)
+			{
+				for (int column = 0; column < across; ++column)
+				{
+					auto& cell = mask.cells.emplace_back();
+					const int x0 = column * width / across, x1 = (column + 1) * width / across, y0 = row * height / down, y1 = (row + 1) * height / down;
+					// what glows most says whose it is
+					int brightest = -1;
+					for (int y = y0; y < y1; ++y)
+					{
+						for (int x = x0; x < x1; ++x)
+						{
+							const auto* texel = &texels[(static_cast<std::size_t>(y) * width + x) * 4];
+							for (std::size_t channel = 0; channel < 3; ++channel)
+								cell.colour[channel] += linear[texel[2 - channel]];
+							if (const int bright = texel[0] + texel[1] + texel[2]; bright > brightest)
+							{
+								brightest = bright;
+								cell.alpha = texel[3];
+							}
+						}
+					}
+					for (auto& channel : cell.colour)
+						channel /= static_cast<float>((x1 - x0) * (y1 - y0));
+				}
+			}
+		}
+	}
+
 	std::optional<Glow> ReadGlow(const Vmt& vmt)
 	{
 		const auto mask = vmt.Get("$selfillummask");
@@ -140,6 +183,7 @@ namespace gmx::world
 		}
 		if (mask.alphas.empty())
 			mask.squares = {};
+		MeasureWindows(texels, whole->width, whole->height, mask);
 		return mask;
 	}
 

@@ -625,6 +625,7 @@ public:
 	void SetLampList( const GmxLampKind *pKinds, int nKinds, const GmxLamp *pLamps, int nLamps, const GmxLampCell *pCells, int nCells );
 	void SetLamps( const GmxLampView *pView );
 	void LampsForShaders( int nSampler ) { m_nLampSampler = nSampler; }
+	void SetGlowWalls( const GmxGlowLight *pLights, int nLights, const GmxGlowWalls *pWalls, int nWalls, const GmxLightChange *pChanges, int nChanges );
 	// whether the depth target is one of the sun's cascades
 	bool IsGmxCascadeTarget() const;
 	// whether a directional light going this way is the engine's sun, which the shaders draw themselves
@@ -983,11 +984,19 @@ private:
 	// vklamps.cpp
 	bool InitLampSet();
 	bool InitLamps();
+	VkPipeline LampPipeline( const uint32_t *pVertex, size_t nVertex, const uint32_t *pPixel, size_t nPixel, uint32_t nConstants, VkPipelineLayout &layout );
 	void ShutdownLamps();
-	void WriteLampSet( int nSet, const AirImage_t &light, const AirImage_t &from );
+	void WriteLampSet( int nSet, const AirImage_t &light, const AirImage_t &from, const AirImage_t &high );
 	void BindLampSet( VkCommandBuffer cmd );
 	void FillLampSquares( const GmxLampView &view );
-	void DrawLampsInto( int nSquare, const int64_t from[2], const int64_t to[2], float flAmount );
+	// Part of a square, in its texels in the world
+	struct LampPart_t
+	{
+		int square;
+		int64_t from[2], to[2];
+	};
+	double LampsIn( const LampPart_t &part ) const;
+	void DrawLampsInto( const LampPart_t &part );
 	VkDescriptorSetLayout m_LampSetLayout = VK_NULL_HANDLE;
 	VkDescriptorPool m_LampPool = VK_NULL_HANDLE;
 	VkDescriptorSet m_LampSets[2] = {};			// with no lamps, and with them
@@ -1001,15 +1010,30 @@ private:
 	VkPipelineLayout m_LampPipelineLayout = VK_NULL_HANDLE, m_LampKeepLayout = VK_NULL_HANDLE;
 	VkDescriptorSetLayout m_LampKeepSetLayout = VK_NULL_HANDLE;
 	VkPipeline m_LampPipeline = VK_NULL_HANDLE, m_LampKeepPipeline = VK_NULL_HANDLE;
-	AirImage_t m_LampNone = {}, m_LampSums[2] = {}, m_LampLight = {}, m_LampFrom = {};
+	AirImage_t m_LampNone = {}, m_LampSums[3] = {}, m_LampLight = {}, m_LampFrom = {}, m_LampHigh = {};
 	CullBuffer_t m_LampBuffer = {};				// the kinds, then the lamps
 	VkDeviceSize m_nLampsAt = 0;
 	int m_nLamps = 0;
 	CUtlVector<GmxLampCell> m_LampCells;
-	float m_flLampReach = 0.0f, m_flLampBrightest = 1.0f;
+	float m_flLampReach = 0.0f, m_flLampBrightest = 4.0f;
 	bool m_bLampSquaresFilled = false;			// with m_flLampAmount of them, from these texels of the world on
 	float m_flLampAmount = 0.0f;
 	int64_t m_nLampCorners[GMX_LAMP_SQUARES][2] = {};
+	double m_LampEye[2] = {};					// they're round
+	int m_nLampFirst = 0;						// the finest one that's kept up with it
+	// Glowing walls, whose light is on it too
+	VkPipelineLayout m_GlowWallLayout = VK_NULL_HANDLE;
+	VkPipeline m_GlowWallPipeline = VK_NULL_HANDLE;
+	CUtlVector<GmxGlowWalls> m_GlowWalls;
+	CUtlVector<unsigned int> m_GlowWallFirsts;	// each one's GmxGlowWalls::first after the other's
+	CullBuffer_t m_GlowLights = {};
+	float m_flGlowLight = 1.0f;					// how strong it was made
+	// the squares' tiles that have to be made again, by their place in the world in LAMP_TILEs, going round
+	static const int LAMP_TILES = 32;
+	bool m_bLampTiles[GMX_LAMP_SQUARES][LAMP_TILES][LAMP_TILES] = {};
+	int m_nLampTiles = 0;
+	void ChangeLampTiles( const GmxLightChange &change );
+	bool NearestLampTile( const GmxLampView &view, LampPart_t &part );
 	bool InitPlants();
 	void DrawPlantBatch();
 	CVkShader *m_pPlantAlphaShader = nullptr;

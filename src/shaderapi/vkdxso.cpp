@@ -92,16 +92,17 @@ layout(std140, set = 1, binding = 0) uniform Lamps
 {
 	vec4 lampSquares[9];
 	vec4 lampMiddle;
+	ivec4 lampFirst;
 };
 layout(set = 1, binding = 1) uniform sampler2DArray lampLight;
-layout(set = 1, binding = 2) uniform sampler2DArray lampFrom;
+layout(set = 1, binding = 3) uniform sampler2DArray lampHigh;
 
 // gmx_lamps.slang's GmxLampLight on what faces up, for what's too small to be in two squares
 vec4 lamps_at(vec3 position)
 {
 	vec2 away = abs(position.xy - lampMiddle.xy);
 	float far = max(away.x, away.y) * (1.09 / 13120.0);
-	int square = clamp((floatBitsToInt(far) >> 23) - 126, 0, 9);
+	int square = clamp((floatBitsToInt(far) >> 23) - 126, lampFirst.x, 9);
 	if (square > 8)
 		return vec4(0.0);
 	vec3 at = vec3(position.xy * lampSquares[square].z + lampSquares[square].xy, float(square));
@@ -109,8 +110,8 @@ vec4 lamps_at(vec3 position)
 	vec4 light = textureLod(lampLight, at, 0.0);
 	if (square >= 3)
 		return vec4(light.rgb * clamp((light.w - high) * (1.0 / 200.0), 0.0, 1.0), 1.0);
-	vec4 from = textureLod(lampFrom, at, 0.0);
-	float under = 1.0 - (high - from.z) * from.w, near = max(under, 0.55), falls = 1.0 / (near * near + light.w);
+	vec2 lamp = textureLod(lampHigh, at, 0.0).xy;
+	float under = 1.0 - (high - lamp.x) * lamp.y, near = max(under, 0.65), falls = 1.0 / (near * near + light.w);
 	return vec4(light.rgb * (min(falls, 8.0 * near * near * falls * falls) * clamp(min(under * 8.0, 4.0 - 2.5 * under), 0.0, 1.0)), 1.0);
 }
 )";

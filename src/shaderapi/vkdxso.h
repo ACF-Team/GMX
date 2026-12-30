@@ -126,6 +126,7 @@ struct GmxLamps_t
 	float squares[GMX_LAMP_SQUARES][4];	// xy where the frame's middle is on the square, z 1 / how wide it is, w how wide the first is over that
 	float middle[4];			// xy what they're round, z the frame's height over the map's middle, w how wide a pixel is one unit ahead, in
 								// the first one's texels
+	int first[4];				// x the finest square that's up to date
 };
 
 // Where a VS output / PS input with this semantic lives, so vs 2.0 and 3.0 link the same way

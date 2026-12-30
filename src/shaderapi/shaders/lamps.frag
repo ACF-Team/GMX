@@ -34,7 +34,8 @@ layout( location = 3 ) flat in vec2 front;
 layout( location = 4 ) flat in int whole;
 
 layout( location = 0 ) out vec4 light;	// rgb on what faces up, w where the lamp's foot is, times how bright that is
-layout( location = 1 ) out vec4 from;	// xy the way it comes from along the ground and z how high the lamp is, the same way, w what walls get in all
+layout( location = 1 ) out vec4 from;	// on walls that face along x, against it, along y and against it
+layout( location = 2 ) out vec4 high;	// x how high the lamp is, the same way, y what walls get in all
 
 // world/lamp_light.cpp's LampPool
 float Pool( vec2 at, Kind k )
@@ -70,5 +71,6 @@ void main()
 	}
 	float bright = dot( k.light, vec3( 0.2126, 0.7152, 0.0722 ) );
 	light = vec4( k.light * up, bright * up * foot * ( 1.0 / 64.0 ) );
-	from = vec4( way, up * k.high * ( 1.0 / 64.0 ), walls ) * bright;
+	from = max( vec4( way.x, -way.x, way.y, -way.y ), 0.0 ) * bright;
+	high = vec4( up * k.high * ( 1.0 / 64.0 ), walls, 0.0, 0.0 ) * bright;
 }

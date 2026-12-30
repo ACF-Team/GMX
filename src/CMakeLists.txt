@@ -15,6 +15,7 @@ add_library(gmx_level STATIC
 	gmx/level/plant_index.cpp
 	gmx/level/recipes.cpp
 	gmx/level/surface_patches.cpp
+	gmx/level/glow_walls.cpp
 	gmx/level/sweeps.cpp
 	gmx/log.cpp
 	gmx/math/transform.cpp
@@ -84,6 +85,7 @@ if(WIN32)
 		gmx/client/level_renderer.cpp
 		gmx/client/level_view.cpp
 		gmx/client/lamps.cpp
+		gmx/client/light_above.cpp
 		gmx/client/plants.cpp
 		gmx/client/render_space.cpp
 		gmx/client/render_thread.cpp

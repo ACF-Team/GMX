@@ -79,6 +79,12 @@ namespace gmx::client
 		return api ? api->GlowAmount() : 1.0f;
 	}
 
+	float DrawHost::GlowLight()
+	{
+		auto* api = ShaderApi();
+		return api ? api->GlowLight() : 1.0f;
+	}
+
 	float DrawHost::LampAmount()
 	{
 		auto* api = ShaderApi();

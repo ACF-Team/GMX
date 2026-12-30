@@ -1,19 +1,17 @@
 #include "gmx/client/lamps.h"
 
-#include "gmx/client/draw_host.h"
 #include "gmx/client/game_files.h"
-#include "gmx/client/render_thread.h"
 #include "gmx/log.h"
 #include "gmx/world/lamp_light.h"
 
 #include "gmxmap.h"
-#include "shaderapi/gmx_shaderapi.h"
 
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <map>
 #include <numbers>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -23,15 +21,6 @@ namespace gmx::client
 	namespace
 	{
 		constexpr std::size_t MostKinds = 256;
-		/// How far a view goes in a frame and is still the same one
-		constexpr double NearView = 8192.0;
-
-		struct List
-		{
-			std::vector<GmxLampKind> kinds;
-			std::vector<GmxLamp> lamps;
-			std::vector<GmxLampCell> cells;
-		};
 
 		GmxLampKind KindOf(const world::LampLight& light, float scale)
 		{
@@ -55,7 +44,7 @@ namespace gmx::client
 			return (n ^ n >> 13) >> 16;
 		}
 
-		List ListOf(const level::Level& level, const std::vector<world::LampLight>& lights)
+		LightAbove::Lamps ListOf(const level::Level& level, const std::vector<world::LampLight>& lights)
 		{
 			// by foliage model, null for what's no lamp
 			std::vector<const world::LampLight*> lightOf(level.foliageModels.size());
@@ -68,7 +57,7 @@ namespace gmx::client
 						lightOf[m] = &light;
 				}
 			}
-			List list;
+			LightAbove::Lamps list;
 			std::map<std::pair<unsigned, unsigned>, unsigned> kindOf;
 			// a lamp can be over the square beside its post's
 			struct Placed
@@ -118,59 +107,16 @@ namespace gmx::client
 			}
 			return list;
 		}
-
-		void Give(List list)
-		{
-			QueueOnRenderThread([list = std::move(list)] {
-				if (auto* api = HostNow().ShaderApi())
-				{
-					api->SetLampList(list.kinds.data(), static_cast<int>(list.kinds.size()), list.lamps.data(), static_cast<int>(list.lamps.size()), list.cells.data(),
-						static_cast<int>(list.cells.size()));
-				}
-			});
-		}
 	}
 
-	std::unique_ptr<Lamps> Lamps::Of(const level::Level& level)
+	LightAbove::Lamps LampsOf(const level::Level& level)
 	{
-		if (level.foliage.empty() || !HostNow().ShaderApi())
-			return nullptr;
-		const auto file = ReadGameFile("maps/" + level.name + "_lamps.txt");
+		const auto file = level.foliage.empty() ? std::nullopt : ReadGameFile("maps/" + level.name + "_lamps.txt");
 		if (!file)
-			return nullptr;
-		const auto lights = world::ReadLampLights({reinterpret_cast<const char*>(file->data()), file->size()});
-		auto list = ListOf(level, lights);
-		if (list.lamps.empty())
-			return nullptr;
-		Log::Info("map {}: {} lamp posts light it", level.name, list.lamps.size());
-		Give(std::move(list));
-		return std::unique_ptr<Lamps>(new Lamps);
-	}
-
-	Lamps::~Lamps()
-	{
-		Give({});
-	}
-
-	Lamps::Lighting::Lighting(Lamps* lamps, const math::Vector3d& eye, const math::Vector3d& frame, float unit, std::uint64_t frameCount, bool water)
-	{
-		const float amount = lamps ? HostNow().LampAmount() : 0.0f;
-		if (amount <= 0.0f)
-			return;
-		// a camera far off has the wider squares of the player's
-		const bool moves = !water && (!lamps->seen_ || std::hypot(eye.x - lamps->eye_.x, eye.y - lamps->eye_.y) < NearView || frameCount > *lamps->seen_ + 1);
-		if (moves)
-		{
-			lamps->eye_ = eye;
-			lamps->seen_ = frameCount;
-		}
-		const GmxLampView view{{eye.x, eye.y, eye.z}, {frame.x, frame.y, frame.z}, unit, amount, moves};
-		set_ = QueueOnRenderThread([view] { HostNow().ShaderApi()->SetLamps(&view); });
-	}
-
-	Lamps::Lighting::~Lighting()
-	{
-		if (set_)
-			QueueOnRenderThread([] { HostNow().ShaderApi()->SetLamps(nullptr); });
+			return {};
+		auto list = ListOf(level, world::ReadLampLights({reinterpret_cast<const char*>(file->data()), file->size()}));
+		if (!list.lamps.empty())
+			Log::Info("map {}: {} lamp posts light it", level.name, list.lamps.size());
+		return list;
 	}
 }

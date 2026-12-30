@@ -71,12 +71,53 @@ struct GmxLampCell
 	double low[2], high[2];
 	unsigned int first, count;
 };
+// A wall that glows, for the light it gives what's in front of it
+struct GmxGlowWall
+{
+	float from[2];				// from its GmxGlowWalls' corner
+	unsigned short to[2];		// half floats as the rest, from there. Its outer side is on the right, going from one to the other
+	unsigned short low, high;
+	unsigned short foot;		// the ground's height
+	unsigned short texel[4];	// u at from and at to, v at high and at low, once across its texture
+	unsigned short unused;
+	unsigned int what;			// its GmxGlowLight, from the 8th bit its wall's number
+	// Four walls far off as one box have the last bit of what, and from the 16th a second GmxGlowLight. from is their middle, to half their
+	// sides, and texel how much of them glows like each of the two, then which way the first side goes, in radians
+};
+struct GmxGlowLight
+{
+	float tint[3];				// what the mask's colours are multiplied by
+	float amount;				// how many of its windows are lit, 0 to 1
+	float mean[3];				// the mask's, linear
+	float reach;				// in units, 0 for none
+	float across, down;			// its windows, 0 where they aren't told apart
+	float unused[2];
+	unsigned int windows[256];	// row by row: the roots of their mean colours a byte each, then their alpha
+};
+#define GMX_GLOW_SQUARES 16
+struct GmxGlowWalls
+{
+	double corner[3];
+	double low[2], high[2];		// what their light is in
+	unsigned long long walls;	// GmxGlowWalls on the GPU, by the square their middle's in, those by y and x
+	int count;
+	float square;				// how big one is, GMX_GLOW_SQUARES by as many from the corner. What's past them is in the outermost
+	float around;				// how far a wall's light goes from its middle at most
+	const unsigned int *first;	// where each square's start, and their end
+};
+// Where the light changed, in the finest so many squares of the map of it
+struct GmxLightChange
+{
+	double low[2], high[2];
+	int squares;
+};
 struct GmxLampView
 {
 	double eye[3];
 	double frame[3];			// where the draws' origin is
 	float unit;					// how high a unit is one ahead, over the view's height
 	float amount;				// how many are lit, 0 to 1
+	float glow;					// how strong the walls' light is
 	bool moves;					// the eye's place is the one to keep their light around
 };
 
@@ -491,4 +532,10 @@ public:
 	// Render thread, in order with the drawing: a shader of gmx.dll's own gets their light on what faces up from this sampler,
 	// looked up by a place in the frame, until it's called with -1. Nothing should be bound there: without lamps that's black
 	virtual void LampsForShaders( int sampler ) = 0;
+
+	// Render thread, in order with the drawing: the walls whose light is on the same map as the lamps', and what they glow like, the
+	// first none. They have to be on the GPU until they aren't among them. The map takes the changes in over the frames after it
+	virtual void SetGlowWalls( const GmxGlowLight *lights, int lightCount, const GmxGlowWalls *walls, int wallCount, const GmxLightChange *changes, int changeCount ) = 0;
+	// gmx_glow_light
+	virtual float GlowLight() = 0;
 };

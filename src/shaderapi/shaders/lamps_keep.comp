@@ -5,8 +5,10 @@ layout( local_size_x = 8, local_size_y = 8 ) in;
 
 layout( set = 0, binding = 0, rgba16f ) uniform readonly image2D light;
 layout( set = 0, binding = 1, rgba16f ) uniform readonly image2D from;
-layout( set = 0, binding = 2, rgba16f ) uniform writeonly image2DArray keptLight;
-layout( set = 0, binding = 3, rgba16f ) uniform writeonly image2DArray keptFrom;
+layout( set = 0, binding = 2, rgba16f ) uniform readonly image2D high;
+layout( set = 0, binding = 3, rgba16f ) uniform writeonly image2DArray keptLight;
+layout( set = 0, binding = 4, rgba16f ) uniform writeonly image2DArray keptFrom;
+layout( set = 0, binding = 5, rg16f ) uniform writeonly image2DArray keptHigh;
 
 layout( push_constant ) uniform Constants
 {
@@ -31,7 +33,7 @@ void main()
 	const ivec2 at = call + 1;
 	const ivec3 into = ivec3( ( to + call ) & ( imageSize( keptLight ).xy - 1 ), square );
 	vec4 here = imageLoad( light, at );
-	vec4 heights = here, ways = imageLoad( from, at );
+	vec4 heights = here, ways = imageLoad( from, at ), overs = imageLoad( high, at );
 	float bright = dot( here.rgb, LUMINANCE );
 	// many together aren't more than half again as bright as one
 	const float more = bright / brightest - 1.0;
@@ -40,12 +42,13 @@ void main()
 	if ( bright < 1e-5 )
 	{
 		// dark, but its light and its neighbours' are read as one
-		heights = ways = vec4( 0.0 );
+		heights = ways = overs = vec4( 0.0 );
 		for ( int i = 0; i < 9; i++ )
 		{
 			const ivec2 beside = at + ivec2( i % 3, i / 3 ) - 1;
 			heights += imageLoad( light, beside );
 			ways += imageLoad( from, beside );
+			overs += imageLoad( high, beside );
 		}
 		bright = dot( heights.rgb, LUMINANCE );
 	}
@@ -53,17 +56,21 @@ void main()
 	{
 		imageStore( keptLight, into, vec4( 0.0 ) );
 		if ( far == 0 )
-			imageStore( keptFrom, into, vec4( 0.0, 0.0, 0.0, 1.0 ) );
+		{
+			imageStore( keptFrom, into, vec4( 0.0 ) );
+			imageStore( keptHigh, into, vec4( 0.0, 1.0, 0.0, 0.0 ) );
+		}
 		return;
 	}
-	const float foot = heights.a / bright * HEIGHT, high = ways.z / bright * HEIGHT, aside = ways.w / bright;
+	const float foot = heights.a / bright * HEIGHT, over = overs.x / bright * HEIGHT, aside = overs.y / bright;
 	if ( far != 0 )
 	{
-		imageStore( keptLight, into, vec4( here.rgb, foot + high + slack ) );
+		imageStore( keptLight, into, vec4( here.rgb, foot + over + slack ) );
 		return;
 	}
 	// without how it falls to the side, which goes by height
 	const float t = aside * aside, falls = min( 1.0, 8.0 / ( 1.0 + t ) ) / ( 1.0 + t );
 	imageStore( keptLight, into, vec4( here.rgb / falls, t ) );
-	imageStore( keptFrom, into, vec4( ways.xy / bright, foot, 1.0 / high ) );
+	imageStore( keptFrom, into, ways / bright );
+	imageStore( keptHigh, into, vec4( foot, 1.0 / over, 0.0, 0.0 ) );
 }

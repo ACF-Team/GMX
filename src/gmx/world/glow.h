@@ -51,8 +51,18 @@ namespace gmx::world
 		/// than GlowSquares of them
 		std::array<int, 2> squares{};
 		std::vector<std::uint8_t> alphas;
+		/// Its windows as a grid, row by row: each one's mean colour, linear, with the wall round it, and its alpha. Empty where
+		/// there are more than GlowWindows
+		struct Window
+		{
+			std::array<float, 3> colour{};
+			std::uint8_t alpha = 0;
+		};
+		std::array<int, 2> grid{};
+		std::vector<Window> cells;
 	};
 	inline constexpr int GlowSquares = 1024;
+	inline constexpr int GlowWindows = 256;
 
 	std::expected<GlowMask, std::string> MeasureGlowMask(std::span<const std::uint8_t> vtf);
 

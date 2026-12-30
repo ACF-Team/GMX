@@ -4558,23 +4558,16 @@ namespace gmx::client
 		void DrawLights(State& state, void* c, const math::Vector3d& frame, const math::Vector3d& eye,
 			const std::function<bool(const partition::Bounds&)>& visible)
 		{
-			// what's behind a light's near plane is left out: the projection would mirror it back onto the cookie. From the
-			// world to texture matrix's depth row, in the frame
-			auto nearPlane = [](const float (&row)[4]) {
-				double length = std::sqrt(double(row[0]) * row[0] + double(row[1]) * row[1] + double(row[2]) * row[2]);
-				return std::array<float, 4>{static_cast<float>(row[0] / length), static_cast<float>(row[1] / length), static_cast<float>(row[2] / length),
-					static_cast<float>(-row[3] / length)};
-			};
-			auto pass = [&](const partition::Bounds& reach, const std::array<float, 4>& clip, auto&& setState) {
+			// no clip plane for what's behind a light: it cuts the triangles up another way than when they were drawn, and
+			// whole ones come out behind themselves. The shaders leave out what's behind it
+			auto pass = [&](const partition::Bounds& reach, auto&& setState) {
 				if (!visible(reach))
 					return;
 				auto within = [&](const partition::Bounds& bounds) { return partition::Overlaps(bounds, reach) && visible(bounds); };
 				auto rect = ScreenRect(c, reach, frame);
 				if (rect)
 					Virtual<void (*)(void*, int, int, int, int, bool)>(c, layout.setScissorRectSlot)(c, (*rect)[0], (*rect)[1], (*rect)[2], (*rect)[3], true);
-				bool clipping = Virtual<bool (*)(void*, bool)>(c, layout.enableClippingSlot)(c, true);
-				Virtual<void (*)(void*, const float*)>(c, layout.pushCustomClipPlaneSlot)(c, clip.data());
-				// a hair nearer, or with the extra clip plane it fights the surfaces it lights for their depth
+				// a hair nearer: another shader can round the same place another way
 				auto* api = HostNow().ShaderApi();
 				bool nearer = api && QueueOnRenderThread([api] { api->SetDepthNearer(LightPassNearer); });
 				if (!nearer)
@@ -4612,8 +4605,6 @@ namespace gmx::client
 					QueueOnRenderThread([api] { api->SetDepthNearer(0.0f); });
 				else
 					Virtual<void (*)(void*, float, float)>(c, layout.depthRangeSlot)(c, 0.0f, 1.0f);
-				Virtual<void (*)(void*)>(c, layout.popCustomClipPlaneSlot)(c);
-				Virtual<bool (*)(void*, bool)>(c, layout.enableClippingSlot)(c, clipping);
 				if (rect)
 					Virtual<void (*)(void*, int, int, int, int, bool)>(c, layout.setScissorRectSlot)(c, 0, 0, 0, 0, false);
 			};
@@ -4625,12 +4616,7 @@ namespace gmx::client
 				auto reach = ProjectedBounds(shadow.worldToTexture, shadow.frame);
 				if (!reach)
 					continue;
-				// projected in the frame it was then
-				float depth[4] = {shadow.worldToTexture[8], shadow.worldToTexture[9], shadow.worldToTexture[10], shadow.worldToTexture[11]};
-				auto clip = nearPlane(depth);
-				auto moved = shadow.frame - frame;
-				clip[3] += static_cast<float>(clip[0] * moved.x + clip[1] * moved.y + clip[2] * moved.z);
-				pass(*reach, clip, [&, handle] { HostNow().SetFlashlight(handle); });
+				pass(*reach, [&, handle] { HostNow().SetFlashlight(handle); });
 			}
 
 			auto lights = HostNow().Lights();
@@ -4643,7 +4629,7 @@ namespace gmx::client
 				partition::Bounds reach{light.origin - extent, light.origin + extent};
 				auto face = [&](const math::Vector3d& forward, double fov) {
 					auto [lightState, worldToTexture] = LightFace(light, origin, forward, fov, state.cookie);
-					pass(reach, nearPlane(worldToTexture.m[2]), [&] {
+					pass(reach, [&] {
 						Virtual<void (*)(void*, const FlashlightState&, const ViewMatrix&, void*)>(c, layout.setFlashlightStateExSlot)(c, lightState,
 							worldToTexture, nullptr);
 					});

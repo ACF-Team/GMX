@@ -33,7 +33,7 @@ namespace gmx::liquid
 	/// Their corners' heights, flows and shares, and their triangles' others. What isn't there where a corner is has no share of
 	/// it, and an open side that lies on another liquid is all of that one's. order gets a number for each body: a higher one's
 	/// drawn over a lower one
-	void Join(std::vector<Part>& parts, const std::vector<Outlined>& areas, std::size_t bodies, const Ground& ground, std::vector<int>& order);
+	void Join(std::vector<Part>& parts, const std::vector<Outlined>& areas, const std::vector<recipe::LiquidBody>& bodies, const Ground& ground, std::vector<int>& order);
 
 	/// Strips along the lines two areas of different materials touch at, each drawn over the other's side: half of it there, and
 	/// less and less away from it. Within a rectangle from low to high

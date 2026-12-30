@@ -7,6 +7,7 @@
 
 #include <functional>
 #include <memory>
+#include <utility>
 #include <vector>
 
 // The surfaces of Level::rivers in video memory, for DrawWater
@@ -27,7 +28,7 @@ namespace gmx::client
 			std::vector<WaterRun>& picked) const;
 
 	private:
-		Rivers() = default;
+		explicit Rivers(std::shared_ptr<const level::Level> level) : level_(std::move(level)) {}
 		struct Run
 		{
 			/// MATERIALS
@@ -35,6 +36,8 @@ namespace gmx::client
 			std::uint32_t first, count;
 			bool falls;
 			int order;
+			/// Level::liquidBodies': its own and the other's, for those that something moves, else NoLiquid
+			std::uint32_t body, other;
 		};
 		struct Mesh
 		{
@@ -46,8 +49,11 @@ namespace gmx::client
 			math::Vector3d corner;
 			partition::Bounds bounds;
 			Mesh near, far;
+			/// Level::liquidSeams'
+			bool seam = false;
 		};
 		static Mesh Make(IGmxShaderApi* api, const level::Level& level, const liquid::Surface& surface, const recipe::LiquidSurface& made);
+		std::shared_ptr<const level::Level> level_;
 		std::vector<Square> squares_;
 	};
 }

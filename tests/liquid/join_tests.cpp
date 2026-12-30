@@ -18,6 +18,8 @@ namespace
 		return {material, -1, 32, 0, height, 100.0, 0.0, 0.0, 0.0, blend, 0};
 	}
 
+	std::vector<LiquidBody> Two() { return {BodyOf(3, 0), BodyOf(4, 0)}; }
+
 	Area AreaOf(double height, const Area::Ring& ring, std::uint32_t body = 1)
 	{
 		gmxmap::Sea sea{};
@@ -69,7 +71,7 @@ TEST(LiquidJoin, ARiverBecomesTheLakeItRunsInto)
 	std::vector<Part> parts(1);
 	parts[0].near = parts[0].far = Strip(0, 4000, 60, -2, 0, 1, [](double x) { return std::clamp((x - 3000.0) / 1000.0, 0.0, 1.0); });
 	std::vector<int> order;
-	Join(parts, {{&lake, {}}}, 2, ground, order);
+	Join(parts, {{&lake, {}}}, Two(), ground, order);
 	EXPECT_GT(order[0], order[1]);
 	double before = 1e9;
 	for (std::size_t c = 0; c < parts[0].near.corners.size(); ++c)
@@ -107,7 +109,7 @@ TEST(LiquidJoin, AStreamBecomesTheRiver)
 	const auto river = parts[0].near;
 	std::vector<int> order;
 	const Ground none = [](double, double, double, double&) { return false; };
-	Join(parts, {}, 2, none, order);
+	Join(parts, {}, Two(), none, order);
 	EXPECT_GT(order[1], order[0]);
 	for (std::size_t c = 0; c < river.corners.size(); ++c)
 		EXPECT_EQ(parts[0].near.corners[c].z, river.corners[c].z);
@@ -128,7 +130,7 @@ TEST(LiquidJoin, SquaresGoOnFromEachOther)
 	parts[1].corner = {1000, 0, 0};
 	parts[1].near = Strip(0, 1000, 0, 0, 0, NoLiquid, none);
 	std::vector<int> order;
-	Join(parts, {{&lake, {}}}, 2, [](double, double, double, double& height) { return height = -80.0, true; }, order);
+	Join(parts, {{&lake, {}}}, Two(), [](double, double, double, double& height) { return height = -80.0, true; }, order);
 	EXPECT_EQ(parts[0].near.corners[1].share, 1.0f);
 	EXPECT_EQ(parts[0].near.corners[parts[0].near.corners.size() - 2].share, 0.0f);
 	EXPECT_EQ(parts[1].near.corners[1].share, 0.0f);
@@ -142,7 +144,7 @@ TEST(LiquidJoin, WhatsFurtherUpHasNothingToDoWithIt)
 	std::vector<Part> parts(1);
 	parts[0].near = Strip(0, 1000, 0, 0, 0, 1, [](double) { return 0.5; });
 	std::vector<int> order;
-	Join(parts, {{&lake, {}}}, 2, [](double, double, double, double&) { return false; }, order);
+	Join(parts, {{&lake, {}}}, Two(), [](double, double, double, double&) { return false; }, order);
 	for (const auto& corner : parts[0].near.corners)
 		EXPECT_EQ(corner.share, 0.0f);
 	EXPECT_EQ(parts[0].near.triangles.front().other, NoLiquid);

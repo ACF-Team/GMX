@@ -356,7 +356,7 @@ struct GmxWaterCorner
 	float flow[2];				// units a second. Where it falls: units across, and for how many seconds it has
 	float share;				// how much of another water it is there, drawn before it. -1 where it falls
 	float slope[2];				// how it rises along x and y
-	float spare;
+	float otherOver;			// how far that other one's surface is over it, under 0 as a rule
 };
 
 // A run of the triangles of one (MakeWaterMesh), anticlockwise from above, and where it is from the origin of the view's matrix
@@ -369,6 +369,8 @@ struct GmxWaterDraw
 	bool wide;
 	bool bothSides;				// seen from behind as well
 	float offset[3];
+	float otherRise;			// further up by that where it's all of another water, by share else
+	float flow;					// times the corners'
 	int look;
 };
 

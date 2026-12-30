@@ -994,7 +994,7 @@ void ProcessModels (void)
 	for ( entity_num=0; entity_num < num_entities; ++entity_num )
 	{
 		entity_t *pEntity = &entities[entity_num];
-		if ( !pEntity->numbrushes )
+		if ( !pEntity->numbrushes && !IsLiquidEntity( entity_num ) )
 			continue;
 
 
@@ -1005,6 +1005,19 @@ void ProcessModels (void)
 		if (entity_num == 0)
 		{
 			ProcessWorldModel();
+		}
+		else if ( !pEntity->numbrushes )
+		{
+			// a model with nothing in it: what it moves is the map's liquid
+			dmodels[nummodels].mins.Init();
+			dmodels[nummodels].maxs.Init();
+			g_ModelBoundsD.Tail() = { DVector( 0, 0, 0 ), DVector( 0, 0, 0 ) };
+			int nLeaf = 0;
+			while ( nLeaf < numleafs && ( dleafs[nLeaf].contents || dleafs[nLeaf].numleafbrushes ) )
+				nLeaf++;
+			if ( nLeaf == numleafs )
+				Error( "gmxbsp: the stub map has no empty leaf for a func_water_analog\n" );
+			dmodels[nummodels].headnode = -1 - nLeaf;
 		}
 		else
 		{

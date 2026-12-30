@@ -76,9 +76,12 @@ namespace gmx::liquid
 		};
 	}
 
-	void Join(std::vector<Part>& parts, const std::vector<Outlined>& areas, std::size_t bodies, const Ground& ground, std::vector<int>& order)
+	void Join(std::vector<Part>& parts, const std::vector<Outlined>& areas, const std::vector<recipe::LiquidBody>& bodies, const Ground& ground, std::vector<int>& order)
 	{
-		order.assign(bodies, 0);
+		order.assign(bodies.size(), 0);
+		double deepest = 0.0;
+		for (const auto& body : bodies)
+			deepest = std::max(deepest, body.low);
 		// the others as they are before anything's joined
 		Surfaces before;
 		for (const auto& part : parts)
@@ -97,7 +100,7 @@ namespace gmx::liquid
 				for (const auto& a : areas)
 				{
 					if (a.area->areaMin[0] <= bounds.max[0] && a.area->areaMax[0] >= bounds.min[0] && a.area->areaMin[1] <= bounds.max[1] && a.area->areaMax[1] >= bounds.min[1] &&
-						a.area->surface >= bounds.min[2] - Reach && a.area->surface <= bounds.max[2] + Reach)
+						a.area->surface >= bounds.min[2] - Reach - deepest && a.area->surface <= bounds.max[2] + Reach)
 						level.push_back(&a);
 				}
 				struct Of
@@ -121,9 +124,15 @@ namespace gmx::liquid
 					const double x = corner[0] + at.x, y = corner[1] + at.y, z = corner[2] + at.z;
 					auto& other = others[c];
 					const auto nearer = [&](double surface) { return std::abs(surface - z) <= Reach && (!other || std::abs(surface - z) < std::abs(other->surface - z)); };
+					// one that's only over it once it's let down
+					std::optional<double> under;
+					const double low = of[c].body < bodies.size() ? bodies[of[c].body].low : 0.0;
 					for (const auto* a : level)
 					{
 						double height;
+						if (a->area->surface < z - Reach && a->area->surface > z - Reach - low && a->area->surface > under.value_or(-1e300) && a->area->Inside(x, y) &&
+							!(ground(x, y, a->area->surface, height) && height > a->area->surface - Shallow))
+							under = a->area->surface;
 						if (nearer(a->area->surface) && a->area->Inside(x, y) && !(ground(x, y, a->area->surface, height) && height > a->area->surface - Shallow))
 							other = Other{a->area->body, a->area->surface, {0.0, 0.0}};
 					}
@@ -138,6 +147,8 @@ namespace gmx::liquid
 					{
 						other.reset();
 						at.share = 0.0f;
+						at.other = under.has_value();
+						at.otherHeight = under.value_or(0.0);
 						continue;
 					}
 					if (open[p][c])
@@ -148,6 +159,25 @@ namespace gmx::liquid
 					for (int axis = 0; axis < 2; ++axis)
 						at.flow[axis] = static_cast<float>(std::lerp(double{at.flow[axis]}, other->flow[axis], share));
 					at.otherHeight = other->surface;
+					at.other = true;
+				}
+				// a corner on the bank goes by the ones beside it: the other's surface is over it too once this one's let down
+				std::vector<std::optional<double>> beside(made.corners.size());
+				for (const auto& triangle : made.triangles)
+				{
+					for (const auto from : triangle.corners)
+					{
+						for (const auto to : triangle.corners)
+						{
+							if (made.corners[from].other && !made.corners[to].other)
+								beside[to] = std::max(beside[to].value_or(-1e300), made.corners[from].otherHeight);
+						}
+					}
+				}
+				for (std::size_t c = 0; c < beside.size(); ++c)
+				{
+					if (beside[c])
+						made.corners[c].other = true, made.corners[c].otherHeight = std::min(*beside[c], corner[2] + made.corners[c].z);
 				}
 				for (auto& triangle : made.triangles)
 				{
@@ -172,7 +202,7 @@ namespace gmx::liquid
 			bool same = true;
 			for (const auto& [body, other] : over)
 			{
-				if (body < bodies && other < bodies && order[body] <= order[other])
+				if (body < order.size() && other < order.size() && order[body] <= order[other])
 				{
 					order[body] = order[other] + 1;
 					same = false;

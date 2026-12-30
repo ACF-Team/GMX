@@ -37,6 +37,16 @@ namespace gmx::client
 		}
 	}
 
+	namespace
+	{
+		/// How far another liquid's surface is over a corner, where there's one. base: what its place is from
+		float OverOf(const recipe::LiquidCorner& corner, double base)
+		{
+			constexpr double None = -4096.0;
+			return corner.other ? static_cast<float>(std::max(corner.otherHeight - base - corner.z, None)) : static_cast<float>(None);
+		}
+	}
+
 	Rivers::Mesh Rivers::Make(IGmxShaderApi* api, const level::Level& level, const liquid::Surface& surface, const recipe::LiquidSurface& made)
 	{
 		std::vector<Corner> corners(made.corners.size());
@@ -46,8 +56,9 @@ namespace gmx::client
 			double x = 0.0, y = 0.0, area = 0.0;
 		};
 		std::vector<Rise> rises(corners.size());
-		/// By how they're ordered, their material and whether they fall
-		std::map<std::tuple<int, std::uint32_t, bool>, std::vector<std::uint32_t>> runs;
+		/// By how they're ordered, their material, whether they fall and what moves them
+		std::map<std::tuple<int, std::uint32_t, bool, std::uint32_t, std::uint32_t>, std::vector<std::uint32_t>> runs;
+		const auto moved = [&](std::uint32_t body) { return body != recipe::NoLiquid && level.liquidBodies[body].model ? body : recipe::NoLiquid; };
 		const auto materialOf = [&](std::uint32_t body) {
 			const auto material = level.liquidBodies[body].material;
 			return material < 0 ? gmxmap::NoIndex : static_cast<std::uint32_t>(material);
@@ -55,13 +66,13 @@ namespace gmx::client
 		for (std::size_t i = 0; i < corners.size(); ++i)
 		{
 			const auto& c = made.corners[i];
-			corners[i] = {{c.x, c.y, c.z}, c.depth, {c.flow[0], c.flow[1]}, c.share, {0.0f, 0.0f}, 0.0f};
+			corners[i] = {{c.x, c.y, c.z}, c.depth, {c.flow[0], c.flow[1]}, c.share, {0.0f, 0.0f}, OverOf(c, surface.Corner()[2])};
 		}
 		for (const auto& triangle : made.triangles)
 		{
 			const auto &a = made.corners[triangle.corners[0]], &b = made.corners[triangle.corners[1]], &c = made.corners[triangle.corners[2]];
 			const double abx = double{b.x} - a.x, aby = double{b.y} - a.y, acx = double{c.x} - a.x, acy = double{c.y} - a.y, up = double{b.z} - a.z, more = double{c.z} - a.z;
-			auto& run = runs[{level.liquidOrder[triangle.body], materialOf(triangle.body), false}];
+			auto& run = runs[{level.liquidOrder[triangle.body], materialOf(triangle.body), false, moved(triangle.body), moved(triangle.other)}];
 			for (const auto corner : triangle.corners)
 			{
 				run.push_back(corner);
@@ -83,7 +94,7 @@ namespace gmx::client
 		const auto& corner = surface.Corner();
 		for (const auto& drop : made.drops)
 		{
-			auto& run = runs[{Last, materialOf(drop.body), true}];
+			auto& run = runs[{Last, materialOf(drop.body), true, moved(drop.body), recipe::NoLiquid}];
 			for (std::uint32_t p = drop.pointFirst; p + 1 < drop.pointFirst + drop.pointCount; ++p)
 			{
 				const auto &lip = made.points[p], &foot = made.points[p + 1];
@@ -104,6 +115,7 @@ namespace gmx::client
 						c.flow[0] = static_cast<float>(out);
 						c.flow[1] = static_cast<float>(seconds);
 						c.share = -1.0f;
+						c.otherOver = -1.0f;
 						const double steep = -2.0 * fall * t / std::max(along, 1.0);
 						c.slope[0] = static_cast<float>(lip.way[0] * steep);
 						c.slope[1] = static_cast<float>(lip.way[1] * steep);
@@ -120,10 +132,10 @@ namespace gmx::client
 		Mesh mesh;
 		for (const auto& [key, run] : runs)
 		{
-			const auto [order, material, falls] = key;
+			const auto [order, material, falls, body, other] = key;
 			if (material == gmxmap::NoIndex || run.empty())
 				continue;
-			mesh.runs.push_back({material, static_cast<std::uint32_t>(indices.size()), static_cast<std::uint32_t>(run.size()), falls, order});
+			mesh.runs.push_back({material, static_cast<std::uint32_t>(indices.size()), static_cast<std::uint32_t>(run.size()), falls, order, body, other});
 			indices.insert(indices.end(), run.begin(), run.end());
 		}
 		if (mesh.runs.empty() || !api->MakeWaterMesh(corners.data(), static_cast<int>(corners.size()), indices.data(), static_cast<int>(indices.size()), mesh.mesh))
@@ -136,7 +148,7 @@ namespace gmx::client
 		auto* api = HostNow().ShaderApi();
 		if (!api || !level || (level->rivers.Empty() && level->liquidSeams.empty()))
 			return nullptr;
-		std::unique_ptr<Rivers> rivers(new Rivers);
+		std::unique_ptr<Rivers> rivers(new Rivers(level));
 		auto surfaces = level->rivers.All();
 		surfaces.insert(surfaces.end(), level->liquidSeams.begin(), level->liquidSeams.end());
 		for (const auto& surface : surfaces)
@@ -144,7 +156,7 @@ namespace gmx::client
 			const auto& corner = surface->Corner();
 			const auto& bounds = surface->Bounds();
 			rivers->squares_.push_back({{corner[0], corner[1], corner[2]}, {{bounds.min[0], bounds.min[1], bounds.min[2]}, {bounds.max[0], bounds.max[1], bounds.max[2]}},
-				Make(api, *level, *surface, surface->Made()), Make(api, *level, *surface, surface->far)});
+				Make(api, *level, *surface, surface->Made()), Make(api, *level, *surface, surface->far), rivers->squares_.size() >= level->rivers.All().size()});
 		}
 		return rivers;
 	}
@@ -176,8 +188,15 @@ namespace gmx::client
 			const auto& mesh = partition::DistanceTo(square.bounds, eye) > FarFrom ? square.far : square.near;
 			for (const auto& run : mesh.runs)
 			{
+				const auto riseOf = [&](std::uint32_t body) { return body == recipe::NoLiquid ? 0.0 : level_->RiseOf(body); };
+				const double rise = riseOf(run.body), other = riseOf(run.other) - rise;
+				if ((run.body != recipe::NoLiquid && level_->Gone(run.body)) || (square.seam && other != 0.0))
+					continue;
 				if (auto* its = material(run.material))
-					picked.push_back({its, mesh.mesh, run.first, run.count, run.falls, run.order, square.corner});
+				{
+					picked.push_back({its, mesh.mesh, run.first, run.count, run.falls, run.order, run.other == recipe::NoLiquid && run.body == recipe::NoLiquid ? 0.0 : other,
+						run.body == recipe::NoLiquid || !level_->liquidMoves ? 1.0 : level_->liquidMoves->Flow(run.body), square.corner + math::Vector3d{0.0, 0.0, rise}});
+				}
 			}
 		}
 	}

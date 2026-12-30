@@ -384,9 +384,9 @@ VkPipeline CVkDevice::MakeWaterPipeline( VkFormat color, VkFormat depth, uint32_
 	const VkVertexInputBindingDescription binding = { 0, sizeof( WaterPiece_t ), VK_VERTEX_INPUT_RATE_INSTANCE };
 	const VkVertexInputAttributeDescription attributes[3] = { { 0, 0, VK_FORMAT_R32G32B32A32_SFLOAT, 0 }, { 1, 0, VK_FORMAT_R32G32B32A32_SFLOAT, 16 },
 		{ 2, 0, VK_FORMAT_R32G32_SFLOAT, offsetof( WaterPiece_t, height ) } };
-	const VkVertexInputBindingDescription meshBindings[2] = { { 0, sizeof( GmxWaterCorner ), VK_VERTEX_INPUT_RATE_VERTEX }, { 1, sizeof( float ) * 3, VK_VERTEX_INPUT_RATE_INSTANCE } };
-	const VkVertexInputAttributeDescription meshAttributes[4] = { { 0, 0, VK_FORMAT_R32G32B32A32_SFLOAT, 0 }, { 1, 0, VK_FORMAT_R32G32B32_SFLOAT, offsetof( GmxWaterCorner, flow ) },
-		{ 2, 0, VK_FORMAT_R32G32_SFLOAT, offsetof( GmxWaterCorner, slope ) }, { 3, 1, VK_FORMAT_R32G32B32_SFLOAT, 0 } };
+	const VkVertexInputBindingDescription meshBindings[2] = { { 0, sizeof( GmxWaterCorner ), VK_VERTEX_INPUT_RATE_VERTEX }, { 1, sizeof( float ) * 5, VK_VERTEX_INPUT_RATE_INSTANCE } };
+	const VkVertexInputAttributeDescription meshAttributes[5] = { { 0, 0, VK_FORMAT_R32G32B32A32_SFLOAT, 0 }, { 1, 0, VK_FORMAT_R32G32B32_SFLOAT, offsetof( GmxWaterCorner, flow ) },
+		{ 2, 0, VK_FORMAT_R32G32B32_SFLOAT, offsetof( GmxWaterCorner, slope ) }, { 3, 1, VK_FORMAT_R32G32B32A32_SFLOAT, 0 }, { 4, 1, VK_FORMAT_R32_SFLOAT, 16 } };
 	VkPipelineVertexInputStateCreateInfo vi = { VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO };
 	vi.vertexBindingDescriptionCount = bMesh ? ARRAYSIZE( meshBindings ) : 1;
 	vi.pVertexBindingDescriptions = bMesh ? meshBindings : &binding;
@@ -579,11 +579,14 @@ void CVkDevice::DrawWater( const GmxWater &water, const float *pView, const floa
 		to.parts = (float)PartsOf( from );
 		pPieces[i] = to;
 	}
-	UploadSlice_t offsets = Upload( sizeof( float ) * 3 * MAX( water.drawCount, 1 ), 16 );
+	UploadSlice_t offsets = Upload( sizeof( float ) * 5 * MAX( water.drawCount, 1 ), 16 );
 	for ( int i = 0; i < water.drawCount; i++ )
 	{
+		float *pOffset = (float *)offsets.ptr + i * 5;
 		for ( int k = 0; k < 3; k++ )
-			( (float *)offsets.ptr )[i * 3 + k] = (float)( water.draws[i].offset[k] - eye[k] );
+			pOffset[k] = (float)( water.draws[i].offset[k] - eye[k] );
+		pOffset[3] = water.draws[i].otherRise;
+		pOffset[4] = water.draws[i].flow;
 	}
 	const double origin[3] = { water.origin[0] + eye[0], water.origin[1] + eye[1], water.origin[2] + eye[2] };
 	CUtlVector<UploadSlice_t> materials;

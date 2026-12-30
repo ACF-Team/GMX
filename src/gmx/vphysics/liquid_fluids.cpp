@@ -106,13 +106,13 @@ namespace gmx::vphysics
 		const auto position = ReadAt<IvpPoint>(At(core, layout.corePosition));
 		const auto at = ToHlPosition(position);
 		auto& said = said_[core];
-		if (said.time == now && said.descriptor && said.descriptor != descriptor)
-		{
+		const auto nothing = [&] {
 			// far under it
 			PutSurface(surface, {0.0, 0.0, 1.0}, -1e6);
 			std::fill_n(current, 3, 0.0f);
-			return;
-		}
+		};
+		if (said.time == now && said.descriptor && said.descriptor != descriptor)
+			return nothing();
 		said = {now, descriptor};
 		// cores that are gone
 		if (now > swept_ + 10.0 || now < swept_)
@@ -123,10 +123,10 @@ namespace gmx::vphysics
 
 		liquid::Place place;
 		if (!level_->LiquidAt(at.x, at.y, at.z, place))
-			return;
+			return level_->RiseOf(table.body) != 0.0 ? nothing() : void();
 		const double radius = ReadAt<float>(At(core, layout.coreRadius)) * InchesPerMetre;
 		const bool rivers = !level_->rivers.Empty() && level_->rivers.Any({{at.x - radius, at.y - radius, -1e300}, {at.x + radius, at.y + radius, 1e300}});
-		if (!rivers && place.body == table.body)
+		if (!rivers && place.body == table.body && level_->RiseOf(table.body) == 0.0)
 			return;
 		// one plane for all of a body: the middle of what's under it, and how that rises over its size
 		double sum = place.surface, flow[2]{place.flow[0], place.flow[1]}, slope[2]{place.slope[0], place.slope[1]};

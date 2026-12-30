@@ -1,9 +1,12 @@
 #include "gmx/level/level.h"
 
+#include "gmx/world/keyvalue_text.h"
+
 #include <zstd.h>
 
 #include <algorithm>
 #include <atomic>
+#include <charconv>
 #include <cmath>
 #include <cstddef>
 #include <cstring>
@@ -11,6 +14,7 @@
 #include <format>
 #include <numbers>
 #include <numeric>
+#include <system_error>
 #include <utility>
 
 namespace gmx::level
@@ -335,6 +339,44 @@ namespace gmx::level
 			return sea;
 		}
 
+		/// Liquids stand where their func_water_analog starts
+		void StartLiquids(const Level& level)
+		{
+			auto& moves = *level.liquidMoves;
+			for (const auto& entity : world::ParseKeyValueBlocks(level.entities))
+			{
+				const auto model = entity.Get("model").value_or("");
+				if (entity.Get("classname") != "func_water_analog" || model.size() < 2 || model[0] != '*')
+					continue;
+				// which: of a few with spaces between
+				const auto number = [&](std::string_view key, int which) {
+					const auto text = entity.Get(key).value_or("");
+					const char *at = text.data(), *end = at + text.size();
+					double value = 0.0;
+					for (int i = 0; i <= which; ++i)
+					{
+						while (at < end && *at == ' ')
+							++at;
+						const auto read = std::from_chars(at, end, value);
+						if (read.ec != std::errc())
+							return 0.0;
+						at = read.ptr;
+					}
+					return value;
+				};
+				std::uint32_t its = 0;
+				std::from_chars(model.data() + 1, model.data() + model.size(), its);
+				double low = 0.0, high = 0.0;
+				if (!moves.RangeOf(its, low, high))
+					continue;
+				// CFuncMoveLinear's: Close is startposition of the way behind where it starts, Open all of it further
+				const double up = -std::sin(number("movedir", 0) * std::numbers::pi / 180.0) * number("movedistance", 0), origin = number("origin", 2);
+				const double closed = origin - up * std::clamp(number("startposition", 0), 0.0, 1.0);
+				moves.DrawnAt(its, std::min(closed, closed + up) + low);
+				moves.Place(its, origin, moves.FlowOf(its));
+			}
+		}
+
 		/// The liquids of the map's recipes with its seas, and how they run into each other. The ground's there to ask
 		void AddLiquids(Level& level, const std::vector<gmxmap::Sea>& seas)
 		{
@@ -374,6 +416,8 @@ namespace gmx::level
 				areas.push_back({&level.liquids[a], std::move(outlines[a])});
 
 			level.liquidCells.Make(level.liquids);
+			level.liquidMoves = std::make_unique<liquid::Moves>(bodies);
+			StartLiquids(level);
 
 			auto squares = level.sweeps.recipes.Surfaces();
 			std::vector<liquid::Part> parts;
@@ -384,7 +428,7 @@ namespace gmx::level
 				height = found.value_or(0.0);
 				return found.has_value();
 			};
-			liquid::Join(parts, areas, bodies.size(), ground, level.liquidOrder);
+			liquid::Join(parts, areas, bodies, ground, level.liquidOrder);
 			const auto surfaceOf = [](liquid::Part& part) {
 				auto surface = std::make_shared<liquid::Surface>(part.corner, std::move(part.near));
 				surface->far = std::move(part.far);
@@ -1184,6 +1228,53 @@ namespace gmx::level
 		return best;
 	}
 
+	bool Level::Move(liquid::Place& place) const
+	{
+		if (!liquidMoves)
+			return true;
+		if (liquidMoves->Empty(place.body))
+			return false;
+		const double own = liquidMoves->Rise(place.body), rise = RiseOf(place.body, place.other, place.share);
+		place.surface += rise;
+		place.depth += rise;
+		if (place.other != recipe::NoLiquid)
+		{
+			const double by = liquidMoves->Rise(place.other) - own;
+			place.slope[0] += place.shareSlope[0] * by;
+			place.slope[1] += place.shareSlope[1] * by;
+		}
+		const double flow = liquidMoves->Flow(place.body);
+		place.flow[0] *= flow;
+		place.flow[1] *= flow;
+		return place.depth > 0.0;
+	}
+
+	namespace
+	{
+		/// Of two over each other the higher one goes down to its bed, under that it's the other
+		bool Holds(const liquid::Place& other, const liquid::Place& place, double z)
+		{
+			const bool higher = other.surface > place.surface;
+			const auto& top = higher ? other : place;
+			return higher == (z >= top.surface - top.depth);
+		}
+	}
+
+	bool Level::RiverAt(double x, double y, double z, liquid::Place& place) const
+	{
+		constexpr double Far = std::numeric_limits<double>::infinity();
+		bool found = false;
+		rivers.Near({{x, y, -Far}, {x, y, Far}}, [&](const liquid::Surface& surface) {
+			surface.Each(x, y, [&](liquid::Place& other) {
+				if (!Move(other) || (found && !Holds(other, place, z)))
+					return;
+				place = other;
+				found = true;
+			});
+		});
+		return found;
+	}
+
 	bool Level::LiquidAt(double x, double y, double z, liquid::Place& place) const
 	{
 		// what runs into another is that one's already where it's drawn over it
@@ -1191,9 +1282,15 @@ namespace gmx::level
 		bool found = false;
 		int order = 0;
 		const auto take = [&](const liquid::Place& other, int its) {
-			const double away = std::abs(other.surface - z), before = std::abs(place.surface - z);
-			if (found && (std::abs(other.surface - place.surface) <= Together ? its < order || (its == order && away >= before) : away >= before))
-				return;
+			if (found)
+			{
+				const double over = other.surface - place.surface;
+				// where they aren't as they're drawn one can go under the other
+				const double level = RiseOf(other.body) == RiseOf(place.body) ? Together : 0.25;
+				const bool better = std::abs(over) > Together ? Holds(other, place, z) : std::abs(over) > level ? over > 0.0 : its > order;
+				if (!better)
+					return;
+			}
 			place = other;
 			order = its;
 			found = true;
@@ -1202,12 +1299,16 @@ namespace gmx::level
 		if (!rivers.Empty())
 		{
 			rivers.Near({{x, y, -Far}, {x, y, Far}}, [&](const liquid::Surface& surface) {
-				surface.Each(x, y, [&](const liquid::Place& other) { take(other, liquidOrder[other.body] + 1); });
+				surface.Each(x, y, [&](liquid::Place& other) {
+					if (Move(other))
+						take(other, liquidOrder[other.body] + 1);
+				});
 			});
 		}
 		liquidCells.Near(x, y, x, y, [&](std::uint32_t index) {
-			if (const auto& area = liquids[index]; area.Inside(x, y))
-				take({area.surface, area.surface - area.bottom, {}, {}, area.body}, 0);
+			const auto& area = liquids[index];
+			if (const double surface = area.surface + RiseOf(area.body); surface > area.bottom && !Gone(area.body) && area.Inside(x, y))
+				take({surface, surface - area.bottom, {}, {}, area.body}, 0);
 		});
 		return found;
 	}
@@ -1394,7 +1495,8 @@ namespace gmx::level
 		bool under = false;
 		level.liquidCells.Near(b.min.x, b.min.y, b.max.x, b.max.y, [&](std::uint32_t index) {
 			const auto& area = level.liquids[index];
-			under = under || (b.max.z < area.surface - depth && area.Over(b.min.x, b.min.y, b.max.x, b.max.y) == liquid::Area::Cover::All);
+			// not one that can be let down
+			under = under || (!(area.body < level.liquidBodies.size() && level.liquidBodies[area.body].low > 0.0) && b.max.z < area.surface - depth && area.Over(b.min.x, b.min.y, b.max.x, b.max.y) == liquid::Area::Cover::All);
 		});
 		return under;
 	}

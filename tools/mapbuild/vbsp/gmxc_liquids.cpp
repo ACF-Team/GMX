@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <cmath>
 #include <map>
+#include <optional>
 #include <vector>
 
 namespace
@@ -27,6 +28,9 @@ namespace
 		double flow = 0.0, blend = 1024.0;
 		/// 1 + the one of SEAS it is
 		std::uint32_t sea = 0;
+		/// What moves it, -1 for nothing, and how far down and up
+		int entity = -1;
+		double low = 0.0, high = 0.0;
 		std::vector<Area::Ring> rings;
 	};
 
@@ -88,7 +92,7 @@ namespace
 	}
 }
 
-void GmxcTakeLiquids( GmxcObjects &objects, const std::function<bool( const std::string &, GmxcLiquidMaterial & )> &material )
+void GmxcTakeLiquids( GmxcObjects &objects, const std::function<bool( const std::string &, GmxcLiquidMaterial & )> &material, const std::function<int( int curve )> &entityOf )
 {
 	int taken = 0;
 	for ( hammermesh::Curve &curve : objects.curves )
@@ -102,6 +106,8 @@ void GmxcTakeLiquids( GmxcObjects &objects, const std::function<bool( const std:
 		// an object's rings at the same height are one body, islands and all. So are its rivers
 		std::vector<Body> own;
 		const std::size_t firstBody = Bodies().size();
+		std::optional<int> entity;
+		const auto tiedTo = [&] { return entity ? *entity : *( entity = entityOf( curve.id ) ); };
 		std::vector<hammermesh::Spline> left;
 		for ( std::uint32_t s = 0; s < curve.data.splines.size(); s++ )
 		{
@@ -126,6 +132,7 @@ void GmxcTakeLiquids( GmxcObjects &objects, const std::function<bool( const std:
 				Body of;
 				of.material = look;
 				of.flow = std::round( SettingOf( settings, "flow" ) * 4.0 ) / 4.0;
+				of.entity = tiedTo();
 				const auto same = std::find_if( Bodies().begin() + (std::ptrdiff_t)firstBody, Bodies().end(), [&]( const Body &b ) { return b.rings.empty() && b.material.surface == look.surface && b.flow == of.flow; } );
 				const std::size_t body = (std::size_t)( same - Bodies().begin() );
 				if ( same == Bodies().end() )
@@ -148,6 +155,7 @@ void GmxcTakeLiquids( GmxcObjects &objects, const std::function<bool( const std:
 				body = own.emplace( own.end() );
 				body->material = look;
 				body->height = low;
+				body->entity = tiedTo();
 			}
 			body->rings.push_back( std::move( ring ) );
 			taken++;
@@ -164,12 +172,35 @@ void GmxcTakeLiquids( GmxcObjects &objects, const std::function<bool( const std:
 		Msg( "gmxbsp: %d closed curves and %zu open ones are %zu liquids\n", taken, Rivers().size(), Bodies().size() );
 }
 
-void GmxcGroundLiquids()
+void GmxcGroundLiquids( const std::vector<gmxmap::Sea> &seas, const std::function<void( int entity, double deepest, double &low, double &high )> &move )
 {
+	std::map<int, double> deepest;
+	const auto deeper = [&]( const Body &body, double by ) {
+		if ( body.entity >= 0 )
+			deepest[body.entity] = std::max( deepest[body.entity], by );
+	};
 	// where there's no ground to go by
 	const double Usual = 2048.0;
+	// what a river runs into can be deeper than its own bed
+	std::vector<Area> others;
+	for ( const gmxmap::Sea &sea : seas )
+		others.emplace_back( sea );
+	for ( const Body &body : Bodies() )
+	{
+		gmxmap::Sea sea{};
+		sea.surface = body.height;
+		if ( !body.rings.empty() )
+			others.emplace_back( sea, body.rings );
+	}
+	const auto inOther = [&]( const RiverRow &row ) {
+		return std::any_of( others.begin(), others.end(), [&]( const Area &other ) { return fabs( other.surface - row.z ) < 48.0 && other.Inside( row.x, row.y ); } );
+	};
 	for ( River &river : Rivers() )
 	{
+		// a place right at a fall's edge looks down over it
+		const auto atFall = [&]( const RiverRow &row ) {
+			return std::any_of( river.rows.begin(), river.rows.end(), [&]( const RiverRow &edge ) { return edge.drop && fabs( edge.along - row.along ) < std::max( row.width * 1.5, 512.0 ); } );
+		};
 		for ( RiverRow &row : river.rows )
 		{
 			const double step = GmxcGroundStep( row.x, row.y ), across[2] = { sin( row.turn ), -cos( row.turn ) };
@@ -186,6 +217,8 @@ void GmxcGroundLiquids()
 			if ( river.depth > 0.0 )
 				half += step * 1.5;
 			row.width = half * 2.0;
+			if ( !atFall( row ) && !inOther( row ) )
+				deeper( Bodies()[river.body], lowest < 1e300 ? row.z - lowest : row.depth );
 			row.depth = std::clamp( lowest < 1e300 ? row.z - lowest + 16.0 : std::max( row.depth, 64.0 ), 16.0, 8192.0 );
 		}
 	}
@@ -197,6 +230,18 @@ void GmxcGroundLiquids()
 		body.depth = Usual;
 		if ( GmxcLowestGround( Area( {}, body.rings ), lowest ) )
 			body.depth = std::max( std::ceil( body.height - lowest ) + 16.0, 16.0 );
+		deeper( body, body.depth - 16.0 );
+	}
+	for ( const auto &[entity, by] : deepest )
+	{
+		double low = 0.0, high = 0.0;
+		// in the lists' quarters, and just under it
+		move( entity, std::ceil( by ) + 1.0, low, high );
+		for ( Body &body : Bodies() )
+		{
+			if ( body.entity == entity )
+				body.low = low, body.high = high;
+		}
 	}
 }
 
@@ -419,7 +464,7 @@ namespace
 	}
 }
 
-void GmxcWriteLiquids( gmxrecipes::Writer &writer, const std::vector<gmxmap::Sea> &seas )
+void GmxcWriteLiquids( gmxrecipes::Writer &writer, const std::vector<gmxmap::Sea> &seas, const std::function<int( int entity )> &modelOf )
 {
 	using namespace gmx::recipe;
 	if ( Bodies().empty() )
@@ -431,7 +476,8 @@ void GmxcWriteLiquids( gmxrecipes::Writer &writer, const std::vector<gmxmap::Sea
 	for ( std::size_t b = 0; b < Bodies().size(); b++ )
 	{
 		const Body &body = Bodies()[b];
-		rows[LiquidBodies].Add( { (double)body.material.surface, none( body.material.under ), (double)body.material.contents, (double)body.sea, body.height, body.depth, 0, 0, body.flow, body.blend, 0 } );
+		rows[LiquidBodies].Add( { (double)body.material.surface, none( body.material.under ), (double)body.material.contents, (double)body.sea, body.height, body.depth, body.low, body.high, body.flow, body.blend,
+			body.entity < 0 ? 0.0 : (double)modelOf( body.entity ) } );
 		for ( const Area::Ring &ring : body.rings )
 		{
 			rows[LiquidRings].Add( { (double)b, (double)ring.size() } );

@@ -294,6 +294,60 @@ TEST(LevelTrace, RiversAreOneBody)
 	EXPECT_GT(all, 100);
 }
 
+TEST(LevelTrace, LiquidsGoWithWhatMovesThem)
+{
+	auto level = MakeLevel();
+	ASSERT_TRUE(level);
+	level->liquids = {gmx::liquid::Area(Shallow())};
+	level->liquidCells.Make(level->liquids);
+	// 2 to 500 it's drawn at, and 100 more at most
+	level->liquidBodies = {{0, -1, gmxmap::ContentsWater, 0, 500.0, 200.0, 180.0, 100.0, 0.0, 1.0, 7}};
+	level->liquidMoves = std::make_unique<gmx::liquid::Moves>(level->liquidBodies);
+	const auto surface = [&] {
+		const auto hit = gmx::level::Trace(*level, {0, 0, 900}, {0, 0, -800}, {}, gmxmap::ContentsWater);
+		return hit.fraction < 1.0 ? 900.0 - 800.0 * hit.fraction : 0.0;
+	};
+	EXPECT_NEAR(surface(), 500.0, 0.1);
+	level->liquidMoves->DrawnAt(7, -40.0);
+	level->liquidMoves->Place(7, -115.0, 0.0);
+	EXPECT_NEAR(surface(), 425.0, 0.1);
+	EXPECT_EQ(gmx::level::PointContents(*level, {0, 0, 450}), 0u);
+	EXPECT_EQ(gmx::level::PointContents(*level, {0, 0, 400}), gmxmap::ContentsWater);
+	level->liquidMoves->Place(7, 200.0, 0.0);
+	EXPECT_NEAR(surface(), 600.0, 0.1);
+	// others' models are no business of it
+	level->liquidMoves->Place(8, 0.0, 0.0);
+	EXPECT_NEAR(surface(), 600.0, 0.1);
+	// all the way down it isn't there, not even what's left over its bottom
+	level->liquidMoves->Place(7, -220.0, 0.0);
+	EXPECT_EQ(surface(), 0.0);
+	EXPECT_EQ(gmx::level::PointContents(*level, {0, 0, 310}), 0u);
+	gmx::liquid::Place place;
+	EXPECT_FALSE(level->LiquidAt(0, 0, 310, place));
+}
+
+TEST(LevelTrace, LiquidsGoUnderAnother)
+{
+	auto level = MakeLevel();
+	ASSERT_TRUE(level);
+	auto deep = Shallow();
+	deep.bottom = 100.0;
+	level->liquids = {gmx::liquid::Area(Shallow()), gmx::liquid::Area(deep)};
+	level->liquids[1].body = 1;
+	level->liquidCells.Make(level->liquids);
+	level->liquidBodies = {{0, -1, gmxmap::ContentsWater, 0, 500.0, 200.0, 180.0, 100.0, 0.0, 1.0, 7}, {0, -1, gmxmap::ContentsWater, 0, 500.0, 400.0, 0.0, 0.0, 0.0, 1.0, 0}};
+	level->liquidMoves = std::make_unique<gmx::liquid::Moves>(level->liquidBodies);
+	level->liquidMoves->Set(7, -150.0, 0.0);
+	// the one that's let down has the nearer surface, but it's all in the other
+	gmx::liquid::Place place;
+	ASSERT_TRUE(level->LiquidAt(0, 0, 400, place));
+	EXPECT_EQ(place.body, 1u);
+	EXPECT_EQ(place.surface, 500.0);
+	level->liquidMoves->Set(7, 100.0, 0.0);
+	ASSERT_TRUE(level->LiquidAt(0, 0, 590, place));
+	EXPECT_EQ(place.body, 0u);
+}
+
 TEST(LevelTrace, PointInsideTheCubeIsSolid)
 {
 	auto level = MakeLevel();

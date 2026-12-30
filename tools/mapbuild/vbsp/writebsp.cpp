@@ -15,6 +15,7 @@
 #include "utilmatlib.h"
 #include "utldict.h"
 #include "map.h"
+#include <set>
 
 int		c_nofaces;
 int		c_facenodes;
@@ -986,6 +987,17 @@ void WriteBSP (node_t *headnode, face_t *pLeafFaceList )
 
 //===========================================================
 
+static std::set<int> s_LiquidEntities;
+void AddLiquidEntity( int nEntity )
+{
+	s_LiquidEntities.insert( nEntity );
+}
+
+bool IsLiquidEntity( int nEntity )
+{
+	return s_LiquidEntities.count( nEntity ) != 0;
+}
+
 /*
 ============
 SetModelNumbers
@@ -1000,7 +1012,7 @@ void SetModelNumbers (void)
 	models = 1;
 	for (i=1 ; i<num_entities ; i++)
 	{
-		if (!entities[i].numbrushes)
+		if (!entities[i].numbrushes && !IsLiquidEntity(i))
 			continue;
 
 		if ( !IsFuncOccluder(i) )

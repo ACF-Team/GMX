@@ -31,6 +31,10 @@ namespace gmx::liquid
 		double slope[2];
 		/// Of Level::liquidBodies
 		std::uint32_t body;
+		/// The other it runs into there or comes out of, how much of that one it is and how that rises along x and y
+		std::uint32_t other = recipe::NoLiquid;
+		double share = 0.0;
+		double shareSlope[2]{};
 	};
 
 	/// A square's

@@ -1043,13 +1043,13 @@ namespace gmx::level
 		}
 
 		/// One with an outline: a prism for each of its pieces the sweep comes near
-		void TraceArea(const liquid::Area& area, const Sweep& sweep, TraceResult& trace)
+		void TraceArea(const liquid::Area& area, double surface, const Sweep& sweep, TraceResult& trace)
 		{
-			const auto way = WayWithin(sweep, area.bottom, area.surface);
+			const auto way = WayWithin(sweep, area.bottom, surface);
 			LiquidClip clip(sweep);
 			for (const auto& piece : area.In(way.min.x, way.min.y, way.max.x, way.max.y))
 			{
-				std::array<Plane, 6> planes{Plane{{0, 0, 1}, area.surface, area.surfaceMaterial}, Plane{{0, 0, -1}, -area.bottom, area.surfaceMaterial}};
+				std::array<Plane, 6> planes{Plane{{0, 0, 1}, surface, area.surfaceMaterial}, Plane{{0, 0, -1}, -area.bottom, area.surfaceMaterial}};
 				std::size_t count = 2;
 				for (std::size_t i = 0; i < piece.size(); ++i)
 				{
@@ -1069,8 +1069,9 @@ namespace gmx::level
 			const auto& box = sweep.bounds;
 			std::vector<std::uint32_t> near_;
 			std::vector<std::pair<std::uint32_t, LiquidClip>> clips;
-			level.rivers.Near({{box.min.x, box.min.y, box.min.z}, {box.max.x, box.max.y, box.max.z}}, [&](const liquid::Surface& surface) {
-				const auto way = WayWithin(sweep, surface.Bounds().min[2], surface.Bounds().max[2]);
+			const double highest = level.liquidMoves ? level.liquidMoves->Highest() : 0.0;
+			level.rivers.Near({{box.min.x, box.min.y, box.min.z - highest}, {box.max.x, box.max.y, box.max.z}}, [&](const liquid::Surface& surface) {
+				const auto way = WayWithin(sweep, surface.Bounds().min[2], surface.Bounds().max[2] + highest);
 				surface.Near(way.min.x, way.min.y, way.max.x, way.max.y, near_);
 				const auto& made = surface.Made();
 				const auto& corner = surface.Corner();
@@ -1078,16 +1079,19 @@ namespace gmx::level
 				{
 					const auto& triangle = made.triangles[t];
 					const auto& body = level.liquidBodies[triangle.body];
-					if (!(body.contents & mask))
+					if (!(body.contents & mask) || level.Gone(triangle.body))
 						continue;
 					math::Vector3d at[3];
 					double depth = 0.0;
 					for (int k = 0; k < 3; ++k)
 					{
 						const auto& c = made.corners[triangle.corners[k]];
-						at[k] = {corner[0] + c.x, corner[1] + c.y, corner[2] + c.z};
-						depth = std::max(depth, double{c.depth});
+						const double rise = level.RiseOf(triangle.body, triangle.other, c.share);
+						at[k] = {corner[0] + c.x, corner[1] + c.y, corner[2] + c.z + rise};
+						depth = std::max(depth, c.depth + rise);
 					}
+					if (!(depth > 0.0))
+						continue;
 					const auto material = body.material < 0 ? gmxmap::NoIndex : static_cast<std::uint32_t>(body.material);
 					const auto across = math::Cross(at[1] - at[0], at[2] - at[0]);
 					const double length = std::sqrt(math::Dot(across, across));
@@ -1116,18 +1120,19 @@ namespace gmx::level
 		{
 			level.liquidCells.Near(sweep.bounds.min.x, sweep.bounds.min.y, sweep.bounds.max.x, sweep.bounds.max.y, [&](std::uint32_t index) {
 				const auto& sea = level.liquids[index];
-				if (!(sea.contents & mask) || trace.allSolid)
+				const double surface = sea.surface + level.RiseOf(sea.body);
+				if (!(sea.contents & mask) || trace.allSolid || !(surface > sea.bottom) || level.Gone(sea.body))
 					return;
-				partition::Bounds box{{sea.areaMin[0], sea.areaMin[1], sea.bottom}, {sea.areaMax[0], sea.areaMax[1], sea.surface}};
+				partition::Bounds box{{sea.areaMin[0], sea.areaMin[1], sea.bottom}, {sea.areaMax[0], sea.areaMax[1], surface}};
 				if (!Overlap(box, sweep.bounds))
 					return;
 				if (!sea.Whole())
 				{
-					TraceArea(sea, sweep, trace);
+					TraceArea(sea, surface, sweep, trace);
 					return;
 				}
 				std::array<Plane, 6> planes{
-					Plane{{0, 0, 1}, sea.surface, sea.surfaceMaterial},
+					Plane{{0, 0, 1}, surface, sea.surfaceMaterial},
 					Plane{{0, 0, -1}, -sea.bottom, sea.surfaceMaterial},
 					Plane{{1, 0, 0}, sea.areaMax[0], sea.surfaceMaterial},
 					Plane{{-1, 0, 0}, -sea.areaMin[0], sea.surfaceMaterial},
@@ -1263,10 +1268,10 @@ namespace gmx::level
 		{
 			level.liquidCells.Near(point.x, point.y, point.x, point.y, [&](std::uint32_t index) {
 				const auto& sea = level.liquids[index];
-				if (point.z >= sea.bottom && point.z <= sea.surface && sea.Inside(point.x, point.y))
+				if (point.z >= sea.bottom && point.z <= sea.surface + level.RiseOf(sea.body) && !level.Gone(sea.body) && sea.Inside(point.x, point.y))
 					contents |= sea.contents;
 			});
-			if (liquid::Place place; !level.rivers.Empty() && level.rivers.At(point.x, point.y, point.z, place) && point.z <= place.surface && point.z >= place.surface - place.depth)
+			if (liquid::Place place; !level.rivers.Empty() && level.RiverAt(point.x, point.y, point.z, place) && point.z <= place.surface && point.z >= place.surface - place.depth)
 				contents |= level.liquidBodies[place.body].contents;
 		}
 		return contents;

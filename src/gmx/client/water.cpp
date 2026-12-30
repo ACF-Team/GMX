@@ -421,7 +421,7 @@ namespace gmx::client
 		for (const auto& run : runs)
 		{
 			const auto from = (run.corner - frame).ToFloat();
-			drawn.draws.push_back({run.mesh.block, run.mesh.vertexOffset, run.mesh.firstIndex + run.first, run.count, run.mesh.wide, run.falls, {from.x, from.y, from.z}, lookOf(run.material)});
+			drawn.draws.push_back({run.mesh.block, run.mesh.vertexOffset, run.mesh.firstIndex + run.first, run.count, run.mesh.wide, run.falls, {from.x, from.y, from.z}, static_cast<float>(run.otherRise), static_cast<float>(run.flow), lookOf(run.material)});
 		}
 		// the ones further down are behind the others
 		std::ranges::stable_sort(drawn.pieces, [](const GmxWaterPiece& a, const GmxWaterPiece& b) { return a.height != b.height ? a.height < b.height : a.look < b.look; });

@@ -5,6 +5,7 @@
 #include "gmx/math/vector.h"
 #include "gmx/partition/spatial_grid.h"
 #include "gmx/liquid/area.h"
+#include "gmx/liquid/moves.h"
 #include "gmx/liquid/surface.h"
 
 #include "gmxmaplib.h"
@@ -170,6 +171,8 @@ namespace gmx::level
 		/// Its rivers, and what liquids recipes have, by the body their surfaces give
 		liquid::Surfaces rivers;
 		std::vector<recipe::LiquidBody> liquidBodies;
+		/// Where they stand now. Null for none
+		std::unique_ptr<liquid::Moves> liquidMoves;
 		/// By body, one with a higher number is drawn over the others
 		std::vector<int> liquidOrder;
 		/// Where level liquids of different looks touch, for drawing alone: they're in liquids already
@@ -366,8 +369,25 @@ namespace gmx::level
 		std::optional<double> GroundHeight(double x, double y, double below = 1e300) const;
 		/// The ground at x and y nearest in height to z. Nullopt off every heightmap and in their holes
 		std::optional<double> GroundHeightNear(double x, double y, double z) const;
-		/// The liquid whose surface is nearest to z there, wherever the ground is. False without any
+		/// The liquid whose surface is nearest to z there, wherever the ground is, as it stands now. False without any
 		bool LiquidAt(double x, double y, double z, liquid::Place& place) const;
+		/// Of the rivers alone
+		bool RiverAt(double x, double y, double z, liquid::Place& place) const;
+		/// How far a body stands from where it's drawn
+		double RiseOf(std::uint32_t body) const { return liquidMoves ? liquidMoves->Rise(body) : 0.0; }
+		/// A level liquid's surface as it stands now, and the highest it can stand
+		double SurfaceOf(const liquid::Area& area) const { return area.surface + RiseOf(area.body); }
+		double HighestOf(const liquid::Area& area) const { return area.surface + (area.body < liquidBodies.size() ? liquidBodies[area.body].high : 0.0); }
+		/// It's let down as far as it goes, and isn't there
+		bool Gone(std::uint32_t body) const { return liquidMoves && liquidMoves->Empty(body); }
+		/// A place of a river as it stands now. False when it isn't there
+		bool Move(liquid::Place& place) const;
+		/// How far up from where it's drawn a surface that's so much of another stands
+		double RiseOf(std::uint32_t body, std::uint32_t other, double share) const
+		{
+			const double own = RiseOf(body);
+			return other == recipe::NoLiquid ? own : own + (RiseOf(other) - own) * share;
+		}
 		/// Whether a point is under a heightmap that has no bottom, or inside one that has
 		bool UnderGround(const math::Vector3d& point) const;
 

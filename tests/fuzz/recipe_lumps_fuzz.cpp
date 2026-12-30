@@ -144,7 +144,7 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
 	for (auto& square : recipes.Surfaces())
 		parts.push_back(std::move(square.surface));
 	std::vector<int> order;
-	gmx::liquid::Join(parts, outlined, liquids.bodies.size(), [](double x, double, double z, double& height) { return height = z + std::remainder(x, 900.0), true; }, order);
+	gmx::liquid::Join(parts, outlined, liquids.bodies, [](double x, double, double z, double& height) { return height = z + std::remainder(x, 900.0), true; }, order);
 	for (const auto& seam : gmx::liquid::Between(outlined, liquids.bodies, {-1e4, -1e4}, {1e4, 1e4}))
 		CheckSound(seam.near, liquids.bodies.size());
 	for (const auto& part : parts)

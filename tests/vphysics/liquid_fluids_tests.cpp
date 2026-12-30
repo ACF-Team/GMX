@@ -15,6 +15,7 @@
 #include <cstddef>
 #include <cstdio>
 #include <memory>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -252,6 +253,47 @@ TEST_F(LiquidFluids, RiversCarryPlayers)
 	EXPECT_EQ(engine::CurrentAt({1000.0, 0.0, surface + 20.0}, 1).x, 0.0);
 	EXPECT_EQ(engine::CurrentAt({1000.0, 0.0, surface - 40.0}, 0).x, 0.0);
 	EXPECT_EQ(engine::CurrentAt({1000.0, 900.0, surface - 40.0}, 3).x, 0.0);
+}
+
+TEST_F(LiquidFluids, ThingsGoUpAndDownWithThem)
+{
+	auto level = River(0.0, 100.0);
+	level->liquidBodies[0].model = 3;
+	level->liquidBodies[0].low = 201.0;
+	level->liquidMoves = std::make_unique<liquid::Moves>(level->liquidBodies);
+	Start(level);
+	// a riverbed at 320
+	static void* const slab = BoxCollide(4000.0f);
+	const Vector3f under{4000.0f, 0.0f, 320.0f - 4000.0f}, zero{};
+	ObjectParams params;
+	Virtual<CreatePolyObjectFn>(server_, PhysicsSlots().createPolyObjectStatic)(server_, slab, 0, &under, &zero, &params);
+	auto* crate = Float({300.0, 0.0, 492.0});
+	Run(2.0, crate);
+	// down as fast as a door
+	for (int i = 0; i < 100; ++i)
+	{
+		level->liquidMoves->Set(3, -i, 100.0);
+		Run(0.05, crate);
+	}
+	Run(2.0, crate);
+	EXPECT_NEAR(PlaceOf(crate).z, 500.0 - 99.0 - 9.0, 9.0);
+	// it stands still
+	const double carried = SpeedOf(crate).x;
+	level->liquidMoves->Set(3, -99.0, 0.0);
+	Run(15.0, crate);
+	EXPECT_LT(SpeedOf(crate).x, carried * 0.7);
+	// gone, what was in it lies in the bed
+	level->liquidMoves->Set(3, -201.0, 0.0);
+	Run(3.0, crate);
+	EXPECT_NEAR(PlaceOf(crate).z, 344.0, 14.0);
+	Run(20.0, crate);
+	EXPECT_TRUE(Virtual<bool (*)(const void*)>(crate, PhysicsSlots().isAsleep)(crate));
+	// and is lifted again when it's back
+	level->liquidMoves->Set(3, 0.0, 0.0);
+	// what sleeps is looked at a few times a second
+	std::this_thread::sleep_for(std::chrono::milliseconds(250));
+	Run(20.0, crate);
+	EXPECT_NEAR(PlaceOf(crate).z, 491.0, 12.0);
 }
 
 TEST_F(LiquidFluids, StillOnesLetThingsSleep)

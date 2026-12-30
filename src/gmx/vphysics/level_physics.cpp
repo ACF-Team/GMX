@@ -288,6 +288,12 @@ namespace gmx::vphysics
 			/// The same of the rivers
 			std::set<std::tuple<const liquid::Surface*, std::int64_t, std::int64_t>> riverPieces;
 			std::shared_ptr<LiquidFluids> fluids;
+			/// liquid::Moves' EmptyChanges its fluids are as of
+			std::uint32_t emptyChanges = 0;
+			/// Its Changes when what sleeps in its liquids was last looked at, how each stood then, and when
+			std::uint32_t moveChanges = 0;
+			std::vector<double> rises;
+			std::chrono::steady_clock::time_point movesLooked;
 			int waterSurface = 0;
 			/// The InstancePiece squares whose solid instances are placements
 			std::set<std::pair<std::int64_t, std::int64_t>> instancePieces;
@@ -758,6 +764,8 @@ namespace gmx::vphysics
 				AddClientFluid(placement.fluid, liquid);
 			if (placement.fluid && state.fluids)
 				state.fluids->Take(placement.fluid, object, liquid.body);
+			if (state.level->Gone(liquid.body))
+				Virtual<void (*)(void*, bool)>(object, PhysicsSlots().enableCollisions)(object, false);
 		}
 
 		void Unplace(State& state, Placement& placement)
@@ -898,6 +906,59 @@ namespace gmx::vphysics
 
 		void IndexPlacement(State& state, std::size_t index);
 
+		/// What a liquid that moves does to what's there: nothing's in an empty one, and what sleeps wakes when one rises to it or
+		/// goes from under it, as with a brush that moves
+		void FollowLiquids(State& state)
+		{
+			constexpr auto Often = std::chrono::milliseconds(200);
+			const auto* moves = state.level ? state.level->liquidMoves.get() : nullptr;
+			if (!moves)
+				return;
+			const auto& slots = PhysicsSlots();
+			if (const auto changes = moves->EmptyChanges(); changes != state.emptyChanges)
+			{
+				// its fluids stay for when it isn't
+				state.emptyChanges = changes;
+				for (const auto& placement : state.placements)
+				{
+					if (placement.object && placement.liquid)
+						Virtual<void (*)(void*, bool)>(placement.object, slots.enableCollisions)(placement.object, !state.level->Gone(placement.liquid->body));
+				}
+			}
+			const auto now = std::chrono::steady_clock::now();
+			const auto changes = moves->Changes();
+			auto objects = DoublePhysicsObjects();
+			if (changes == state.moveChanges || now - state.movesLooked < Often || !objects)
+				return;
+			state.moveChanges = changes;
+			state.movesLooked = now;
+			const auto& level = *state.level;
+			auto before = std::exchange(state.rises, {});
+			before.resize(level.liquidBodies.size());
+			for (std::uint32_t body = 0; body < level.liquidBodies.size(); ++body)
+				state.rises.push_back(moves->Rise(body));
+			int count = 0;
+			auto* const* list = Virtual<GetObjectListFn>(state.environment, slots.getObjectList)(state.environment, &count);
+			for (int i = 0; list && i < count; ++i)
+			{
+				auto* object = list[i];
+				if (Virtual<IsStaticFn>(object, slots.isStatic)(object) || !Virtual<bool (*)(const void*)>(object, slots.isAsleep)(object))
+					continue;
+				constexpr double Near = 64.0;
+				const auto at = objects->GetPosition(static_cast<GamePhysicsObject*>(object)).position;
+				liquid::Place place;
+				const bool found = level.LiquidAt(at.x, at.y, at.z, place);
+				if (found && state.rises[place.body] != before[place.body] && at.z - Near < std::max(place.surface, place.surface + before[place.body] - state.rises[place.body]))
+					Virtual<void (*)(void*)>(object, slots.wake)(object);
+			}
+		}
+
+		/// How far over where it's drawn a liquid can stand
+		double HighestOf(const level::Level& level, std::uint32_t body)
+		{
+			return body < level.liquidBodies.size() ? level.liquidBodies[body].high : 0.0;
+		}
+
 		/// The seas, each cut to around what the map has, a SeaPiece further at most: a sea can reach far past the map. Their
 		/// water is made later (SeasAround). The number of seas
 		int MakeSeas(State& state, const level::Level& level)
@@ -908,6 +969,9 @@ namespace gmx::vphysics
 			state.seaPieces.clear();
 			state.riverPieces.clear();
 			state.fluids = std::make_shared<LiquidFluids>(state.level);
+			state.emptyChanges = state.level->liquidMoves ? state.level->liquidMoves->EmptyChanges() : 0;
+			state.moveChanges = 0;
+			state.rises.clear();
 			double extentMin[2] = {1e300, 1e300}, extentMax[2] = {-1e300, -1e300};
 			auto grow = [&](double x0, double y0, double x1, double y1) {
 				extentMin[0] = std::min(extentMin[0], x0);
@@ -927,6 +991,8 @@ namespace gmx::vphysics
 			}
 			for (auto sea : level.liquids)
 			{
+				// as high as it can be raised
+				sea.surface += HighestOf(level, sea.body);
 				sea.areaMin[0] = std::max(sea.areaMin[0], extentMin[0] - SeaPiece);
 				sea.areaMin[1] = std::max(sea.areaMin[1], extentMin[1] - SeaPiece);
 				sea.areaMax[0] = std::min(sea.areaMax[0], extentMax[0] + SeaPiece);
@@ -1000,10 +1066,13 @@ namespace gmx::vphysics
 							}
 							if (dry)
 								continue;
-							for (std::size_t k = 0; k < 3; ++k)
-								prism[k + 3] = prism[k] - math::Vector3d{0.0, 0.0, depth};
 							auto& piece = pieces[triangle.body];
 							piece.normal = piece.normal + math::Cross(prism[1] - prism[0], prism[2] - prism[0]);
+							for (std::size_t k = 0; k < 3; ++k)
+							{
+								prism[k + 3] = prism[k] - math::Vector3d{0.0, 0.0, depth};
+								prism[k].z += HighestOf(level, triangle.body);
+							}
 							piece.middle = piece.middle + middle;
 							++piece.count;
 							for (const auto& at : prism)
@@ -1123,7 +1192,7 @@ namespace gmx::vphysics
 							continue;
 						auto& placement = Add(state, state.waterSurface, std::nullopt, {x0 + halfX, y0 + halfY, sea.bottom}, x0, y0, x1, y1, "gmx sea");
 						placement.made = Maker().Keep(collide);
-						placement.liquid = Placement::Liquid{{0.0, 0.0, 1.0}, sea.surface, sea.contents, sea.body};
+						placement.liquid = Placement::Liquid{{0.0, 0.0, 1.0}, sea.surface - HighestOf(level, sea.body), sea.contents, sea.body};
 						if (state.aroundActivity)
 							IndexPlacement(state, state.placements.size() - 1);
 						++made;
@@ -2102,6 +2171,7 @@ namespace gmx::vphysics
 		if (!environment)
 			return;
 		// with the delete queue on (the server's), a destroyed object stays in the world until the queue is cleaned up
+		FollowLiquids(state);
 		std::erase_if(state.retired, [&](const Retired& retired) {
 			return !Virtual<IsCollisionModelUsedFn>(environment, slots.isCollisionModelUsed)(environment, retired.collide);
 		});

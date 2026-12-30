@@ -50,6 +50,8 @@ namespace gmx::recipe
 		/// How much of another body it is there, 0 to 1, and that one's surface, in the world
 		float share;
 		double otherHeight;
+		/// Whether the other is there. The game's to find out
+		bool other = false;
 	};
 
 	inline constexpr std::uint32_t NoLiquid = 0xFFFFFFFF;

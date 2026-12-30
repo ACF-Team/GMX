@@ -123,7 +123,7 @@ struct Out
 	float4 at : SV_Position;
 	float3 place : TEXCOORD0;
 	float3 flow : TEXCOORD1;	// GmxWaterCorner's, and its share
-	float2 slope : TEXCOORD2;
+	float3 slope : TEXCOORD2;	// and how far another water's surface is over it
 };
 
 // dx9.slang's dx9_bent, of a place's way across, up and ahead in the view
@@ -153,12 +153,12 @@ void Put( inout Out o, float3 place )
 
 #ifdef MESH
 
-Out main( [[vk::location( 0 )]] float4 place : TEXCOORD0, [[vk::location( 1 )]] float3 flow : TEXCOORD1, [[vk::location( 2 )]] float2 slope : TEXCOORD2, [[vk::location( 3 )]] float3 offset : TEXCOORD3 )
+Out main( [[vk::location( 0 )]] float4 place : TEXCOORD0, [[vk::location( 1 )]] float3 flow : TEXCOORD1, [[vk::location( 2 )]] float3 slope : TEXCOORD2, [[vk::location( 3 )]] float4 offset : TEXCOORD3, [[vk::location( 4 )]] float faster : TEXCOORD4 )
 {
 	Out o;
-	o.flow = flow;
-	o.slope = slope;
-	Put( o, place.xyz + offset );
+	o.flow = flow.z < -0.5 ? flow : float3( flow.xy * faster, flow.z );
+	o.slope = float3( slope.xy, slope.z + offset.w * ( 1.0 - saturate( flow.z ) ) );
+	Put( o, place.xyz + offset.xyz + float3( 0.0, 0.0, max( flow.z, 0.0 ) * offset.w ) );
 	return o;
 }
 
@@ -178,7 +178,7 @@ Out main( uint vertex : SV_VertexID, [[vk::location( 0 )]] float4 corners01 : TE
 	const float2 share = ( from + float2( corner == 1 || corner == 2 || corner == 4 ? 1.0 : 0.0, corner == 2 || corner == 4 || corner == 5 ? 1.0 : 0.0 ) ) / float( parts );
 	Out o;
 	o.flow = 0.0;
-	o.slope = 0.0;
+	o.slope = float3( 0.0, 0.0, -1.0 );
 	Put( o, float3( Between( Between( corners01.xy, corners01.zw, share.x ), Between( corners23.zw, corners23.xy, share.x ), share.y ), more.x ) );
 	return o;
 }
@@ -889,8 +889,11 @@ float4 Falling( Water w, float2 fallen )
 	return float4( Over( its_air, w.foamColor * w.light ), 0.55 + 0.45 * threads );
 }
 
-float4 main( float4 at : SV_Position, float3 place : TEXCOORD0, float3 flow : TEXCOORD1, float2 slope : TEXCOORD2 ) : SV_Target
+float4 main( float4 at : SV_Position, float3 place : TEXCOORD0, float3 flow : TEXCOORD1, float3 slope : TEXCOORD2 ) : SV_Target
 {
+	// the higher of two waters is the one that's seen
+	if ( slope.z > 0.5 )
+		discard;
 	its_place = place;
 	its_ahead = 1.0 / at.w;
 	its_air = AirTo( at.xy, its_ahead );
@@ -905,7 +908,7 @@ float4 main( float4 at : SV_Position, float3 place : TEXCOORD0, float3 flow : TE
 	w.up = view_ground[2].xyz;
 	w.surface = normalize( w.up - view_ground[0].xyz * slope.x - view_ground[1].xyz * slope.y );
 	const bool falls = flow.z < -0.5;
-	w.flow = falls ? 0.0 : view_ground[0].xyz * flow.x + view_ground[1].xyz * flow.y + w.up * dot( flow.xy, slope );
+	w.flow = falls ? 0.0 : view_ground[0].xyz * flow.x + view_ground[1].xyz * flow.y + w.up * dot( flow.xy, slope.xy );
 	w.time = view_light.w;
 	w.pixel = at.xy;
 	w.screen = ( at.xy - view_port.xy ) / view_port.zw;
@@ -935,7 +938,7 @@ float4 main( float4 at : SV_Position, float3 place : TEXCOORD0, float3 flow : TE
 	else
 	{
 		const Along_ a = AlongFlow( flow.xy );
-		const float fast = length( flow.xy ), rough = saturate( fast * 0.002 - 0.35 ) + saturate( length( slope ) * 2.5 - 0.3 ), still = saturate( 1.0 - fast * 0.02 );
+		const float fast = length( flow.xy ), rough = saturate( fast * 0.002 - 0.35 ) + saturate( length( slope.xy ) * 2.5 - 0.3 ), still = saturate( 1.0 - fast * 0.02 );
 		ripples = RipplesAt( ground - a.first, w.away, grazing, over );
 		const Ripples other = RipplesAt( ground - a.second, w.away, grazing, over );
 		// as steep where they're mixed as where they aren't

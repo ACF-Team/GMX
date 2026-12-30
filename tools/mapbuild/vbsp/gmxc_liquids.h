@@ -23,8 +23,11 @@ struct GmxcLiquidMaterial
 
 /// Takes the curves that are liquids out of the map's, before the others are made into geometry. material: false for one
 /// that isn't a liquid's. Before the heightmaps are shaped: rivers have beds
-void GmxcTakeLiquids( GmxcObjects &objects, const std::function<bool( const std::string &name, GmxcLiquidMaterial &out )> &material );
-/// How far down they reach, once curves have moved the ground
-void GmxcGroundLiquids();
+/// entityOf: the func_water_analog a curve's tied to, by the curve's id, -1 for none
+void GmxcTakeLiquids( GmxcObjects &objects, const std::function<bool( const std::string &name, GmxcLiquidMaterial &out )> &material, const std::function<int( int curve )> &entityOf );
+/// How far down they reach, once curves have moved the ground. move, for each entity: how far down it takes its liquid to be
+/// gone everywhere, to how far down and up from where it's drawn it can go. seas: SEAS
+void GmxcGroundLiquids( const std::vector<gmxmap::Sea> &seas, const std::function<void( int entity, double deepest, double &low, double &high )> &move );
 /// The recipe with what was taken, and what runs into what. seas: SEAS. Nothing without any
-void GmxcWriteLiquids( gmxrecipes::Writer &writer, const std::vector<gmxmap::Sea> &seas );
+/// modelOf: an entity's brush model, 12 for "*12"
+void GmxcWriteLiquids( gmxrecipes::Writer &writer, const std::vector<gmxmap::Sea> &seas, const std::function<int( int entity )> &modelOf );

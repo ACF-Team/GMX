@@ -132,7 +132,14 @@ namespace gmx::liquid
 		const auto mix = [&](double p, double q, double r) { return p + (q - p) * u + (r - p) * v; };
 		const double up = double{b.z} - a.z, more = double{c.z} - a.z;
 		place = {corner_[2] + mix(a.z, b.z, c.z), mix(a.depth, b.depth, c.depth), {mix(a.flow[0], b.flow[0], c.flow[0]), mix(a.flow[1], b.flow[1], c.flow[1])},
-			{(up * acy - more * aby) / whole, (more * abx - up * acx) / whole}, triangle.body};
+			{(up * acy - more * aby) / whole, (more * abx - up * acx) / whole}, triangle.body, triangle.other};
+		if (triangle.other != recipe::NoLiquid)
+		{
+			const double by = double{b.share} - a.share, and_ = double{c.share} - a.share;
+			place.share = std::clamp(mix(a.share, b.share, c.share), 0.0, 1.0);
+			place.shareSlope[0] = (by * acy - and_ * aby) / whole;
+			place.shareSlope[1] = (and_ * abx - by * acx) / whole;
+		}
 		return true;
 	}
 

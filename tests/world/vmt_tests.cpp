@@ -27,5 +27,6 @@ namespace
 		EXPECT_FALSE(vmt->Get("$forcecheap"));
 		EXPECT_FALSE(vmt->Get("$xbox"));
 		EXPECT_FALSE(vmt->Get("texturescrollvar"));
+		EXPECT_TRUE(vmt->proxies);
 	}
 }

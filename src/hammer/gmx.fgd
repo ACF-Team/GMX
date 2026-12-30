@@ -202,6 +202,36 @@
 	]
 ]
 
+@PointClass base(Targetname) color(255 230 150) = gmx_value : "A number materials and lamps go by."
+[
+	value(float) : "Value" : "0" : "What it starts at."
+	on(float) : "On Value" : "1" : "What it is when it's on. Off is 0."
+	seconds(float) : "Seconds" : "0" : "How long a change takes."
+
+	input TurnOn(void) : "To its On Value."
+	input TurnOff(void) : "To 0."
+	input Toggle(void) : "On when it's off, off when it's on."
+	input SetValue(float) : "To this number."
+	input SetSeconds(float) : "How long changes take from here on."
+]
+
+@PointClass base(Targetname) color(150 170 255) = gmx_light_sensor : "Tells night from day where it stands."
+[
+	dark(float) : "Dark Below" : "-2" : "The sun's height in degrees."
+	light(float) : "Light Above" : "2" : "The sun's height in degrees."
+	startdisabled(choices) : "Start Disabled" : 0 =
+	[
+		0 : "No"
+		1 : "Yes"
+	]
+
+	input Enable(void) : "Fire when it changes."
+	input Disable(void) : "Don't."
+	input Test(void) : "Fire the output that's true now."
+	output OnDark(void) : "The sun went below Dark Below, or was there at the start."
+	output OnLight(void) : "The sun came over Light Above, or was there at the start."
+]
+
 @PointClass base(Targetname, Parentname) color(230 235 245) = gmx_clouds : "A layer of clouds. Parent it to a gmx_atmosphere."
 [
 	cover(float) : "Cover" : "0.15" : "0 to 1"

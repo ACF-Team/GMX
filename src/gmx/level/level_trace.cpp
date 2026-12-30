@@ -38,8 +38,7 @@ namespace gmx::level
 			partition::Bounds bounds;
 		};
 
-		/// Entry fraction in [0, limit] where a swept box (expanded by pad) meets [bmin, bmax] in local space,
-		/// or nullopt if it misses before limit. Conservative on non-finite arithmetic.
+		/// How far along the sweep, 0 to limit, it gets within pad of a box. Nullopt when it doesn't
 		std::optional<double> SweepEnterLocal(const math::Vector3d& localStart, const math::Vector3d& delta, const math::Vector3d& extents,
 			const double bmin[3], const double bmax[3], double pad, double limit)
 		{
@@ -457,15 +456,14 @@ namespace gmx::level
 			return planes.Finish(gmxmap::ContentsSolid);
 		}
 
-		/// Walks a colliding mesh's well-conditioned BVH (mainRoot) front-to-back with swept-ray AABB pruning, plus its separate
-		/// sliver/degenerate BVH (sliverRoot, empty on nearly all real-map meshes) using region overlap alone. Exact fraction ties
-		/// break by ascending triangle index; rare startSolid hits replay candidates in index order for bit-for-bit equivalence
+		/// A colliding mesh's triangles by its trees, the nearest boxes first, then its slivers. Hits the same as going through
+		/// its triangles in order: the first of two as near is the hit
 		void TraceMeshBvh(const Level& level, const gmxmap::Mesh& mesh, std::uint32_t mainRoot, std::uint32_t sliverRoot, const Sweep& sweep,
 			const partition::Bounds& region, const math::Vector3d& corner, double pad, TraceResult& trace)
 		{
 			auto localStart = sweep.start - corner;
 
-			// region in local float coordinates (slightly widened for float rounding)
+			// the region from the corner in floats, a little bigger
 			alignas(16) float low[4]{}, high[4]{};
 			for (std::size_t axis = 0; axis < 3; ++axis)
 			{
@@ -570,7 +568,6 @@ namespace gmx::level
 				}
 			};
 
-			// 1. Main BVH: full swept-ray pruning and front-to-back early exit
 			if (rootEnter)
 			{
 				push(mainRoot, *rootEnter);
@@ -614,7 +611,7 @@ namespace gmx::level
 				}
 			}
 
-			// 2. Separate sliver/degenerate BVH (if any): region overlap only
+			// slivers
 			if (visitSlivers && !trace.allSolid)
 			{
 				sp = 0;
@@ -642,8 +639,7 @@ namespace gmx::level
 			if (!changed || !trace.startSolid)
 				return;
 
-			// Replay BVH-overlapping triangles in original index order (full sweep limit) so startSolid/allSolid
-			// fraction resets and preserved hit planes match linear traversal bit-for-bit
+			// starting in one resets the hits before it, and then the order counts: again, in the mesh's
 			trace = before;
 			bestTri = gmxmap::NoIndex;
 			thread_local std::vector<std::uint32_t> candidates;

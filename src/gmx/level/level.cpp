@@ -698,14 +698,14 @@ namespace gmx::level
 				const auto n = math::Cross(e0, p[2] - p[0]);
 				const double n2 = math::Dot(n, n);
 				const double l0 = math::Dot(e0, e0), l1 = math::Dot(e1, e1), l2 = math::Dot(e2, e2);
-				// All three interior angles >= ~1 deg (sin^2 >= 3e-4) keep every side plane present and DistEpsilon spikes < 4 units
+				// a sliver has an angle under about a degree. A trace hits the others less than 4 units out of their boxes
 				tb.sliver = !(n2 > 0.0 && n2 >= 3e-4 * l0 * l1 && n2 >= 3e-4 * l1 * l2 && n2 >= 3e-4 * l2 * l0);
 				for (std::size_t axis = 0; axis < 3; ++axis)
 					tb.center[axis] = 0.5f * (tb.min[axis] + tb.max[axis]);
 				triBoxes[t] = tb;
 				level->meshBvhTriangles[triBegin + t] = t;
 			}
-			// Keep sliver/degenerate triangles in a separate BVH so they never disable swept-ray pruning on well-conditioned geometry
+			// slivers have their own tree
 			auto triEnd = triBegin + triangles;
 			auto sliverIt = std::partition(level->meshBvhTriangles.begin() + triBegin, level->meshBvhTriangles.begin() + triEnd,
 				[&](std::uint32_t t) { return !triBoxes[t].sliver; });

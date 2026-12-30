@@ -438,7 +438,7 @@ TEST(LevelTrace, CompiledMapLoadsAndTraces)
 			bounds.max.x, bounds.max.y, bounds.max.z);
 	}
 
-	// Verify the mesh BVH matches the linear fallback across varied rays and box sweeps
+	// the same with the meshes' trees as without
 	const double groundZ = 4096.0 - 8192.0 * hit.fraction;
 	auto& mutableLevel = const_cast<gmx::level::Level&>(**level);
 	std::vector<std::uint32_t> savedRoots;
@@ -483,7 +483,7 @@ TEST(LevelTrace, CompiledMapLoadsAndTraces)
 			EXPECT_NEAR(probes[i].bvhHit.fractionLeftSolid, ref.fractionLeftSolid, 1e-9) << "probe " << i;
 			if (std::abs(probes[i].bvhHit.fraction - ref.fraction) > 1e-9)
 			{
-				// ClipToBrush only resets fraction <= fractionLeftSolid when the startSolid triangle is visited after the hit
+				// a hit nearer than where it gets out is only reset by a triangle after it
 				EXPECT_LE(std::min(probes[i].bvhHit.fraction, ref.fraction), ref.fractionLeftSolid + 1e-9) << "probe " << i;
 			}
 		}

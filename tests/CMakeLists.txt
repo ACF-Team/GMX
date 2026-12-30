@@ -51,6 +51,8 @@ add_executable(gmx_tests
 	vphysics/placement_cells_tests.cpp
 	vphysics/speedup_tests.cpp
 	shaderapi/refresh_rate_tests.cpp
+	shaderapi/water_places_tests.cpp
+	${PROJECT_SOURCE_DIR}/src/shaderapi/waterplaces.cpp
 	shaderapi/water_text_tests.cpp
 	${PROJECT_SOURCE_DIR}/src/shaderapi/watertext.cpp
 	liquid/area_tests.cpp

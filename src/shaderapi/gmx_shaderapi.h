@@ -319,9 +319,8 @@ enum GmxWaterTexture
 	GMX_WATER_TEXTURES
 };
 
-// How many float4s water.hlsl has of a material's numbers, and how many sizes of ripples
+// How many float4s water.hlsl has of a material's numbers
 #define GMX_WATER_NUMBERS 8
-#define GMX_WATER_RIPPLES 4
 
 // What water looks like, from its material
 struct GmxWaterLook

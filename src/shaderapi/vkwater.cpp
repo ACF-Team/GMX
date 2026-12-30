@@ -51,10 +51,6 @@ static uint32_t PartsOf( const GmxWaterPiece &piece )
 	const float wide = MAX( fabsf( piece.corners[1][0] - piece.corners[3][0] ), fabsf( piece.corners[1][1] - piece.corners[3][1] ) );
 	return MAX( wide, fabsf( piece.corners[2][0] - piece.corners[0][0] ) ) > 2048.0f ? PARTS : 1;
 }
-// water.hlsl's SQUARE
-static const double SQUARE = 4096.0;
-// and PATCH
-static const double PATCH = 0.7;
 // How often the half size picture of what's behind it is halved again
 static const uint32_t MIRROR_LEVELS = 7;
 static const uint32_t FOAM_SIZE = 1024, FOAM_LEVELS = 9;
@@ -427,45 +423,6 @@ VkPipeline CVkDevice::MakeWaterPipeline( VkFormat color, VkFormat depth, uint32_
 	return pipeline;
 }
 
-static double Part( double x )
-{
-	return x - floor( x );
-}
-
-// What goes by the place and the time, in doubles: a float has lost where it is a long way from the origin, or after days
-static void PutRipples( WaterMaterial_t &m, const GmxWaterLook &look, const double ( &origin )[3], double time )
-{
-	// each larger one is as much larger as it can be without coming round together with the ones before it, and goes its own way
-	static const double sizes[GMX_WATER_RIPPLES] = { 1.0, 2.618, 7.93, 25.1 }, turns[GMX_WATER_RIPPLES] = { 0.35, -0.55, 0.9, -0.15 }, ways[GMX_WATER_RIPPLES] = { 0.2, 2.9, -0.7, 0.9 };
-	const double wide = MAX( (double)look.ripples[1], 1.0 );
-	for ( int i = 0; i < GMX_WATER_RIPPLES; i++ )
-	{
-		const double size = wide * sizes[i], c = cos( turns[i] ) / size, s = sin( turns[i] ) / size;
-		// waves of a length go as fast as its square root
-		const double gone = look.ripples[2] * sqrt( size ) * time / size;
-		m.ripples[i][0] = (float)c;
-		m.ripples[i][1] = (float)s;
-		const double at[2] = { c * origin[0] - s * origin[1] + cos( ways[i] ) * gone, s * origin[0] + c * origin[1] + sin( ways[i] ) * gone };
-		m.ripples[i][2] = (float)Part( at[0] );
-		m.ripples[i][3] = (float)Part( at[1] );
-		if ( i < GMX_WATER_RIPPLES - 2 )
-			continue;
-		// the two largest have patches, PATCH of a texture's width, which come round after 256
-		float *pPatch = m.patches + ( i - GMX_WATER_RIPPLES + 2 ) * 2;
-		pPatch[0] = (float)( Part( at[0] * PATCH / 256.0 ) * 256.0 );
-		pPatch[1] = (float)( Part( at[1] * PATCH / 256.0 ) * 256.0 );
-	}
-	const double foam = MAX( (double)look.foamMore[1], 1.0 );
-	m.foam[0] = (float)( 1.0 / foam );
-	m.foam[1] = (float)Part( origin[0] / foam );
-	m.foam[2] = (float)Part( origin[1] / foam );
-	for ( int i = 0; i < 2; i++ )
-	{
-		m.places[i] = (float)floor( origin[i] / SQUARE );
-		m.places[2 + i] = (float)( origin[i] - floor( origin[i] / SQUARE ) * SQUARE );
-	}
-}
-
 void CVkDevice::DrawWater( const GmxWater &water, const float *pView, const float *pProjection, float flScale )
 {
 	VK_LOCK();
@@ -590,7 +547,7 @@ void CVkDevice::DrawWater( const GmxWater &water, const float *pView, const floa
 		memset( &m, 0, sizeof( m ) );
 		memcpy( m.numbers, &look, sizeof( m.numbers ) );
 		memcpy( m.constants, look.constants, sizeof( m.constants ) );
-		PutRipples( m, look, origin, water.time );
+		m.places = WaterPlaces( origin, water.time, look.ripples[1], look.ripples[2], look.foamMore[1] );
 		for ( int k = 0; k < GMX_WATER_TEXTURES; k++ )
 		{
 			CVkTexture *pTexture = GmxTextureOf( look.textures[k] );

@@ -18,7 +18,7 @@ struct Water
 	float depth;		// straight down to what's under it, and 0 where that comes up through it
 	float edge;			// 0 there, 1 from $gmx_wateredge on
 	float foam;			// how much of it the usual foam covers
-	float time;			// in seconds
+	float time;			// in seconds, from 0 again after an hour
 	float2 pixel;		// on the screen
 	float2 screen;		// the same, 0 to 1 across the view
 	float3 sun;			// the way to it
@@ -42,7 +42,8 @@ float Fresnel( Water w, float3 normal );
 float3 Sky( float3 way );
 // The air between the eye and the water, over a colour of its own. What's behind it and what it mirrors have it already
 float3 Hazed( Water w, float3 color );
-// Where a texture is that goes once over so many units, lying on the water. It stays where it is as the eye moves
+// Where a texture is that goes once over so many units, lying on the water. It stays where it is as the eye moves. Another size
+// is another Tile(): one that's multiplied jumps
 float2 Tile( Water w, float wide );
 // The usual look, for one that only changes some of it
 float4 Usual( Water w );
@@ -107,12 +108,12 @@ struct SunAt
 	float4 water_foamColor;
 	float4 water_foam;
 	float4 water_spare[2];
-	float4 water_ripple[4];	// a size of ripples: from units to its texture turned, and where the view's origin is in it
-	float4 water_foamAt;
+	float4 water_ripple[4];	// waterplaces.h's
+	float4 water_foamAt[3];
+	float4 water_places;
+	float4 water_patches;
 	int4 water_has;			// what of its textures there is
 	float4 water_numbers[4];	// $c0_x to $c3_w
-	float4 water_places;	// which of the ground's squares, SQUARE wide, the view's origin is in, and where in it
-	float4 water_patches;	// where it is in the patches of the two largest ripples
 };
 
 #ifdef VERTEX
@@ -624,12 +625,11 @@ float FoamAt( float2 place, float deep )
 	const float reach = water_foam.x;
 	if ( water_foamColor.w <= 0.0 || deep >= reach || water_has.z == 0 )
 		return 0.0;
-	const float2 at = place * water_foamAt.x + water_foamAt.yz;
-	const float slow = foams.Sample( wrapped, at * 0.043 ).g, near = 1.0 - deep / reach;
+	const float slow = foams.Sample( wrapped, place * water_foamAt[1].x + water_foamAt[1].yz ).g, near = 1.0 - deep / reach;
 	// lines of it come in one after another, not everywhere at once. Sharp to the shore, and breaking up behind
 	const float wash = frac( view_light.w * 0.08 - near * 1.1 + slow * 1.3 ), line_ = smoothstep( 0.0, 0.04, wash ) * pow( 1.0 - wash, 2.5 );
 	const float much = saturate( near * ( 0.18 + 0.75 * line_ ) + 0.25 * smoothstep( 0.85, 1.0, near ) ) * water_foamColor.w;
-	const float threads = max( foams.Sample( wrapped, at ).r, 0.85 * foams.Sample( wrapped, at.yx * 1.93 + 0.37 ).r );
+	const float threads = max( foams.Sample( wrapped, place * water_foamAt[0].x + water_foamAt[0].yz ).r, 0.85 * foams.Sample( wrapped, place.yx * water_foamAt[2].x + water_foamAt[2].yz ).r );
 	return 0.9 * smoothstep( 1.0 - much, 1.5 - much, threads ) * smoothstep( 0.0, 0.1, much );
 }
 

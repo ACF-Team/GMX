@@ -1,6 +1,7 @@
 #pragma once
 
 #include "vkdevice.h"
+#include "waterplaces.h"
 
 // water.hlsl's View
 struct WaterView_t
@@ -24,12 +25,9 @@ struct WaterView_t
 struct WaterMaterial_t
 {
 	float numbers[GMX_WATER_NUMBERS][4];
-	float ripples[GMX_WATER_RIPPLES][4];
-	float foam[4];
+	WaterPlaces_t places;
 	int has[4];
 	float constants[4][4];
-	float places[4];
-	float patches[4];
 };
 
 // A piece of it

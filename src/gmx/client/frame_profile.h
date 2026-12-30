@@ -29,7 +29,7 @@ namespace gmx::client
 		Overlays,
 		Lights,
 		Details,
-		/// Main thread: rendering the sun's shadow cascades and the street lamps' maps
+		/// Main thread: rendering the sun's shadow cascades and the lamps' maps
 		SunCascades,
 		/// Counts only: the triangles of the world's meshes drawn, LOD nodes' own, tiles' and sweeps'
 		LodTriangles,

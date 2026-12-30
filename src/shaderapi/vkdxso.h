@@ -43,7 +43,7 @@ struct DxsoVariant_t
 	uint32_t air = 0;					// GMX_AIR_BY_PIXEL (ps) or GMX_AIR_BY_VERTEX (both) with an atmosphere's haze
 	uint32_t plants = 0;				// ps: the target's samples for plants, which blend from one level of detail into the next
 	uint32_t glow = 0;					// native ps: GMX_GLOW_MASK or GMX_GLOW_FAR for one that glows
-	uint32_t lamps = 0;					// native: 1 for one the street lamps light, 2 for a street. Others: 1 + the sampler a lookup by a place in
+	uint32_t lamps = 0;					// native: 1 for one the lamps light, 2 for a street. Others: 1 + the sampler a lookup by a place in
 										// the frame gets their light there from
 };
 
@@ -71,7 +71,7 @@ enum
 // Specialization constant of a native ps for how it glows
 #define DXSO_CONSTANT_GLOW 101
 
-// Specialization constant of a native shader that's 1 where street lamps light it, 2 for a street
+// Specialization constant of a native shader that's 1 where lamps light it, 2 for a street
 #define DXSO_CONSTANT_LAMPS 102
 
 enum
@@ -123,18 +123,21 @@ struct GmxSun_t
 #define GMX_LAMP_SHADOWS 8
 #define GMX_LAMP_SHADOW_TEXELS 1024
 
-// Where the map of the street lamps' light is, std140. gmx_lamps.slang's, in the second descriptor set
+// Where the map of the lamps' light is, std140. gmx_lamps.slang's, in the second descriptor set
 struct GmxLamps_t
 {
 	float squares[GMX_LAMP_SQUARES][4];	// xy where the frame's middle is on the square, z 1 / how wide it is, w how wide the first is over that
 	float middle[4];			// xy what they're round, z the frame's height over the map's middle, w how wide a pixel is one unit ahead, in
 								// the first one's texels
-	int first[4];				// x the finest square that's up to date, y 1 while street lamps are lit, z how many of the lamps there are
+	int first[4];				// x the finest square that's up to date, y 1 while lamps along streets are lit, z how many of the lamps there are
 	float round[4];				// xy the middle of what those light, z how far from it, squared
-	float lamps[GMX_LAMP_SHADOWS][4][4];	// the ones with shadows. xyz where its light is, w 1 / how far it reaches along the ground, squared.
-								// x how bright it is on the ground under it, y how much goes behind the post, zw which way its front is.
-								// x how much its shadows show, y the tangent its map goes to, z how far down it goes, w how high the lamp is.
-								// x how wide its light is
+	float lamps[GMX_LAMP_SHADOWS][6][4];	// the ones with shadows, by GmxLampKind's names.
+								// xyz where its light is, w how bright it is.
+								// constant, linear, quadratic, cap.
+								// fadeFrom, fadeTo, inner, outer.
+								// exponent, ahead, down, behind.
+								// xy which way its front is, z how high it is over the ground, w how much its shadows show.
+								// x the tangent its map goes to, y how far down it goes, z how wide its light is
 };
 
 // Where a VS output / PS input with this semantic lives, so vs 2.0 and 3.0 link the same way

@@ -95,7 +95,7 @@ layout(std140, set = 1, binding = 0) uniform Lamps
 	vec4 lampMiddle;
 	ivec4 lampFirst;
 	vec4 lampRound;
-	vec4 lampNear[8][4];
+	vec4 lampNear[8][6];
 };
 layout(set = 1, binding = 1) uniform sampler2DArray lampLight;
 layout(set = 1, binding = 2) uniform sampler2DArray lampFrom;
@@ -110,6 +110,21 @@ float lamp_open(int lamp, vec2 at, float nearer)
 	return mix(mix(found.w, found.z, share.x), mix(found.x, found.y, share.x), share.y);
 }
 
+float lamp_shine(int lamp, vec2 away)
+{
+	vec4 place = lampNear[lamp][0], falls = lampNear[lamp][1], ends = lampNear[lamp][2], spot = lampNear[lamp][3], front = lampNear[lamp][4];
+	float d = sqrt(dot(away, away) + front.z * front.z), fall = min(d, falls.w), ahead = dot(away, front.xy) / d;
+	float left = clamp((ends.y - d) / (ends.y - ends.x), 0.0, 1.0);
+	float light = place.w * front.z / (d * max(falls.x + fall * (falls.y + fall * falls.z), 1e-6));
+	light *= left * left * left * (left * (left * 6.0 - 15.0) + 10.0) * mix(spot.w, 1.0, smoothstep(-0.6, 0.1, ahead));
+	if (ends.w > -1.5)
+	{
+		float cone = max(ahead * spot.y + front.z / d * spot.z, 0.0);
+		light *= cone * pow(clamp((cone - ends.w) / max(ends.z - ends.w, 1e-4), 0.0, 1.0), spot.x);
+	}
+	return light;
+}
+
 float lamp_shadows(vec3 position, vec3 normal, float ground)
 {
 	vec2 middle = position.xy - lampRound.xy;
@@ -119,19 +134,18 @@ float lamp_shadows(vec3 position, vec3 normal, float ground)
 	for (int i = 0; i < lampFirst.z; i++)
 	{
 		vec3 away = position - lampNear[i][0].xyz;
-		float off = dot(away.xy, away.xy), edge = 1.0 - off * lampNear[i][0].w, down = -away.z;
-		if (edge <= 0.0 || down <= 1.0)
+		float down = -away.z;
+		if (down <= 1.0 || dot(away.xy, away.xy) >= lampNear[i][2].y * lampNear[i][2].y)
 			continue;
-		float high = lampNear[i][2].w, t = off / (high * high), ahead = dot(away.xy, lampNear[i][1].zw) / sqrt(off + high * high);
-		float light = lampNear[i][1].x * min(1.0 + t, 8.0) / ((1.0 + t) * (1.0 + t)) * edge * edge * mix(lampNear[i][1].y, 1.0, smoothstep(-0.6, 0.1, ahead));
+		float light = lamp_shine(i, away.xy);
 		all += light;
-		float wide = down * lampNear[i][2].y, shows = light * lampNear[i][2].x;
+		float wide = down * lampNear[i][5].x, shows = light * lampNear[i][4].w;
 		vec2 at = 0.5 + 0.5 / 1024.0 - away.yx * (0.5 / wide);
 		shows *= clamp(9.0 - 18.0 * max(abs(at.x - 0.5), abs(at.y - 0.5)), 0.0, 1.0);
 		if (shows < 0.01 * ground)
 			continue;
-		float texel = wide / 512.0, farthest = lampNear[i][2].z;
-		vec2 slope = normal.yx * (2.0 * lampNear[i][2].y * farthest / max(-dot(normal, away), 0.05 * down));
+		float texel = wide / 512.0, farthest = lampNear[i][5].y;
+		vec2 slope = normal.yx * (2.0 * lampNear[i][5].x * farthest / max(-dot(normal, away), 0.05 * down));
 		float nearer = max(down - 1.0 - 0.3 * texel, 1.0) / farthest;
 		nearer /= 1.0 + nearer * dot(abs(slope), vec2(1.0 / 1024.0));
 		vec4 found = textureGather(lampShadow, vec3(at, float(i))), blocks = step(found, vec4(nearer));
@@ -139,7 +153,7 @@ float lamp_shadows(vec3 position, vec3 normal, float ground)
 		if (between == 0.0)
 			continue;
 		between = dot(found, blocks) / between;
-		float soft = clamp(lampNear[i][3].x * 0.5 * (nearer - between) / between / texel, 0.8, 7.0) * 0.7 / 1024.0;
+		float soft = clamp(lampNear[i][5].z * 0.5 * (nearer - between) / between / texel, 0.8, 7.0) * 0.7 / 1024.0;
 		float open = lamp_open(i, at + vec2(soft, soft), nearer) + lamp_open(i, at + vec2(-soft, soft), nearer) + lamp_open(i, at + vec2(soft, -soft), nearer) + lamp_open(i, at - soft, nearer);
 		hidden += shows * (1.0 - open * 0.25);
 	}

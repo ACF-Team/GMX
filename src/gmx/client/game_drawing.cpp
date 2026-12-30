@@ -21,6 +21,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <string>
 
 namespace gmx::client
 {
@@ -35,6 +36,32 @@ namespace gmx::client
 			auto module = platform::FindLoadedModule("materialsystem.dll");
 			auto create = module ? reinterpret_cast<CreateInterfaceFn>(platform::FindExport(*module, "CreateInterface")) : nullptr;
 			return create ? create(version, nullptr) : nullptr;
+		}
+
+		/// INetworkStringTableContainer's and INetworkStringTable's: engine.dll 0x180206ea0, 0x1802071d0 and 0x180207240 in 2026.12.03
+		constexpr const char* StringTablesVersion = "VEngineClientStringTable001";
+		constexpr int FindTableSlot = 3, GetNumStringsSlot = 3, GetStringUserDataSlot = 11;
+
+		/// The engine's own copy of a light style: "lightstyles" is a string table with a style's letters at its number
+		std::string EngineLightStyle(unsigned style)
+		{
+			using CreateInterfaceFn = void* (*)(const char* name, int* code);
+			auto slot = [](void* object, int index) { return (*static_cast<void* const* const*>(object))[index]; };
+			static void* const tables = [] {
+				auto module = platform::FindLoadedModule("engine.dll");
+				auto create = module ? reinterpret_cast<CreateInterfaceFn>(platform::FindExport(*module, "CreateInterface")) : nullptr;
+				auto* found = create ? create(StringTablesVersion, nullptr) : nullptr;
+				if (!found)
+					Log::Warning("lights: engine.dll has no {}, all of them are on", StringTablesVersion);
+				return found;
+			}();
+			// it goes with the connection
+			void* table = tables ? reinterpret_cast<void* (*)(void*, const char*)>(slot(tables, FindTableSlot))(tables, "lightstyles") : nullptr;
+			if (!table || static_cast<int>(style) >= reinterpret_cast<int (*)(void*)>(slot(table, GetNumStringsSlot))(table))
+				return "m";
+			int length = 0;
+			const auto* letters = static_cast<const char*>(reinterpret_cast<const void* (*)(void*, int, int*)>(slot(table, GetStringUserDataSlot))(table, static_cast<int>(style), &length));
+			return letters && length > 0 ? std::string(letters, strnlen(letters, static_cast<std::size_t>(length))) : std::string("m");
 		}
 
 		/// ConVar::SetValue(int)
@@ -56,6 +83,7 @@ namespace gmx::client
 			}
 			void LogDeviceMemory() override { platform::LogDeviceMemory(); }
 			std::optional<double> Time() override { return ClientTime(); }
+			std::string LightStyle(unsigned style) override { return EngineLightStyle(style); }
 			std::optional<math::Vector3d> EnvSun() override { return EnvSunDirection(); }
 			const world::Heavens& Heavens() override { return air::HeavensNow(air::Realm::Client); }
 			void LitLevelDrawn() override

@@ -621,10 +621,10 @@ public:
 	void SetGmxGround( const GmxGroundConstants *pGround );
 	// What a LightmappedGeneric one gets there in its place, with the mask at GMX_GLOW_SAMPLER. Null for no glow
 	void SetGmxGlow( const GmxGlowConstants *pGlow, CVkTexture *pMask );
-	// The map's street lamps, none until it's called. Then where a view is, for the draws after it, or null for no light of theirs
+	// The map's lamps, none until it's called. Then where a view is, for the draws after it, or null for no light of theirs
 	void SetLampList( const GmxLampKind *pKinds, int nKinds, const GmxLamp *pLamps, int nLamps, const GmxLampCell *pCells, int nCells );
 	void SetLamps( const GmxLampView *pView );
-	void SetLampAmounts( const float *pAmounts, int nKinds );
+	void SetLampAmounts( const GmxLampAmount *pAmounts, int nKinds, const GmxLightChange *pChanges, int nChanges );
 	void LampsForShaders( int nSampler ) { m_nLampSampler = nSampler; }
 	void SetStreet( bool bStreet ) { m_bStreet = bStreet; }
 	void BeginLampShadow( CVkTexture *pDepth ) { m_pLampDepth = pDepth; }
@@ -1029,7 +1029,6 @@ private:
 	VkDeviceSize m_nLampsAt = 0;
 	int m_nLamps = 0;
 	CUtlVector<GmxLampKind> m_LampKinds;
-	bool m_bLampAmountsChanged = false;
 	CUtlVector<GmxLampCell> m_LampCells;
 	float m_flLampReach = 0.0f, m_flLampBrightest = 4.0f;
 	bool m_bLampSquaresFilled = false;			// with m_flLampAmount of them, from these texels of the world on

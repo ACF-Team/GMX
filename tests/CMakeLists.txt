@@ -85,6 +85,7 @@ if(WIN32)
 		client/world_objects_tests.cpp
 		engine/partition_binary_tests.cpp
 		lua/air_library_tests.cpp
+		lua/light_proxy_tests.cpp
 		lua/light_sensor_tests.cpp
 		lua/editor_play_tests.cpp
 		lua/userdata_binary_tests.cpp
@@ -208,8 +209,9 @@ endif()
 
 # With gmx_draw alone, which has to link without the game's half of GMX
 if(WIN32)
-	add_executable(gmx_draw_tests client/level_view_tests.cpp client/near_lamps_tests.cpp client/sun_cascades_tests.cpp)
+	add_executable(gmx_draw_tests client/level_view_tests.cpp client/light_switches_tests.cpp client/near_lamps_tests.cpp client/sun_cascades_tests.cpp)
 	target_link_libraries(gmx_draw_tests PRIVATE gmx_draw GTest::gtest_main)
+	target_include_directories(gmx_draw_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 	gmx_configure_target(gmx_draw_tests)
 	gtest_discover_tests(gmx_draw_tests)
 endif()

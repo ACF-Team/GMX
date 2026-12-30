@@ -13,20 +13,27 @@ using math::Vector3d;
 
 namespace
 {
-	/// How many of the street's one kind are lit
-	constexpr float All[] = {1.0f}, Few[] = {0.0001f};
+	/// What's lit of the street's one kind
+	constexpr GmxLampAmount All[] = {{1.0f, 1.0f}}, Few[] = {{0.0001f, 1.0f}};
 
 	/// A street along x with a lamp every so often on both sides, all numbers alike
 	std::shared_ptr<LightAbove::Lamps> Street(int count, double apart)
 	{
 		auto lamps = std::make_shared<LightAbove::Lamps>();
-		lamps->kinds.push_back({{6.0f, 6.0f, 6.0f}, 494.0f, 2400.0f, 1.0f, 1.0f, 0.15f});
+		constexpr unsigned High = 494;
+		GmxLampKind kind{};
+		kind.light[0] = kind.light[1] = kind.light[2] = 6.0f;
+		kind.fadeTo = 2450.0f;
+		kind.flux = kind.wallFlux = 1.0f;
+		lamps->kinds.push_back(kind);
 		lamps->heads.push_back({{1.0f, 1.0f, 1.0f}, 18.0f, 0.5f, 6.0f});
+		lamps->headOf.push_back(0);
+		lamps->switches.push_back(0);
 		for (int side = 0; side < 2; ++side)
 		{
 			for (int i = 0; i < count; ++i)
-				lamps->lamps.push_back({static_cast<float>(i * apart), side ? 500.0f : -500.0f, 0.0f, 100u << 8});
-			lamps->cells.push_back({{0.0, side ? 0.0 : -16384.0}, {count * apart, side ? 16384.0 : 0.0}, static_cast<unsigned>(side * count), static_cast<unsigned>(count)});
+				lamps->lamps.push_back({static_cast<float>(i * apart), side ? 500.0f : -500.0f, 0.0f, 100u << 16, High * 4});
+			lamps->cells.push_back({{0.0, side ? 0.0 : -16384.0}, {count * apart, side ? 16384.0 : 0.0}, static_cast<unsigned>(side * count), static_cast<unsigned>(count), 2400.0f});
 		}
 		return lamps;
 	}
@@ -97,6 +104,8 @@ TEST(NearLamps, TheNearestHaveThem)
 	for (std::uint64_t n = 120; n < 240; ++n)
 		lamps.Choose(eye, Few, 4, 1.0 / 60.0);
 	EXPECT_TRUE(std::ranges::none_of(lamps.Places(), [](const auto& place) { return place.lamp.has_value(); }));
+	EXPECT_NEAR(lamps.ReachOf(0), 2399.7f, 0.1f);
+	EXPECT_EQ(lamps.LightOf(3).z, 494.0);
 }
 
 TEST(NearLamps, WhatStandsStillIsDrawnOnce)

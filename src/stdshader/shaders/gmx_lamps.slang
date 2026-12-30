@@ -1,4 +1,4 @@
-// The street lamps' light and the windows', from a map of it seen from above that gmx_shaderapi draws (vklamps.cpp): squares round
+// The lamps' light and the windows', from a map of it seen from above that gmx_shaderapi draws (vklamps.cpp): squares round
 // the eye, each twice as wide as the one before. Positions are in the frame the engine draws in
 
 #ifndef GMX_LAMPS_SLANG
@@ -13,12 +13,15 @@
 	float4 gmx_lampSquares[9];		// xy where the frame's middle is on the square, z 1 / how wide it is, w how wide the first is over that
 	float4 gmx_lampMiddle;			// xy what they're round, z the frame's height over the map's middle, w how wide a pixel is one unit ahead, in
 									// the first one's texels
-	int4 gmx_lampFirst;				// x the finest square that's up to date, y 1 while street lamps are lit, z how many gmx_lampNear has
+	int4 gmx_lampFirst;				// x the finest square that's up to date, y 1 while lamps along streets are lit, z how many
+									// gmx_lampNear has
 	float4 gmx_lampRound;			// xy the middle of what those light, z how far from it, squared
-	float4 gmx_lampNear[8][4];		// the lamps with shadows. xyz where its light is, w 1 / how far it reaches along the ground, squared.
-									// x how bright it is on the ground under it, y how much goes behind the post, zw which way its front is.
-									// x how much its shadows show, y the tangent its map goes to, z how far down it goes, w how high the lamp is.
-									// x how wide its light is
+	float4 gmx_lampNear[8][6];		// the lamps with shadows. xyz where its light is, w how bright it is.
+									// Its falloff: constant, linear and quadratic, w how far away at most.
+									// xy how far off it begins to fade and is gone, zw the cosines of a spot's angles, w under -1 for none.
+									// x how it falls in between, yz which way it points, to its front and down, w how much goes behind it.
+									// xy which way its front is, z how high it is over the ground, w how much its shadows show.
+									// x the tangent its map goes to, y how far down it goes, z how wide its light is
 };
 // The squares from GMX_LAMP_NEAR on are for what's far off: rgb the light on what faces up, w where the lamps' heads are. The
 // others have rgb the light without how it falls to the side, w how far to the side it comes from over how high the lamp is, squared
@@ -73,7 +76,7 @@ float GmxLampOpenSoft( int lamp, float2 at, float nearer, float2 slope, float te
 	if ( before.y == 0.0 )
 		return 1.0;
 	before.x /= before.y;
-	float wide = gmx_lampNear[lamp][3].x * 0.5 * ( nearer - before.x ) / before.x / texel;
+	float wide = gmx_lampNear[lamp][5].z * 0.5 * ( nearer - before.x ) / before.x / texel;
 	wide = clamp( wide, 0.8, 7.0 ) * GMX_LAMP_SHADOW_TEXEL;
 	float open = 0.0;
 	for ( int k = 0; k < 12; k++ )
@@ -87,6 +90,22 @@ float GmxLampOpenSoft( int lamp, float2 at, float nearer, float2 slope, float te
 	return open / 12.0;
 }
 
+// lamps.frag's Shine: a lamp's light on the ground that far to the side of it
+float GmxLampShine( int lamp, float2 away )
+{
+	float4 place = gmx_lampNear[lamp][0], falls = gmx_lampNear[lamp][1], ends = gmx_lampNear[lamp][2], spot = gmx_lampNear[lamp][3], front = gmx_lampNear[lamp][4];
+	float d = sqrt( dot( away, away ) + front.z * front.z ), fall = min( d, falls.w ), ahead = dot( away, front.xy ) / d;
+	float left = saturate( ( ends.y - d ) / ( ends.y - ends.x ) );
+	float light = place.w * front.z / ( d * max( falls.x + fall * ( falls.y + fall * falls.z ), 1e-6 ) );
+	light *= left * left * left * ( left * ( left * 6.0 - 15.0 ) + 10.0 ) * lerp( spot.w, 1.0, smoothstep( -0.6, 0.1, ahead ) );
+	if ( ends.w > -1.5 )
+	{
+		float cone = max( ahead * spot.y + front.z / d * spot.z, 0.0 );
+		light *= cone * pow( saturate( ( cone - ends.w ) / max( ends.z - ends.w, 1e-4 ) ), spot.x );
+	}
+	return light;
+}
+
 // How much of the light on the ground there reaches a place, with what's in between it and the lamps near the view. ground: how
 // bright that is. soft: with as many looks as a pixel needs, a vertex does with one
 float GmxLampShadows( float3 position, float3 normal, float ground, bool soft )
@@ -98,23 +117,21 @@ float GmxLampShadows( float3 position, float3 normal, float ground, bool soft )
 	for ( int i = 0; i < gmx_lampFirst.z; i++ )
 	{
 		float3 away = position - gmx_lampNear[i][0].xyz;
-		float off = dot( away.xy, away.xy ), edge = 1.0 - off * gmx_lampNear[i][0].w, down = -away.z;
-		if ( edge <= 0.0 || down <= 1.0 )
+		float down = -away.z;
+		if ( down <= 1.0 || dot( away.xy, away.xy ) >= gmx_lampNear[i][2].y * gmx_lampNear[i][2].y )
 			continue;
-		// lamps.frag's Pool
-		float high = gmx_lampNear[i][2].w, t = off / ( high * high ), ahead = dot( away.xy, gmx_lampNear[i][1].zw ) / sqrt( off + high * high );
-		float light = gmx_lampNear[i][1].x * min( 1.0 + t, 8.0 ) / ( ( 1.0 + t ) * ( 1.0 + t ) ) * edge * edge * lerp( gmx_lampNear[i][1].y, 1.0, smoothstep( -0.6, 0.1, ahead ) );
+		float light = GmxLampShine( i, away.xy );
 		all += light;
-		float wide = down * gmx_lampNear[i][2].y, shows = light * gmx_lampNear[i][2].x;
+		float wide = down * gmx_lampNear[i][5].x, shows = light * gmx_lampNear[i][4].w;
 		// d3d9 draws half a texel further along
 		float2 at = 0.5 + 0.5 * GMX_LAMP_SHADOW_TEXEL - away.yx * ( 0.5 / wide );
 		// the map ends before the light does
 		shows *= saturate( 9.0 - 18.0 * max( abs( at.x - 0.5 ), abs( at.y - 0.5 ) ) );
 		if ( shows < 0.01 * ground )
 			continue;
-		float texel = 2.0 * wide * GMX_LAMP_SHADOW_TEXEL, farthest = gmx_lampNear[i][2].z;
+		float texel = 2.0 * wide * GMX_LAMP_SHADOW_TEXEL, farthest = gmx_lampNear[i][5].y;
 		// a level surface is as far down everywhere on the map, others go by this. What's turned from the lamp is dark anyway
-		float2 slope = normal.yx * ( 2.0 * gmx_lampNear[i][2].y * farthest / max( -dot( normal, away ), 0.05 * down ) );
+		float2 slope = normal.yx * ( 2.0 * gmx_lampNear[i][5].x * farthest / max( -dot( normal, away ), 0.05 * down ) );
 		float nearer = max( down - 1.0 - 0.3 * texel, 1.0 ) / farthest;
 		nearer /= 1.0 + nearer * dot( abs( slope ), GMX_LAMP_SHADOW_TEXEL );
 		hidden += shows * ( 1.0 - ( soft ? GmxLampOpenSoft( i, at, nearer, slope, texel ) : GmxLampOpen( i, at, nearer ) ) );

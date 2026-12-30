@@ -7,6 +7,7 @@
 #include <cmath>
 #include <cstring>
 #include <limits>
+#include <set>
 #include <utility>
 
 namespace gmx::client
@@ -15,6 +16,8 @@ namespace gmx::client
 	{
 		/// How far a view goes in a frame and is still the same one
 		constexpr double NearView = 8192.0;
+		/// Lamps on one switch in more squares than this change as one
+		constexpr std::size_t MostChanges = 64;
 
 		/// What the views being drawn are lit by, one in the other
 		std::vector<std::optional<GmxLampView>> litViews;
@@ -25,6 +28,39 @@ namespace gmx::client
 				if (auto* api = HostNow().ShaderApi())
 					api->SetLamps(view ? &*view : nullptr);
 			});
+		}
+
+		/// By switch, the squares its lamps shine on
+		std::vector<std::vector<GmxLightChange>> SquaresOf(const LightAbove::Lamps& lamps)
+		{
+			std::vector<std::vector<GmxLightChange>> around;
+			for (const auto& cell : lamps.cells)
+			{
+				std::set<std::size_t> there;
+				for (unsigned i = cell.first; i < cell.first + cell.count; ++i)
+					there.insert(lamps.switches[lamps.lamps[i].what & 0xFFFFu]);
+				for (const auto of : there)
+				{
+					around.resize(std::max(around.size(), of + 1));
+					around[of].push_back({{cell.low[0] - cell.reach, cell.low[1] - cell.reach}, {cell.high[0] + cell.reach, cell.high[1] + cell.reach}, std::numeric_limits<int>::max()});
+				}
+			}
+			for (auto& squares : around)
+			{
+				if (squares.size() <= MostChanges)
+					continue;
+				auto all = squares.front();
+				for (const auto& square : squares)
+				{
+					for (int k = 0; k < 2; ++k)
+					{
+						all.low[k] = std::min(all.low[k], square.low[k]);
+						all.high[k] = std::max(all.high[k], square.high[k]);
+					}
+				}
+				squares = {all};
+			}
+			return around;
 		}
 
 		void Set(const std::optional<GmxLampView>& view)
@@ -46,7 +82,8 @@ namespace gmx::client
 	void LightAbove::SetLamps(std::shared_ptr<const Lamps> lamps)
 	{
 		lamps_ = lamps->lamps.empty() ? nullptr : lamps;
-		amounts_.clear();
+		amounts_.assign(lamps->kinds.size(), {1.0f, 1.0f});
+		around_ = SquaresOf(*lamps);
 		QueueOnRenderThread([lamps = std::move(lamps)] {
 			if (auto* api = HostNow().ShaderApi())
 			{
@@ -56,20 +93,30 @@ namespace gmx::client
 		});
 	}
 
-	std::span<const float> LightAbove::Amounts()
+	void LightAbove::Switch(std::span<const GmxLampAmount> switches)
 	{
 		if (!lamps_)
-			return {};
-		std::vector<float> now(lamps_->kinds.size(), HostNow().LampAmount());
-		if (now != amounts_)
+			return;
+		const float all = HostNow().LampAmount();
+		std::vector<GmxLightChange> changes;
+		std::vector<bool> changed(switches.size());
+		for (std::size_t k = 0; k < amounts_.size(); ++k)
 		{
-			amounts_ = now;
-			QueueOnRenderThread([now = std::move(now)] {
-				if (auto* api = HostNow().ShaderApi())
-					api->SetLampAmounts(now.data(), static_cast<int>(now.size()));
-			});
+			const auto of = lamps_->switches[k];
+			const GmxLampAmount now{switches[of].lit * all, switches[of].bright};
+			if (amounts_[k].lit == now.lit && amounts_[k].bright == now.bright)
+				continue;
+			amounts_[k] = now;
+			if (!changed[of] && of < around_.size())
+				changes.insert(changes.end(), around_[of].begin(), around_[of].end());
+			changed[of] = true;
 		}
-		return amounts_;
+		if (std::ranges::find(changed, true) == changed.end())
+			return;
+		QueueOnRenderThread([now = amounts_, changes = std::move(changes)] {
+			if (auto* api = HostNow().ShaderApi())
+				api->SetLampAmounts(now.data(), static_cast<int>(now.size()), changes.data(), static_cast<int>(changes.size()));
+		});
 	}
 
 	void LightAbove::SetWalls(std::vector<Walls> walls, std::vector<GmxGlowLight> lights, std::vector<GmxLightChange> changes)
@@ -100,8 +147,10 @@ namespace gmx::client
 	{
 		if (litViews.empty())
 			return;
-		const auto amounts = Amounts();
-		const float lamps = amounts.empty() ? 0.0f : std::ranges::max(amounts), glow = walls_.empty() ? 0.0f : HostNow().GlowLight();
+		float lamps = 0.0f;
+		for (const auto& amount : amounts_)
+			lamps = std::max(lamps, amount.lit * amount.bright);
+		const float glow = walls_.empty() ? 0.0f : HostNow().GlowLight();
 		if (lamps <= 0.0f && glow <= 0.0f)
 		{
 			Set(std::nullopt);
@@ -114,7 +163,7 @@ namespace gmx::client
 			eye_ = eye;
 			seen_ = frameCount;
 		}
-		Set(GmxLampView{{eye.x, eye.y, eye.z}, {frame.x, frame.y, frame.z}, unit, lamps, glow, moves});
+		Set(GmxLampView{{eye.x, eye.y, eye.z}, {frame.x, frame.y, frame.z}, unit, lamps, lamps_ && lamps_->streets, glow, moves});
 	}
 
 	void BeginLitView()

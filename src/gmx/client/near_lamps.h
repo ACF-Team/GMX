@@ -11,7 +11,7 @@
 #include <span>
 #include <vector>
 
-// Which of a map's street lamps throw shadows (client/lamp_shadows.h): the few that light the most of what's near the eye. Each keeps
+// Which of a map's lamps throw shadows (client/lamp_shadows.h): the few that light the most of what's near the eye. Each keeps
 // its map for as long as it's one of them, and its shadows come and go slowly
 
 namespace gmx::client
@@ -46,8 +46,8 @@ namespace gmx::client
 		/// The maps are gone
 		void Forget() { places_ = {}; }
 
-		/// Once a frame. amounts: how many of each kind are lit. count: how many can have shadows. seconds: since the last time
-		void Choose(const math::Vector3d& eye, std::span<const float> amounts, std::size_t count, double seconds);
+		/// Once a frame. amounts: what's lit of each kind. count: how many can have shadows. seconds: since the last time
+		void Choose(const math::Vector3d& eye, std::span<const GmxLampAmount> amounts, std::size_t count, double seconds);
 		/// The maps whose standing things have to be drawn, those without any first, this many at most
 		std::vector<std::size_t> StillToDraw(std::uint64_t frame, std::uint64_t world, std::size_t most) const;
 		void StillDrawn(std::size_t map, std::uint64_t frame, std::uint64_t world);
@@ -63,6 +63,12 @@ namespace gmx::client
 		math::Vector3d LightOf(unsigned lamp) const;
 		const GmxLampKind& KindOf(unsigned lamp) const;
 		const LightAbove::Lamps::Head& HeadOf(unsigned lamp) const;
+		static GmxLampAmount AmountOf(const GmxLamp& lamp, std::span<const GmxLampAmount> amounts) { return amounts.empty() ? GmxLampAmount{} : amounts[lamp.what & 0xFFFFu]; }
+		GmxLampAmount AmountOf(unsigned lamp, std::span<const GmxLampAmount> amounts) const { return AmountOf(lamps_->lamps[lamp], amounts); }
+		/// How far it is over the ground
+		float HighOf(unsigned lamp) const;
+		/// How far along the ground its light goes
+		float ReachOf(unsigned lamp) const;
 		/// Which way its front is, in radians
 		double FrontOf(unsigned lamp) const;
 

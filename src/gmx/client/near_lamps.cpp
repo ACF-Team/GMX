@@ -27,25 +27,36 @@ namespace gmx::client
 	math::Vector3d NearLamps::LightOf(unsigned lamp) const
 	{
 		const auto& at = lamps_->lamps[lamp];
-		return {at.x, at.y, at.foot + KindOf(lamp).high};
+		return {at.x, at.y, at.foot + HighOf(lamp)};
 	}
 
 	const GmxLampKind& NearLamps::KindOf(unsigned lamp) const
 	{
-		return lamps_->kinds[lamps_->lamps[lamp].what & 0xFFu];
+		return lamps_->kinds[lamps_->lamps[lamp].what & 0xFFFFu];
 	}
 
 	const LightAbove::Lamps::Head& NearLamps::HeadOf(unsigned lamp) const
 	{
-		return lamps_->heads[lamps_->lamps[lamp].what & 0xFFu];
+		return lamps_->heads[lamps_->headOf[lamps_->lamps[lamp].what & 0xFFFFu]];
+	}
+
+	float NearLamps::HighOf(unsigned lamp) const
+	{
+		return static_cast<float>(lamps_->lamps[lamp].more & 0xFFFFu) * 0.25f;
+	}
+
+	float NearLamps::ReachOf(unsigned lamp) const
+	{
+		const float end = KindOf(lamp).fadeTo, high = HighOf(lamp);
+		return std::sqrt(std::max(end * end - high * high, 0.0f));
 	}
 
 	double NearLamps::FrontOf(unsigned lamp) const
 	{
-		return static_cast<double>(lamps_->lamps[lamp].what >> 24) * 2.0 * std::numbers::pi / 256.0;
+		return static_cast<double>(lamps_->lamps[lamp].more >> 16) * 2.0 * std::numbers::pi / 65536.0;
 	}
 
-	void NearLamps::Choose(const math::Vector3d& eye, std::span<const float> amounts, std::size_t count, double seconds)
+	void NearLamps::Choose(const math::Vector3d& eye, std::span<const GmxLampAmount> amounts, std::size_t count, double seconds)
 	{
 		now_ += seconds;
 		struct Found
@@ -64,14 +75,15 @@ namespace gmx::client
 			{
 				const auto& lamp = lamps_->lamps[i];
 				// lamps.vert's
-				if (amounts.empty() || (static_cast<float>(lamp.what >> 8 & 0xFFFFu) + 0.5f) / 65536.0f >= amounts[lamp.what & 0xFFu])
+				const auto amount = AmountOf(lamp, amounts);
+				if ((static_cast<float>(lamp.what >> 16) + 0.5f) / 65536.0f >= amount.lit)
 					continue;
 				const auto& kind = KindOf(i);
 				const double away = math::Length(math::Vector3d{lamp.x, lamp.y, lamp.foot} - eye);
 				if (away >= Around)
 					continue;
 				// what it lights, as big as it's seen. Inside of that it's all round
-				const double from = away + kind.high, bright = 0.2126 * kind.light[0] + 0.7152 * kind.light[1] + 0.0722 * kind.light[2];
+				const double from = away + HighOf(i), bright = (0.2126 * kind.light[0] + 0.7152 * kind.light[1] + 0.0722 * kind.light[2]) * amount.bright;
 				double worth = bright * kind.flux / (from * from);
 				if (std::ranges::any_of(places_, [i](const Place& place) { return place.lamp == i && place.stays; }))
 					worth *= Better;
@@ -139,7 +151,7 @@ namespace gmx::client
 		for (std::size_t i = 0; i < Most; ++i)
 		{
 			const auto& place = places_[i];
-			if (place.lamp && place.still && frame >= place.moved + place.wait && seen(LightOf(*place.lamp), KindOf(*place.lamp).reach))
+			if (place.lamp && place.still && frame >= place.moved + place.wait && seen(LightOf(*place.lamp), ReachOf(*place.lamp)))
 				maps.push_back(i);
 		}
 		std::ranges::stable_sort(maps, std::ranges::greater{}, [&](std::size_t i) { return std::pair(CantWait(i), std::sqrt(places_[i].worth) * static_cast<double>(frame - places_[i].moved)); });

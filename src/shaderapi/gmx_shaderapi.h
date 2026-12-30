@@ -49,27 +49,37 @@ struct GmxGlowConstants
 	};
 };
 
-// Lamp posts of a kind, for the light they give what's under them
+// Lamps of a kind, for the light they give what's under them: light / (constant + linear d + quadratic d^2) on what faces them d away
 struct GmxLampKind
 {
-	float light[3];				// linear, on flat ground right under one
-	float high;					// from there to the lamp
-	float reach;				// how far along the ground
-	float flux;					// that light over all the ground it's on, 1 for light of 1, and what walls facing it get
-	float wallFlux;
-	float back;					// how much goes behind the post, of what goes to the front
+	float light[3];				// linear
+	float constant, linear, quadratic;
+	float cap;					// d at most, for that
+	float fadeFrom, fadeTo;		// how far off it begins to fade and is gone
+	float inner, outer;			// the cosines of a spot's angles, outer under -1 for one that shines all round
+	float exponent;				// how it falls in between
+	float ahead, down;			// which way a spot points: to the lamp's front, and down
+	float behind;				// how much goes behind it, of what goes to its front
+	float flux, wallFlux;		// for light of 1, all of it on flat ground, and what walls facing it get there
+	float most;					// how bright it gets on the ground
 };
 struct GmxLamp
 {
-	float x, y, foot;			// the ground under its lamp, in the world
-	unsigned int what;			// the kind, from the 8th bit its number, 0 to 65535, which are lit up to a share of, and from the
-								// 24th which way its front is, in 256ths of a turn
+	float x, y, foot;			// the ground under it, in the world
+	unsigned int what;			// the kind, and from the 16th bit its number, which are lit up to a share of
+	unsigned int more;			// how high it is over the ground in quarter units, and from the 16th bit which way its front is, in 65536ths of a turn
+};
+// What's lit of a kind, 0 to 1, and how bright those are, 1 for as bright as it says
+struct GmxLampAmount
+{
+	float lit, bright;
 };
 // Lamps one after the other that are in this square. All squares are as big
 struct GmxLampCell
 {
 	double low[2], high[2];
 	unsigned int first, count;
+	float reach;				// how far past the square their light goes
 };
 // A wall that glows, for the light it gives what's in front of it
 struct GmxGlowWall
@@ -111,14 +121,14 @@ struct GmxLightChange
 	double low[2], high[2];
 	int squares;
 };
-// A street lamp near the view with a shadow map, which looks straight down from its light. The map's x goes against the world's y
+// A lamp near the view with a shadow map, which looks straight down from its light. The map's x goes against the world's y
 // and its y against the world's x
 struct GmxLampShadow
 {
+	GmxLampKind kind;
 	double place[3];			// its light's
 	float high;					// from the ground to there
-	float bright;				// on the ground right under it
-	float reach, back;			// GmxLampKind's
+	float bright;				// GmxLampAmount's
 	float front[2];				// which way that is
 	float shows;				// how much of its shadows there are, 0 for one that has no map yet
 	float spread;				// the tangent of how far to the sides its map goes
@@ -132,7 +142,8 @@ struct GmxLampView
 	double eye[3];
 	double frame[3];			// where the draws' origin is
 	float unit;					// how high a unit is one ahead, over the view's height
-	float amount;				// how many are lit, 0 to 1, of the kind that has the most
+	float amount;				// how much of them is lit, 0 for none of any kind
+	bool streets;				// most of them stand along streets (SetStreet)
 	float glow;					// how strong the walls' light is
 	bool moves;					// the eye's place is the one to keep their light around
 };
@@ -539,11 +550,11 @@ public:
 	// gmx_glow_amount
 	virtual float GlowAmount() = 0;
 
-	// Render thread, in order with the drawing: the map's street lamps, a square's together and the squares by y and x. None with no count
+	// Render thread, in order with the drawing: the map's lamps, a square's together and the squares by y and x. None with no count
 	virtual void SetLampList( const GmxLampKind *kinds, int kindCount, const GmxLamp *lamps, int lampCount, const GmxLampCell *cells, int cellCount ) = 0;
 	// Render thread, in order with the drawing: the world's draws after it are lit by them, or not with null
 	virtual void SetLamps( const GmxLampView *view ) = 0;
-	// gmx_lamp_amount
+	// gmx_lamp_amount, of those that are on
 	virtual float LampAmount() = 0;
 	// Render thread, in order with the drawing: a shader of gmx.dll's own gets their light from this sampler until it's called with
 	// -1, looked up by a place in the frame, and w what it faces: each of the normal's from 0 to 255, x times 65536, y 256. Nothing
@@ -570,6 +581,7 @@ public:
 	virtual void SetLampShadows( const GmxLampShadow *lamps, int count ) = 0;
 	// gmx_lamp_shadows
 	virtual int LampShadows() = 0;
-	// Render thread, in order with the drawing: how many of each of SetLampList's kinds are lit, 0 to 1. All of them before it's called
-	virtual void SetLampAmounts( const float *amounts, int count ) = 0;
+	// Render thread, in order with the drawing: what's lit of each of SetLampList's kinds, and where the ones that changed are. All of
+	// them are before it's called
+	virtual void SetLampAmounts( const GmxLampAmount *amounts, int count, const GmxLightChange *changes, int changeCount ) = 0;
 };

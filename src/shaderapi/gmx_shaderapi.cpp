@@ -754,11 +754,11 @@ static ConVar gmx_glow_amount( "gmx_glow_amount", "1", 0, "How many of the windo
 
 static ConVar gmx_glow_light( "gmx_glow_light", "1", 0, "How bright the light of windows is on what's in front of them on GMX maps, 0 for none", true, 0.0f, true, 16.0f );
 
-static ConVar gmx_lamp_shadows( "gmx_lamp_shadows", "8", 0, "How many of the nearest street lamps on GMX maps throw shadows, 0 for none", true, 0.0f, true, (float)GMX_LAMP_SHADOWS );
+static ConVar gmx_lamp_shadows( "gmx_lamp_shadows", "8", 0, "How many of the nearest lamps on GMX maps throw shadows, 0 for none", true, 0.0f, true, (float)GMX_LAMP_SHADOWS );
 
-static ConVar gmx_lamp_heads( "gmx_lamp_heads", "1", 0, "Draw the lamps of street lamps on GMX maps" );
+static ConVar gmx_lamp_heads( "gmx_lamp_heads", "1", 0, "Draw the lamps of far lights on GMX maps" );
 
-static ConVar gmx_lamp_amount( "gmx_lamp_amount", "1", 0, "How many of the street lamps on GMX maps are lit, 0 to 1", true, 0.0f, true, 1.0f );
+static ConVar gmx_lamp_amount( "gmx_lamp_amount", "1", 0, "How many of the lamps that are on are lit on GMX maps, 0 to 1", true, 0.0f, true, 1.0f );
 
 static ConVar gmx_detail_distance( "gmx_detail_distance", "1", FCVAR_ARCHIVE,
 	"How far a GMX map's grass is drawn, times the map's own distance. 0 draws none", true, 0.0f, true, 4.0f );
@@ -913,10 +913,10 @@ public:
 			s_pDevice->SetLampShadows( lamps, count );
 	}
 
-	void SetLampAmounts( const float *amounts, int count ) override
+	void SetLampAmounts( const GmxLampAmount *amounts, int count, const GmxLightChange *changes, int changeCount ) override
 	{
 		if ( s_pDevice )
-			s_pDevice->SetLampAmounts( amounts, count );
+			s_pDevice->SetLampAmounts( amounts, count, changes, changeCount );
 	}
 
 	int LampShadows() override

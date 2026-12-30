@@ -13,6 +13,7 @@ add_library(gmx_fuzz_readers STATIC
 	${GMX_SOURCE}/gmx/partition/spatial_grid.cpp
 	${GMX_SOURCE}/gmx/platform/windows/process.cpp
 	${GMX_SOURCE}/gmx/world/keyvalue_text.cpp
+	${GMX_SOURCE}/gmx/world/lamp_light.cpp
 	${GMX_SOURCE}/gmx/world/pakfile.cpp
 	${GMX_SOURCE}/gmx/world/studio_model.cpp
 	${GMX_SOURCE}/gmx/world/vmt.cpp

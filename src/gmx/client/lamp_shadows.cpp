@@ -36,18 +36,18 @@ namespace gmx::client
 
 		SunCascade ViewFrom(const NearLamps& lamps, unsigned lamp, int side)
 		{
-			const auto& kind = lamps.KindOf(lamp);
+			const double high = lamps.HighOf(lamp);
 			SunCascade view;
 			view.origin = lamps.LightOf(lamp);
 			view.forward = {0.0, 0.0, -1.0};
 			float angles[3];
 			SunBasis(view.forward, angles, view.right, view.up);
-			view.spread = kind.reach * Reaches / kind.high;
-			view.zNear = std::min(Housing, kind.high * 0.25);
+			view.spread = lamps.ReachOf(lamp) * Reaches / high;
+			view.zNear = std::min(Housing, high * 0.25);
 			// the ground beside it can be lower
-			view.zFar = kind.high * 2.5;
+			view.zFar = high * 2.5;
 			view.resolution = side;
-			view.texel = 2.0 * view.spread * kind.high / side;
+			view.texel = 2.0 * view.spread * high / side;
 			return view;
 		}
 	}
@@ -80,11 +80,11 @@ namespace gmx::client
 		std::tie(depth_, device_) = MakeDepthTarget("_rt_gmx_lamps", side);
 		failed_ = !noColour_ || !device_;
 		if (failed_)
-			Log::Warning("street lamps throw no shadows: no depth texture to draw them into");
+			Log::Warning("lamps throw no shadows: no depth texture to draw them into");
 		return !failed_;
 	}
 
-	void LampShadows::Give()
+	void LampShadows::Give(std::span<const GmxLampAmount> amounts)
 	{
 		std::vector<GmxLampShadow> lamps(NearLamps::Most);
 		for (std::size_t i = 0; i < lamps.size(); ++i)
@@ -92,21 +92,20 @@ namespace gmx::client
 			const auto& place = near_.Places()[i];
 			if (!place.lamp)
 			{
-				lamps[i].high = lamps[i].reach = 1.0f;
+				lamps[i].high = lamps[i].kind.fadeTo = lamps[i].kind.constant = 1.0f;
 				continue;
 			}
-			const auto& kind = near_.KindOf(*place.lamp);
 			const auto view = ViewFrom(near_, *place.lamp, 1);
 			const double front = near_.FrontOf(*place.lamp);
-			lamps[i] = {{view.origin.x, view.origin.y, view.origin.z}, kind.high, 0.2126f * kind.light[0] + 0.7152f * kind.light[1] + 0.0722f * kind.light[2], kind.reach,
-				kind.back, {static_cast<float>(std::cos(front)), static_cast<float>(std::sin(front))}, place.shows, static_cast<float>(view.spread), static_cast<float>(view.zFar),
+			lamps[i] = {near_.KindOf(*place.lamp), {view.origin.x, view.origin.y, view.origin.z}, near_.HighOf(*place.lamp), near_.AmountOf(*place.lamp, amounts).bright,
+				{static_cast<float>(std::cos(front)), static_cast<float>(std::sin(front))}, place.shows, static_cast<float>(view.spread), static_cast<float>(view.zFar),
 				near_.HeadOf(*place.lamp).size};
 		}
 		given_ = true;
 		QueueOnRenderThread([lamps = std::move(lamps)] { HostNow().ShaderApi()->SetLampShadows(lamps.data(), static_cast<int>(lamps.size())); });
 	}
 
-	void LampShadows::Draw(const SunView& view, std::uint64_t world, std::span<const float> amounts, const LampPass& pass)
+	void LampShadows::Draw(const SunView& view, std::uint64_t world, std::span<const GmxLampAmount> amounts, const LampPass& pass)
 	{
 		auto* api = HostNow().ShaderApi();
 		const auto now = std::chrono::steady_clock::now();
@@ -165,6 +164,6 @@ namespace gmx::client
 			if (left_ > 0.0 || map == bare || near_.CantWait(map))
 				near_.MovesDrawn(map, frame_, draw(map, true));
 		}
-		Give();
+		Give(amounts);
 	}
 }

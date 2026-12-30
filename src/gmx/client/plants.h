@@ -26,7 +26,13 @@ namespace gmx::client
 		Plants& operator=(const Plants&) = delete;
 
 		/// What it's drawn with, under materials/. SetPlantDraws takes their places
-		const std::vector<std::string>& Materials() const { return materials_; }
+		struct Material
+		{
+			std::string name;
+			/// LIGHTS, those on what's drawn with it. The same material is there again for others
+			std::vector<std::uint32_t> lights;
+		};
+		const std::vector<Material>& Materials() const { return materials_; }
 
 		struct View
 		{
@@ -51,7 +57,7 @@ namespace gmx::client
 	private:
 		Plants();
 		std::shared_ptr<const level::Level> level_;
-		std::vector<std::string> materials_;
+		std::vector<Material> materials_;
 		/// The squares in video memory, by their place in Level::foliageCells
 		struct Held
 		{

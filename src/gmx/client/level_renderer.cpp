@@ -683,7 +683,9 @@ namespace gmx::client
 			std::unique_ptr<Plants> plants;
 			std::vector<SweepMaterial> plantMaterials;
 			float plantPixels = 1.0f;
-			/// The lamp posts' light and the glowing walls'. Null for a map without either
+			/// What's on of the map's lights. Null for a map without any
+			std::unique_ptr<LightSwitches> switches;
+			/// The lamps' light and the glowing walls'. Null for a map without either
 			std::unique_ptr<LightAbove> lightAbove;
 			std::unique_ptr<LampHeads> lampHeads;
 			std::unique_ptr<LampShadows> lampShadows;
@@ -3538,7 +3540,10 @@ namespace gmx::client
 			if (state.level)
 			{
 				graphics->plants = Plants::Of(state.level);
-				if (const auto lamps = std::make_shared<const LightAbove::Lamps>(LampsOf(*state.level)); !lamps->lamps.empty())
+				if (!level.lights.empty() && level.light.live)
+					graphics->switches = std::make_unique<LightSwitches>(level);
+				const auto lamps = std::make_shared<const LightAbove::Lamps>(graphics->switches ? LampsOf(level, *graphics->switches) : LightAbove::Lamps());
+				if (!lamps->lamps.empty())
 				{
 					graphics->lightAbove = std::make_unique<LightAbove>();
 					graphics->lightAbove->SetLamps(lamps);
@@ -3548,7 +3553,7 @@ namespace gmx::client
 			}
 			if (graphics->plants)
 			{
-				for (const auto& name : graphics->plants->Materials())
+				for (const auto& [name, lights] : graphics->plants->Materials())
 				{
 					auto& held = graphics->plantMaterials.emplace_back();
 					held.material = WorldMaterial(state, name);
@@ -3557,7 +3562,7 @@ namespace gmx::client
 					Virtual<void (*)(void*)>(held.material, layout.materialAddRefSlot)(held.material);
 					Virtual<int (*)(void*)>(held.material, layout.mappingWidthSlot)(held.material);
 					held.carrier = MakeMesh(*context, held.material, std::vector<Vertex>(3), {0, 1, 2});
-					// a street lamp's glass
+					// a lamp's glass
 					if (const auto vmt = LoadVmt("materials/" + name + ".vmt"))
 						held.glow = HoldGlow(state, graphics->glows, held.material, name, *vmt);
 				}
@@ -4169,6 +4174,18 @@ namespace gmx::client
 				if (look && look->proxies)
 					Virtual<void (*)(void*, void*, void*)>(*context, layout.bindSlot)(*context, look->material, nullptr);
 			}
+		}
+
+		void UpdateLights(State& state)
+		{
+			auto& graphics = *state.graphics;
+			if (!graphics.switches)
+				return;
+			auto& host = HostNow();
+			const auto now = host.Time();
+			graphics.switches->Update(now ? *now : std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(), [&](unsigned style) { return host.LightStyle(style); });
+			if (graphics.lightAbove)
+				graphics.lightAbove->Switch(graphics.switches->Amounts());
 		}
 
 		void UpdateGlowWalls(State& state)
@@ -4798,9 +4815,13 @@ namespace gmx::client
 					continue;
 				Virtual<void (*)(void*, void*, void*)>(c, layout.bindSlot)(c, held.material, nullptr);
 				BindLight(state, c, held.material, NoPage);
-				// they're lamps
-				const auto amounts = held.glow && graphics.lightAbove ? graphics.lightAbove->Amounts() : std::span<const float>();
-				const bool lit = std::ranges::any_of(amounts, [](float amount) { return amount > 0.0f; });
+				// a lamp's glass goes with its light
+				const auto& lights = graphics.plants->Materials()[b].lights;
+				const float all = HostNow().LampAmount();
+				const bool lit = lights.empty() || !graphics.switches || std::ranges::any_of(lights, [&](std::uint32_t light) {
+					const auto amount = graphics.switches->Amounts()[graphics.switches->Of(light)];
+					return all * amount.lit * amount.bright > 0.0f;
+				});
 				const Glowing glowing(held.glow, lit ? 1.0f : 0.0f);
 				if (QueueOnRenderThread([b] { HostNow().ShaderApi()->SetPlantDraws(static_cast<int>(b)); }))
 				{
@@ -5419,7 +5440,7 @@ namespace gmx::client
 		auto drawOver = [&] {
 			// water mirrors them too
 			if (state.graphics->lampHeads && !(flags & RefractionPass))
-				state.graphics->lampHeads->Draw(eye, frame, unit, state.graphics->lightAbove->Amounts(), visible);
+				state.graphics->lampHeads->Draw(eye, frame, unit, state.graphics->switches->Amounts(), visible);
 			if (waterView)
 				return;
 			{
@@ -5516,6 +5537,7 @@ namespace gmx::client
 			{
 				UpdateDrawn(state);
 				UpdateSweeps(state);
+				UpdateLights(state);
 				UpdateGlowWalls(state);
 			}
 			return;
@@ -5531,6 +5553,8 @@ namespace gmx::client
 		state.live.shownChunks.clear();
 		if (level)
 			Build(state, *level);
+		if (state.graphics)
+			UpdateLights(state);
 		state.firstDraw = state.graphics && level->light.Lit();
 	}
 
@@ -5589,6 +5613,12 @@ namespace gmx::client
 			auto& graphics = *state.graphics;
 			graphics.lampShadows->Draw(view, GroundMeshesMade() + LiveMeshChanges() + graphics.nearSweeps, graphics.lightAbove->Amounts(), pass);
 		}
+	}
+
+	std::optional<double> LightNamed(std::string_view name)
+	{
+		const auto& state = Current();
+		return state.graphics && state.graphics->switches ? state.graphics->switches->Named(name) : std::nullopt;
 	}
 
 	std::uint64_t GroundMeshesMade()

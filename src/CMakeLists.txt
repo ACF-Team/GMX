@@ -88,6 +88,7 @@ if(WIN32)
 		gmx/client/lamp_shadows.cpp
 		gmx/client/lamps.cpp
 		gmx/client/light_above.cpp
+		gmx/client/light_switches.cpp
 		gmx/client/near_lamps.cpp
 		gmx/client/plants.cpp
 		gmx/client/render_space.cpp
@@ -129,6 +130,7 @@ add_library(gmx STATIC
 	gmx/lua/coordinate_enums_patch.cpp
 	gmx/lua/editor_play.cpp
 	gmx/lua/gmx_table.cpp
+	gmx/lua/light_proxy.cpp
 	gmx/lua/light_sensor.cpp
 	gmx/lua/lua_calls_patch.cpp
 	gmx/lua/matrix_library.cpp

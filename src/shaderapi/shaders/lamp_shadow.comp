@@ -1,5 +1,5 @@
 #version 460
-// How far under a street lamp what it shines on first is, from its shadow map's depth. What stands still is drawn into one map and
+// How far under a lamp what it shines on first is, from its shadow map's depth. What stands still is drawn into one map and
 // what moves into another, and the nearer of the two counts
 
 layout( local_size_x = 8, local_size_y = 8 ) in;

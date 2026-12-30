@@ -2,7 +2,7 @@
 
 // The sun and the sky's light for the shaders gmx.dll compiles itself, a literal to put among theirs. SunRegisters gives
 // c16 on, and GmxShaderApi's SunForShaders s8 on, or s0 on of a vertex shader's with SUN_BY_VERTEX. That leaves the last
-// cascade out, which is for what's further away, for the street lamps' light
+// cascade out, which is for what's further away, for the lamps' light
 
 #include "shaderapi/gmx_shaderapi.h"
 
@@ -81,7 +81,7 @@ void SunCascade(int c, sampler2D map, float3 position, float3 normal, float faci
 	}
 }
 
-// The street lamps' light and the windows', IGmxShaderApi's LampsForShaders
+// The lamps' light and the windows', IGmxShaderApi's LampsForShaders
 float3 LampLight(float3 position, float3 normal)
 {
 	return tex2Dlod(lampLight, float4(position, dot(floor(saturate(normal * 0.5 + 0.5) * 255.0 + 0.5), float3(65536.0, 256.0, 1.0)))).rgb;

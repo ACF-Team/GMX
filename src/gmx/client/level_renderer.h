@@ -8,6 +8,7 @@
 #include <expected>
 #include <optional>
 #include <string>
+#include <string_view>
 
 // The world of a GMX map (level/level.h) drawn by GMX after the map's own world lists: the tiles' meshes merged into
 // static meshes, one for each material and lightmap page in a square of tiles, and the instances as static props
@@ -66,8 +67,11 @@ namespace gmx::client
 	/// Where the current map's light is on its lightmap pages. Null before its graphics are made. Main thread
 	const level::LightLayout* CurrentLightLayout();
 
-	/// The shadows of the street lamps near a main view, before it. Main thread
+	/// The shadows of the lamps near a main view, before it. Main thread
 	void DrawLampShadows(const SunView& view, const LampPass& pass);
+
+	/// How bright the map's lights of that name are, 1 for on. Nullopt when it has none. Main thread
+	std::optional<double> LightNamed(std::string_view name);
 
 	/// How many meshes of the ground were made since the map loaded, coarse ones giving way to finer. Main thread
 	std::uint64_t GroundMeshesMade();

@@ -31,7 +31,8 @@ namespace gmx::client
 		constexpr double AllDrawn = 131072.0;
 		/// Past this they're too faint to see
 		constexpr double Reach = 1572864.0;
-		constexpr std::size_t MostKinds = 32;
+		/// How many different ones there can be
+		constexpr std::size_t MostHeads = 64;
 
 		/// As the vertex shader takes it
 		struct Head
@@ -53,7 +54,7 @@ float4 terms : register(c6);
 // how wide and high a pixel is, the view being 2
 float4 screen : register(c7);
 // by kind: the light's colour, w how big it is. x how much of it shows from above, y its strength, z how many are lit
-float4 kinds[64] : register(c8);
+float4 kinds[128] : register(c8);
 
 struct VsOut
 {
@@ -226,15 +227,31 @@ float4 Ps(VsOut i) : COLOR
 	LampHeads::LampHeads(std::shared_ptr<const LightAbove::Lamps> lamps) : lamps_(std::move(lamps))
 	{
 		std::map<std::pair<long long, long long>, std::vector<unsigned>> squares;
+		// by head, its number among those that are drawn
+		headOf_.resize(lamps_->heads.size(), MostHeads);
+		for (std::size_t h = 0; h < headOf_.size(); ++h)
+		{
+			if (lamps_->heads[h].size <= 0.0f)
+				continue;
+			if (heads_.size() == MostHeads)
+			{
+				Log::Warning("lamp heads: only {} different ones are drawn", MostHeads);
+				break;
+			}
+			headOf_[h] = heads_.size();
+			heads_.push_back(lamps_->heads[h]);
+		}
 		for (unsigned i = 0; i < lamps_->lamps.size(); ++i)
 		{
 			const auto& lamp = lamps_->lamps[i];
+			if (HeadOf(lamp) == MostHeads)
+				continue;
 			squares[{static_cast<long long>(std::floor(lamp.y / SquareSize)), static_cast<long long>(std::floor(lamp.x / SquareSize))}].push_back(i);
 		}
 		for (auto& [at, members] : squares)
 		{
 			auto& square = squares_.emplace_back();
-			const auto numberOf = [&](unsigned i) { return static_cast<float>(lamps_->lamps[i].what >> 8 & 0xFFFFu) / 65536.0f; };
+			const auto numberOf = [&](unsigned i) { return static_cast<float>(lamps_->lamps[i].what >> 16) / 65536.0f; };
 			std::ranges::stable_sort(members, {}, numberOf);
 			square.lamps = std::move(members);
 			std::ranges::transform(square.lamps, std::back_inserter(square.numbers), numberOf);
@@ -242,7 +259,7 @@ float4 Ps(VsOut i) : COLOR
 			for (auto i : square.lamps)
 			{
 				const auto& lamp = lamps_->lamps[i];
-				const float top = lamp.foot + lamps_->kinds[lamp.what & 0xFFu].high;
+				const float top = TopOf(lamp);
 				low = std::min(low, top);
 				high = std::max(high, top);
 			}
@@ -250,6 +267,16 @@ float4 Ps(VsOut i) : COLOR
 			square.bounds = {{x, y, low - 64.0}, {x + SquareSize, y + SquareSize, high + 64.0}};
 			square.buffer = std::make_shared<Square::Buffer>();
 		}
+	}
+
+	std::size_t LampHeads::HeadOf(const GmxLamp& lamp) const
+	{
+		return headOf_[lamps_->headOf[lamp.what & 0xFFFFu]];
+	}
+
+	float LampHeads::TopOf(const GmxLamp& lamp)
+	{
+		return lamp.foot + static_cast<float>(lamp.more & 0xFFFFu) * 0.25f;
 	}
 
 	LampHeads::~LampHeads()
@@ -262,10 +289,13 @@ float4 Ps(VsOut i) : COLOR
 			free();
 	}
 
-	void LampHeads::Draw(const math::Vector3d& eye, const math::Vector3d& frame, float unit, std::span<const float> amounts,
+	void LampHeads::Draw(const math::Vector3d& eye, const math::Vector3d& frame, float unit, std::span<const GmxLampAmount> switches,
 		const std::function<bool(const partition::Bounds&)>& visible)
 	{
-		const float lit = amounts.empty() ? 0.0f : std::ranges::max(amounts);
+		const float all = HostNow().LampAmount();
+		float lit = 0.0f;
+		for (const auto& head : heads_)
+			lit = std::max(lit, switches[head.onSwitch].lit * all);
 		const auto viewProjection = CurrentViewProjection();
 		if (lit <= 0.0f || unit <= 0.0f || !HostNow().LampHeads() || !viewProjection)
 			return;
@@ -317,23 +347,22 @@ float4 Ps(VsOut i) : COLOR
 			for (std::size_t k = 0; k < square.lamps.size(); ++k)
 			{
 				const auto& lamp = lamps_->lamps[square.lamps[k]];
-				const auto kind = std::min<std::size_t>(lamp.what & 0xFFu, MostKinds - 1);
-				const float top = lamp.foot + lamps_->kinds[lamp.what & 0xFFu].high;
-				out.heads.push_back({{static_cast<float>(lamp.x - corner.x), static_cast<float>(lamp.y - corner.y), top}, static_cast<float>(kind) + square.numbers[k]});
+				out.heads.push_back({{static_cast<float>(lamp.x - corner.x), static_cast<float>(lamp.y - corner.y), TopOf(lamp)}, static_cast<float>(HeadOf(lamp)) + square.numbers[k]});
 			}
 		}
 		if (drawn.empty())
 			return;
-		std::array<float, MostKinds * 8> kinds{};
-		for (std::size_t k = 0; k < std::min(lamps_->heads.size(), MostKinds); ++k)
+		std::array<float, MostHeads * 8> kinds{};
+		for (std::size_t k = 0; k < heads_.size(); ++k)
 		{
-			const auto& head = lamps_->heads[k];
+			const auto& head = heads_[k];
+			const auto amount = switches[head.onSwitch];
 			std::copy_n(head.colour, 3, &kinds[k * 8]);
 			kinds[k * 8 + 3] = head.size;
 			kinds[k * 8 + 4] = head.above;
 			// an eye takes what's far brighter than the rest for less than it is
-			kinds[k * 8 + 5] = std::sqrt(head.strength);
-			kinds[k * 8 + 6] = amounts[k];
+			kinds[k * 8 + 5] = std::sqrt(head.strength * amount.bright);
+			kinds[k * 8 + 6] = amount.lit * all;
 		}
 		const auto eyeInFrame = (eye - frame).ToFloat();
 		OnRenderThread([drawn = std::move(drawn), kinds, viewProjection = *viewProjection, fog = ViewFogConstants(), eyeInFrame, unit](IDirect3DDevice9& device) {
@@ -354,7 +383,7 @@ float4 Ps(VsOut i) : COLOR
 			device.SetVertexShaderConstantF(6, terms, 1);
 			const float screen[4] = {2.0f / static_cast<float>(view.Width), 2.0f / static_cast<float>(view.Height), 0.0f, 0.0f};
 			device.SetVertexShaderConstantF(7, screen, 1);
-			device.SetVertexShaderConstantF(8, kinds.data(), static_cast<UINT>(MostKinds * 2));
+			device.SetVertexShaderConstantF(8, kinds.data(), static_cast<UINT>(MostHeads * 2));
 			device.SetPixelShaderConstantF(2, fog.data(), 3);
 			device.SetRenderState(D3DRS_ZENABLE, D3DZB_TRUE);
 			device.SetRenderState(D3DRS_ZWRITEENABLE, FALSE);

@@ -17,6 +17,8 @@
 //	                      around it, on borders of 4 texels where the texture is DXT5. Without an alpha it's all one window
 //	"$selfillumtint"      "[r g b]" or "{r g b}", what the mask's colours are multiplied by, white by default
 //	"$gmx_glow"           how bright, 1 (the default) for the mask's own colours. More is brighter
+//	"$gmx_glowfar"        how much of that is left once a building's too far off for windows and only a box: 1 (the default) for
+//	                      as much light as its windows gave, 0 for none
 //	"$gmx_glowlight"      how far its light reaches, in units. 0 (the default) for one that gives off none
 //	"$gmx_glowgroup"      the name it's switched by. Without one it's always on
 // The mask's mips have to be made in linear light, or it's darker from afar than from near.
@@ -31,6 +33,7 @@ namespace gmx::world
 		std::string mask;
 		std::array<float, 3> tint{1.0f, 1.0f, 1.0f};
 		float brightness = 1.0f;
+		float farShare = 1.0f;
 		float light = 0.0f;
 		std::string group;
 	};

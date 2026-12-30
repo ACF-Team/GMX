@@ -2960,7 +2960,7 @@ namespace gmx::client
 			for (std::size_t k = 1; k < looks.size(); ++k)
 			{
 				for (std::size_t i = 0; i < 3; ++i)
-					out.farGlow[k][i] = looks[k]->mask.mean[i] * looks[k]->keys.tint[i] * looks[k]->keys.brightness * GlowAmount(looks[k]->keys);
+					out.farGlow[k][i] = looks[k]->mask.mean[i] * looks[k]->keys.tint[i] * looks[k]->keys.brightness * looks[k]->keys.farShare * GlowAmount(looks[k]->keys);
 			}
 			return out;
 		}

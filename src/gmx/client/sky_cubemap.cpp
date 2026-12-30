@@ -190,6 +190,11 @@ namespace gmx::client
 		state.texture = texture;
 	}
 
+	void* CurrentSkyCubemap()
+	{
+		return Current().texture;
+	}
+
 	std::expected<void, std::string> SkyCubemapPatch::Apply(const ModuleImage& image)
 	{
 		auto& state = Current();

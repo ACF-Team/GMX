@@ -1,10 +1,13 @@
 #include "gmx/client/water.h"
 
+#include "gmx/client/air.h"
 #include "gmx/client/draw_host.h"
 #include "gmx/client/render_space.h"
 #include "gmx/client/render_thread.h"
 #include "gmx/client/water_sites.h"
+#include "gmx/level/level.h"
 #include "gmx/log.h"
+#include "gmx/world/keyvalue_text.h"
 #include "shaderapi/gmx_shaderapi.h"
 
 #include <algorithm>
@@ -38,6 +41,7 @@ namespace gmx::client
 		{
 			bool known = true;
 			int findVar = 0;
+			int findMaterial = 0;
 			int mappingWidth = 0;
 			int varFloat = 0;
 			int varVector = 0;
@@ -64,6 +68,7 @@ namespace gmx::client
 					}
 				};
 				take(read.findVar, sites::FindVarSlot);
+				take(read.findMaterial, sites::FindMaterialSlot);
 				take(read.mappingWidth, sites::MappingWidthSlot);
 				take(read.varFloat, sites::VarFloatSlot);
 				take(read.varVector, sites::VarVectorSlot);
@@ -108,6 +113,9 @@ namespace gmx::client
 			/// By name, ITextures a material names in a key the game's shader doesn't know. Null for one that isn't there
 			std::map<std::string, void*, std::less<>> textures;
 			std::map<std::string, Shader, std::less<>> shaders;
+			/// The map's sky's front, for the level it's of
+			std::weak_ptr<const level::Level> skyLevel;
+			void* sky = nullptr;
 		};
 
 		State& Current()
@@ -269,7 +277,7 @@ namespace gmx::client
 			look.textures[GMX_WATER_NORMALS] = keys.Texture("$normalmap", static_cast<int>(keys.Number("$bumpframe").value_or(0.0f)));
 			look.textures[GMX_WATER_MORE_NORMALS] = keys.Texture("$gmx_normalmap2");
 			look.textures[GMX_WATER_FOAM] = keys.Texture("$gmx_foamtexture");
-			if (const auto shader = keys.Text("$gmx_watershader"); !shader.empty())
+			if (const auto shader = keys.Text("$gmx_watershader"); !shader.empty() && HostNow().ShaderApi()->WaterShaders())
 			{
 				look.shader = ShaderNamed(shader);
 				constexpr std::array Textures{"$basetexture", "$texture1", "$texture2", "$texture3"}, Read{"$linearread_basetexture", "$linearread_texture1", "$linearread_texture2", "$linearread_texture3"};
@@ -292,6 +300,43 @@ namespace gmx::client
 			if (MirrorsExactly(material))
 				look.textures[GMX_WATER_MIRROR] = Keys::HandleOf(Keys::Named("_rt_WaterReflection"));
 			return look;
+		}
+
+		/// The sky of a map without an atmosphere, as it is now
+		void PutSky(GmxWater& water)
+		{
+			auto& state = Current();
+			const auto level = HostNow().Level();
+			if (level != state.skyLevel.lock())
+			{
+				state.skyLevel = level;
+				state.sky = nullptr;
+				std::string name;
+				for (const auto& entity : level ? world::ParseKeyValueBlocks(level->entities) : std::vector<world::KeyValues>{})
+				{
+					if (entity.Get("classname") == "worldspawn")
+						name = std::string(entity.Get("skyname").value_or(""));
+				}
+				auto* materials = HostNow().Materials();
+				if (materials && !name.empty())
+					state.sky = Virtual<void* (*)(void*, const char*, const char*, bool, const char*)>(materials, KnownSlots().findMaterial)(materials, ("skybox/" + name + "ft").c_str(), "SkyBox textures", false, nullptr);
+			}
+			if (state.sky)
+			{
+				const Keys keys(state.sky);
+				const auto top = keys.Three("$topcolor"), bottom = keys.Three("$bottomcolor"), dusk = keys.Three("$duskcolor"), toSun = keys.Three("$sunnormal"), sun = keys.Three("$suncolor");
+				const std::array rows{top, bottom, dusk, toSun, sun};
+				constexpr std::array Numbers{"$fadebias", "$hdrscale", "$duskscale", "$duskintensity", "$sunsize"};
+				water.painted = top && bottom;
+				for (std::size_t r = 0; r < rows.size() && water.painted; ++r)
+				{
+					const auto row = rows[r].value_or(std::array{0.0f, 0.0f, 0.0f});
+					std::copy(row.begin(), row.end(), water.paint[r]);
+					water.paint[r][3] = keys.Number(Numbers[r]).value_or(1.0f);
+				}
+			}
+			if (!water.painted)
+				water.skyCubemap = Keys::HandleOf(HostNow().SkyCubemap());
 		}
 
 		/// Water goes on moving in a picture that stands still
@@ -363,8 +408,19 @@ namespace gmx::client
 		}
 		// the ones further down are behind the others
 		std::ranges::stable_sort(drawn.squares, [](const GmxWaterSquare& a, const GmxWaterSquare& b) { return a.height != b.height ? a.height < b.height : a.look < b.look; });
-		return QueueOnRenderThread([api, drawn = std::move(drawn), frame, time = Now(), view = *view, projection = *projection, scale = ToneMappingScale()] {
-			const GmxWater all{drawn.looks.data(), static_cast<int>(drawn.looks.size()), drawn.squares.data(), static_cast<int>(drawn.squares.size()), {frame.x, frame.y, frame.z}, time, api->WaterQuality() > 1};
+		GmxWater all{};
+		if (!HasAir())
+			PutSky(all);
+		return QueueOnRenderThread([api, all, drawn = std::move(drawn), frame, time = Now(), view = *view, projection = *projection, scale = ToneMappingScale()]() mutable {
+			all.looks = drawn.looks.data();
+			all.lookCount = static_cast<int>(drawn.looks.size());
+			all.squares = drawn.squares.data();
+			all.squareCount = static_cast<int>(drawn.squares.size());
+			for (std::size_t i = 0; i < 3; ++i)
+				all.origin[i] = frame[i];
+			all.time = time;
+			all.mirrorsScreen = api->WaterQuality() > 1;
+			all.shaders = api->WaterShaders();
 			api->DrawWater(all, view.data(), projection.data(), scale);
 		});
 	}

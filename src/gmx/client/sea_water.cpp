@@ -53,8 +53,9 @@ namespace gmx::client
 			// IMaterialSystem: FindMaterial(name, group, complain, prefix), GetRenderContext
 			int findMaterial = 0;
 			int getRenderContext = 0;
-			// IMaterial::AddRef
+			// IMaterial: AddRef, GetMappingWidth
 			int materialAddRef = 0;
+			int mappingWidth = 0;
 			// IMatRenderContext
 			int beginRender = 0;
 			int endRender = 0;
@@ -79,6 +80,7 @@ namespace gmx::client
 			take(slots.findMaterial, sites::FindMaterialSlot);
 			take(slots.getRenderContext, sites::GetRenderContextSlot);
 			take(slots.materialAddRef, sites::MaterialAddRefSlot);
+			take(slots.mappingWidth, sites::MappingWidthSlot);
 			take(slots.beginRender, sites::BeginRenderSlot);
 			take(slots.endRender, sites::EndRenderSlot);
 			take(slots.fogMode, sites::FogModeSlot);
@@ -152,6 +154,9 @@ namespace gmx::client
 				// drawn without the engine's help from over it, but for a mirror
 				void* mirror = MirrorsExactly(top) && SeaMaybeInView(eye, Frame()) ? Material(MirrorMaterial, "Other textures").material : nullptr;
 				Current().onlyMirrored = mirror != nullptr;
+				// a material the engine hasn't used has no textures until it's asked for something they decide
+				if (mirror)
+					Virtual<int (*)(void*)>(mirror, Current().slots.mappingWidth)(mirror);
 				// the eye is always near enough to it
 				out = {water->id, false, 0.0f, static_cast<float>(water->height), mirror};
 				return mirror != nullptr;

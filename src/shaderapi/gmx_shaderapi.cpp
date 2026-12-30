@@ -915,9 +915,14 @@ public:
 		return gmx_water_quality.GetInt();
 	}
 
+	bool WaterShaders() override
+	{
+		return gmx_water_shaders.GetBool();
+	}
+
 	int MakeWaterShader( const char *name, const char *text ) override
 	{
-		return gmx_water_shaders.GetBool() ? WaterShaderNumber( name, text ) : 0;
+		return WaterShaderNumber( name, text );
 	}
 
 	void DrawWater( const GmxWater &water, const float *view, const float *projection, float scale ) override

@@ -216,6 +216,7 @@ bool CVkDevice::Init( CVkAdapters *pAdapters, UINT adapter, HWND hWnd, D3DPRESEN
 	feats.features.shaderClipDistance = avail.shaderClipDistance;
 	feats.features.independentBlend = avail.independentBlend;
 	feats.features.depthClamp = avail.depthClamp;
+	m_bDepthClamp = avail.depthClamp;
 	feats.features.largePoints = avail.largePoints;
 	// d3d9 counts exact samples
 	feats.features.occlusionQueryPrecise = avail.occlusionQueryPrecise;

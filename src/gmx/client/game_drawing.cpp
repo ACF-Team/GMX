@@ -6,6 +6,7 @@
 #include "gmx/client/frame_requests.h"
 #include "gmx/client/game_drawing_sites.h"
 #include "gmx/client/level_renderer.h"
+#include "gmx/client/sky_cubemap.h"
 #include "gmx/client/sun_shadows_patch.h"
 #include "gmx/client/world_effects_patch.h"
 #include "gmx/engine/client_view_patch.h"
@@ -70,6 +71,7 @@ namespace gmx::client
 			const ShadowInfo* ShadowInfoOf(std::uint16_t handle) override { return client::ShadowInfoOf(handle); }
 			bool SetFlashlight(std::uint16_t handle) override { return SetFlashlightRenderState(handle); }
 			std::vector<WorldLight> Lights() override { return ActiveWorldLights(); }
+			void* SkyCubemap() override { return CurrentSkyCubemap(); }
 
 			/// mat_fullbright and its SetValue(int), as the engine sets it for an unlit level
 			void* fullbright = nullptr;

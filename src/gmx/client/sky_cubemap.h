@@ -10,6 +10,8 @@ namespace gmx::client
 {
 	/// The map's own from here on, or the engine's. Before each frame, main thread
 	void UseSkyCubemap();
+	/// Its ITexture, null for the engine's
+	void* CurrentSkyCubemap();
 
 	class SkyCubemapPatch final : public Patch
 	{

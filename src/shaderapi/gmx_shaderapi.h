@@ -357,6 +357,11 @@ struct GmxWater
 	double origin[3];			// the view's matrix has it there in the world
 	double time;				// in seconds
 	bool mirrorsScreen;			// or the sky alone
+	bool shaders;				// artists' own, or the usual look for all
+	// the sky where there's no atmosphere: one painted with env_skypaint, g_sky's constants, or a cubemap's handle, 0 for neither
+	bool painted;
+	float paint[5][4];			// top and fade bias, bottom and HDR scale, dusk and its scale, the way to the sun and the dusk's intensity, the sun and its size
+	long long skyCubemap;
 };
 
 class IGmxShaderApi
@@ -486,6 +491,8 @@ public:
 
 	// gmx_water_quality, the player's choice: 0 the game's own, 1 it mirrors the sky alone, 2 and what's on the screen
 	virtual int WaterQuality() = 0;
+	// gmx_water_shaders
+	virtual bool WaterShaders() = 0;
 	// Main thread: an artist's own look for water from its text, name is what errors call it. The same number for the same text.
 	// It's compiled aside, and until that's done, or when it can't be, water has the usual look. What's wrong with it goes to
 	// the console

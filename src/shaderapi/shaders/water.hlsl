@@ -53,7 +53,7 @@ float4 Usual( Water w );
 [[vk::binding( 17 )]] Texture2D texture2;
 [[vk::binding( 18 )]] Texture2D texture3;
 static float4 c0, c1, c2, c3;
-[[vk::binding( 25 )]] SamplerState wrapped;
+[[vk::binding( 26 )]] SamplerState wrapped;
 
 float4 tex2D( Texture2D from, float2 at ) { return from.Sample( wrapped, at ); }
 float4 tex2Dlod( Texture2D from, float4 at ) { return from.SampleLevel( wrapped, at.xy, at.w ); }
@@ -89,7 +89,9 @@ struct SunAt
 	float4 view_ground[3];	// two ways along flat water and up from it, w where the eye is in the frame
 	float4 view_surface;	// x how high the water is over the eye
 	float4 view_depthRow;
-	float4 view_quality;	// x how many steps the way to what it mirrors on the screen is gone in at most, 0 for none, y what the engine's mirror is to be multiplied by
+	float4 view_quality;	// x how many steps the way to what it mirrors on the screen is gone in at most, 0 for none, y what the engine's mirror is to be multiplied by,
+							// z where the sky's from without an atmosphere, 1 a cubemap and 2 painted, w what a cubemap is to be multiplied by
+	float4 view_paint[5];	// g_sky_ps2x.slang's
 	float4 view_air, view_airPixel, view_airRay, view_airVolume;	// vkdxso.h's DxsoState_t's
 	float4 view_airShell[2], view_airLand[2], view_airSky[3], view_airWorld[3];
 	float4 view_bend[5];
@@ -110,6 +112,7 @@ struct SunAt
 	int4 water_has;			// what of its textures there is
 	float4 water_numbers[4];	// $c0_x to $c3_w
 	float4 water_places;	// which of the ground's squares, SQUARE wide, the view's origin is in, and where in it
+	float4 water_patches;	// where it is in the patches of the two largest ripples
 };
 
 #ifdef VERTEX
@@ -158,7 +161,7 @@ Out main( uint vertex : SV_VertexID, [[vk::location( 0 )]] float4 square : TEXCO
 // Foam, once, and it repeats: threads of it around holes of a few sizes. There's foam where it's over a number, less the higher
 // that is. g is a slow noise for how much there is
 
-[[vk::binding( 23 )]] [[spv::format_rgba8]] RWTexture2D<float4> foamMade;
+[[vk::binding( 24 )]] [[spv::format_rgba8]] RWTexture2D<float4> foamMade;
 
 float2 Random( int2 cell, int cells, uint seed )
 {
@@ -253,15 +256,16 @@ void main( uint3 at : SV_DispatchThreadID )
 [[vk::binding( 11 )]] Texture2D normals;
 [[vk::binding( 12 )]] Texture2D moreNormals;
 [[vk::binding( 13 )]] Texture2D foams;
+[[vk::binding( 19 )]] TextureCube skyCube;
 [[vk::binding( 14 )]] Texture2D mirrorView;		// the engine's, upside down
 // Half as big: what's drawn over the water times how much of it there is where that isn't the sky, w that much, and the nearest of it
-[[vk::binding( 19 )]] Texture2D mirror;
-[[vk::binding( 20 )]] Texture2D<float> mirrorNearness;
+[[vk::binding( 20 )]] Texture2D mirror;
+[[vk::binding( 21 )]] Texture2D<float> mirrorNearness;
 // And all that isn't the sky, the same way
-[[vk::binding( 21 )]] Texture2D soft;
-[[vk::binding( 26 )]] SamplerState clamped;
-[[vk::binding( 27 )]] SamplerState aroundOnce;
-[[vk::binding( 28 )]] SamplerComparisonState compared;
+[[vk::binding( 22 )]] Texture2D soft;
+[[vk::binding( 27 )]] SamplerState clamped;
+[[vk::binding( 28 )]] SamplerState aroundOnce;
+[[vk::binding( 29 )]] SamplerComparisonState compared;
 
 static const float PI = 3.14159265;
 // How wide a unit of water blurs what's under it
@@ -295,7 +299,7 @@ float2 WayAhead( float2 pixel )
 
 #ifdef MIRROR_LESS
 
-[[vk::binding( 22 )]] [[spv::format_r32f]] RWTexture2D<float> mirrorNearnessMade;
+[[vk::binding( 23 )]] [[spv::format_r32f]] RWTexture2D<float> mirrorNearnessMade;
 
 // The nearest of four, and of what's left over at an odd edge
 [numthreads( 8, 8, 1 )]
@@ -318,9 +322,9 @@ void main( uint3 at : SV_DispatchThreadID )
 
 #elif defined( MIRROR )
 
-[[vk::binding( 22 )]] [[spv::format_r32f]] RWTexture2D<float> mirrorNearnessMade;
-[[vk::binding( 23 )]] [[spv::format_rgba16f]] RWTexture2D<float4> mirrorMade;
-[[vk::binding( 24 )]] [[spv::format_rgba16f]] RWTexture2D<float4> softMade;
+[[vk::binding( 23 )]] [[spv::format_r32f]] RWTexture2D<float> mirrorNearnessMade;
+[[vk::binding( 24 )]] [[spv::format_rgba16f]] RWTexture2D<float4> mirrorMade;
+[[vk::binding( 25 )]] [[spv::format_rgba16f]] RWTexture2D<float4> softMade;
 
 [numthreads( 8, 8, 1 )]
 void main( uint3 at : SV_DispatchThreadID )
@@ -335,9 +339,15 @@ void main( uint3 at : SV_DispatchThreadID )
 	{
 		const int2 pixel = int2( at.xy ) * 2 + int2( i % 2, i / 2 );
 		const float nearness = NearnessAt( pixel + int2( view_port.xy ), 0 );
-		if ( nearness <= 0.0 )
+		// without an atmosphere there's no other place that has the sky as it's drawn
+		if ( nearness <= 0.0 && view_airVolume.y > 0.0 )
 			continue;
 		const float4 color = float4( behind.Load( int3( min( pixel, int2( view_port.zw ) - 1 ), 0 ) ).rgb, 1.0 );
+		if ( nearness <= 0.0 )
+		{
+			sum += color;
+			continue;
+		}
 		all_ += color;
 		const float2 way = WayAhead( float2( pixel ) + view_port.xy + 0.5 );
 		const float3 place = ( view_across.xyz * way.x + view_up.xyz * way.y + view_ahead.xyz ) / nearness;
@@ -544,6 +554,25 @@ struct Ripples
 static const float STEEP[4] = { 1.8, 1.9, 1.7, 1.3 };
 static const float SPREAD = 0.03;
 
+// How wide a patch is, of the texture
+static const float PATCH = 0.7;
+
+float Random( float2 cell )
+{
+	cell -= 256.0 * floor( cell / 256.0 );
+	return frac( 52.9829189 * frac( dot( cell, float2( 0.06711056, 0.00583715 ) ) ) );
+}
+
+// A texture moved by another way in each patch of it, so its repeating doesn't show from high up: I. Quilez, Texture Repetition
+float3 Unlike( Texture2D from, float2 at, float2 patch )
+{
+	const float2 cell = floor( patch ), f = smoothstep( 0.0, 1.0, patch - cell );
+	const float noise = lerp( lerp( Random( cell ), Random( cell + float2( 1, 0 ) ), f.x ), lerp( Random( cell + float2( 0, 1 ) ), Random( cell + float2( 1, 1 ) ), f.x ), f.y ) * 8.0;
+	const float which = floor( noise ), between = smoothstep( 0.2, 0.8, noise - which );
+	const float2 x = ddx( at ), y = ddy( at );
+	return lerp( from.SampleGrad( wrapped, at + sin( float2( 3.0, 7.0 ) * which ), x, y ).xyz, from.SampleGrad( wrapped, at + sin( float2( 3.0, 7.0 ) * ( which + 1.0 ) ), x, y ).xyz, between );
+}
+
 Ripples RipplesAt( float2 place, float away, float grazing )
 {
 	Ripples r;
@@ -564,10 +593,11 @@ Ripples RipplesAt( float2 place, float away, float grazing )
 		if ( share <= 0.0 )
 			continue;
 		float3 n;
+		const float2 its = at * PATCH + ( i == 2 ? water_patches.xy : water_patches.zw );
 		if ( i % 2 == 1 && water_has.y != 0 )
-			n = moreNormals.Sample( wrapped, at + w.zw ).xyz;
+			n = i < 2 ? moreNormals.Sample( wrapped, at + w.zw ).xyz : Unlike( moreNormals, at + w.zw, its );
 		else
-			n = normals.Sample( wrapped, at + w.zw ).xyz;
+			n = i < 2 ? normals.Sample( wrapped, at + w.zw ).xyz : Unlike( normals, at + w.zw, its );
 		n = n * 2.0 - 1.0;
 		// turned back
 		const float2 s = n.xy / max( n.z, 0.2 );
@@ -600,9 +630,17 @@ float FoamAt( float2 place, float deep )
 //-----------------------------------------------------------------------------
 float3 SkyAt( float3 way )
 {
-	if ( !HasAir() )
-		return lerp( float3( 0.45, 0.58, 0.72 ), float3( 0.16, 0.3, 0.55 ), saturate( dot( way, view_ground[2].xyz ) ) );
-	return AirAround( dot( view_airWorld[0].xyz, way ), dot( view_airWorld[1].xyz, way ), max( dot( view_airWorld[2].xyz, way ), 0.01 ) );
+	const float up = max( dot( way, view_ground[2].xyz ), 0.01 );
+	if ( HasAir() )
+		return AirAround( dot( view_airWorld[0].xyz, way ), dot( view_airWorld[1].xyz, way ), max( dot( view_airWorld[2].xyz, way ), 0.01 ) );
+	if ( view_quality.z == 1.0 )
+		return skyCube.SampleLevel( clamped, way, 0.0 ).rgb * view_quality.w;
+	if ( view_quality.z == 0.0 )
+		return lerp( float3( 0.45, 0.58, 0.72 ), float3( 0.16, 0.3, 0.55 ), up );
+	const float toSun = dot( view_paint[3].xyz, view_paint[3].xyz ) > 1e-6 ? max( dot( normalize( view_paint[3].xyz ), way ), 0.0 ) : 0.0;
+	const float dusk = ( ( 1.0 - up ) * 8.0 + toSun ) / 9.0, share = pow( max( dusk, 0.0 ), 10.0 - 5.0 * view_paint[2].w ) * view_paint[3].w;
+	const float3 color = lerp( view_paint[1].rgb, view_paint[0].rgb, pow( up, view_paint[0].w ) );
+	return max( color * ( 1.0 - 0.5 * share ) + view_paint[2].rgb * share, 0.0 ) * view_paint[1].w;
 }
 
 // How far along the way from start to stop, both pixels, the screen has something. Nearness goes evenly from one to the other's.
@@ -655,6 +693,9 @@ float4 ScreenAt( float3 from, float3 way, float rough )
 	const float most = saturate( min( edges.x, edges.y ) );
 	float past;
 	const float hit = Along( start, stop, nearStart, nearStop, most, past );
+	// into a sky that's on the screen
+	if ( hit < 0.0 && !HasAir() )
+		past = most >= 1.0 && nearStop == 0.0 ? 1.0 : 0.0;
 	if ( hit < 0.0 && past <= 0.0 )
 		return 0.0;
 	const float s = hit < 0.0 ? past : hit, ray = 1.0 / max( lerp( nearStart, nearStop, s ), 1e-7 );

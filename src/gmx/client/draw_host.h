@@ -69,6 +69,9 @@ namespace gmx::client
 		/// Puts a flashlight on the render context. False when it can't
 		virtual bool SetFlashlight(std::uint16_t) { return false; }
 		virtual std::vector<WorldLight> Lights() { return {}; }
+
+		/// The map's sky as a cubemap, an ITexture. Null without one
+		virtual void* SkyCubemap() { return nullptr; }
 	};
 
 	/// Before anything's drawn or a level's loaded. It stays the caller's

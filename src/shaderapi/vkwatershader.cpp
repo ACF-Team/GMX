@@ -108,7 +108,7 @@ void WaterShaderSay()
 // Whether all it reads is what the water's layout has. A number outside of a function that isn't static would be read from nowhere
 static bool ReadsKnown( const std::vector<uint32_t> &code )
 {
-	enum { OP_DECORATE = 71, OP_VARIABLE = 59, BINDING = 33, UNIFORM_CONSTANT = 0, UNIFORM = 2, PUSH_CONSTANT = 9, STORAGE_BUFFER = 12, MATERIAL = 1, SAMPLED = 21, SAMPLERS = 25, LAST = 28 };
+	enum { OP_DECORATE = 71, OP_VARIABLE = 59, BINDING = 33, UNIFORM_CONSTANT = 0, UNIFORM = 2, PUSH_CONSTANT = 9, STORAGE_BUFFER = 12, MATERIAL = 1, SAMPLED = 22, SAMPLERS = 26, LAST = 29 };
 	std::vector<std::pair<uint32_t, uint32_t>> bindings;
 	uint32_t used = 0;
 	for ( size_t i = 5; i < code.size() && ( code[i] >> 16 ); i += code[i] >> 16 )

@@ -14,6 +14,7 @@ struct WaterView_t
 	float surface[4];
 	float depthRow[4];
 	float quality[4];
+	float paint[5][4];
 	float air[4], airPixel[4], airRay[4], airVolume[4], airShell[2][4], airLand[2][4], airSky[3][4], airWorld[3][4];
 	float bend[5][4];
 	GmxSun_t sun;
@@ -28,6 +29,7 @@ struct WaterMaterial_t
 	int has[4];
 	float constants[4][4];
 	float places[4];
+	float patches[4];
 };
 
 // A corner of a square of it

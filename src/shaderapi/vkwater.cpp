@@ -595,6 +595,13 @@ void CVkDevice::DrawWater( const GmxWater &water, const float *pView, const floa
 		pOffset[3] = water.draws[i].otherRise;
 		pOffset[4] = water.draws[i].flow;
 	}
+	const VkDeviceSize nCommand = sizeof( VkDrawIndexedIndirectCommand );
+	const UploadSlice_t commands = m_bCullFeatures && water.drawCount ? Upload( nCommand * water.drawCount, 16 ) : UploadSlice_t{};
+	for ( int i = 0; commands.ptr && i < water.drawCount; i++ )
+	{
+		const GmxWaterDraw &d = water.draws[i];
+		( (VkDrawIndexedIndirectCommand *)commands.ptr )[i] = { d.indexCount, 1, d.firstIndex, d.vertexOffset, (uint32_t)i };
+	}
 	const double origin[3] = { water.origin[0] + eye[0], water.origin[1] + eye[1], water.origin[2] + eye[2] };
 	CUtlVector<UploadSlice_t> materials;
 	CUtlVector<CVkTexture *> textures;
@@ -717,7 +724,7 @@ void CVkDevice::DrawWater( const GmxWater &water, const float *pView, const floa
 		}
 		nLook = -1;
 		int nBlock = -1, nWide = -1, nSides = -1;
-		for ( int i = 0; i < water.drawCount; i++ )
+		for ( int i = 0; i < water.drawCount; )
 		{
 			const GmxWaterDraw &d = water.draws[i];
 			if ( d.look != nLook )
@@ -731,7 +738,15 @@ void CVkDevice::DrawWater( const GmxWater &water, const float *pView, const floa
 			}
 			if ( (int)d.bothSides != nSides )
 				vkCmdSetCullMode( cmd, ( nSides = d.bothSides ) ? VK_CULL_MODE_NONE : VK_CULL_MODE_BACK_BIT );
-			vkCmdDrawIndexed( cmd, d.indexCount, 1, d.firstIndex, d.vertexOffset, i );
+			if ( !commands.ptr )
+			{
+				vkCmdDrawIndexed( cmd, d.indexCount, 1, d.firstIndex, d.vertexOffset, i++ );
+				continue;
+			}
+			const int first = i++;
+			while ( i < water.drawCount && water.draws[i].look == nLook && water.draws[i].block == nBlock && (int)water.draws[i].wide == nWide && (int)water.draws[i].bothSides == nSides )
+				i++;
+			vkCmdDrawIndexedIndirect( cmd, commands.buffer, commands.offset + first * nCommand, i - first, nCommand );
 		}
 	};
 	const auto drawOn = [&]( bool bColor ) {

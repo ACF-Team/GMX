@@ -2981,6 +2981,43 @@ namespace gmx::client
 			return eye.z <= SurfaceOf(state, water);
 		}
 
+		/// Which water's surface can be seen from below: what the eye's in, what's near it, and all of it from under the ground.
+		/// The ground's in front of any other that's higher than the eye
+		class SeenFromBelow
+		{
+		public:
+			SeenFromBelow(const State& state, const math::Vector3d& eye) : state_(state), eye_(eye), all_(!state.level || state.level->UnderGround(eye))
+			{
+				if (all_)
+					return;
+				const auto& level = *state.level;
+				level.liquidCells.Near(eye.x, eye.y, eye.x, eye.y, [&](std::uint32_t area) {
+					const auto& sea = level.liquids[area];
+					if (eye.z >= sea.bottom && eye.z <= level.SurfaceOf(sea) && sea.Inside(eye.x, eye.y))
+						in_.push_back(sea.body);
+				});
+			}
+
+			bool operator()(const WaterMesh& water) const
+			{
+				constexpr double Around = 8192.0;
+				const double surface = SurfaceOf(state_, water);
+				if (eye_.z > surface)
+					return false;
+				if (all_ || std::ranges::contains(in_, water.body))
+					return true;
+				auto bounds = water.bounds;
+				bounds.min.z = bounds.max.z = surface;
+				return partition::DistanceTo(bounds, eye_) < Around;
+			}
+
+		private:
+			const State& state_;
+			math::Vector3d eye_;
+			bool all_;
+			std::vector<std::uint32_t> in_;
+		};
+
 		/// How much higher a surface is drawn that's this far over the eye. The near plane would cut a hole into it
 		double LiftOver(double over)
 		{
@@ -3098,6 +3135,7 @@ namespace gmx::client
 			ProfileTimer timer(ProfilePart::Water);
 			std::vector<WaterLevel> levels;
 			bool all = !state.level || !RiverOver(*state.level, eye);
+			const SeenFromBelow fromBelow(state, eye);
 			const auto& ground = state.graphics->ground;
 			for (auto n : ground.watered)
 			{
@@ -3108,7 +3146,7 @@ namespace gmx::client
 						continue;
 					if (!LeftToWater(state, water, eye))
 					{
-						all = all && water.underside != UnderSurface(state, water, eye);
+						all = all && !(water.underside ? fromBelow(water) : !UnderSurface(state, water, eye));
 						continue;
 					}
 					const auto* look = state.level ? LookOf(*state.level, water.body) : nullptr;
@@ -3137,13 +3175,14 @@ namespace gmx::client
 		void DrawWaters(State& state, void* c, const math::Vector3d& frame, const math::Vector3d& eye)
 		{
 			auto& ground = state.graphics->ground;
+			const SeenFromBelow fromBelow(state, eye);
 			for (auto n : ground.watered)
 			{
 				const auto& node = ground.nodes[static_cast<std::size_t>(n)];
 				auto offset = node.corner - frame;
 				for (const auto& water : node.waters)
 				{
-					if (Gone(state, water) || water.underside != UnderSurface(state, water, eye) || LeftToWater(state, water, eye))
+					if (Gone(state, water) || !(water.underside ? fromBelow(water) : !UnderSurface(state, water, eye)) || LeftToWater(state, water, eye))
 						continue;
 					const FromUnder uncut(water.underside);
 					const double lift = water.underside ? LiftOver(SurfaceOf(state, water) - eye.z) : 0.0;

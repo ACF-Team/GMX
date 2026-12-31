@@ -55,6 +55,7 @@ static const double s_Turns[5][2] = { { 1.0, 0.0 }, { 0.8, 0.6 }, { 1.0, 0.0 }, 
 
 bool CVkDevice::MakeCloudNoise( AirImage_t &image, uint32_t nSize, CloudPass_t pass )
 {
+	EndRendering();
 	uint32_t nLevels = 1;
 	while ( ( nSize >> nLevels ) >= 4 )
 		nLevels++;

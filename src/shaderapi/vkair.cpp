@@ -79,6 +79,7 @@ int CVkShader::OwnAir() const
 
 bool CVkDevice::MakeAirImage( AirImage_t &image, VkImageViewType type, VkFormat format, uint32_t w, uint32_t h, uint32_t d, uint32_t layers, VkImageUsageFlags moreUses )
 {
+	EndRendering();
 	VkImageCreateInfo ci = { VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO };
 	ci.imageType = type == VK_IMAGE_VIEW_TYPE_3D ? VK_IMAGE_TYPE_3D : VK_IMAGE_TYPE_2D;
 	ci.format = format;

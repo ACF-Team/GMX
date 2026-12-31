@@ -34,6 +34,11 @@ static const int LAMP_PARTS_ACROSS = ( LAMP_TEXELS + 2 ) / ( LAMP_TILE + 2 ), LA
 static const double LAMP_WORK = 2e6;
 // and with what changed
 static const double LAMP_CHANGE_WORK = 6e6;
+// What changed while lights only come on or go off one after the other. That's little from one frame to the next, and all of it for a minute
+static const double LAMP_SLOW_WORK = 1.5e6;
+// The most of them that do in a frame, and how many frames anything else is hurried for
+static const float LAMP_SLOW = 0.02f;
+static const uint32_t LAMP_HURRY = 120;
 // Frames a changed tile waits until it counts as half as far off
 static const double LAMP_PATIENCE = 16.0;
 // Windows are hundreds of times as bright as a road under a lamp, which a screen can't show. Their light is this much stronger than
@@ -403,6 +408,7 @@ void CVkDevice::SetLampList( const GmxLampKind *pKinds, int nKinds, const GmxLam
 	FullBarrier();
 	m_LampCells.CopyArray( pCells, nCells );
 	m_LampKinds.CopyArray( pKinds, nKinds );
+	m_LampAmounts.RemoveAll();
 	m_nLampsAt = kindsSize;
 	m_nLamps = nLamps;
 }
@@ -415,8 +421,15 @@ void CVkDevice::SetLampAmounts( const GmxLampAmount *pAmounts, int nKinds, const
 	const VkDeviceSize size = nKinds * sizeof( LampKind_t );
 	UploadSlice_t slice = Upload( size, 16 );
 	LampKind_t *pOut = (LampKind_t *)slice.ptr;
+	bool bSlow = m_LampAmounts.Count() == nKinds;
 	for ( int i = 0; i < nKinds; i++ )
+	{
 		pOut[i] = { m_LampKinds[i], pAmounts[i] };
+		bSlow = bSlow && m_LampAmounts[i].bright == pAmounts[i].bright && fabsf( m_LampAmounts[i].lit - pAmounts[i].lit ) <= LAMP_SLOW;
+	}
+	m_LampAmounts.CopyArray( pAmounts, nKinds );
+	if ( !bSlow )
+		m_nLampHurried = m_nLampFrame + LAMP_HURRY;
 	EndRendering();
 	FullBarrier();
 	const VkBufferCopy copy = { slice.offset, 0, size };
@@ -504,6 +517,19 @@ int CVkDevice::ChangedLampTiles( const GmxLampView &view, LampPart_t *pTiles )
 void CVkDevice::SetGlowWalls( const GmxGlowLight *pLights, int nLights, const GmxGlowWalls *pWalls, int nWalls, const GmxLightChange *pChanges, int nChanges )
 {
 	VK_LOCK();
+	// the same walls with a few more or fewer of their windows lit
+	bool bSlow = m_GlowWalls.Count() == nWalls && m_GlowLightsWere.Count() == nLights, bSame = bSlow;
+	for ( int i = 0; i < nLights && bSlow; i++ )
+	{
+		GmxGlowLight was = m_GlowLightsWere[i];
+		bSame = bSame && was.amount == pLights[i].amount;
+		bSlow = fabsf( was.amount - pLights[i].amount ) <= LAMP_SLOW;
+		was.amount = pLights[i].amount;
+		bSlow = bSlow && !memcmp( &was, &pLights[i], sizeof( was ) );
+	}
+	if ( !bSlow || bSame )
+		m_nLampHurried = m_nLampFrame + LAMP_HURRY;
+	m_GlowLightsWere.CopyArray( pLights, MAX( nLights, 0 ) );
 	m_GlowWalls.RemoveAll();
 	if ( nLights <= 0 || nWalls <= 0 || !m_bCullFeatures || !InitLamps() || !GrowCullBuffer( m_GlowLights, nLights * sizeof( GmxGlowLight ) ) )
 		return;
@@ -784,7 +810,7 @@ void CVkDevice::FillLampSquares( const GmxLampView &view )
 	}
 	m_bLampSquaresFilled = true;
 	LampPart_t tiles[LAMP_PARTS];
-	flLeft += LAMP_CHANGE_WORK - LAMP_WORK;
+	flLeft = m_nLampFrame < m_nLampHurried ? flLeft + LAMP_CHANGE_WORK - LAMP_WORK : LAMP_SLOW_WORK;
 	const int nChanged = flLeft > 0.0 && m_nLampTiles ? ChangedLampTiles( view, tiles ) : 0;
 	int nTiles = 0;
 	while ( flLeft > 0.0 && nTiles < nChanged )

@@ -1178,7 +1178,9 @@ private:
 	// the squares' tiles that have to be made again, by their place in the world in LAMP_TILEs, going round
 	static const int LAMP_TILES = 32;
 	uint32_t m_nLampTileSince[GMX_LAMP_SQUARES][LAMP_TILES][LAMP_TILES] = {};	// the m_nLampFrame it changed in, 0 for one that hasn't
-	uint32_t m_nLampFrame = 1;
+	uint32_t m_nLampFrame = 1, m_nLampHurried = 0;	// up to which one what changed is hurried
+	CUtlVector<GmxLampAmount> m_LampAmounts;
+	CUtlVector<GmxGlowLight> m_GlowLightsWere;
 	int m_nLampTiles = 0;
 	void ChangeLampTiles( const GmxLightChange &change );
 	int ChangedLampTiles( const GmxLampView &view, LampPart_t *pTiles );

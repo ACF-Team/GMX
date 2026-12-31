@@ -2751,15 +2751,16 @@ namespace gmx::client
 			auto vertex = [n](int i, int j) { return static_cast<std::uint16_t>(j * n + i); };
 			// how far down the skirts go: as deep as the node's ground rises, at most a cell
 			double skirtDepth = std::min(std::max(cellX, cellY), node.bounds.max.z - node.bounds.min.z + 64.0);
+			auto hole = [&](int i, int j) {
+				auto corner = point(i, j);
+				return corner.chunk && corner.chunk->view.levels[static_cast<std::size_t>(lod)].Hole(corner.i, corner.j);
+			};
 			for (int j = 0; j + 1 < n; ++j)
 			{
 				for (int i = 0; i + 1 < n; ++i)
 				{
 					auto at = [&](int a, int b) { return present[static_cast<std::size_t>(b) * n + a]; };
-					if (!at(i, j) || !at(i + 1, j) || !at(i, j + 1) || !at(i + 1, j + 1))
-						continue;
-					auto corner00 = point(i, j);
-					if (corner00.chunk->view.levels[static_cast<std::size_t>(lod)].Hole(corner00.i, corner00.j))
+					if (!at(i, j) || !at(i + 1, j) || !at(i, j + 1) || !at(i + 1, j + 1) || hole(i, j))
 						continue;
 					// clockwise seen from above
 					indices.insert(indices.end(), {vertex(i, j), vertex(i + 1, j + 1), vertex(i + 1, j), vertex(i, j), vertex(i, j + 1),
@@ -2767,12 +2768,12 @@ namespace gmx::client
 				}
 			}
 			node.topIndices = static_cast<int>(indices.size());
-			// skirts: each edge's vertices again lower, faces both ways
+			// skirts: each edge's vertices again lower, faces both ways. None across a hole
 			auto skirt = [&](int i0, int j0, int di, int dj) {
 				for (int k = 0; k + 1 < n; ++k)
 				{
 					int ai = i0 + di * k, aj = j0 + dj * k, bi = ai + di, bj = aj + dj;
-					if (!present[static_cast<std::size_t>(aj) * n + ai] || !present[static_cast<std::size_t>(bj) * n + bi])
+					if (!present[static_cast<std::size_t>(aj) * n + ai] || !present[static_cast<std::size_t>(bj) * n + bi] || hole(std::min(ai, n - 2), std::min(aj, n - 2)))
 						continue;
 					auto top0 = vertex(ai, aj), top1 = vertex(bi, bj);
 					auto low0 = static_cast<std::uint16_t>(vertices.size());

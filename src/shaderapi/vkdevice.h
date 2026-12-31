@@ -1014,7 +1014,8 @@ private:
 		float volume[4], shell[2][4], land[2][4], skyAxes[3][4], worldAxes[3][4];	// DxsoState_t's
 		int seen;
 		int sky;														// in m_AirSkies
-		struct AirConstants_t *pConstants;
+		struct AirConstants_t *pConstants, *pHaze;						// the second is what lights and lefts are made for, when they are
+		bool haze;
 		uint32_t used;
 	};
 	AirView_t m_AirViews[2] = {};

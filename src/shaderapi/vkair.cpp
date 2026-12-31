@@ -133,7 +133,7 @@ bool CVkDevice::InitAir()
 		return m_AirLayout != VK_NULL_HANDLE;
 	m_bAirTried = true;
 	for ( AirView_t &view : m_AirViews )
-		view.pConstants = new AirConstants_t();
+		view.pConstants = new AirConstants_t(), view.pHaze = new AirConstants_t();
 	for ( AirSky_t &sky : m_AirSkies )
 	{
 		sky.pShown = new AirConstants_t();
@@ -271,6 +271,7 @@ void CVkDevice::ShutdownAir()
 	for ( AirView_t &view : m_AirViews )
 	{
 		delete view.pConstants;
+		delete view.pHaze;
 		view = {};
 	}
 	for ( AirSky_t &sky : m_AirSkies )
@@ -418,6 +419,35 @@ static AirSeen_t SeeAir( const GmxAtmosphere &air, int index, const double ( &ey
 	return s;
 }
 
+// How far a star can move before the air's light around the eye has changed by a step of 255: a twentieth of a degree, but
+// for around sunset, when it's from 2 degrees over the horizon to 10 under it
+static float StarMoves( const AirConstants_t &c, const float ( &way )[4], float away )
+{
+	const auto &air = c.airs[0];
+	const float over = ( way[0] * air.up[0] + way[1] * air.up[1] + way[2] * air.up[2] ) / MAX( away, 1e-6f );
+	// from high up the horizon is further down
+	return c.count[1] > 0 && air.up[3] < 20.0f && ( over > 0.035f || over < -0.175f ) ? 9e-4f : 3e-4f;
+}
+
+// Whether two views' haze is the same but for what can't be seen: only the stars may have moved
+static bool SameHaze( const AirConstants_t &a, const AirConstants_t &b )
+{
+	AirConstants_t still = a;
+	for ( int i = 0; i < a.count[2]; i++ )
+	{
+		const auto &x = a.stars[i], &y = b.stars[i];
+		const float away = x.way[3] != 0.0f ? sqrtf( x.way[0] * x.way[0] + x.way[1] * x.way[1] + x.way[2] * x.way[2] ) : 1.0f, moves = StarMoves( a, x.way, away ) * away;
+		for ( int k = 0; k < 3; k++ )
+		{
+			if ( fabsf( x.way[k] - y.way[k] ) > moves || fabsf( x.light[k] - y.light[k] ) > 0.003f * fabsf( x.light[k] ) )
+				return false;
+			still.stars[i].way[k] = y.way[k];
+			still.stars[i].light[k] = y.light[k];
+		}
+	}
+	return !memcmp( &still, &b, sizeof( still ) );
+}
+
 // Whether the sky around an eye is the same but for what can't be seen, from another height or with the stars elsewhere.
 // slack for how many times that
 static bool SameSky( const AirConstants_t &a, const AirConstants_t &b, float slack )
@@ -449,11 +479,12 @@ static bool SameSky( const AirConstants_t &a, const AirConstants_t &b, float sla
 	{
 		const auto &x = a.stars[i], &y = b.stars[i];
 		const float away = x.way[3] != 0.0f ? sqrtf( x.way[0] * x.way[0] + x.way[1] * x.way[1] + x.way[2] * x.way[2] ) : 1.0f;
+		const float moves = MAX( StarMoves( a, x.way, away ), 3e-4f * slack ) * away;
 		if ( x.way[3] != y.way[3] || x.light[3] != y.light[3] )
 			return false;
 		for ( int k = 0; k < 3; k++ )
 		{
-			if ( !near_( x.way[k], y.way[k], 3e-4f * away ) || !near_( x.light[k], y.light[k], 0.003f * fabsf( x.light[k] ) ) )
+			if ( fabsf( x.way[k] - y.way[k] ) > moves || !near_( x.light[k], y.light[k], 0.003f * fabsf( x.light[k] ) ) )
 				return false;
 		}
 	}
@@ -538,7 +569,10 @@ bool CVkDevice::AirView()
 	{
 		const bool bGround = memcmp( m_AirMadeGround, air.ground, sizeof( air.ground ) ) != 0;
 		if ( m_AirMade[i] != air.atmospheres[i].made || bGround )
+		{
 			MakeAirTables( i );
+			m_AirViews[0].haze = m_AirViews[1].haze = false;
+		}
 		m_AirMade[i] = air.atmospheres[i].made;
 	}
 	memcpy( m_AirMadeGround, air.ground, sizeof( air.ground ) );
@@ -560,7 +594,7 @@ bool CVkDevice::AirView()
 		{
 			bMade = bMade && MakeAirImage( each.lights, VK_IMAGE_VIEW_TYPE_3D, VK_FORMAT_R16G16B16A16_SFLOAT, v[0], v[1], v[2], 1 ) &&
 				MakeAirImage( each.lefts, VK_IMAGE_VIEW_TYPE_3D, VK_FORMAT_R16G16B16A16_SFLOAT, v[0], v[1], v[2], 1 );
-			each.made = false;
+			each.made = each.haze = false;
 		}
 		if ( !bMade )
 		{
@@ -770,10 +804,15 @@ bool CVkDevice::AirView()
 				airs[i] = seen[i].index;
 			MakeAirSky( c, nIn, airs, quality.sky[0], quality.sky[1] );
 		}
-		const AirImage_t *made[4] = { nullptr, nullptr, &view.lights, &view.lefts };
-		vkCmdBindPipeline( cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_AirPipelines[AIR_VOLUME] );
-		PushAir( VK_PIPELINE_BIND_POINT_COMPUTE, &constants, true, made, nullptr );
-		vkCmdDispatch( cmd, ( quality.volume[0] + 7 ) / 8, ( quality.volume[1] + 7 ) / 8, 1 );
+		if ( !view.haze || !SameHaze( c, *view.pHaze ) )
+		{
+			const AirImage_t *made[4] = { nullptr, nullptr, &view.lights, &view.lefts };
+			vkCmdBindPipeline( cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_AirPipelines[AIR_VOLUME] );
+			PushAir( VK_PIPELINE_BIND_POINT_COMPUTE, &constants, true, made, nullptr );
+			vkCmdDispatch( cmd, ( quality.volume[0] + 7 ) / 8, ( quality.volume[1] + 7 ) / 8, 1 );
+			*view.pHaze = c;
+			view.haze = true;
+		}
 		FullBarrier();
 	}
 	GpuStamp( GMX_GPU_AIR, true );

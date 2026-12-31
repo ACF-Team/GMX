@@ -121,7 +121,7 @@ void GmxcTakeLiquids( GmxcObjects &objects, const std::function<bool( const std:
 				if ( !said && ( meant || look.water || tiedTo() >= 0 ) )
 				{
 					said = true;
-					Warning( "gmxbsp: curve %d isn't a liquid, its material %s has no %%compilewater\n", curve.id, spline.material < curve.data.materials.size() ? curve.data.materials[spline.material].c_str() : "" );
+					Warning( "gmxbsp: curve %d non-liquid (material %s w/ no %%compilewater)\n", curve.id, spline.material < curve.data.materials.size() ? curve.data.materials[spline.material].c_str() : "" );
 				}
 				left.push_back( spline );
 				continue;
@@ -136,7 +136,7 @@ void GmxcTakeLiquids( GmxcObjects &objects, const std::function<bool( const std:
 				if ( river.rows.empty() )
 					continue;
 				if ( river.up >= 0 )
-					Warning( "gmxbsp: a river flows up at %g %g %g\n", river.rows[river.up].x, river.rows[river.up].y, river.rows[river.up].z );
+					Warning( "gmxbsp: river flows up at %g %g %g\n", river.rows[river.up].x, river.rows[river.up].y, river.rows[river.up].z );
 				Body of;
 				of.material = look;
 				of.flow = std::round( SettingOf( settings, "flow" ) * 4.0 ) / 4.0;
@@ -155,7 +155,7 @@ void GmxcTakeLiquids( GmxcObjects &objects, const std::function<bool( const std:
 			if ( ring.size() < 3 )
 				continue;
 			if ( high - low > 1.0 )
-				Warning( "gmxbsp: a lake's points aren't at one height at %g %g, the lowest is taken\n", ring[0][0], ring[0][1] );
+				Warning( "gmxbsp: lake points not at one height at %g %g, taking lowest\n", ring[0][0], ring[0][1] );
 			low = std::round( low * 64.0 ) / 64.0;
 			auto body = std::find_if( own.begin(), own.end(), [&]( const Body &b ) { return b.height == low && b.material.surface == look.surface; } );
 			if ( body == own.end() )

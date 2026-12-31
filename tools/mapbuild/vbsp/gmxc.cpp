@@ -2491,7 +2491,7 @@ namespace
 		if ( g_Builder->lighting != gmxmap::Realtime )
 		{
 			if ( !names.empty() )
-				Warning( "gmxbsp: gmx_foliage %s: only a map with live lighting has lights on its foliage\n", ValueForKey( foliage, "targetname" ) );
+				Warning( "gmxbsp: gmx_foliage %s: lights on foliage only work w/ live lighting\n", ValueForKey( foliage, "targetname" ) );
 			names.clear();
 		}
 		return names;
@@ -2707,7 +2707,7 @@ namespace
 		const double up = -sin( angles[0] * M_PI / 180.0 ), distance = atof( ValueForKey( entity, "movedistance" ) );
 		if ( fabs( up ) < 0.999 )
 		{
-			Warning( "gmxbsp: a func_water_analog only moves its water up and down, %s doesn't\n", ValueForKey( entity, "targetname" ) );
+			Warning( "gmxbsp: func_water_analog %s only moves up and down\n", ValueForKey( entity, "targetname" ) );
 			return;
 		}
 		const double closed = ( up > 0.0 ? -distance : distance ) * start, open = closed + ( up > 0.0 ? distance : -distance );
@@ -2907,7 +2907,7 @@ void GmxcCollectLights()
 		const auto target = targets.find( name );
 		if ( target == targets.end() )
 		{
-			Warning( "gmxbsp: no entity is named %s, the target of a light\n", name );
+			Warning( "gmxbsp: no entity named %s (target of a light)\n", name );
 			return false;
 		}
 		DVector at;
@@ -2921,7 +2921,7 @@ void GmxcCollectLights()
 
 	gmxlights::Lights lights = gmxlights::Collect( map );
 	for ( const std::string &name : lights.missing )
-		Warning( "gmxbsp: no light is named %s, a gmx_foliage has it\n", name.c_str() );
+		Warning( "gmxbsp: no light named %s (used by a gmx_foliage)\n", name.c_str() );
 	for ( std::size_t i : lights.gone )
 		entities[i].epairs = NULL;
 	for ( std::size_t i : lights.kept )
@@ -3761,7 +3761,7 @@ namespace
 		if ( lights.empty() )
 			Warning( "gmxbsp: no light_environment, a Realtime map without one is drawn fullbright\n" );
 		if ( directional && !hdr )
-			Warning( "gmxbsp: %d light_directionals, which only shine on a map with lightmaps\n", directional );
+			Warning( "gmxbsp: %d light_directionals ignored (only work w/ lightmaps)\n", directional );
 		return lights;
 	}
 }

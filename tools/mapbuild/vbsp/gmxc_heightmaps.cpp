@@ -1017,7 +1017,7 @@ static std::size_t DigRiver( Field &f, const RiverBed &bed )
 	}
 	const auto narrow = std::find_if( bed.rows.begin(), bed.rows.end(), [&]( const gmx::liquid::RiverRow &row ) { return row.width < 2.0 * step; } );
 	if ( !near_.empty() && narrow != bed.rows.end() )
-		Warning( "gmxbsp: a river is narrower than the ground's points at %g %g %g, its bed is as wide as they are\n", narrow->x, narrow->y, narrow->z );
+		Warning( "gmxbsp: river narrower than ground points at %g %g %g, bed is as wide as they are\n", narrow->x, narrow->y, narrow->z );
 	std::size_t moved = 0;
 	for ( const auto &[at, n] : near_ )
 	{

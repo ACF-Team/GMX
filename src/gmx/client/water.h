@@ -7,6 +7,7 @@
 
 #include <array>
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <vector>
 
@@ -19,13 +20,18 @@ namespace gmx::client
 	/// In place of its material's $gmx_liquidcolor, 0 to 255
 	using WaterColor = std::optional<std::array<float, 3>>;
 
-	/// A level piece of it, in the world
-	struct WaterPiece
+	/// liquid::Piece, from somewhere near
+	using WaterPiece = float[4][2];
+
+	/// Level pieces of it
+	struct WaterLevel
 	{
 		/// IMaterial
 		void* material = nullptr;
-		liquid::Piece corners{};
-		double surface = 0.0;
+		std::shared_ptr<const WaterPiece[]> pieces;
+		int count = 0;
+		/// Where they're from in the world, with how high they are
+		math::Vector3d corner;
 		WaterColor color;
 	};
 
@@ -34,18 +40,10 @@ namespace gmx::client
 	{
 		/// IMaterial
 		void* material = nullptr;
-		GmxWorldMesh mesh{};
-		std::uint32_t first = 0, count = 0;
-		/// Seen from both sides
-		bool falls = false;
 		/// Those with a higher one are drawn over the others
 		int order = 0;
-		/// How much further up than the mesh is what it runs into stands, where it's all of that one's
-		double otherRise = 0.0;
-		/// Times how fast it flows as it's made
-		double flow = 1.0;
-		/// Where the mesh's places are from, in the world
-		math::Vector3d corner;
+		/// From the view's frame, without its look
+		GmxWaterDraw draw{};
 		WaterColor color;
 	};
 
@@ -55,7 +53,7 @@ namespace gmx::client
 	bool MirrorsExactly(void* material);
 
 	/// The water the view being drawn has, until DrawWater. frame is where the view's own coordinates start
-	void KeepWater(std::vector<WaterPiece> pieces, std::vector<WaterRun> runs, const math::Vector3d& frame);
+	void KeepWater(std::vector<WaterLevel> levels, std::vector<WaterRun> runs, const math::Vector3d& frame);
 	/// Once all that isn't see-through is drawn in that view. False for none
 	bool DrawWater();
 }

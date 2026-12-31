@@ -1150,10 +1150,10 @@ public:
 		return Drawing() && s_pDevice->CullsWorld();
 	}
 
-	void CullWorld( const GmxWorldDraw *draws, int count, const float *toClip ) override
+	void CullWorld( const GmxWorldDraw *draws, int count, const float *toClip, bool bent ) override
 	{
 		if ( Drawing() )
-			s_pDevice->CullWorld( draws, count, toClip );
+			s_pDevice->CullWorld( draws, count, toClip, bent );
 	}
 
 	void CullWorldAgain() override

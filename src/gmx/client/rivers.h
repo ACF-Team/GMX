@@ -23,9 +23,9 @@ namespace gmx::client
 		Rivers(const Rivers&) = delete;
 		Rivers& operator=(const Rivers&) = delete;
 
-		/// What a view has of them. material: IMaterial of one of MATERIALS for one of Level::liquidBodies, null for one that can't be
-		/// drawn
-		void Pick(const math::Vector3d& eye, const std::function<bool(const partition::Bounds&)>& visible, const std::function<void*(std::uint32_t, std::uint32_t)>& material,
+		/// What a view has of them, from its frame. material: IMaterial of one of MATERIALS for one of Level::liquidBodies, null for
+		/// one that can't be drawn
+		void Pick(const math::Vector3d& eye, const math::Vector3d& frame, const std::function<bool(const partition::Bounds&)>& visible, const std::function<void*(std::uint32_t, std::uint32_t)>& material,
 			std::vector<WaterRun>& picked) const;
 
 	private:
@@ -39,6 +39,8 @@ namespace gmx::client
 			int order;
 			/// Level::liquidBodies': its own and the other's, for those that something moves, else NoLiquid
 			std::uint32_t body, other;
+			/// The box it's in, from the square's corner, and half its size
+			math::Vector3d middle, extent;
 		};
 		struct Mesh
 		{

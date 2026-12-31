@@ -2,6 +2,7 @@
 
 #include "gmx/client/air.h"
 #include "gmx/client/draw_host.h"
+#include "gmx/client/frame_profile.h"
 #include "gmx/client/render_space.h"
 #include "gmx/client/render_thread.h"
 #include "gmx/client/water_sites.h"
@@ -100,7 +101,7 @@ namespace gmx::client
 		{
 			std::array<float, 16> view{};
 			std::array<float, 16> projection{};
-			std::vector<WaterPiece> pieces;
+			std::vector<WaterLevel> levels;
 			std::vector<WaterRun> runs;
 			math::Vector3d frame;
 		};
@@ -363,7 +364,7 @@ namespace gmx::client
 		return Keys(material).Number("$gmx_mirror").value_or(0.0f) != 0.0f;
 	}
 
-	void KeepWater(std::vector<WaterPiece> pieces, std::vector<WaterRun> runs, const math::Vector3d& frame)
+	void KeepWater(std::vector<WaterLevel> levels, std::vector<WaterRun> runs, const math::Vector3d& frame)
 	{
 		auto& kept = Current().kept;
 		const auto view = CurrentView(), projection = CurrentProjection();
@@ -373,12 +374,13 @@ namespace gmx::client
 		// what nobody came back for
 		if (kept.size() >= ViewsKept)
 			kept.erase(kept.begin());
-		if (!pieces.empty() || !runs.empty())
-			kept.push_back({*view, *projection, std::move(pieces), std::move(runs), frame});
+		if (!levels.empty() || !runs.empty())
+			kept.push_back({*view, *projection, std::move(levels), std::move(runs), frame});
 	}
 
 	bool DrawWater()
 	{
+		ProfileTimer timer(ProfilePart::Water);
 		auto& kept = Current().kept;
 		auto* api = HostNow().ShaderApi();
 		const auto view = CurrentView(), projection = CurrentProjection();
@@ -393,53 +395,54 @@ namespace gmx::client
 		struct Drawn
 		{
 			std::vector<GmxWaterLook> looks;
-			std::vector<GmxWaterPiece> pieces;
+			std::vector<GmxWaterLevel> levels;
 			std::vector<GmxWaterDraw> draws;
+			std::vector<std::shared_ptr<const WaterPiece[]>> held;
 		} drawn;
 		std::vector<std::pair<void*, WaterColor>> materials;
 		const auto lookOf = [&](void* material, const WaterColor& color) {
-			const auto at = std::ranges::find(materials, std::pair(material, color));
-			const auto look = static_cast<int>(at - materials.begin());
-			if (at == materials.end())
+			// mostly the last one's
+			for (auto look = materials.size(); look-- > 0;)
 			{
-				materials.emplace_back(material, color);
-				drawn.looks.push_back(LookOf(material, color));
+				if (materials[look].first == material && materials[look].second == color)
+					return static_cast<int>(look);
 			}
-			return look;
+			materials.emplace_back(material, color);
+			drawn.looks.push_back(LookOf(material, color));
+			return static_cast<int>(materials.size()) - 1;
 		};
-		for (const auto& piece : water.pieces)
+		for (const auto& level : water.levels)
 		{
-			auto& out = drawn.pieces.emplace_back();
-			for (std::size_t k = 0; k < piece.corners.size(); ++k)
-			{
-				out.corners[k][0] = static_cast<float>(piece.corners[k][0] - frame.x);
-				out.corners[k][1] = static_cast<float>(piece.corners[k][1] - frame.y);
-			}
-			out.height = static_cast<float>(piece.surface - frame.z);
-			out.look = lookOf(piece.material, piece.color);
-		}
-		std::vector<const WaterRun*> runs;
-		runs.reserve(water.runs.size());
-		for (const auto& run : water.runs)
-			runs.push_back(&run);
-		std::ranges::stable_sort(runs, {}, [](const WaterRun* run) { return std::pair(run->order, run->material); });
-		drawn.draws.reserve(runs.size());
-		for (const auto* each : runs)
-		{
-			const auto& run = *each;
-			const auto from = (run.corner - frame).ToFloat();
-			drawn.draws.push_back({run.mesh.block, run.mesh.vertexOffset, run.mesh.firstIndex + run.first, run.count, run.mesh.wide, run.falls, {from.x, from.y, from.z}, static_cast<float>(run.otherRise), static_cast<float>(run.flow), lookOf(run.material, run.color)});
+			const auto from = level.corner - frame;
+			drawn.levels.push_back({level.pieces.get(), level.count, {from.x, from.y, from.z}, lookOf(level.material, level.color)});
+			drawn.held.push_back(level.pieces);
 		}
 		// the ones further down are behind the others
-		std::ranges::stable_sort(drawn.pieces, [](const GmxWaterPiece& a, const GmxWaterPiece& b) { return a.height != b.height ? a.height < b.height : a.look < b.look; });
+		std::ranges::stable_sort(drawn.levels, {}, [](const GmxWaterLevel& level) { return std::pair(level.from[2], level.look); });
+		// in their order, then by what they look like
+		std::vector<std::uint64_t> places;
+		places.reserve(water.runs.size());
+		for (std::size_t i = 0; i < water.runs.size(); ++i)
+		{
+			const auto& run = water.runs[i];
+			places.push_back(static_cast<std::uint64_t>(static_cast<std::uint32_t>(run.order) ^ 0x80000000u) << 32 | static_cast<std::uint64_t>(lookOf(run.material, run.color)) << 20 | i);
+		}
+		std::ranges::sort(places);
+		drawn.draws.reserve(places.size());
+		for (const auto place : places)
+		{
+			auto& draw = drawn.draws.emplace_back(water.runs[place & 0xFFFFF].draw);
+			draw.look = static_cast<int>(place >> 20 & 0xFFF);
+		}
 		GmxWater all{};
 		if (!HasAir())
 			PutSky(all);
 		return QueueOnRenderThread([api, all, drawn = std::move(drawn), frame, time = Now(), view = *view, projection = *projection, scale = ToneMappingScale()]() mutable {
+			ProfileTimer timer(ProfilePart::WaterDrawn);
 			all.looks = drawn.looks.data();
 			all.lookCount = static_cast<int>(drawn.looks.size());
-			all.pieces = drawn.pieces.data();
-			all.pieceCount = static_cast<int>(drawn.pieces.size());
+			all.levels = drawn.levels.data();
+			all.levelCount = static_cast<int>(drawn.levels.size());
 			all.draws = drawn.draws.data();
 			all.drawCount = static_cast<int>(drawn.draws.size());
 			for (std::size_t i = 0; i < 3; ++i)

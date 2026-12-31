@@ -732,7 +732,7 @@ public:
 
 	// leaves out what's hidden (vkcull.cpp)
 	bool CullsWorld() const;
-	void CullWorld( const GmxWorldDraw *pDraws, int nDraws, const float *pToClip );
+	void CullWorld( const GmxWorldDraw *pDraws, int nDraws, const float *pToClip, bool bBent );
 	void CullWorldAgain();
 
 	// GMX's trees and bushes (vkplants.cpp)
@@ -899,6 +899,17 @@ private:
 	void DispatchCull( bool bAgain );
 	void DrawCulled( int first, int count );
 	bool GrowCullBuffer( CullBuffer_t &buf, VkDeviceSize size );
+	struct WaterCullDraw_t						// cull.comp's WaterDraw
+	{
+		float middle[3];
+		uint32_t run;
+		float extent[3];
+		int count;
+		uint32_t indexCount, firstIndex;
+		int vertexOffset;
+		uint32_t unused;
+	};
+	bool CullWater( const WaterCullDraw_t *pDraws, uint32_t nDraws, uint32_t nRuns, const float ( &clip )[3][4] );
 	VkPipeline ComputePipeline( const uint32_t *pCode, size_t size, VkPipelineLayout layout );
 	// in m_CullOutput: a count for each group and pass, then each pass's commands
 	VkDeviceSize CullCommandsAt( bool bAgain ) const { return m_nCullCountsSize * 2 + ( bAgain ? m_nCullPieces * sizeof( VkDrawIndexedIndirectCommand ) : 0 ); }
@@ -906,13 +917,15 @@ private:
 	VkDescriptorSetLayout m_CullSetLayout = VK_NULL_HANDLE;
 	VkPipelineLayout m_CullLayout = VK_NULL_HANDLE;
 	VkSampler m_CullSampler = VK_NULL_HANDLE;
-	VkPipeline m_CullPipelines[3] = {};		// cull, pyramid, its first level from a multisampled depth buffer
+	VkPipeline m_CullPipelines[4] = {};		// cull, pyramid, its first level from a multisampled depth buffer, cull for water
 	CullPass_t m_CullPass = CULL_NONE;
 	const GmxWorldDraw *m_pCullDraws = nullptr;
 	int m_nCullDraws = 0;
 	CUtlVector<CullGroup_t> m_CullGroups;
 	CUtlVector<int> m_CullGroupOf;
 	CullBuffer_t m_CullInput = {}, m_CullOutput = {};	// draws and chunks, counts and commands
+	CullBuffer_t m_CullWater = {};				// commands, counts, bits and draws
+	VkDeviceSize m_nCullWaterCountsAt = 0;
 	VkDeviceSize m_nCullChunksAt = 0, m_nCullCountsSize = 0;
 	uint32_t m_nCullPieces = 0, m_nCullChunks = 0;
 	float m_CullClip[3][4];
@@ -953,7 +966,6 @@ private:
 	bool AirForDraw( DxsoState_t &state );
 	void AirInto( DxsoState_t &state, int nMode );
 	void BendForDraw( DxsoState_t &state );
-	bool BendsLand() const;
 	VkPipeline SkyPipeline( VkFormat color, VkFormat depth, bool bStencil, uint32_t nSamples, bool bClouds );
 	bool m_bAir = false, m_bAirTried = false;
 	GmxAir *m_pAir = nullptr;

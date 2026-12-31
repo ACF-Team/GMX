@@ -53,10 +53,10 @@ static const VkFormat SURFACE_FORMAT = VK_FORMAT_D32_SFLOAT;
 
 // A wide piece is drawn in this many each way, for a world that's bent
 static const uint32_t PARTS = 8;
-static uint32_t PartsOf( const GmxWaterPiece &piece )
+static uint32_t PartsOf( const float ( &corners )[4][2] )
 {
-	const float wide = MAX( fabsf( piece.corners[1][0] - piece.corners[3][0] ), fabsf( piece.corners[1][1] - piece.corners[3][1] ) );
-	return MAX( wide, fabsf( piece.corners[2][0] - piece.corners[0][0] ) ) > 2048.0f ? PARTS : 1;
+	const float wide = MAX( fabsf( corners[1][0] - corners[3][0] ), fabsf( corners[1][1] - corners[3][1] ) );
+	return MAX( wide, fabsf( corners[2][0] - corners[0][0] ) ) > 2048.0f ? PARTS : 1;
 }
 // How often the half size picture of what's behind it is halved again
 static const uint32_t MIRROR_LEVELS = 7;
@@ -464,7 +464,7 @@ void CVkDevice::DrawWater( const GmxWater &water, const float *pView, const floa
 	SetDepthProjection( pProjection );
 	SetAirView( pView );
 	// an orthographic view has none
-	if ( water.pieceCount + water.drawCount <= 0 || !m_bDepthRow || !m_pRenderTargets[0] || !m_bRenderingDepth || !m_Viewport.Width || !m_Viewport.Height )
+	if ( water.levelCount + water.drawCount <= 0 || !m_bDepthRow || !m_pRenderTargets[0] || !m_bRenderingDepth || !m_Viewport.Width || !m_Viewport.Height )
 		return;
 	WaterShaderSay();
 	EndRendering();
@@ -479,14 +479,14 @@ void CVkDevice::DrawWater( const GmxWater &water, const float *pView, const floa
 	const VkFormat colorFormat = pInfo->srgb ? pInfo->srgb : pInfo->format;
 	// what's level can be mirrored by its height alone, when there's one
 	bool bLevel = !water.drawCount;
-	for ( int i = 1; i < water.pieceCount; i++ )
-		bLevel = bLevel && water.pieces[i].height == water.pieces[0].height;
+	for ( int i = 1; i < water.levelCount; i++ )
+		bLevel = bLevel && water.levels[i].from[2] == water.levels[0].from[2];
 	enum Target_t { TARGET_COLOR, TARGET_DEPTH, TARGET_SURFACE, TARGET_COUNT };
 	VkPipeline pipelines[TARGET_COUNT][2] = {};
 	bool bPipelines = true;
 	for ( int m = 0; m < 2; m++ )
 	{
-		if ( m ? !water.drawCount : !water.pieceCount )
+		if ( m ? !water.drawCount : !water.levelCount )
 			continue;
 		pipelines[TARGET_COLOR][m] = WaterPipeline( colorFormat, pDepthInfo->format, nSamples, 0, m != 0 );
 		pipelines[TARGET_DEPTH][m] = WaterPipeline( VK_FORMAT_UNDEFINED, pDepthInfo->format, nSamples, 0, m != 0 );
@@ -514,6 +514,7 @@ void CVkDevice::DrawWater( const GmxWater &water, const float *pView, const floa
 	memcpy( c.airSky, air.airSky, sizeof( c.airSky ) );
 	memcpy( c.airWorld, air.airWorld, sizeof( c.airWorld ) );
 	memcpy( c.bend, air.bend, sizeof( c.bend ) );
+	const bool bBent = c.bend[0][3] > 0.0f;
 	c.sun = m_GmxSun;
 	const float *row = m_ViewRow;
 	double eye[3];
@@ -564,7 +565,7 @@ void CVkDevice::DrawWater( const GmxWater &water, const float *pView, const floa
 		c.ground[i][i] = 1.0f;
 		c.ground[i][3] = (float)eye[i];
 	}
-	c.surface[0] = water.pieceCount ? (float)( water.pieces[0].height - eye[2] ) : 0.0f;
+	c.surface[0] = water.levelCount ? (float)( water.levels[0].from[2] - eye[2] ) : 0.0f;
 	c.surface[1] = bLevel ? 0.0f : 1.0f;
 
 	EndRendering();
@@ -572,21 +573,39 @@ void CVkDevice::DrawWater( const GmxWater &water, const float *pView, const floa
 	const VkDeviceSize nAlign = MAX( (VkDeviceSize)16, m_Props.limits.minUniformBufferOffsetAlignment );
 	UploadSlice_t view = Upload( sizeof( c ), nAlign );
 	memcpy( view.ptr, &c, sizeof( c ) );
-	UploadSlice_t pieces = Upload( sizeof( WaterPiece_t ) * MAX( water.pieceCount, 1 ), 16 );
-	WaterPiece_t *pPieces = (WaterPiece_t *)pieces.ptr;
-	for ( int i = 0; i < water.pieceCount; i++ )
+	// the level ones one draw has
+	struct Alike_t
+	{
+		int look;
+		uint32_t parts, first, count;
+	};
+	CUtlVector<Alike_t> alike;
+	int nPieces = 0;
+	for ( int i = 0; i < water.levelCount; i++ )
+		nPieces += water.levels[i].count;
+	UploadSlice_t pieces = Upload( sizeof( WaterPiece_t ) * MAX( nPieces, 1 ), 16 );
+	WaterPiece_t *pPiece = (WaterPiece_t *)pieces.ptr;
+	for ( int i = 0; i < water.levelCount; i++ )
 	{
 		// from the eye
-		const GmxWaterPiece &from = water.pieces[i];
+		const GmxWaterLevel &level = water.levels[i];
+		const double x = level.from[0] - eye[0], y = level.from[1] - eye[1];
 		WaterPiece_t to;
-		for ( int k = 0; k < 4; k++ )
+		to.height = (float)( level.from[2] - eye[2] );
+		for ( int n = 0; n < level.count; n++, pPiece++ )
 		{
-			to.corners[k][0] = (float)( from.corners[k][0] - eye[0] );
-			to.corners[k][1] = (float)( from.corners[k][1] - eye[1] );
+			for ( int k = 0; k < 4; k++ )
+			{
+				to.corners[k][0] = (float)( x + level.corners[n][k][0] );
+				to.corners[k][1] = (float)( y + level.corners[n][k][1] );
+			}
+			const uint32_t parts = bBent ? PartsOf( level.corners[n] ) : 1;
+			to.parts = (float)parts;
+			*pPiece = to;
+			if ( !alike.Count() || alike.Tail().look != level.look || alike.Tail().parts != parts )
+				alike.AddToTail( { level.look, parts, (uint32_t)( pPiece - (WaterPiece_t *)pieces.ptr ), 0 } );
+			alike.Tail().count++;
 		}
-		to.height = (float)( from.height - eye[2] );
-		to.parts = (float)PartsOf( from );
-		pPieces[i] = to;
 	}
 	UploadSlice_t offsets = Upload( sizeof( float ) * 5 * MAX( water.drawCount, 1 ), 16 );
 	for ( int i = 0; i < water.drawCount; i++ )
@@ -598,11 +617,53 @@ void CVkDevice::DrawWater( const GmxWater &water, const float *pView, const floa
 		pOffset[4] = water.draws[i].flow;
 	}
 	const VkDeviceSize nCommand = sizeof( VkDrawIndexedIndirectCommand );
-	const UploadSlice_t commands = m_bCullFeatures && water.drawCount ? Upload( nCommand * water.drawCount, 16 ) : UploadSlice_t{};
-	for ( int i = 0; commands.ptr && i < water.drawCount; i++ )
+	// what one indirect call draws, by its first
+	CUtlVector<uint32_t> runs;
+	VkBuffer commandBuffer = VK_NULL_HANDLE;
+	VkDeviceSize nCommandsAt = 0;
+	bool bCulled = false;
+	if ( m_bCullFeatures && water.drawCount )
 	{
-		const GmxWaterDraw &d = water.draws[i];
-		( (VkDrawIndexedIndirectCommand *)commands.ptr )[i] = { d.indexCount, 1, d.firstIndex, d.vertexOffset, (uint32_t)i };
+		CUtlVector<WaterCullDraw_t> draws;
+		draws.SetCount( water.drawCount );
+		for ( int i = 0; i < water.drawCount; i++ )
+		{
+			const GmxWaterDraw &d = water.draws[i], &last = water.draws[i ? i - 1 : 0];
+			if ( !i || d.look != last.look || d.block != last.block || d.wide != last.wide || d.bothSides != last.bothSides )
+				runs.AddToTail( i );
+			WaterCullDraw_t &to = draws[i];
+			for ( int k = 0; k < 3; k++ )
+			{
+				to.middle[k] = (float)( d.middle[k] - eye[k] );
+				to.extent[k] = d.extent[k];
+			}
+			to.run = runs.Tail();
+			to.count = -1;
+			to.indexCount = d.indexCount;
+			to.firstIndex = d.firstIndex;
+			to.vertexOffset = d.vertexOffset;
+			to.unused = 0;
+		}
+		for ( int r = 0; r < runs.Count(); r++ )
+			draws[( r + 1 < runs.Count() ? runs[r + 1] : water.drawCount ) - 1].count = r;
+		float clip[3][4] = {};
+		for ( int k = 0; k < 3; k++ )
+		{
+			clip[0][k] = c.across[k] * m_Projection[0] - c.ahead[k] * m_Projection[2];
+			clip[1][k] = c.up[k] * m_Projection[1] - c.ahead[k] * m_Projection[3];
+			clip[2][k] = c.ahead[k];
+		}
+		bCulled = CullWater( draws.Base(), draws.Count(), runs.Count(), clip );
+		if ( bCulled )
+			commandBuffer = m_CullWater.buffer;
+		else
+		{
+			const UploadSlice_t slice = Upload( nCommand * water.drawCount, 16 );
+			for ( int i = 0; i < water.drawCount; i++ )
+				( (VkDrawIndexedIndirectCommand *)slice.ptr )[i] = { draws[i].indexCount, 1, draws[i].firstIndex, draws[i].vertexOffset, (uint32_t)i };
+			commandBuffer = slice.buffer;
+			nCommandsAt = slice.offset;
+		}
 	}
 	const double origin[3] = { water.origin[0] + eye[0], water.origin[1] + eye[1], water.origin[2] + eye[2] };
 	CUtlVector<UploadSlice_t> materials;
@@ -643,6 +704,11 @@ void CVkDevice::DrawWater( const GmxWater &water, const float *pView, const floa
 
 	// what's behind it
 	VkCommandBuffer cmd = Cmd();
+	auto timed = [&]( const char *pWhat ) {
+		GpuPassEnd();
+		GpuPassStart( pWhat );
+	};
+	timed( "behind water" );
 	Transition( pTarget, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL );
 	VkImageMemoryBarrier2 b = { VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2 };
 	b.srcStageMask = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
@@ -677,6 +743,7 @@ void CVkDevice::DrawWater( const GmxWater &water, const float *pView, const floa
 	vkCmdPipelineBarrier2( cmd, &dep );
 
 	// and half as big, to be mirrored and blurred
+	timed( "water mirrored" );
 	Transition( pDepth, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL );
 	b.srcStageMask = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
 	b.srcAccessMask = 0;
@@ -714,18 +781,14 @@ void CVkDevice::DrawWater( const GmxWater &water, const float *pView, const floa
 		vkCmdSetCullMode( cmd, VK_CULL_MODE_NONE );
 		vkCmdBindVertexBuffers( cmd, 0, 1, &pieces.buffer, &pieces.offset );
 		int nLook = -1;
-		for ( int i = 0; i < water.pieceCount; )
+		for ( const Alike_t &a : alike )
 		{
-			const int first = i;
-			if ( water.pieces[i].look != nLook )
-				bind( nLook = water.pieces[i].look, false );
-			const uint32_t nParts = PartsOf( water.pieces[i] );
-			while ( i < water.pieceCount && water.pieces[i].look == nLook && PartsOf( water.pieces[i] ) == nParts )
-				i++;
-			vkCmdDraw( cmd, nParts * nParts * 6, i - first, 0, first );
+			if ( a.look != nLook )
+				bind( nLook = a.look, false );
+			vkCmdDraw( cmd, a.parts * a.parts * 6, a.count, 0, a.first );
 		}
 		nLook = -1;
-		int nBlock = -1, nWide = -1, nSides = -1;
+		int nBlock = -1, nWide = -1, nSides = -1, nRun = 0;
 		for ( int i = 0; i < water.drawCount; )
 		{
 			const GmxWaterDraw &d = water.draws[i];
@@ -740,15 +803,17 @@ void CVkDevice::DrawWater( const GmxWater &water, const float *pView, const floa
 			}
 			if ( (int)d.bothSides != nSides )
 				vkCmdSetCullMode( cmd, ( nSides = d.bothSides ) ? VK_CULL_MODE_NONE : VK_CULL_MODE_BACK_BIT );
-			if ( !commands.ptr )
+			if ( !commandBuffer )
 			{
 				vkCmdDrawIndexed( cmd, d.indexCount, 1, d.firstIndex, d.vertexOffset, i++ );
 				continue;
 			}
-			const int first = i++;
-			while ( i < water.drawCount && water.draws[i].look == nLook && water.draws[i].block == nBlock && (int)water.draws[i].wide == nWide && (int)water.draws[i].bothSides == nSides )
-				i++;
-			vkCmdDrawIndexedIndirect( cmd, commands.buffer, commands.offset + first * nCommand, i - first, nCommand );
+			const int first = i;
+			i = ++nRun < runs.Count() ? runs[nRun] : water.drawCount;
+			if ( bCulled )
+				vkCmdDrawIndexedIndirectCount( cmd, commandBuffer, first * nCommand, commandBuffer, m_nCullWaterCountsAt + ( nRun - 1 ) * sizeof( uint32_t ), i - first, nCommand );
+			else
+				vkCmdDrawIndexedIndirect( cmd, commandBuffer, nCommandsAt + first * nCommand, i - first, nCommand );
 		}
 	};
 	const auto drawOn = [&]( bool bColor ) {
@@ -830,7 +895,9 @@ void CVkDevice::DrawWater( const GmxWater &water, const float *pView, const floa
 		FullBarrier();
 	}
 
+	timed( "water drawn" );
 	drawOn( true );
+	timed( "water's depth" );
 	drawOn( false );
 	GpuStamp( GMX_GPU_WATER, true );
 	m_bStateLost = true;

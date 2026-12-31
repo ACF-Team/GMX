@@ -4,6 +4,7 @@
 #extension GL_EXT_buffer_reference_uvec2 : require
 // Up to 64 pieces of a world mesh into draw commands, a run of them that's all drawn into one.
 // First: the ones seen the last time. Again: what's left that isn't hidden behind those, and what's seen for next time
+// WATER: whole draws, in their order. First which of them are seen, a bit each, then the commands for those one after the other
 
 layout(local_size_x = 64) in;
 
@@ -49,24 +50,61 @@ struct Command
 	uint firstInstance;
 };
 layout(buffer_reference, std430, buffer_reference_align = 16) writeonly buffer Commands { Command commands[]; };
+struct WaterDraw
+{
+	float x, y, z;				// the middle of its box
+	uint run;					// the first of those one indirect call draws
+	float halfX, halfY, halfZ;
+	int count;					// where how many of that run are seen goes, for the last of it. -1 for the others
+	uint indexCount;
+	uint firstIndex;
+	int vertexOffset;
+	uint unused;
+};
+layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer WaterDraws { WaterDraw draws[]; };
+layout(buffer_reference, std430, buffer_reference_align = 16) buffer Bits { uint bits[]; };
 
 layout(set = 0, binding = 0) uniform sampler2D pyramid;
 
 layout(push_constant) uniform Constants
 {
 	vec4 clipX, clipY, clipW;	// rows taking a place from the eye to clip space
+#ifdef WATER
+	Bits seen;
+	WaterDraws draws;
+#else
 	Chunks chunks;
 	Draws draws;
+#endif
 	Counts counts;
 	Commands commands;
 	vec2 view;					// its size in pixels
 	vec2 nearRow;				// reversed depth is x + y / w
-	int again;
-	int levels;
+	int again;					// or how many draws of water
+	int levels;					// 0 once it's known which of those are seen
 };
 
-shared bool drawn[64];
-shared uint counted[64];
+// Whether any of a box is in the view, where on it and how near
+bool inside( vec3 middle, vec3 extent, out vec2 low, out vec2 high, out float leastW )
+{
+	low = vec2( 1e30 );
+	high = vec2( -1e30 );
+	leastW = 1e30;
+	float mostW = -1e30;
+	bvec4 out_ = bvec4( true );
+	for ( int k = 0; k < 8; k++ )
+	{
+		vec4 p = vec4( middle + extent * vec3( ( k & 1 ) != 0 ? 1.0 : -1.0, ( k & 2 ) != 0 ? 1.0 : -1.0, ( k & 4 ) != 0 ? 1.0 : -1.0 ), 1.0 );
+		vec3 c = vec3( dot( clipX, p ), -dot( clipY, p ), dot( clipW, p ) );
+		out_ = bvec4( out_.x && c.x < -c.z, out_.y && c.x > c.z, out_.z && c.y < -c.z, out_.w && c.y > c.z );
+		leastW = min( leastW, c.z );
+		mostW = max( mostW, c.z );
+		vec2 at = c.xy / c.z;
+		low = min( low, at );
+		high = max( high, at );
+	}
+	return mostW > 0.0 && !any( out_ );
+}
 
 bool hidden( vec2 low, vec2 high, float leastW )
 {
@@ -86,6 +124,51 @@ bool hidden( vec2 low, vec2 high, float leastW )
 	return ( nearRow.x + nearRow.y / leastW ) * 1.0001 < least;
 }
 
+// Up against the eye its corners say nothing
+bool shows( vec2 low, vec2 high, float leastW )
+{
+	return leastW <= nearRow.y * 1.01 || !hidden( low, high, leastW );
+}
+
+#ifdef WATER
+
+void main()
+{
+	uint i = gl_GlobalInvocationID.x;
+	if ( i >= uint( again ) )
+		return;
+	WaterDraw draw = draws.draws[i];
+	uint word = i >> 5, bit = 1u << ( i & 31u );
+	if ( levels > 0 )
+	{
+		vec2 low, high;
+		float leastW;
+		if ( inside( vec3( draw.x, draw.y, draw.z ), vec3( draw.halfX, draw.halfY, draw.halfZ ), low, high, leastW ) && shows( low, high, leastW ) )
+			atomicOr( seen.bits[word], bit );
+		return;
+	}
+	uint before = 0;
+	for ( uint w = draw.run >> 5; w <= word; w++ )
+	{
+		uint bits = seen.bits[w];
+		if ( w == draw.run >> 5 )
+			bits &= ~0u << ( draw.run & 31u );
+		if ( w == word )
+			bits &= bit - 1u;
+		before += bitCount( bits );
+	}
+	bool its = ( seen.bits[word] & bit ) != 0;
+	if ( its )
+		commands.commands[draw.run + before] = Command( draw.indexCount, 1, draw.firstIndex, draw.vertexOffset, i );
+	if ( draw.count >= 0 )
+		counts.counts[draw.count] = before + ( its ? 1 : 0 );
+}
+
+#else
+
+shared bool drawn[64];
+shared uint counted[64];
+
 void main()
 {
 	Chunk chunk = chunks.chunks[gl_WorkGroupID.x];
@@ -103,27 +186,14 @@ void main()
 
 		vec3 middle = vec3( piece.x, piece.y, piece.z ) + vec3( draw.x, draw.y, draw.z );
 		vec3 extent = vec3( piece.halfX, piece.halfY, piece.halfZ );
-		vec2 low = vec2( 1e30 ), high = vec2( -1e30 );
-		float leastW = 1e30, mostW = -1e30;
-		bvec4 out_ = bvec4( true );
-		for ( int k = 0; k < 8; k++ )
-		{
-			vec4 p = vec4( middle + extent * vec3( ( k & 1 ) != 0 ? 1.0 : -1.0, ( k & 2 ) != 0 ? 1.0 : -1.0, ( k & 4 ) != 0 ? 1.0 : -1.0 ), 1.0 );
-			vec3 c = vec3( dot( clipX, p ), -dot( clipY, p ), dot( clipW, p ) );
-			out_ = bvec4( out_.x && c.x < -c.z, out_.y && c.x > c.z, out_.z && c.y < -c.z, out_.w && c.y > c.z );
-			leastW = min( leastW, c.z );
-			mostW = max( mostW, c.z );
-			vec2 at = c.xy / c.z;
-			low = min( low, at );
-			high = max( high, at );
-		}
-		bool inView = mostW > 0.0 && !any( out_ );
+		vec2 low, high;
+		float leastW;
+		bool inView = inside( middle, extent, low, high, leastW );
 		if ( again == 0 )
 			drawn[i] = seen && inView;
 		else if ( inView )
 		{
-			// up against the eye its corners say nothing
-			bool shown = leastW <= nearRow.y * 1.01 || !hidden( low, high, leastW );
+			bool shown = shows( low, high, leastW );
 			drawn[i] = shown && !seen;
 			if ( shown != seen )
 				list.pieces[chunk.first + i].count = counted[i] | ( shown ? SEEN : 0u );
@@ -138,3 +208,5 @@ void main()
 	uint at = chunk.base + atomicAdd( counts.counts[draw.group], 1 );
 	commands.commands[at] = Command( indices, 1, draw.firstIndex + piece.first, draw.vertexOffset, chunk.draw );
 }
+
+#endif

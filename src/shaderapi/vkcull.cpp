@@ -8,6 +8,7 @@
 #include "tier1/convar.h"
 
 #include "cull_comp.h"
+#include "cull_water_comp.h"
 #include "pyramid_comp.h"
 #include "pyramid_samples_comp.h"
 
@@ -37,7 +38,7 @@ struct CullConstants_t
 	uint64_t chunks, draws, counts, commands;
 	float view[2];
 	float nearRow[2];
-	int again;
+	int again;				// or how many draws of water
 	int levels;
 };
 
@@ -108,7 +109,8 @@ void CVkDevice::InitCull()
 	m_CullPipelines[0] = ComputePipeline( g_CullCS, sizeof( g_CullCS ), m_CullLayout );
 	m_CullPipelines[1] = ComputePipeline( g_PyramidCS, sizeof( g_PyramidCS ), m_CullLayout );
 	m_CullPipelines[2] = ComputePipeline( g_PyramidSamplesCS, sizeof( g_PyramidSamplesCS ), m_CullLayout );
-	m_bCullReady = m_CullPipelines[0] && m_CullPipelines[1] && m_CullPipelines[2] && InitPlants();
+	m_CullPipelines[3] = ComputePipeline( g_CullWaterCS, sizeof( g_CullWaterCS ), m_CullLayout );
+	m_bCullReady = m_CullPipelines[0] && m_CullPipelines[1] && m_CullPipelines[2] && m_CullPipelines[3] && InitPlants();
 	if ( !m_bCullReady )
 		Warning( "vk13: no compute pipelines, nothing hidden is left out\n" );
 }
@@ -130,7 +132,7 @@ void CVkDevice::FreePyramid()
 void CVkDevice::ShutdownCull()
 {
 	FreePyramid();
-	for ( CullBuffer_t *p : { &m_CullInput, &m_CullOutput, &m_PlantInput, &m_PlantOutput } )
+	for ( CullBuffer_t *p : { &m_CullInput, &m_CullOutput, &m_CullWater, &m_PlantInput, &m_PlantOutput } )
 	{
 		if ( p->buffer )
 			DestroyLater( p->buffer, p->alloc );
@@ -220,19 +222,19 @@ void CVkDevice::DispatchCull( bool bAgain )
 	FullBarrier();
 }
 
-void CVkDevice::CullWorld( const GmxWorldDraw *pDraws, int nDraws, const float *pToClip )
+void CVkDevice::CullWorld( const GmxWorldDraw *pDraws, int nDraws, const float *pToClip, bool bBent )
 {
 	VK_LOCK();
 	m_pCullDraws = nullptr;
 	m_CullPass = CULL_NONE;
-	if ( !pDraws || nDraws <= 0 )
+	if ( !pToClip )
 		return;
 	m_pCullDraws = pDraws;
 	m_nCullDraws = nDraws;
 	m_bPyramidKept = false;
 	m_CullPass = CULL_PLAIN;
 	// what hides what goes by where it is, not where it's bent to
-	if ( !CullsWorld() || BendsLand() || !m_pDepthStencil || !m_pDepthStencil->Texture()->Info()->reversed )
+	if ( !CullsWorld() || bBent || !m_pDepthStencil || !m_pDepthStencil->Texture()->Info()->reversed )
 		return;
 
 	// draws that can be one indirect call are a group
@@ -252,13 +254,20 @@ void CVkDevice::CullWorld( const GmxWorldDraw *pDraws, int nDraws, const float *
 		nPieces += d.pieceCount;
 		nChunks += ( d.pieceCount + CHUNK - 1 ) / CHUNK;
 	}
-	if ( !nChunks || nChunks > m_Props.limits.maxComputeWorkGroupCount[0] )
+	if ( nChunks > m_Props.limits.maxComputeWorkGroupCount[0] )
 		return;
+	memcpy( m_CullClip, pToClip, sizeof( m_CullClip ) );
+	m_nCullChunks = nChunks;
+	// what's drawn without them hides plants and water all the same
+	if ( !nChunks )
+	{
+		m_CullPass = CULL_FIRST;
+		return;
+	}
 
 	m_nCullChunksAt = ( nDraws * sizeof( CullDraw_t ) + 255 ) & ~(VkDeviceSize)255;
 	m_nCullCountsSize = ( m_CullGroups.Count() * sizeof( uint32_t ) + 255 ) & ~(VkDeviceSize)255;
 	m_nCullPieces = nPieces;
-	m_nCullChunks = nChunks;
 	const VkDeviceSize inputSize = m_nCullChunksAt + nChunks * sizeof( CullChunk_t );
 	if ( !GrowCullBuffer( m_CullInput, inputSize ) || !GrowCullBuffer( m_CullOutput, CullCommandsAt( true ) + nPieces * sizeof( VkDrawIndexedIndirectCommand ) ) )
 		return;
@@ -274,9 +283,9 @@ void CVkDevice::CullWorld( const GmxWorldDraw *pDraws, int nDraws, const float *
 		for ( uint32_t first = 0; first < d.pieceCount; first += CHUNK )
 			*pChunk++ = { (uint32_t)i, first, MIN( CHUNK, d.pieceCount - first ), m_CullGroups[group].base };
 	}
-	memcpy( m_CullClip, pToClip, sizeof( m_CullClip ) );
 
 	EndRendering();
+	GpuPassStart( "culled" );
 	VkCommandBuffer cmd = Cmd();
 	FullBarrier();
 	VkBufferCopy copy = { slice.offset, 0, inputSize };
@@ -380,12 +389,65 @@ void CVkDevice::CullWorldAgain()
 		return;
 	m_CullPass = CULL_AGAIN;
 	EndRendering();
+	GpuPassEnd();
+	GpuPassStart( "what hides" );
 	BuildPyramid();
+	GpuPassEnd();
+	GpuPassStart( "culled again" );
 	m_bPyramidKept = m_Pyramid != VK_NULL_HANDLE;
-	if ( m_Pyramid )
+	if ( m_Pyramid && m_nCullChunks )
 		DispatchCull( true );
 	else
 		m_CullPass = CULL_DONE;
+}
+
+// The commands for what's seen of water into m_CullWater, a run's one after the other, and how many of each run there are. False when
+// nobody knows what hides in a view with those rows
+bool CVkDevice::CullWater( const WaterCullDraw_t *pDraws, uint32_t nDraws, uint32_t nRuns, const float ( &clip )[3][4] )
+{
+	if ( !CullsWorld() || !m_Pyramid || !m_bPyramidKept )
+		return false;
+	for ( int i = 0; i < 12; i++ )
+	{
+		if ( fabsf( clip[i / 4][i % 4] - m_CullClip[i / 4][i % 4] ) > 0.001f )
+			return false;
+	}
+	auto aligned = []( VkDeviceSize n ) { return ( n + 255 ) & ~(VkDeviceSize)255; };
+	const VkDeviceSize drawsSize = nDraws * sizeof( WaterCullDraw_t ), bitsSize = ( nDraws + 31 ) / 32 * sizeof( uint32_t );
+	m_nCullWaterCountsAt = aligned( nDraws * sizeof( VkDrawIndexedIndirectCommand ) );
+	const VkDeviceSize bitsAt = m_nCullWaterCountsAt + aligned( nRuns * sizeof( uint32_t ) ), drawsAt = bitsAt + aligned( bitsSize );
+	if ( !GrowCullBuffer( m_CullWater, drawsAt + drawsSize ) )
+		return false;
+	const UploadSlice_t slice = Upload( drawsSize, 16 );
+	memcpy( slice.ptr, pDraws, drawsSize );
+	CullConstants_t c = {};
+	memcpy( c.clip, m_CullClip, sizeof( c.clip ) );
+	c.chunks = m_CullWater.address + bitsAt;
+	c.draws = m_CullWater.address + drawsAt;
+	c.counts = m_CullWater.address + m_nCullWaterCountsAt;
+	c.commands = m_CullWater.address;
+	c.view[0] = (float)m_Viewport.Width;
+	c.view[1] = (float)m_Viewport.Height;
+	c.nearRow[0] = m_DepthRow[2];
+	c.nearRow[1] = m_DepthRow[3];
+	c.again = nDraws;
+	c.levels = m_PyramidViews.Count();
+	VkCommandBuffer cmd = Cmd();
+	FullBarrier();
+	const VkBufferCopy copy = { slice.offset, drawsAt, drawsSize };
+	vkCmdCopyBuffer( cmd, slice.buffer, m_CullWater.buffer, 1, &copy );
+	vkCmdFillBuffer( cmd, m_CullWater.buffer, bitsAt, bitsSize, 0 );
+	FullBarrier();
+	vkCmdBindPipeline( cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_CullPipelines[3] );
+	PushPyramid( true );
+	for ( int nPass = 0; nPass < 2; nPass++ )
+	{
+		vkCmdPushConstants( cmd, m_CullLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof( c ), &c );
+		vkCmdDispatch( cmd, ( nDraws + CHUNK - 1 ) / CHUNK, 1, 1 );
+		FullBarrier();
+		c.levels = 0;
+	}
+	return true;
 }
 
 // The commands for a run of the draws CullWorld was given

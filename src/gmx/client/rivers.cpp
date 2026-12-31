@@ -145,7 +145,16 @@ namespace gmx::client
 			const auto [order, material, falls, body, other] = key;
 			if (material == gmxmap::NoIndex || run.empty())
 				continue;
-			mesh.runs.push_back({material, static_cast<std::uint32_t>(indices.size()), static_cast<std::uint32_t>(run.size()), falls, order, body, other});
+			math::Vector3d low{1e30, 1e30, 1e30}, high{-1e30, -1e30, -1e30};
+			for (const auto i : run)
+			{
+				const auto& at = corners[i].place;
+				low = {std::min(low.x, double{at[0]}), std::min(low.y, double{at[1]}), std::min(low.z, double{at[2]})};
+				high = {std::max(high.x, double{at[0]}), std::max(high.y, double{at[1]}), std::max(high.z, double{at[2]})};
+			}
+			// a unit more: nothing's hidden by the edge of what it lies on
+			mesh.runs.push_back({material, static_cast<std::uint32_t>(indices.size()), static_cast<std::uint32_t>(run.size()), falls, order, body, other, (low + high) * 0.5,
+				(high - low) * 0.5 + math::Vector3d{1.0, 1.0, 1.0}});
 			indices.insert(indices.end(), run.begin(), run.end());
 		}
 		if (mesh.runs.empty() || !api->MakeWaterMesh(corners.data(), static_cast<int>(corners.size()), indices.data(), static_cast<int>(indices.size()), mesh.mesh))
@@ -201,7 +210,7 @@ namespace gmx::client
 			free();
 	}
 
-	void Rivers::Pick(const math::Vector3d& eye, const std::function<bool(const partition::Bounds&)>& visible, const std::function<void*(std::uint32_t, std::uint32_t)>& material,
+	void Rivers::Pick(const math::Vector3d& eye, const math::Vector3d& frame, const std::function<bool(const partition::Bounds&)>& visible, const std::function<void*(std::uint32_t, std::uint32_t)>& material,
 		std::vector<WaterRun>& picked) const
 	{
 		std::vector<std::uint32_t> seen;
@@ -212,6 +221,13 @@ namespace gmx::client
 		}
 		// what's drawn over what goes by their order
 		std::ranges::sort(seen);
+		std::map<std::pair<std::uint32_t, std::uint32_t>, void*> materials;
+		const auto materialOf = [&](const Run& run) {
+			const auto [at, added] = materials.try_emplace({run.material, run.body});
+			if (added)
+				at->second = material(run.material, run.body);
+			return at->second;
+		};
 		for (const auto index : seen)
 		{
 			const auto& square = squares_[index];
@@ -224,11 +240,17 @@ namespace gmx::client
 				const double rise = riseOf(run.body), other = riseOf(run.other) - rise;
 				if ((run.body != recipe::NoLiquid && level_->Gone(run.body)) || (square.seam && other != 0.0))
 					continue;
-				if (auto* its = material(run.material, run.body))
+				if (auto* its = materialOf(run))
 				{
 					const auto* look = level_->liquidMoves ? level_->liquidMoves->LookOf(run.body) : nullptr;
-					picked.push_back({its, mesh.mesh, run.first, run.count, run.falls, run.order, run.other == recipe::NoLiquid && run.body == recipe::NoLiquid ? 0.0 : other,
-						run.body == recipe::NoLiquid || !level_->liquidMoves ? 1.0 : level_->liquidMoves->Flow(run.body), square.corner + math::Vector3d{0.0, 0.0, rise}, look ? look->color : std::nullopt});
+					const double further = run.other == recipe::NoLiquid && run.body == recipe::NoLiquid ? 0.0 : other;
+					const auto from = square.corner + math::Vector3d{0.0, 0.0, rise} - frame;
+					const auto offset = from.ToFloat(), middle = (from + run.middle).ToFloat(), extent = run.extent.ToFloat();
+					picked.push_back({its, run.order,
+						{mesh.mesh.block, mesh.mesh.vertexOffset, mesh.mesh.firstIndex + run.first, run.count, mesh.mesh.wide, run.falls, {offset.x, offset.y, offset.z}, static_cast<float>(further),
+							run.body == recipe::NoLiquid || !level_->liquidMoves ? 1.0f : static_cast<float>(level_->liquidMoves->Flow(run.body)), 0, {middle.x, middle.y, middle.z},
+							{extent.x, extent.y, extent.z + static_cast<float>(std::abs(further))}},
+						look ? look->color : std::nullopt});
 				}
 			}
 		}

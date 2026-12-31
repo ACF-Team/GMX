@@ -819,11 +819,6 @@ void CVkDevice::BendForDraw( DxsoState_t &state )
 	state.bend[4][3] = m_Projection[3];
 }
 
-bool CVkDevice::BendsLand() const
-{
-	return m_bAir && m_pAir->landBends && m_bViewRow;
-}
-
 bool CVkDevice::AirForDraw( DxsoState_t &state )
 {
 	if ( !m_bAir || !m_pPixelShader || !m_pRenderTargets[0] || m_pPixelShader->OwnAir() == 1 || m_pVertexShader->OwnAir() || IsGmxCascadeTarget() ||

@@ -457,12 +457,12 @@ struct GmxWaterLook
 };
 static_assert( offsetof( GmxWaterLook, textures ) == GMX_WATER_NUMBERS * 16, "water.hlsl's Material" );
 
-// A level piece of its surface with four corners, anticlockwise from above, from the origin of the view's matrix. A triangle
-// has its last one twice
-struct GmxWaterPiece
+// Pieces of a level surface with four corners each, anticlockwise from above. A triangle has its last one twice
+struct GmxWaterLevel
 {
-	float corners[4][2];
-	float height;
+	const float ( *corners )[4][2];
+	int count;
+	double from[3];				// where the corners are from and how high they all are, from the origin of the view's matrix
 	int look;
 };
 
@@ -491,15 +491,16 @@ struct GmxWaterDraw
 	float otherRise;			// further up by that where it's all of another water, by share else
 	float flow;					// times the corners'
 	int look;
+	float middle[3], extent[3];	// the box it's in, from where offset is, and half its size
 };
 
 struct GmxWater
 {
 	const GmxWaterLook *looks;
 	int lookCount;
-	const GmxWaterPiece *pieces;	// what's nearer to the eye after what's behind it
-	int pieceCount;
-	const GmxWaterDraw *draws;	// over the pieces
+	const GmxWaterLevel *levels;	// what's nearer to the eye after what's behind it
+	int levelCount;
+	const GmxWaterDraw *draws;	// over those
 	int drawCount;
 	double origin[3];			// the view's matrix has it there in the world
 	double time;				// in seconds
@@ -568,9 +569,9 @@ public:
 	virtual bool CullsWorld() = 0;
 	// Render thread, in order with the drawing: all the draws a view's SetWorldDraws calls will be runs of, a batch each,
 	// and the rows taking a place from the draws' origin to clip space x, y and w. They draw what was seen the last time,
-	// and after CullWorldAgain what else isn't hidden behind all that's drawn by then. Null once they're done. draws stays
-	// the caller's
-	virtual void CullWorld( const GmxWorldDraw *draws, int count, const float *toClip ) = 0;
+	// and after CullWorldAgain what else isn't hidden behind all that's drawn by then. bent: the view has its land bent, where
+	// nothing's known to be hidden. Null once they're done. draws stays the caller's
+	virtual void CullWorld( const GmxWorldDraw *draws, int count, const float *toClip, bool bent ) = 0;
 	virtual void CullWorldAgain() = 0;
 
 	// Whether plants can be drawn. The rest are for the render thread, in order with the drawing

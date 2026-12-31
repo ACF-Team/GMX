@@ -29,6 +29,9 @@ namespace gmx::client
 		Overlays,
 		Lights,
 		Details,
+		/// Main thread: what water a view has. Render thread: giving it to the GPU
+		Water,
+		WaterDrawn,
 		/// Main thread: rendering the sun's shadow cascades and the lamps' maps
 		SunCascades,
 		/// Counts only: the triangles of the world's meshes drawn, LOD nodes' own, tiles' and sweeps'

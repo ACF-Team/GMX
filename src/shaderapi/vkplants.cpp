@@ -112,7 +112,7 @@ void CVkDevice::CullPlants( const GmxPlantCell *pCells, int nCells, const GmxPla
 	memcpy( v.levelPixels, view.levelPixels, sizeof( v.levelPixels ) );
 	v.pixels = view.pixels * m_Viewport.Height;
 	// the pyramid is of the view CullWorldAgain was for
-	v.hides = view.hides && m_Pyramid && m_bPyramidKept;
+	v.hides = view.hides && CullsWorld() && m_Pyramid && m_bPyramidKept;
 	v.pyramidLevels = m_PyramidViews.Count();
 	v.runCount = nRuns;
 	v.partCount = nParts;

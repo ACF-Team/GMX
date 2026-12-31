@@ -594,8 +594,10 @@ namespace gmx::client
 			double surface = 0.0;
 			/// Level::liquidBodies'
 			std::uint32_t body = 0;
-			/// What it covers, for GMX's own drawing of it (client/water.h)
-			std::vector<liquid::Piece> pieces;
+			/// What it covers from the node's corner, for GMX's own drawing of it (client/water.h), and the box of that
+			std::shared_ptr<const WaterPiece[]> pieces;
+			int pieceCount = 0;
+			partition::Bounds bounds;
 			/// Seen from under the surface, with the sea's underside material
 			bool underside = false;
 		};
@@ -2880,6 +2882,19 @@ namespace gmx::client
 					pieces.resize(16384);
 				if (pieces.empty())
 					return;
+				std::shared_ptr<WaterPiece[]> kept(new WaterPiece[pieces.size()]);
+				partition::Bounds bounds{{pieces[0][0][0], pieces[0][0][1], sea.surface}, {pieces[0][0][0], pieces[0][0][1], sea.surface}};
+				for (std::size_t i = 0; i < pieces.size(); ++i)
+				{
+					for (std::size_t k = 0; k < 4; ++k)
+					{
+						const auto [x, y] = pieces[i][k];
+						kept[i][k][0] = static_cast<float>(x - node.corner.x);
+						kept[i][k][1] = static_cast<float>(y - node.corner.y);
+						bounds.min = {std::min(bounds.min.x, x), std::min(bounds.min.y, y), sea.surface};
+						bounds.max = {std::max(bounds.max.x, x), std::max(bounds.max.y, y), sea.surface};
+					}
+				}
 				for (bool underside : {false, true})
 				{
 					auto materialIndex = underside ? sea.undersideMaterial : sea.surfaceMaterial;
@@ -2916,7 +2931,7 @@ namespace gmx::client
 					if (!mesh)
 						continue;
 					Virtual<void (*)(void*)>(material, layout.materialAddRefSlot)(material);
-					node.waters.push_back({mesh, material, sea.surface, sea.body, pieces, underside});
+					node.waters.push_back({mesh, material, sea.surface, sea.body, kept, static_cast<int>(pieces.size()), bounds, underside});
 				}
 			});
 		}
@@ -3034,12 +3049,14 @@ namespace gmx::client
 		/// Leaves what it can of the water over the nodes drawn in this view to DrawWater. False when there's more
 		bool LeaveWaters(State& state, const math::Vector3d& frame, const math::Vector3d& eye, const std::function<bool(const partition::Bounds&)>& visible)
 		{
-			std::vector<WaterPiece> pieces;
+			ProfileTimer timer(ProfilePart::Water);
+			std::vector<WaterLevel> levels;
 			bool all = !state.level || !RiverOver(*state.level, eye);
 			const auto& ground = state.graphics->ground;
 			for (auto n : ground.watered)
 			{
-				for (const auto& water : ground.nodes[static_cast<std::size_t>(n)].waters)
+				const auto& node = ground.nodes[static_cast<std::size_t>(n)];
+				for (const auto& water : node.waters)
 				{
 					if (Gone(state, water))
 						continue;
@@ -3049,19 +3066,24 @@ namespace gmx::client
 						continue;
 					}
 					const auto* look = state.level ? LookOf(*state.level, water.body) : nullptr;
-					for (const auto& piece : water.pieces)
-						pieces.push_back({MaterialOf(state, water), piece, SurfaceOf(state, water), look ? look->color : std::nullopt});
+					const double surface = SurfaceOf(state, water);
+					auto bounds = water.bounds;
+					bounds.min.z = surface - 1.0;
+					bounds.max.z = surface + 1.0;
+					if (visible(bounds))
+						levels.push_back({MaterialOf(state, water), water.pieces, water.pieceCount, {node.corner.x, node.corner.y, surface}, look ? look->color : std::nullopt});
 				}
 			}
 			std::vector<WaterRun> runs;
 			if (state.graphics->rivers && state.level && !state.graphics->orthographic)
 			{
-				state.graphics->rivers->Pick(eye, visible, [&](std::uint32_t index, std::uint32_t body) {
+				state.graphics->rivers->Pick(eye, frame, visible, [&](std::uint32_t index, std::uint32_t body) {
 					auto* material = WorldMaterial(state, MaterialOf(*state.level, body, index));
 					return DrawsWater(material) ? material : nullptr;
 				}, runs);
 			}
-			KeepWater(std::move(pieces), std::move(runs), frame);
+			timer.count = static_cast<long long>(levels.size() + runs.size());
+			KeepWater(std::move(levels), std::move(runs), frame);
 			return all;
 		}
 
@@ -5099,7 +5121,7 @@ namespace gmx::client
 				bool culled;
 				{
 					ProfileGpuTimer gpu(ProfilePart::GpuCull);
-					culled = QueueOnRenderThread([api, whole, toClip] { api->CullWorld(whole->data(), static_cast<int>(whole->size()), toClip.data()); });
+					culled = QueueOnRenderThread([api, whole, toClip, bent = CurrentLandBend().has_value()] { api->CullWorld(whole->data(), static_cast<int>(whole->size()), toClip.data(), bent); });
 				}
 				{
 					ProfileGpuTimer gpu(ProfilePart::GpuSeen);
@@ -5116,7 +5138,7 @@ namespace gmx::client
 					ProfileGpuTimer gpu(ProfilePart::GpuNewlySeen);
 					drawAll();
 				}
-				QueueOnRenderThread([api, whole] { api->CullWorld(nullptr, 0, nullptr); });
+				QueueOnRenderThread([api, whole] { api->CullWorld(nullptr, 0, nullptr, false); });
 			}
 
 			/// Draws them, from the eye: their places come out as near it as they are

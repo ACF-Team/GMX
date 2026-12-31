@@ -17,11 +17,12 @@
 float4 sunDirection : register(c16);
 float4 sunColour : register(c17);
 float4 sunCascades[12] : register(c18);
-float4 sunTexel : register(c30);
 float4 sunTerms : register(c31);
 // the sky's light on a face turned up and the ground's on one turned down, 0 when the cubes have the ambient light
 float4 skyLight : register(c32);
 float4 groundLight : register(c33);
+// c30 is the tone mapping scale, which the air goes by
+float4 sunTexel : register(c34);
 #ifdef SUN_BY_VERTEX
 sampler2D sunCascade0 : register(s0);
 sampler2D sunCascade1 : register(s1);
@@ -126,7 +127,9 @@ float3 SunLight(float3 position, float3 normal)
 namespace gmx::client
 {
 	inline constexpr unsigned SunFirstRegister = 16;
-	inline constexpr unsigned SunRegisterCount = 18;
+	inline constexpr unsigned SunRegisterCount = 19;
+	/// The one of them that's the game's own: a pixel shader's tone mapping scale
+	inline constexpr unsigned ToneMappingRegister = 30;
 	inline constexpr int SunFirstSampler = 8;
 	inline constexpr int SunFirstVertexSampler = D3DVERTEXTEXTURESAMPLER0;
 	inline constexpr int LampSampler = 12;
@@ -139,12 +142,20 @@ namespace gmx::client
 		constants[0][3] = cascades ? 1.0f : 0.0f;
 		std::memcpy(constants[1], sun.colour, sizeof(sun.colour));
 		std::memcpy(constants[2], sun.cascades, sizeof(sun.cascades));
-		std::memcpy(constants[14], sun.texel, sizeof(sun.texel));
+		std::memcpy(constants[18], sun.texel, sizeof(sun.texel));
 		constants[15][0] = sun.quality[0];
 		constants[15][1] = sun.quality[2];
 		constants[15][2] = sun.mode[1];
 		constants[15][3] = sun.quality[3];
 		std::memcpy(constants[16], sun.sky, sizeof(sun.sky));
 		std::memcpy(constants[17], sun.ground, sizeof(sun.ground));
+	}
+
+	/// Into a pixel shader, all but the game's own
+	inline void SetSunRegisters(IDirect3DDevice9& device, const float (&constants)[SunRegisterCount][4])
+	{
+		constexpr unsigned before = ToneMappingRegister - SunFirstRegister;
+		device.SetPixelShaderConstantF(SunFirstRegister, constants[0], before);
+		device.SetPixelShaderConstantF(ToneMappingRegister + 1, constants[before + 1], SunRegisterCount - before - 1);
 	}
 }

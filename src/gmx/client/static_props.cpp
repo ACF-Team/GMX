@@ -2771,7 +2771,7 @@ CaptureTargets CapturePs(CaptureOut i)
 					device.SetTexture(LampSampler, nullptr);
 					api->LampsForShaders(LampSampler);
 				}
-				device.SetPixelShaderConstantF(SunFirstRegister, constants[0], SunRegisterCount);
+				SetSunRegisters(device, constants);
 				static bool said = false;
 				if (cascades && sun.mode[1] > 0.5f && !said)
 				{

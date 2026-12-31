@@ -765,7 +765,7 @@ static ConVar gmx_lamp_heads( "gmx_lamp_heads", "1", 0, "Draw the lamps of far l
 static ConVar gmx_lamp_amount( "gmx_lamp_amount", "1", 0, "How many of the lamps that are on are lit on GMX maps, 0 to 1", true, 0.0f, true, 1.0f );
 
 static ConVar gmx_detail_distance( "gmx_detail_distance", "1", FCVAR_ARCHIVE,
-	"How far a GMX map's grass is drawn, times the map's own distance. 0 draws none", true, 0.0f, true, 4.0f );
+	"How far a GMX map's details are drawn, times the map's own distance. 0 draws none", true, 0.0f, true, 4.0f );
 
 static ConVar gmx_sky_quality( "gmx_sky_quality", "2", FCVAR_ARCHIVE, "Atmospheres on GMX maps: 0 none, 1 low, 2 medium, 3 high", true, 0.0f, true, 3.0f );
 

@@ -51,7 +51,7 @@ namespace
 		{"Lamp shadows", "gmx_lamp_shadows", {{"Off", 0}, {"2", 2}, {"4", 4}, {"8", 8}}},
 		{"Sky and clouds", "gmx_sky_quality", {{"Off", 0}, {"Low", 1}, {"High", 2}, {"Best", 3}}},
 		{"Water", "gmx_water_quality", {{"Low", 0}, {"High", 1}, {"Best", 2}}},
-		{"Grass distance", "gmx_detail_distance", {{"Off", 0}, {"50%", 0.5f}, {"100%", 1}, {"150%", 1.5f}, {"200%", 2}}},
+		{"Detail distance", "gmx_detail_distance", {{"Off", 0}, {"50%", 0.5f}, {"100%", 1}, {"150%", 1.5f}, {"200%", 2}}},
 	};
 
 	int StepCount(const Setting& setting)

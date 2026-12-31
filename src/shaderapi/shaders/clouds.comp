@@ -178,12 +178,14 @@ bool March( vec3 way, float far, float jitter, out vec3 light, out float through
 		const float wide = 1.0 / ( c.places[2].w * SHAPE_WIDE );
 		Light lit;
 		lit.next = -1.0;
-		bool in_ = false, again = true;
+		bool in_ = false, again = true, ends = false;
 		float system = -1.0;
 		float deep[STARS];
 		int none = 0;
 		float t = parts[k].from + jitter * min( clamp( parts[k].from * GROWTH, least, most ) * 3.0, most );
-		while ( t < parts[k].to && through > 0.02 && steps-- > 0 )
+		// in a cloud a step starts this far before the place it's looked at, and the last one ends where the ray does
+		float before = 0.0;
+		while ( t - before < parts[k].to && through > 0.02 && steps-- > 0 )
 		{
 			if ( t > system )
 			{
@@ -193,7 +195,7 @@ bool March( vec3 way, float far, float jitter, out vec3 light, out float through
 			}
 			// longer when there's less left to see. Between clouds no longer than would step over one
 			const float fine = clamp( t * GROWTH, least, most ) * ( 2.2 - 1.2 * through ), coarse = max( min( fine * 3.0, wide * 0.3 ), fine ), pixel_ = t * middle.z;
-			const vec3 p = way * t;
+			const vec3 p = way * min( t, parts[k].to );
 			const float small = max( Blur( max( fine * 0.3, pixel_ ), c.places[3].w ) - 0.5, 0.0 ), apart = max( ( in_ ? fine : coarse ) * 0.35, pixel_ );
 			float high;
 			const float shape = ShapeAt( c, a, p, apart, high );
@@ -214,10 +216,20 @@ bool March( vec3 way, float far, float jitter, out vec3 light, out float through
 						else
 							out_ = half_;
 					}
-					t = out_ + fine * jitter;
+					before = fine * jitter;
+					t = out_ + before;
 				}
 				else
+				{
 					t += coarse * ( 1.0 + 2.0 * min( -4.0 * shape, 1.0 ) );
+					// not past what's right in front of the surface
+					if ( t >= parts[k].to && !ends )
+					{
+						ends = true;
+						t = parts[k].to;
+						before = fine * 0.01;
+					}
+				}
 				continue;
 			}
 			float density = 0.0;
@@ -227,6 +239,7 @@ bool March( vec3 way, float far, float jitter, out vec3 light, out float through
 			{
 				none = shape > 0.0 ? 0 : none + 1;
 				in_ = none < 6;
+				before = in_ ? fine * jitter : 0.0;
 				t += fine;
 				continue;
 			}
@@ -253,11 +266,12 @@ bool March( vec3 way, float far, float jitter, out vec3 light, out float through
 			// the sky over it and beside it, and the ground
 			const float above = ( 1.0 - high ) * shape * c.shell.y * c.shell.w * 0.5, below = high * shape * c.shell.y * c.shell.w * 0.5;
 			give += ( lit.sky * ( 0.65 / ( 1.0 + LEAK * above ) + 0.35 ) + lit.below * 0.4 / ( 1.0 + LEAK * below ) ) * whole_;
-			const float left = exp( -taken * fine );
+			const float left = exp( -taken * clamp( parts[k].to - t + fine * jitter, 0.0, fine ) );
 			light += c.color.rgb * give * ( through * ( 1.0 - left ) );
 			away += t * through * ( 1.0 - left );
 			weight += through * ( 1.0 - left );
 			through *= left;
+			before = fine * jitter;
 			t += fine;
 		}
 	}

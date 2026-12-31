@@ -945,7 +945,7 @@ private:
 	};
 	bool InitAir();
 	void ShutdownAir();
-	bool MakeAirImage( AirImage_t &image, VkImageViewType type, VkFormat format, uint32_t w, uint32_t h, uint32_t d, uint32_t layers, VkImageUsageFlags moreUses = 0 );
+	bool MakeAirImage( AirImage_t &image, VkImageViewType type, VkFormat format, uint32_t w, uint32_t h, uint32_t d, uint32_t layers, VkImageUsageFlags moreUses = 0, uint32_t levels = 1 );
 	void FreeAirImage( AirImage_t &image );
 	void PushAir( VkPipelineBindPoint point, const VkDescriptorBufferInfo *pConstants, bool bTables, const AirImage_t *const *ppMade, const AirImage_t *pSky );
 	void MakeAirTables( int nLayer );
@@ -1101,6 +1101,7 @@ private:
 	bool InitLamps();
 	VkPipeline LampPipeline( const uint32_t *pVertex, size_t nVertex, const uint32_t *pPixel, size_t nPixel, uint32_t nConstants, VkPipelineLayout &layout );
 	void ShutdownLamps();
+	void InitGroundNoise();
 	void WriteLampSet( int nSet, const AirImage_t &light, const AirImage_t &from, const AirImage_t &high, const AirImage_t &shadows );
 	bool InitLampShadows();
 	void BindLampSet( VkCommandBuffer cmd );
@@ -1115,8 +1116,10 @@ private:
 	void DrawLampsInto( const LampPart_t *pParts, int nParts );
 	VkDescriptorSetLayout m_LampSetLayout = VK_NULL_HANDLE;
 	VkDescriptorPool m_LampPool = VK_NULL_HANDLE;
-	VkDescriptorSet m_LampSets[2] = {};			// with no lamps, and with them
-	VkSampler m_LampSampler = VK_NULL_HANDLE;
+	VkDescriptorSet m_LampSets[4] = {};			// with no lamps, with them, then both again with the ground's noise
+	VkSampler m_LampSampler = VK_NULL_HANDLE, m_GroundNoiseSampler = VK_NULL_HANDLE;
+	AirImage_t m_GroundNoise = {};				// the tints'
+	bool m_bGroundNoiseTried = false;
 	VkBuffer m_LampViews = VK_NULL_HANDLE;		// a GmxLamps_t for each of the last views
 	VmaAllocation m_LampViewsAlloc = VK_NULL_HANDLE;
 	unsigned char *m_pLampViews = nullptr;

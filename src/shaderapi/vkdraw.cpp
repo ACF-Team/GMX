@@ -1587,7 +1587,11 @@ void CVkDevice::SetGmxGround( const GmxGroundConstants *pGround )
 	VK_LOCK();
 	m_bGmxGroundSet = true;
 	if ( pGround )
+	{
+		InitGroundNoise();
 		m_GmxGround = *pGround;
+		m_GmxGround.growthFade[2] = m_GroundNoise.view ? 1.0f : 0.0f;
+	}
 	else
 		memset( &m_GmxGround, 0, sizeof( m_GmxGround ) );
 }

@@ -16,8 +16,10 @@
 	float4 gmx_groundTint1[4];		// w its slot in the heightmap
 	float4 gmx_groundTint2[4];
 	float4 gmx_groundGrowth[4];		// rgb the layer's grass from far off, w how much of it that covers
-	float4 gmx_groundGrowthFade;	// xy how far from the eye that comes in from and is all there
+	float4 gmx_groundGrowthFade;	// xy how far from the eye that comes in from and is all there, z 1 with gmx_groundNoise
 };
+// GmxGroundNoise with the seed 17, over all the cells it repeats after
+[[vk::binding( 5, 1 )]] Sampler2DArray<float> gmx_groundNoise;
 
 float GmxGroundHash( uint2 cell, uint seed )
 {
@@ -79,9 +81,16 @@ float3 GmxGroundLayer( Sampler2D s, int layer, float2 at, float2 atDx, float2 at
 	}
 	else
 		colour = s.SampleGrad( uv, uvDx, uvDy ).rgb;
-	// soft enough to go without its finer octaves sooner
+	// soft enough to go without its finer octaves sooner, and for a texture's eight steps a cell
 	float2 place = at * gmx_groundTints[layer].x + gmx_groundTints[layer].zw;
-	float along = across * gmx_groundTints[layer].x < 0.06 ? GmxGroundNoise( place, 17u ) : GmxGroundOctave( place, 17u ) * 0.5 + GmxGroundOctave( place * 2.0, 18u ) * 0.25 + 0.125;
+	float along;
+	if ( gmx_groundGrowthFade.z > 0.5 )
+	{
+		const float cells = 1.0 / 256.0;
+		along = gmx_groundNoise.SampleGrad( float3( ( place + 0.0625 ) * cells, 0.0 ), atDx * ( gmx_groundTints[layer].x * cells ), atDy * ( gmx_groundTints[layer].x * cells ) );
+	}
+	else
+		along = across * gmx_groundTints[layer].x < 0.06 ? GmxGroundNoise( place, 17u ) : GmxGroundOctave( place, 17u ) * 0.5 + GmxGroundOctave( place * 2.0, 18u ) * 0.25 + 0.125;
 	float3 tint = lerp( gmx_groundTint1[layer].rgb, gmx_groundTint2[layer].rgb, smoothstep( 0.25, 0.75, along ) );
 	return lerp( colour * tint, gmx_groundGrowth[layer].rgb * tint, gmx_groundGrowth[layer].w * growth );
 }

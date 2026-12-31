@@ -11,6 +11,7 @@
 #include "lamp_shadow_comp.h"
 #include "glow_walls_vert.h"
 #include "glow_walls_frag.h"
+#include "groundnoise.h"
 
 #include "tier0/dbg.h"
 
@@ -89,7 +90,7 @@ static_assert( GMX_LAMP_SHADOWS == GMX_LAMP_SHADOWS_MOST );
 // The set every draw's pipeline can read, before there are any lamps
 bool CVkDevice::InitLampSet()
 {
-	VkDescriptorSetLayoutBinding b[5] = {};
+	VkDescriptorSetLayoutBinding b[6] = {};
 	for ( uint32_t i = 0; i < ARRAYSIZE( b ); i++ )
 	{
 		b[i].binding = i;
@@ -100,15 +101,20 @@ bool CVkDevice::InitLampSet()
 	VkDescriptorSetLayoutCreateInfo lci = { VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO };
 	lci.bindingCount = ARRAYSIZE( b );
 	lci.pBindings = b;
-	const VkDescriptorPoolSize sizes[2] = { { VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, 2 }, { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 8 } };
+	const VkDescriptorPoolSize sizes[2] = { { VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, 4 }, { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 20 } };
 	VkDescriptorPoolCreateInfo pci = { VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO };
-	pci.maxSets = 2;
+	pci.maxSets = ARRAYSIZE( m_LampSets );
 	pci.poolSizeCount = ARRAYSIZE( sizes );
 	pci.pPoolSizes = sizes;
 	VkSamplerCreateInfo sci = { VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO };
 	sci.magFilter = sci.minFilter = VK_FILTER_LINEAR;
 	sci.addressModeU = sci.addressModeV = VK_SAMPLER_ADDRESS_MODE_REPEAT;
 	sci.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+	VkSamplerCreateInfo nci = sci;
+	nci.mipmapMode = VK_SAMPLER_MIPMAP_MODE_LINEAR;
+	nci.maxLod = VK_LOD_CLAMP_NONE;
+	nci.maxAnisotropy = MIN( 8.0f, m_Props.limits.maxSamplerAnisotropy );
+	nci.anisotropyEnable = nci.maxAnisotropy > 1.0f;
 	VkBufferCreateInfo bi = { VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO };
 	bi.size = LAMP_VIEWS * LAMP_VIEW_SIZE;
 	bi.usage = VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT;
@@ -117,14 +123,14 @@ bool CVkDevice::InitLampSet()
 	ai.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT;
 	VmaAllocationInfo info = {};
 	if ( vkCreateDescriptorSetLayout( m_Device, &lci, nullptr, &m_LampSetLayout ) != VK_SUCCESS || vkCreateDescriptorPool( m_Device, &pci, nullptr, &m_LampPool ) != VK_SUCCESS ||
-		vkCreateSampler( m_Device, &sci, nullptr, &m_LampSampler ) != VK_SUCCESS || vmaCreateBuffer( m_Allocator, &bi, &ai, &m_LampViews, &m_LampViewsAlloc, &info ) != VK_SUCCESS )
+		vkCreateSampler( m_Device, &sci, nullptr, &m_LampSampler ) != VK_SUCCESS || vkCreateSampler( m_Device, &nci, nullptr, &m_GroundNoiseSampler ) != VK_SUCCESS || vmaCreateBuffer( m_Allocator, &bi, &ai, &m_LampViews, &m_LampViewsAlloc, &info ) != VK_SUCCESS )
 		return false;
 	m_pLampViews = (unsigned char *)info.pMappedData;
 	memset( m_pLampViews, 0, LAMP_VIEW_SIZE );
-	const VkDescriptorSetLayout layouts[2] = { m_LampSetLayout, m_LampSetLayout };
+	const VkDescriptorSetLayout layouts[ARRAYSIZE( m_LampSets )] = { m_LampSetLayout, m_LampSetLayout, m_LampSetLayout, m_LampSetLayout };
 	VkDescriptorSetAllocateInfo di = { VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO };
 	di.descriptorPool = m_LampPool;
-	di.descriptorSetCount = 2;
+	di.descriptorSetCount = ARRAYSIZE( m_LampSets );
 	di.pSetLayouts = layouts;
 	if ( vkAllocateDescriptorSets( m_Device, &di, m_LampSets ) != VK_SUCCESS || !MakeAirImage( m_LampNone, VK_IMAGE_VIEW_TYPE_2D_ARRAY, LAMP_FORMAT, 1, 1, 1, 1 ) )
 		return false;
@@ -135,9 +141,10 @@ bool CVkDevice::InitLampSet()
 void CVkDevice::WriteLampSet( int nSet, const AirImage_t &light, const AirImage_t &from, const AirImage_t &high, const AirImage_t &shadows )
 {
 	const VkDescriptorBufferInfo views = { m_LampViews, 0, sizeof( GmxLamps_t ) };
-	const VkDescriptorImageInfo images[4] = { { m_LampSampler, light.view, VK_IMAGE_LAYOUT_GENERAL }, { m_LampSampler, from.view, VK_IMAGE_LAYOUT_GENERAL },
-		{ m_LampSampler, high.view, VK_IMAGE_LAYOUT_GENERAL }, { m_LampSampler, shadows.view, VK_IMAGE_LAYOUT_GENERAL } };
-	VkWriteDescriptorSet writes[5];
+	const VkDescriptorImageInfo images[5] = { { m_LampSampler, light.view, VK_IMAGE_LAYOUT_GENERAL }, { m_LampSampler, from.view, VK_IMAGE_LAYOUT_GENERAL },
+		{ m_LampSampler, high.view, VK_IMAGE_LAYOUT_GENERAL }, { m_LampSampler, shadows.view, VK_IMAGE_LAYOUT_GENERAL },
+		{ m_GroundNoiseSampler, nSet & 2 ? m_GroundNoise.view : m_LampNone.view, VK_IMAGE_LAYOUT_GENERAL } };
+	VkWriteDescriptorSet writes[6];
 	for ( uint32_t i = 0; i < ARRAYSIZE( writes ); i++ )
 	{
 		writes[i] = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET };
@@ -151,9 +158,60 @@ void CVkDevice::WriteLampSet( int nSet, const AirImage_t &light, const AirImage_
 	vkUpdateDescriptorSets( m_Device, ARRAYSIZE( writes ), writes, 0, nullptr );
 }
 
+void CVkDevice::InitGroundNoise()
+{
+	if ( m_bGroundNoiseTried || m_bLost )
+		return;
+	m_bGroundNoiseTried = true;
+	VkBufferCreateInfo bi = { VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO };
+	bi.size = GROUND_NOISE_TEXELS * GROUND_NOISE_TEXELS;
+	bi.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
+	VmaAllocationCreateInfo ai = {};
+	ai.usage = VMA_MEMORY_USAGE_AUTO_PREFER_HOST;
+	ai.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT;
+	VkBuffer buffer;
+	VmaAllocation alloc;
+	VmaAllocationInfo info;
+	if ( vmaCreateBuffer( m_Allocator, &bi, &ai, &buffer, &alloc, &info ) != VK_SUCCESS )
+		return;
+	AirImage_t made = {};
+	uint32_t nLevels = 1;
+	while ( GROUND_NOISE_TEXELS >> nLevels )
+		nLevels++;
+	if ( MakeAirImage( made, VK_IMAGE_VIEW_TYPE_2D_ARRAY, VK_FORMAT_R8_UNORM, GROUND_NOISE_TEXELS, GROUND_NOISE_TEXELS, 1, 1, VK_IMAGE_USAGE_TRANSFER_SRC_BIT, nLevels ) )
+	{
+		FillGroundNoise( (unsigned char *)info.pMappedData );
+		vmaFlushAllocation( m_Allocator, alloc, 0, VK_WHOLE_SIZE );
+		VkCommandBuffer cmd = Cmd();
+		VkBufferImageCopy copy = {};
+		copy.imageSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
+		copy.imageExtent = { GROUND_NOISE_TEXELS, GROUND_NOISE_TEXELS, 1 };
+		vkCmdCopyBufferToImage( cmd, buffer, made.image, VK_IMAGE_LAYOUT_GENERAL, 1, &copy );
+		FullBarrier();
+		for ( uint32_t l = 1; l < nLevels; l++ )
+		{
+			VkImageBlit blit = {};
+			blit.srcSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, l - 1, 0, 1 };
+			blit.dstSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, l, 0, 1 };
+			const int32_t from = GROUND_NOISE_TEXELS >> ( l - 1 ), to = GROUND_NOISE_TEXELS >> l;
+			blit.srcOffsets[1] = { from, from, 1 };
+			blit.dstOffsets[1] = { to, to, 1 };
+			vkCmdBlitImage( cmd, made.image, VK_IMAGE_LAYOUT_GENERAL, made.image, VK_IMAGE_LAYOUT_GENERAL, 1, &blit, VK_FILTER_LINEAR );
+			FullBarrier();
+		}
+		// the sets with it haven't been bound yet
+		m_GroundNoise = made;
+		WriteLampSet( 2, m_LampNone, m_LampNone, m_LampNone, m_LampNone );
+		if ( m_LampLight.view && m_LampFrom.view && m_LampHigh.view )
+			WriteLampSet( 3, m_LampLight, m_LampFrom, m_LampHigh, m_LampShadowPipeline ? m_LampShadowMaps : m_LampNone );
+		m_bLampViewSet = true;
+	}
+	DestroyLater( buffer, alloc );
+}
+
 void CVkDevice::ShutdownLamps()
 {
-	for ( AirImage_t *pImage : { &m_LampNone, &m_LampSums[0], &m_LampSums[1], &m_LampSums[2], &m_LampLight, &m_LampFrom, &m_LampHigh, &m_LampShadowStill, &m_LampShadowMaps } )
+	for ( AirImage_t *pImage : { &m_LampNone, &m_LampSums[0], &m_LampSums[1], &m_LampSums[2], &m_LampLight, &m_LampFrom, &m_LampHigh, &m_LampShadowStill, &m_LampShadowMaps, &m_GroundNoise } )
 		FreeAirImage( *pImage );
 	if ( m_LampBuffer.buffer )
 		DestroyLater( m_LampBuffer.buffer, m_LampBuffer.alloc );
@@ -179,6 +237,8 @@ void CVkDevice::ShutdownLamps()
 		vmaDestroyBuffer( m_Allocator, m_LampViews, m_LampViewsAlloc );
 	if ( m_LampSampler )
 		vkDestroySampler( m_Device, m_LampSampler, nullptr );
+	if ( m_GroundNoiseSampler )
+		vkDestroySampler( m_Device, m_GroundNoiseSampler, nullptr );
 	if ( m_LampPool )
 		vkDestroyDescriptorPool( m_Device, m_LampPool, nullptr );
 	if ( m_LampSetLayout )
@@ -188,7 +248,8 @@ void CVkDevice::ShutdownLamps()
 	m_LampKeepSetLayout = m_LampShadowSetLayout = VK_NULL_HANDLE;
 	m_nLampShadows = 0;
 	m_LampViews = VK_NULL_HANDLE;
-	m_LampSampler = VK_NULL_HANDLE;
+	m_LampSampler = m_GroundNoiseSampler = VK_NULL_HANDLE;
+	m_bGroundNoiseTried = false;
 	m_LampPool = VK_NULL_HANDLE;
 	m_LampSetLayout = VK_NULL_HANDLE;
 	m_nLamps = 0;
@@ -211,7 +272,8 @@ bool CVkDevice::InitLamps()
 		return false;
 	if ( !InitLampShadows() )
 		Warning( "vk13: lamps throw no shadows, their maps couldn't be made\n" );
-	WriteLampSet( 1, m_LampLight, m_LampFrom, m_LampHigh, m_LampShadowPipeline ? m_LampShadowMaps : m_LampNone );
+	for ( int nSet = 1; nSet < ( m_GroundNoise.view ? 4 : 2 ); nSet += 2 )
+		WriteLampSet( nSet, m_LampLight, m_LampFrom, m_LampHigh, m_LampShadowPipeline ? m_LampShadowMaps : m_LampNone );
 
 	VkDescriptorSetLayoutBinding b[6] = {};
 	for ( uint32_t i = 0; i < ARRAYSIZE( b ); i++ )
@@ -868,6 +930,6 @@ void CVkDevice::SetLampShadows( const GmxLampShadow *pLamps, int nLamps )
 void CVkDevice::BindLampSet( VkCommandBuffer cmd )
 {
 	const uint32_t offset = m_bLamps ? m_nLampView * LAMP_VIEW_SIZE : 0;
-	vkCmdBindDescriptorSets( cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_PipelineLayout, 1, 1, &m_LampSets[m_bLamps ? 1 : 0], 1, &offset );
+	vkCmdBindDescriptorSets( cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_PipelineLayout, 1, 1, &m_LampSets[( m_bLamps ? 1 : 0 ) + ( m_GroundNoise.view ? 2 : 0 )], 1, &offset );
 	m_bLampViewSet = false;
 }

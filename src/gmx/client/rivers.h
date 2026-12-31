@@ -58,12 +58,10 @@ namespace gmx::client
 		static Mesh Make(IGmxShaderApi* api, const level::Level& level, const liquid::Surface& surface, const recipe::LiquidSurface& made, bool seam);
 		std::shared_ptr<const level::Level> level_;
 		std::vector<Square> squares_;
-		/// Of squares_, those of a stretch of land
-		struct Group
-		{
-			partition::Bounds bounds;
-			std::vector<std::uint32_t> squares;
-		};
-		std::vector<Group> groups_;
+		/// The bounds of squares_ by stretches of land, and which of those each is in
+		std::vector<partition::Bounds> groups_;
+		std::vector<std::uint32_t> groupOf_;
+		/// How many runs the last view had
+		mutable std::size_t picked_ = 0;
 	};
 }

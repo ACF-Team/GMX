@@ -184,11 +184,11 @@ namespace gmx::client
 			const auto& bounds = rivers->squares_[i].bounds;
 			const auto [at, made] = groupAt.try_emplace({std::floor(bounds.min.x / GroupSize), std::floor(bounds.min.y / GroupSize)}, rivers->groups_.size());
 			if (made)
-				rivers->groups_.push_back({bounds, {}});
+				rivers->groups_.push_back(bounds);
 			auto& group = rivers->groups_[at->second];
-			group.bounds = {{std::min(group.bounds.min.x, bounds.min.x), std::min(group.bounds.min.y, bounds.min.y), std::min(group.bounds.min.z, bounds.min.z)},
-				{std::max(group.bounds.max.x, bounds.max.x), std::max(group.bounds.max.y, bounds.max.y), std::max(group.bounds.max.z, bounds.max.z)}};
-			group.squares.push_back(i);
+			group = {{std::min(group.min.x, bounds.min.x), std::min(group.min.y, bounds.min.y), std::min(group.min.z, bounds.min.z)},
+				{std::max(group.max.x, bounds.max.x), std::max(group.max.y, bounds.max.y), std::max(group.max.z, bounds.max.z)}};
+			rivers->groupOf_.push_back(static_cast<std::uint32_t>(at->second));
 		}
 		return rivers;
 	}
@@ -213,23 +213,27 @@ namespace gmx::client
 	void Rivers::Pick(const math::Vector3d& eye, const math::Vector3d& frame, const std::function<bool(const partition::Bounds&)>& visible, const std::function<void*(std::uint32_t, std::uint32_t)>& material,
 		std::vector<WaterRun>& picked) const
 	{
-		std::vector<std::uint32_t> seen;
+		std::vector<std::uint8_t> seen;
 		for (const auto& group : groups_)
-		{
-			if (visible(group.bounds))
-				seen.insert(seen.end(), group.squares.begin(), group.squares.end());
-		}
-		// what's drawn over what goes by their order
-		std::ranges::sort(seen);
+			seen.push_back(visible(group));
 		std::map<std::pair<std::uint32_t, std::uint32_t>, void*> materials;
+		const std::pair<const std::pair<std::uint32_t, std::uint32_t>, void*>* last = nullptr;
 		const auto materialOf = [&](const Run& run) {
+			// mostly the one before's
+			if (last && last->first == std::pair(run.material, run.body))
+				return last->second;
 			const auto [at, added] = materials.try_emplace({run.material, run.body});
 			if (added)
 				at->second = material(run.material, run.body);
+			last = &*at;
 			return at->second;
 		};
-		for (const auto index : seen)
+		picked.reserve(picked.size() + picked_ + picked_ / 8);
+		// what's drawn over what goes by their order
+		for (std::size_t index = 0; index < squares_.size(); ++index)
 		{
+			if (!seen[groupOf_[index]])
+				continue;
 			const auto& square = squares_[index];
 			if (!visible(square.bounds))
 				continue;
@@ -254,5 +258,6 @@ namespace gmx::client
 				}
 			}
 		}
+		picked_ = picked.size();
 	}
 }

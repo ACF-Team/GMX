@@ -3163,9 +3163,13 @@ namespace gmx::client
 			std::vector<WaterRun> runs;
 			if (state.graphics->rivers && state.level && !state.graphics->orthographic)
 			{
+				std::map<void*, bool> drawn;
 				state.graphics->rivers->Pick(eye, frame, visible, [&](std::uint32_t index, std::uint32_t body) {
 					auto* material = WorldMaterial(state, MaterialOf(*state.level, body, index));
-					return DrawsWater(material) ? material : nullptr;
+					const auto [at, added] = drawn.try_emplace(material);
+					if (added)
+						at->second = DrawsWater(material);
+					return at->second ? material : nullptr;
 				}, runs);
 			}
 			timer.count = static_cast<long long>(levels.size() + runs.size());

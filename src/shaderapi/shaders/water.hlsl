@@ -743,18 +743,46 @@ Ripples RipplesAlong( Flowing f, float2 place, float away, float grazing, float 
 //-----------------------------------------------------------------------------
 // Foam
 //-----------------------------------------------------------------------------
+float FoamOver( float deep, float slow, float threads )
+{
+	const float near = saturate( 1.0 - deep / water_foam.x );
+	// lines of it come in one after another, not everywhere at once. Sharp to the shore, and breaking up behind
+	const float wash = frac( view_light.w * 0.08 - near * 1.1 + slow * 1.3 ), line_ = smoothstep( 0.0, 0.04, wash ) * pow( 1.0 - wash, 2.5 );
+	const float much = saturate( near * ( 0.18 + 0.75 * line_ ) + 0.25 * smoothstep( 0.85, 1.0, near ) ) * water_foamColor.w;
+	return 0.9 * smoothstep( 1.0 - much, 1.5 - much, threads ) * smoothstep( 0.0, 0.1, much );
+}
+
+static float its_change;	// how much the depth changes over the pixel
+static float its_mixed;		// how much its foam goes by all of that and not by one place, 0 to 1
+static float its_wet;		// how many of its samples are under water
+
 // How much of a place it covers, where the water's that deep
 float FoamAt( float2 place, float deep )
 {
 	const float reach = water_foam.x;
-	if ( water_foamColor.w <= 0.0 || deep >= reach || water_has.z == 0 )
+	// deep is where the pixel's shallowest sample is
+	const float count = max( view_depths.w, 1.0 ), apart = its_change / count, least = max( deep - apart, 0.0 );
+	if ( water_foamColor.w <= 0.0 || ( its_mixed > 0.0 ? least : deep ) >= reach || water_has.z == 0 )
 		return 0.0;
-	const float slow = foams.Sample( wrapped, place * water_foamAt[1].x + water_foamAt[1].yz ).g, near = saturate( 1.0 - deep / reach );
-	// lines of it come in one after another, not everywhere at once. Sharp to the shore, and breaking up behind
-	const float wash = frac( view_light.w * 0.08 - near * 1.1 + slow * 1.3 ), line_ = smoothstep( 0.0, 0.04, wash ) * pow( 1.0 - wash, 2.5 );
-	const float much = saturate( near * ( 0.18 + 0.75 * line_ ) + 0.25 * smoothstep( 0.85, 1.0, near ) ) * water_foamColor.w;
+	const float slow = foams.Sample( wrapped, place * water_foamAt[1].x + water_foamAt[1].yz ).g;
 	const float threads = max( foams.Sample( wrapped, place * water_foamAt[0].x + water_foamAt[0].yz ).r, 0.85 * foams.Sample( wrapped, place.yx * water_foamAt[2].x + water_foamAt[2].yz ).r );
-	return 0.9 * smoothstep( 1.0 - much, 1.5 - much, threads ) * smoothstep( 0.0, 0.1, much );
+	const float there = deep < reach ? FoamOver( deep, slow, threads ) : 0.0;
+	if ( its_mixed <= 0.0 )
+		return there;
+	// each sample has what's between it and the one before, the first one all from the shore on
+	const float end = min( deep + apart * ( its_wet - 1.0 ), reach );
+	float sum = 0.0;
+	for ( int i = 0; i < 8; i++ )
+	{
+		// more of them near the shore, where most of it is
+		const float t = ( float( i ) + 0.5 ) / 8.0, at = lerp( least, end, t * t );
+		// going by the shallowest of its samples makes a pixel at the shore as white as that one is
+		const float more = lerp( ( count + 1.0 ) * 0.5, 1.0, smoothstep( 0.6, 1.4, at / apart ) );
+		// as much as Usual shows of it there
+		const float foam = FoamOver( at, slow, threads );
+		sum += foam * max( smoothstep( 0.0, max( water_clear.w, 1e-3 ), at ), foam * smoothstep( 0.0, 0.5, at ) ) * more * t * 2.0;
+	}
+	return lerp( there, min( sum / 8.0 * ( end - least ) / max( apart * its_wet, 1e-3 ), 0.9 ), its_mixed );
 }
 
 // On water that flows: lines of it, broken up, in loose groups that go along, with clear water between them. swift: how much of
@@ -1035,8 +1063,10 @@ float4 Usual( Water w )
 		color = lerp( color, Mirrored( w, w.normal ) * w.tint, saturate( Fresnel( w, w.normal ) * w.reflection ) );
 	if ( w.glint > 0.0 )
 		color += Glint( w ) * max( 1.0 - color, 0.0 );
-	color = lerp( color, Over( its_air, w.foamColor * w.light ), w.foam );
-	return float4( color, max( w.edge, w.foam * smoothstep( 0.0, 0.5, w.depth ) ) );
+	// foam on a part of the pixel covers that and leaves the rest as it is
+	const float covers = lerp( max( w.edge, w.foam * smoothstep( 0.0, 0.5, w.depth ) ), w.foam + ( 1.0 - w.foam ) * w.edge, its_mixed );
+	color = lerp( color, Over( its_air, w.foamColor * w.light ), lerp( w.foam, w.foam / max( covers, 1e-3 ), its_mixed ) );
+	return float4( color, covers );
 }
 
 //-----------------------------------------------------------------------------
@@ -1082,15 +1112,26 @@ float4 main( float4 at : SV_Position, float3 place : TEXCOORD0, float4 flow : TE
 	its_first = InMiddle( at.w, 0 );
 #endif
 	float nearness = NearnessAt( int2( at.xy ), 0 ) * its_first;
+	its_wet = 1.0;
 #ifdef SAMPLES
+	its_wet = nearness * its_ahead <= 1.0 ? 1.0 : 0.0;
 	for ( int k = 1; k < int( view_depths.w ); k++ )
 	{
 		const float other = NearnessAt( int2( at.xy ), k ) * InMiddle( at.w, k );
+		its_wet += other * its_ahead <= 1.0 ? 1.0 : 0.0;
 		nearness = nearness * its_ahead > 1.0 || ( other * its_ahead <= 1.0 && other > nearness ) ? other : nearness;
 	}
+	its_wet = max( its_wet, 1.0 );
 #endif
 	w.depth = DepthAt( at.xy, nearness );
 	w.edge = smoothstep( 0.0, max( water_clear.w, 1e-3 ), w.depth );
+
+	// what falls more than one for one along isn't the bottom but the edge of something in front of it
+	const float bottom = ( 1.0 / max( NearnessAt( int2( at.xy ), 0 ) * its_first, 1e-7 ) / its_ahead - 1.0 ) * w.away * its_down;
+	const float change = length( float2( ddx( bottom ), ddy( bottom ) ) );
+	its_change = max( min( change, w.away * 4.0 * view_up.w / view_port.w / max( grazing, 0.01 ) - change ), 0.0 );
+	// the last tenth of the depth foam reaches has the most of it
+	its_mixed = saturate( ( its_change / max( water_foam.x, 1e-3 ) - 0.02 ) / 0.04 );
 
 	const float2 ground = float2( dot( place, view_ground[0].xyz ), dot( place, view_ground[1].xyz ) );
 	const float over = -dot( place, w.up );
@@ -1114,6 +1155,7 @@ float4 main( float4 at : SV_Position, float3 place : TEXCOORD0, float4 flow : TE
 			ripples.lost = lerp( ripples.lost, other.lost, still );
 			w.foam = lerp( w.foam, FoamAt( ground, w.depth ), still );
 		}
+		its_mixed *= still;
 	}
 	w.normal = normalize( w.surface - view_ground[0].xyz * ripples.slope.x - view_ground[1].xyz * ripples.slope.y );
 	w.rough = sqrt( max( ripples.lost, 1e-8 ) );

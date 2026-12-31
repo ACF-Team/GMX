@@ -678,6 +678,8 @@ namespace gmx::client
 			std::vector<void*> pages;
 			std::vector<std::pair<int, int>> pageSizes;
 			std::vector<Drawn> drawn;
+			/// Those of them that are translucent
+			std::vector<std::uint32_t> seeThrough;
 			/// Drawn asked for this frame, without meshes, and the vertices of those with
 			mutable std::vector<std::uint32_t> drawnRequests;
 			std::size_t drawnVertices = 0;
@@ -3421,6 +3423,58 @@ namespace gmx::client
 			bool set_ = false;
 		};
 
+		/// Fewer draws of what's see-through, by material and page and then by place: a fence is little to draw and is seen from
+		/// everywhere, there's no LOD for it. Those in a square stay in the order they were in
+		void SortAndJoin(Graphics& graphics)
+		{
+			constexpr double Wide = 262144.0;
+			// as many as are quickly made into a mesh
+			constexpr std::uint32_t MostVertices = 16384;
+			using Square = std::pair<double, double>;
+			auto square = [](const Drawn& drawn) {
+				const auto middle = (drawn.bounds.min + drawn.bounds.max) * 0.5;
+				return drawn.translucent ? Square(std::floor(middle.x / Wide), std::floor(middle.y / Wide)) : Square();
+			};
+			auto move = [](Drawn& drawn, const math::Vector3d& corner) {
+				for (auto& piece : drawn.pieces)
+					piece.offset = (drawn.corner + math::Vector3d(piece.offset) - corner).ToFloat();
+				drawn.corner = corner;
+			};
+			auto& all = graphics.drawn;
+			std::ranges::stable_sort(all, {}, [&](const Drawn& drawn) { return std::tuple(drawn.material, drawn.page, square(drawn)); });
+			std::vector<Drawn> joined;
+			Square last;
+			for (auto& drawn : all)
+			{
+				const auto its = square(drawn);
+				auto* into = joined.empty() ? nullptr : &joined.back();
+				if (!into || !drawn.translucent || !into->translucent || drawn.lod || into->lod || drawn.material != into->material || drawn.page != into->page ||
+					its != last || into->vertices + drawn.vertices > MostVertices)
+				{
+					joined.push_back(std::move(drawn));
+					last = its;
+					continue;
+				}
+				// from the middle, where the furthest is half as far
+				const math::Vector3d corner{(its.first + 0.5) * Wide, (its.second + 0.5) * Wide, into->corner.z};
+				if (into->corner != corner)
+					move(*into, corner);
+				move(drawn, corner);
+				into->pieces.insert(into->pieces.end(), drawn.pieces.begin(), drawn.pieces.end());
+				into->triangles += drawn.triangles;
+				into->vertices += drawn.vertices;
+				Grow(into->bounds, drawn.bounds.min);
+				Grow(into->bounds, drawn.bounds.max);
+				Virtual<void (*)(void*)>(drawn.material, layout.materialReleaseSlot)(drawn.material);
+			}
+			all = std::move(joined);
+			for (std::uint32_t i = 0; i < all.size(); ++i)
+			{
+				if (all[i].translucent)
+					graphics.seeThrough.push_back(i);
+			}
+		}
+
 		/// A mesh, from corner, into the batch of its key (but its material and page) from keyCorner. A batch that would pass
 		/// 16 bit indices is added first
 		void Merge(State& state, const level::Level& level, Graphics& graphics, std::map<MergeKey, Planned>& batches, MergeKey key,
@@ -3668,8 +3722,7 @@ namespace gmx::client
 			for (auto& [key, batch] : batches)
 				Add(*graphics, key.material, batch, key.page, key.node, key.lod);
 			batches.clear();
-			// fewer material and page changes between draws
-			std::ranges::stable_sort(graphics->drawn, {}, [](const Drawn& drawn) { return std::tuple(drawn.material, drawn.page); });
+			SortAndJoin(*graphics);
 			if (tree)
 			{
 				graphics->lod.assign(level.lodNodes.size(), LodDraw{{}, {}, Empty});
@@ -5740,9 +5793,10 @@ namespace gmx::client
 			drawOpaque(propClip, false);
 			{
 				ProfileTimer timer(ProfilePart::Meshes);
-				for (const auto& drawn : state.graphics->drawn)
+				for (auto i : state.graphics->seeThrough)
 				{
-					if (meshes && drawn.translucent && visible(drawn.bounds) && DrawnReady(*state.graphics, drawn))
+					const auto& drawn = state.graphics->drawn[i];
+					if (meshes && visible(drawn.bounds) && DrawnReady(*state.graphics, drawn))
 					{
 						draw(drawn);
 						++timer.count;

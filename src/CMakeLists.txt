@@ -102,6 +102,7 @@ if(WIN32)
 		gmx/client/light_above.cpp
 		gmx/client/light_switches.cpp
 		gmx/client/near_lamps.cpp
+		gmx/client/exposure.cpp
 		gmx/client/movement_patch.cpp
 		gmx/client/plants.cpp
 		gmx/client/rivers.cpp
@@ -245,6 +246,7 @@ if(WIN32)
 		gmx/client/effect_data.cpp
 		gmx/client/far_entities.cpp
 		gmx/client/far_plane_patch.cpp
+		gmx/client/exposure_patch.cpp
 		gmx/client/frame_requests.cpp
 		gmx/client/own_views.cpp
 		gmx/client/frame_step_shift.cpp

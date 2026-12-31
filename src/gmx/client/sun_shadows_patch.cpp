@@ -2,6 +2,7 @@
 
 #include "gmx/client/air.h"
 #include "gmx/client/draw_host.h"
+#include "gmx/client/exposure_patch.h"
 #include "gmx/client/level_renderer.h"
 #include "gmx/client/light_above.h"
 #include "gmx/client/model_lighting_patch.h"
@@ -856,6 +857,7 @@ namespace gmx::client
 			{
 				RenderLamps(patch, view);
 				UpdateModelLighting();
+				ExposureView({fields.angles[0], fields.angles[1], fields.angles[2]}, fields.fov);
 			}
 			RequestCheck(state);
 			TakeViewCheck(patch);

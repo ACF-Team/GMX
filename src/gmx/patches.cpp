@@ -5,6 +5,7 @@
 #include "gmx/client/bone_setup_patch.h"
 #include "gmx/client/client_frame_patch.h"
 #include "gmx/client/client_lua_patch.h"
+#include "gmx/client/exposure_patch.h"
 #include "gmx/client/model_lighting_patch.h"
 #include "gmx/client/movement_patch.h"
 #include "gmx/client/far_plane_patch.h"
@@ -113,6 +114,7 @@ namespace gmx
 			client(std::make_unique<client::ShowPosPatch>());
 			client(std::make_unique<client::SkyCubemapPatch>());
 			client(std::make_unique<client::FarPlanePatch>());
+			client(std::make_unique<client::ExposurePatch>());
 			client(std::make_unique<client::SunShadowsPatch>());
 			client(std::make_unique<client::WorldEffectsPatch>());
 			client(std::make_unique<client::ClientLuaPatch>());

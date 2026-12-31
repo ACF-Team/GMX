@@ -1,5 +1,6 @@
 #include "gmxc_convex.h"
 #include "gmxc_map.h"
+#include "gmxc_moved_ground.h"
 
 #include "editor/import_map.h"
 #include "editor/import_shape.h"
@@ -492,4 +493,22 @@ TEST(GmxcConvex, HullIsAroundEveryPoint)
 	for (int i = 0; i < 9; ++i)
 		flat.positions.push_back({i % 3 * 8.0, i / 3 * 8.0, 5.0});
 	EXPECT_TRUE(gmxc::HullOf(flat).Empty());
+}
+
+TEST(GmxcMovedGround, LastRowAfterWholeBands)
+{
+	// two bands of squares, and the last row on its own
+	const std::uint32_t across = 40, down = 2 * MovedGround::Rows + 1;
+	MovedGround moved(across, down);
+	const auto point = [&](std::uint32_t x, std::uint32_t y) { return static_cast<std::size_t>(y) * across + x; };
+	// a road on it presses a square that starts in the row before
+	moved.Mark(point(5, down - 2), 3);
+	EXPECT_TRUE(moved.Since(1, 5, 5, 3));
+	EXPECT_FALSE(moved.Since(1, 5, 5, 4));
+	EXPECT_FALSE(moved.Since(2, 5, 5, 3));
+	moved.Mark(point(39, down - 1), 4);
+	EXPECT_TRUE(moved.Since(2, 39, 39, 4));
+	EXPECT_FALSE(moved.Since(2, 5, 5, 4));
+	// the next block's first column is a corner of this one's last squares
+	EXPECT_TRUE(moved.Since(2, 31, 31, 4));
 }

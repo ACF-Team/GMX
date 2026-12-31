@@ -6,6 +6,7 @@
 #include "vbsp.h"
 #include "gmxc_heightmaps.h"
 #include "gmxc_curves.h"
+#include "gmxc_moved_ground.h"
 #include "hammer/hammermesh.h"
 
 #include <algorithm>
@@ -669,7 +670,7 @@ static void ShapeUnderCurves( std::vector<Field> &fields, std::size_t nField, co
 	const double Settled = 1.0 / 64.0;
 	std::atomic<std::size_t> pressed{ 0 }, filled{ 0 };
 	const int Rounds = 4;
-	const double RowsAtOnce = 32.0;
+	const double RowsAtOnce = MovedGround::Rows;
 	const int nBands = (int)( f.pointsY / RowsAtOnce ) + 1;
 	auto rowOf = [&]( const DVector &p ) { return ( f.WorldToLocal( { p.x, p.y, p.z } ).y + f.sizeY * 0.5 ) / f.stepY; };
 	// whether the ground there is another heightmap's, over this one
@@ -753,10 +754,7 @@ static void ShapeUnderCurves( std::vector<Field> &fields, std::size_t nField, co
 			reach[band].push_back( stretch );
 	}
 	found.clear();
-	// by band, the last pass that moved anything in each 32 columns of it
-	const std::uint32_t Columns = 32;
-	const std::size_t nBlocks = f.pointsX / Columns + 1;
-	std::vector<int> moved( ( nBands + 1 ) * nBlocks, 0 );
+	MovedGround moved( f.pointsX, f.pointsY );
 	// a band moves points of its own rows and the next one's first: every other band at once
 	for ( int n = 0; n < Rounds * 2; n++ )
 	for ( int odd = 0; odd < 2; odd++ )
@@ -771,14 +769,8 @@ static void ShapeUnderCurves( std::vector<Field> &fields, std::size_t nField, co
 		if ( !pass && file.settings.nShapeGround != curvegeometry::ShapeGroundLowerAndRaise )
 			continue;
 		// nothing to move the last time, and nothing moved there since
-		if ( stretch.still[pass] )
-		{
-			bool same = true;
-			for ( std::uint32_t b = stretch.columnFirst / Columns; same && stretch.columnFirst <= stretch.columnLast && b <= ( stretch.columnLast + 1 ) / Columns; b++ )
-				same = moved[band * nBlocks + b] < stretch.still[pass] && moved[( band + 1 ) * nBlocks + b] < stretch.still[pass];
-			if ( same )
-				continue;
-		}
+		if ( stretch.still[pass] && !moved.Since( band, stretch.columnFirst, stretch.columnLast, stretch.still[pass] ) )
+			continue;
 		const double deck = decks[stretch.curve].height;
 		const std::size_t movedBefore = movedDown + movedUp;
 		bool tunnel = false;
@@ -816,8 +808,11 @@ static void ShapeUnderCurves( std::vector<Field> &fields, std::size_t nField, co
 			}
 			for ( int i = 0; i < 3; i++ )
 			{
+				// one it has nothing to do with can be another band's
+				if ( weights[i] == 0.0 )
+					continue;
 				f.heights[corners[i]] -= (float)( over * weights[i] / squares );
-				moved[( corners[i] / f.pointsX - (std::size_t)firstRow ) / (std::size_t)RowsAtOnce * nBlocks + band * nBlocks + corners[i] % f.pointsX / Columns] = now;
+				moved.Mark( corners[i], now );
 			}
 		};
 		// a flat piece of road: ground and road are flat between the ground's lines, so the road's own corners, where its

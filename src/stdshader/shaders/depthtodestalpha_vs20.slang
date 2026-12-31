@@ -5,6 +5,7 @@
 struct VS_INPUT
 {
 	float4 vPos		: POSITION;
+	GMX_WORLD_OFFSET
 };
 
 struct VS_OUTPUT
@@ -21,7 +22,9 @@ VS_OUTPUT main( const VS_INPUT v )
 	VS_OUTPUT o = ( VS_OUTPUT )0;
 	o.fog = 1;
 
-	float4 vProjPos = mul( v.vPos, cModelViewProj );
+	float3 vPos = v.vPos.xyz, vNormal = 0;
+	GmxPlace( v.vWorldOffset, vPos, vNormal );
+	float4 vProjPos = mul( float4( vPos, 1 ), cModelViewProj );
 	o.projPos = dx9_position( vProjPos, o.clip );
 	o.projPosZ.x = vProjPos.z;
 

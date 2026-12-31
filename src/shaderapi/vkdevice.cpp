@@ -858,6 +858,16 @@ void CVkDevice::Transition( CVkTexture *pTex, VkImageLayout layout )
 	const bool bCopiedInto = layout == VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL || layout == VK_IMAGE_LAYOUT_GENERAL;
 	if ( ( pTex->m_Layout == layout && !bCopiedInto ) || m_bLost )
 		return;
+	if ( pTex->m_bCleared )
+	{
+		pTex->m_bCleared = false;
+		Transition( pTex, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL );
+		const VkImageSubresourceRange all = { pTex->Aspect(), 0, VK_REMAINING_MIP_LEVELS, 0, VK_REMAINING_ARRAY_LAYERS };
+		if ( pTex->Info()->depth )
+			vkCmdClearDepthStencilImage( Cmd(), pTex->Image(), VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &pTex->m_ClearedTo.depthStencil, 1, &all );
+		else
+			vkCmdClearColorImage( Cmd(), pTex->Image(), VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &pTex->m_ClearedTo.color, 1, &all );
+	}
 	VkImageMemoryBarrier2 b = { VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2 };
 	LayoutUse( pTex->m_Layout, true, b.srcStageMask, b.srcAccessMask );
 	LayoutUse( layout, false, b.dstStageMask, b.dstAccessMask );
@@ -914,7 +924,9 @@ HRESULT CVkDevice::CreateTextureInternal( D3DRESOURCETYPE type, UINT w, UINT h, 
 		return D3D_OK;
 	}
 
-	if ( !pTex->Allocate() )
+	// the game makes many as big as the screen that it only sometimes needs
+	pTex->m_bUnused = ( usage & ( D3DUSAGE_RENDERTARGET | D3DUSAGE_DEPTHSTENCIL ) ) != 0;
+	if ( !pTex->m_bUnused && !pTex->Allocate() )
 	{
 		delete pTex;
 		return D3DERR_OUTOFVIDEOMEMORY;
@@ -1678,6 +1690,37 @@ static bool IntersectRect( RECT &a, const RECT &b )
 	return a.right > a.left && a.bottom > a.top;
 }
 
+// The material system clears each picture it makes. One that nothing's in yet is cleared when it's first used
+bool CVkDevice::ClearLater( DWORD flags, const VkClearColorValue &color, const VkClearDepthStencilValue &depth )
+{
+	CVkTexture *pTex[5] = {};
+	int n = 0;
+	for ( int i = 0; i < 4 && ( flags & D3DCLEAR_TARGET ); i++ )
+	{
+		if ( m_pRenderTargets[i] )
+			pTex[n++] = m_pRenderTargets[i]->Texture();
+	}
+	if ( flags & D3DCLEAR_ZBUFFER )
+		pTex[n++] = m_pDepthStencil->Texture();
+	else if ( flags & D3DCLEAR_STENCIL )
+		return false;
+	for ( int i = 0; i < n; i++ )
+	{
+		if ( !pTex[i]->m_bUnused || pTex[i]->Layers() > 1 || pTex[i]->m_nLevels > 1 || m_Viewport.X || m_Viewport.Y || m_Viewport.Width < pTex[i]->Width() ||
+			m_Viewport.Height < pTex[i]->Height() )
+			return false;
+	}
+	for ( int i = 0; i < n; i++ )
+	{
+		pTex[i]->m_bCleared = true;
+		if ( pTex[i]->Info()->depth )
+			pTex[i]->m_ClearedTo.depthStencil = depth;
+		else
+			pTex[i]->m_ClearedTo.color = color;
+	}
+	return n > 0;
+}
+
 HRESULT CVkDevice::Clear( DWORD count, const D3DRECT *pRects, DWORD flags, D3DCOLOR color, float z, DWORD stencil )
 {
 	VK_LOCK();
@@ -1688,6 +1731,11 @@ HRESULT CVkDevice::Clear( DWORD count, const D3DRECT *pRects, DWORD flags, D3DCO
 		return D3DERR_INVALIDCALL;
 	if ( ( flags & D3DCLEAR_STENCIL ) && !m_pDepthStencil->Texture()->Info()->stencil )
 		return D3DERR_INVALIDCALL;
+
+	const VkClearColorValue cv = { { ( ( color >> 16 ) & 0xff ) / 255.0f, ( ( color >> 8 ) & 0xff ) / 255.0f, ( color & 0xff ) / 255.0f, ( ( color >> 24 ) & 0xff ) / 255.0f } };
+	const VkClearDepthStencilValue dv = { m_pDepthStencil && m_pDepthStencil->Texture()->Info()->reversed ? 1.0f - z : z, stencil & 0xff };
+	if ( !count && !m_RenderStates[D3DRS_SCISSORTESTENABLE] && ClearLater( flags, cv, dv ) )
+		return D3D_OK;
 
 	BeginRendering();
 
@@ -1720,11 +1768,6 @@ HRESULT CVkDevice::Clear( DWORD count, const D3DRECT *pRects, DWORD flags, D3DCO
 	uint32_t n = 0;
 	if ( flags & D3DCLEAR_TARGET )
 	{
-		VkClearColorValue cv;
-		cv.float32[0] = ( ( color >> 16 ) & 0xff ) / 255.0f;
-		cv.float32[1] = ( ( color >> 8 ) & 0xff ) / 255.0f;
-		cv.float32[2] = ( color & 0xff ) / 255.0f;
-		cv.float32[3] = ( ( color >> 24 ) & 0xff ) / 255.0f;
 		for ( uint32_t i = 0; i < 4; i++ )
 		{
 			if ( !m_pRenderTargets[i] )
@@ -1747,7 +1790,7 @@ HRESULT CVkDevice::Clear( DWORD count, const D3DRECT *pRects, DWORD flags, D3DCO
 	{
 		atts[n].aspectMask = ds;
 		atts[n].colorAttachment = 0;
-		atts[n].clearValue.depthStencil = { IsDepthReversed() ? 1.0f - z : z, stencil & 0xff };
+		atts[n].clearValue.depthStencil = dv;
 		n++;
 	}
 	if ( n )

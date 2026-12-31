@@ -24,6 +24,11 @@ QualityCard_t QualityCard( long long nMemory, bool bIntegrated )
 	return nMemory < 7 * GB ? QUALITY_CARD_MIDDLE : QUALITY_CARD_BIG;
 }
 
+float QualityKept( QualityCard_t card )
+{
+	return card == QUALITY_CARD_SMALL ? 0.25f : card == QUALITY_CARD_MIDDLE ? 0.5f : 1.0f;
+}
+
 const QualityPick_t *QualityPicks( int &nCount )
 {
 	nCount = (int)( sizeof( s_Picks ) / sizeof( s_Picks[0] ) );

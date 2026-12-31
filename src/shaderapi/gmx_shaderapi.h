@@ -703,6 +703,8 @@ public:
 	virtual bool QualityPicked( const char *setting, float *value ) = 0;
 	// The card's name, and its own memory in bytes or 0 for a processor's
 	virtual bool Card( char *name, int nameSize, long long *memory ) = 0;
+	// How much of what isn't in view to keep in video memory, 1 for a card with a lot
+	virtual float KeptShare() = 0;
 	// gmx_view_distance in units: how far a map is drawn, 0 for all of it
 	virtual float ViewDistance() = 0;
 	// gmx_mesh_detail

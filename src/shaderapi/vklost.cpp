@@ -143,7 +143,7 @@ void CVkTexture::Drop()
 // Its picture is gone, but for the levels the CPU has
 void CVkTexture::Restore()
 {
-	if ( m_Pool == D3DPOOL_SYSTEMMEM || m_Pool == D3DPOOL_SCRATCH || !Allocate() || !m_Image || !m_Host.Count() )
+	if ( m_Pool == D3DPOOL_SYSTEMMEM || m_Pool == D3DPOOL_SCRATCH || m_bUnused || !Allocate() || !m_Image || !m_Host.Count() )
 		return;
 	m_nHost = m_pDevice->m_Hosts.AddToTail( this );
 	for ( UINT layer = 0; layer < Layers(); layer++ )

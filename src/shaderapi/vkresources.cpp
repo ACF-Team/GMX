@@ -44,6 +44,8 @@ CVkTexture::CVkTexture( CVkDevice *pDevice ) : m_pDevice( pDevice )
 	m_nWidth = m_nHeight = m_nDepth = m_nLevels = 1;
 	m_MultiSample = D3DMULTISAMPLE_NONE;
 	m_bAutoGen = false;
+	m_bUnused = m_bCleared = false;
+	m_ClearedTo = {};
 	m_pExternalHost = nullptr;
 	memset( m_HostStale, 0, sizeof( m_HostStale ) );
 	m_nHost = -1;
@@ -75,6 +77,20 @@ CVkTexture::~CVkTexture()
 	}
 	if ( m_Image )
 		m_pDevice->DestroyLater( m_Image, m_Allocation );
+}
+
+bool CVkTexture::Need()
+{
+	if ( !m_bUnused )
+		return m_Image != VK_NULL_HANDLE;
+	VK_LOCK();
+	if ( m_bUnused )
+	{
+		if ( !Allocate() )
+			m_pDevice->Lose();
+		m_bUnused = false;
+	}
+	return m_Image != VK_NULL_HANDLE;
 }
 
 bool CVkTexture::Allocate()
@@ -376,7 +392,7 @@ VkImageView CVkTexture::MakeView( bool bSRGB )
 	if ( bSRGB && m_pInfo->srgb == VK_FORMAT_UNDEFINED )
 		bSRGB = false;
 	VkImageView &view = m_View[bSRGB];
-	if ( view || !m_Image )
+	if ( view || !Need() )
 		return view;
 
 	VkImageViewCreateInfo ci = { VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO };
@@ -404,7 +420,7 @@ VkImageView CVkTexture::AttachmentView( UINT layer, UINT level, bool bSRGB )
 			v = VK_NULL_HANDLE;
 	}
 	VkImageView &view = m_AttachmentViews[( layer * m_nLevels + level ) * 2 + bSRGB];
-	if ( view )
+	if ( view || !Need() )
 		return view;
 
 	VkImageViewCreateInfo ci = { VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO };

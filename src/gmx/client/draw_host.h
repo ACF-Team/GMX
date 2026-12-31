@@ -59,6 +59,8 @@ namespace gmx::client
 		virtual int SunQuality();
 		virtual float DetailDistance();
 		virtual float MeshDetail();
+		/// How much of what isn't in view to keep
+		virtual float KeptShare();
 		virtual float GlowAmount();
 		virtual float GlowLight();
 		virtual float LampAmount();

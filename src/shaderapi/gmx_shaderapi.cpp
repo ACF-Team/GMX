@@ -826,6 +826,11 @@ static QualityCard_t ThisCard()
 	return QualityCard( nMemory, nMemory == 0 );
 }
 
+float GmxKeptShare()
+{
+	return s_pDevice ? QualityKept( ThisCard() ) : 1.0f;
+}
+
 class CGmxShaderApi : public IGmxShaderApi
 {
 public:
@@ -1065,6 +1070,11 @@ public:
 	int WaterQuality() override
 	{
 		return gmx_water_quality.GetInt();
+	}
+
+	float KeptShare() override
+	{
+		return GmxKeptShare();
 	}
 
 	float ViewDistance() override

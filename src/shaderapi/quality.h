@@ -17,6 +17,8 @@ struct QualityPick_t
 };
 
 QualityCard_t QualityCard( long long nMemory, bool bIntegrated );
+// How much of what isn't in view a card keeps, of what a big one does
+float QualityKept( QualityCard_t card );
 const QualityPick_t *QualityPicks( int &nCount );
 // null for a setting it leaves alone
 const QualityPick_t *QualityPickFor( const char *pSetting );

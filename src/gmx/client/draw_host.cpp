@@ -79,6 +79,12 @@ namespace gmx::client
 		return api ? api->MeshDetail() : 1.0f;
 	}
 
+	float DrawHost::KeptShare()
+	{
+		auto* api = ShaderApi();
+		return api ? api->KeptShare() : 1.0f;
+	}
+
 	float DrawHost::GlowAmount()
 	{
 		auto* api = ShaderApi();

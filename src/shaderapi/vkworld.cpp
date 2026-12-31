@@ -8,7 +8,7 @@
 
 #include "tier0/memdbgon.h"
 
-// a material's draws are an indirect call for each block they're in, so there are few
+// a material's draws are an indirect call for each block they're in, so there are few. A quarter of that on a small card
 static const VkDeviceSize WORLD_BLOCK = 128 << 20;
 static const VkDeviceSize WORLD_STAGING = 8 << 20;
 
@@ -88,7 +88,7 @@ bool CVkDevice::PlaceInWorld( VkDeviceSize bytes, VkDeviceSize stride, Fill &&fi
 	if ( nBlock < 0 )
 	{
 		WorldBlock_t block = {};
-		bi.size = MAX( WORLD_BLOCK, vai.size );
+		bi.size = MAX( (VkDeviceSize)( WORLD_BLOCK * GmxKeptShare() ), vai.size );
 		bi.usage = VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
 		if ( m_bCullFeatures )
 			bi.usage |= VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT;

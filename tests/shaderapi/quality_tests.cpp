@@ -43,3 +43,11 @@ TEST(Quality, ABiggerCardNeverGetsLess)
 	}
 	EXPECT_EQ(QualityPickFor("gmx_glow_light"), nullptr);
 }
+
+TEST(Quality, OnlyABigCardKeepsAll)
+{
+	EXPECT_EQ(QualityKept(QUALITY_CARD_BIG), 1.0f);
+	EXPECT_LT(QualityKept(QUALITY_CARD_MIDDLE), 1.0f);
+	EXPECT_LT(QualityKept(QUALITY_CARD_SMALL), QualityKept(QUALITY_CARD_MIDDLE));
+	EXPECT_GT(QualityKept(QUALITY_CARD_SMALL), 0.0f);
+}

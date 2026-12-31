@@ -1681,6 +1681,13 @@ namespace gmx::client
 		constexpr auto SweepMeshTime = std::chrono::milliseconds(2);
 		constexpr std::size_t SweepVerticesKept = 6'000'000;
 
+		/// What a big card keeps at most, on this one
+		template <class Count>
+		Count Kept(Count most)
+		{
+			return static_cast<Count>(static_cast<double>(most) * HostNow().KeptShare());
+		}
+
 		/// The cells are drawn in blocks of two to this a side, for fewer draws than a cell at a time, and how far across
 		/// a block is
 		constexpr int SweepBlockCells = 2;
@@ -4206,7 +4213,7 @@ namespace gmx::client
 					++ground.made;
 			}
 			ground.requests.clear();
-			if (ground.meshes - ground.keptMeshes <= GroundMeshesKept)
+			if (ground.meshes - ground.keptMeshes <= Kept(GroundMeshesKept))
 				return;
 			std::vector<std::int32_t> held;
 			for (std::size_t n = 0; n < ground.nodes.size(); ++n)
@@ -4219,7 +4226,7 @@ namespace gmx::client
 			});
 			for (auto n : held)
 			{
-				if (ground.meshes - ground.keptMeshes <= GroundMeshesKept * 3 / 4)
+				if (ground.meshes - ground.keptMeshes <= Kept(GroundMeshesKept) * 3 / 4)
 					break;
 				auto& node = ground.nodes[static_cast<std::size_t>(n)];
 				Virtual<void (*)(void*, void*)>(*context, layout.destroyStaticMeshSlot)(*context, node.mesh);
@@ -4289,7 +4296,7 @@ namespace gmx::client
 				}
 				graphics.prepared.erase(graphics.prepared.begin(), graphics.prepared.begin() + static_cast<std::ptrdiff_t>(made));
 			}
-			if (graphics.drawnVertices <= DrawnVerticesKept)
+			if (graphics.drawnVertices <= Kept(DrawnVerticesKept))
 				return;
 			RenderContext context(state.materials);
 			if (!context)
@@ -4303,7 +4310,7 @@ namespace gmx::client
 			std::ranges::sort(held, [&](std::uint32_t a, std::uint32_t b) { return graphics.drawn[a].used < graphics.drawn[b].used; });
 			for (auto i : held)
 			{
-				if (graphics.drawnVertices <= DrawnVerticesKept * 3 / 4)
+				if (graphics.drawnVertices <= Kept(DrawnVerticesKept) * 3 / 4)
 					break;
 				auto& drawn = graphics.drawn[i];
 				Virtual<void (*)(void*, void*)>(*context, layout.destroyStaticMeshSlot)(*context, drawn.mesh);
@@ -4508,7 +4515,7 @@ namespace gmx::client
 				}
 				graphics.preparedSweeps.erase(graphics.preparedSweeps.begin(), graphics.preparedSweeps.begin() + static_cast<std::ptrdiff_t>(made));
 			}
-			if (graphics.sweepVertices <= SweepVerticesKept)
+			if (graphics.sweepVertices <= Kept(SweepVerticesKept))
 				return;
 			RenderContext context(state.materials);
 			if (!context)
@@ -4522,7 +4529,7 @@ namespace gmx::client
 			std::ranges::sort(held, {}, [&](std::uint32_t cell) { return graphics.sweeps[cell].used; });
 			for (auto cell : held)
 			{
-				if (graphics.sweepVertices <= SweepVerticesKept * 3 / 4)
+				if (graphics.sweepVertices <= Kept(SweepVerticesKept) * 3 / 4)
 					break;
 				auto& draws = graphics.sweeps[cell];
 				for (auto& drawn : draws.drawn)

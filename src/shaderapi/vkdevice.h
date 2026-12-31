@@ -200,8 +200,8 @@ public:
 	UINT Height( UINT level = 0 ) const;
 	UINT Depth( UINT level = 0 ) const;
 	UINT Layers() const { return m_Type == D3DRTYPE_CUBETEXTURE ? 6 : 1; }
-	bool IsHostOnly() const { return m_Image == VK_NULL_HANDLE; }
-	VkImage Image() const { return m_Image; }
+	bool IsHostOnly() const { return m_Image == VK_NULL_HANDLE && !m_bUnused; }
+	VkImage Image() { return Need() ? m_Image : VK_NULL_HANDLE; }
 	VkImageView View( bool bSRGB ) { return m_View[bSRGB] ? m_View[bSRGB] : MakeView( bSRGB ); }
 	VkImageView AttachmentView( UINT layer, UINT level, bool bSRGB );
 	VkImageAspectFlags Aspect() const;
@@ -225,6 +225,7 @@ private:
 	VkImageView MakeView( bool bSRGB );
 	size_t LevelSize( UINT level, UINT *pPitch, UINT *pSlicePitch ) const;
 	bool Allocate();
+	bool Need();
 	// what a lost device had, and the same on a new one (vklost.cpp)
 	void Drop();
 	void Restore();
@@ -238,6 +239,9 @@ private:
 	UINT m_nWidth, m_nHeight, m_nDepth, m_nLevels;
 	D3DMULTISAMPLE_TYPE m_MultiSample;
 	bool m_bAutoGen;
+	bool m_bUnused;								// one to draw into that nothing was drawn into yet has no memory
+	bool m_bCleared;							// it's to be m_ClearedTo when it gets some
+	VkClearValue m_ClearedTo;
 
 	VkImage m_Image;
 	VmaAllocation m_Allocation;
@@ -696,6 +700,7 @@ public:
 	uint64_t LastSubmission() const { return m_nDrawsRecorded ? m_nSubmission : m_nSubmission - 1; }
 
 	void Transition( CVkTexture *pTex, VkImageLayout layout );
+	bool ClearLater( DWORD flags, const VkClearColorValue &color, const VkClearDepthStencilValue &depth );
 	void EndRendering();
 	void UploadToTexture( CVkTexture *pTex, UINT layer, UINT level, const D3DBOX &box );
 	// a static buffer's CPU copy to its video memory, from offset for size bytes
@@ -1490,6 +1495,8 @@ extern bool g_bOwnMesh;
 void GmxReflectionUsed();
 // gmx_view_distance in units, 0 for all of the map
 float GmxViewEnd();
+// IGmxShaderApi's KeptShare
+float GmxKeptShare();
 void GmxCommitViewport();
 void GmxTextureMade( CVkTexture *pTexture );
 // IGmxShaderApi::TextureNamed's

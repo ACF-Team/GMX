@@ -704,16 +704,19 @@ void CVkDevice::DrawWater( const GmxWater &water, const float *pView, const floa
 		};
 		vkCmdSetCullMode( cmd, VK_CULL_MODE_NONE );
 		vkCmdBindVertexBuffers( cmd, 0, 1, &pieces.buffer, &pieces.offset );
+		int nLook = -1;
 		for ( int i = 0; i < water.pieceCount; )
 		{
-			const int nLook = water.pieces[i].look, first = i;
+			const int first = i;
+			if ( water.pieces[i].look != nLook )
+				bind( nLook = water.pieces[i].look, false );
 			const uint32_t nParts = PartsOf( water.pieces[i] );
 			while ( i < water.pieceCount && water.pieces[i].look == nLook && PartsOf( water.pieces[i] ) == nParts )
 				i++;
-			bind( nLook, false );
 			vkCmdDraw( cmd, nParts * nParts * 6, i - first, 0, first );
 		}
-		int nLook = -1, nBlock = -1, nWide = -1, nSides = -1;
+		nLook = -1;
+		int nBlock = -1, nWide = -1, nSides = -1;
 		for ( int i = 0; i < water.drawCount; i++ )
 		{
 			const GmxWaterDraw &d = water.draws[i];

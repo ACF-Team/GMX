@@ -630,6 +630,8 @@ namespace gmx::client
 			void* drawnMaterial = nullptr;
 			/// The surfaces of the seas its ground dips under, made and let go with its mesh
 			std::vector<WaterMesh> waters;
+			/// Of Level::liquids, those over it
+			std::vector<std::uint32_t> seas;
 			/// Its mesh's indices before the skirts'
 			int topIndices = 0;
 			/// Its mesh is never let go
@@ -2473,8 +2475,10 @@ namespace gmx::client
 					// up to the surfaces of the seas over it, which show where the seabed is out of view
 					level.liquidCells.Near(node.bounds.min.x, node.bounds.min.y, node.bounds.max.x, node.bounds.max.y, [&](std::uint32_t index) {
 						const auto& sea = level.liquids[index];
-						if (SeaOver(level, sea, node.bounds.min.x, node.bounds.min.y, node.bounds.max.x, node.bounds.max.y, node.bounds.min.z))
-							node.bounds.max.z = std::max(node.bounds.max.z, level.HighestOf(sea));
+						if (!SeaOver(level, sea, node.bounds.min.x, node.bounds.min.y, node.bounds.max.x, node.bounds.max.y, node.bounds.min.z))
+							return;
+						node.bounds.max.z = std::max(node.bounds.max.z, level.HighestOf(sea));
+						node.seas.push_back(index);
 					});
 				};
 				// the leaves
@@ -4072,10 +4076,11 @@ namespace gmx::client
 				math::Vector3d nearest{std::clamp(eye.x, box.min.x, box.max.x), std::clamp(eye.y, box.min.y, box.max.y), std::clamp(eye.z, box.min.z, box.max.z)};
 				bool split = node.level > 0 && math::Length(nearest - eye) < splitAt * node.size;
 				bool seen = false;
-				for (const auto& sea : level.liquids)
+				for (const auto index : node.seas)
 				{
+					const auto& sea = level.liquids[index];
 					const double surface = level.SurfaceOf(sea);
-					if (!(box.min.z < surface) || level.Gone(sea.body) || !SeaOver(level, sea, box.min.x, box.min.y, box.max.x, box.max.y, box.min.z))
+					if (!(box.min.z < surface) || level.Gone(sea.body))
 						continue;
 					SeaArea area{std::max(box.min.x, sea.areaMin[0]), std::max(box.min.y, sea.areaMin[1]), std::min(box.max.x, sea.areaMax[0]),
 						std::min(box.max.y, sea.areaMax[1]), surface};

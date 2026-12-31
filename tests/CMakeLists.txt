@@ -60,6 +60,8 @@ add_executable(gmx_tests
 	${PROJECT_SOURCE_DIR}/src/shaderapi/waterplaces.cpp
 	shaderapi/water_text_tests.cpp
 	${PROJECT_SOURCE_DIR}/src/shaderapi/watertext.cpp
+	shaderapi/spirv_kills_tests.cpp
+	${PROJECT_SOURCE_DIR}/src/shaderapi/spirvkills.cpp
 	liquid/area_tests.cpp
 	liquid/join_tests.cpp
 	liquid/river_tests.cpp

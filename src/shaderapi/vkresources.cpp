@@ -4,6 +4,7 @@
 #include "vk_mem_alloc.h"
 #include "vkshaderc.h"
 #include "vkcache.h"
+#include "spirvkills.h"
 
 #include "tier0/dbg.h"
 #include "tier0/icommandline.h"
@@ -771,6 +772,8 @@ CVkShader::~CVkShader()
 	{
 		if ( v.module )
 			vkDestroyShaderModule( m_pDevice->Device(), v.module, nullptr );
+		if ( v.whole )
+			vkDestroyShaderModule( m_pDevice->Device(), v.whole, nullptr );
 	}
 }
 
@@ -780,9 +783,11 @@ VkShaderModule CVkShader::Module( const DxsoVariant_t &variant )
 	if ( m_pNative )
 	{
 		const NativeShaderVariant_t *pVariant = NativeVariant( variant.depthSamplers );
-		if ( pVariant != m_pModuleOf )
-			m_Module = m_pDevice->NativeModule( m_pNative, pVariant );
+		const bool bWhole = variant.whole && !DiscardsWhole( pVariant );
+		if ( pVariant != m_pModuleOf || bWhole != m_bModuleWhole )
+			m_Module = m_pDevice->NativeModule( m_pNative, pVariant, bWhole );
 		m_pModuleOf = pVariant;
+		m_bModuleWhole = bWhole;
 		return m_Module;
 	}
 	if ( !m_bValid )
@@ -790,12 +795,12 @@ VkShaderModule CVkShader::Module( const DxsoVariant_t &variant )
 	for ( Variant_t &v : m_Variants )
 	{
 		if ( v.key.depthSamplers == variant.depthSamplers && v.key.vsOutputs == variant.vsOutputs && v.key.psReads == variant.psReads && v.key.air == variant.air && v.key.plants == variant.plants && v.key.lamps == variant.lamps )
-			return v.module;
+			return variant.whole && v.whole ? v.whole : v.module;
 	}
 
 	Variant_t v;
 	v.key = variant;
-	v.module = VK_NULL_HANDLE;
+	v.module = v.whole = VK_NULL_HANDLE;
 
 	std::string glsl, error;
 	DxsoShaderInfo_t info;
@@ -814,9 +819,15 @@ VkShaderModule CVkShader::Module( const DxsoVariant_t &variant )
 		ci.codeSize = spirv.size() * 4;
 		ci.pCode = spirv.data();
 		vkCreateShaderModule( m_pDevice->Device(), &ci, nullptr, &v.module );
+		std::vector<uint32_t> whole;
+		if ( m_bPixel && !SpirvDiscards( spirv.data(), spirv.size(), { { DXSO_CONSTANT_WHOLE, 1 } } ) )
+			whole = SpirvWithoutDiscards( spirv.data(), spirv.size() );
+		ci.pCode = whole.data();
+		if ( !whole.empty() )
+			vkCreateShaderModule( m_pDevice->Device(), &ci, nullptr, &v.whole );
 	}
 	m_Variants.AddToTail( v );
-	return v.module;
+	return variant.whole && v.whole ? v.whole : v.module;
 }
 
 CVkVertexDecl::CVkVertexDecl( const D3DVERTEXELEMENT9 *pElements )

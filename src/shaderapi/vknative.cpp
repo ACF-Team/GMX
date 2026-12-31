@@ -2,6 +2,7 @@
 
 #include "vkdevice.h"
 #include "inativeshaders.h"
+#include "spirvkills.h"
 
 #include <string>
 #include <unordered_map>
@@ -130,10 +131,10 @@ CVkShader::CVkShader( CVkDevice *pDevice, const NativeShader_t *pNative, int nCo
 		m_Info.vsOutputs = v->varyings;
 }
 
-const VkSpecializationInfo *CVkShader::SpecInfo( SpecData_t &data, bool bAir, int nGlow, int nLamps ) const
+const VkSpecializationInfo *CVkShader::SpecInfo( SpecData_t &data, bool bAir, int nGlow, int nLamps, bool bWhole ) const
 {
 	VK_LOCK();
-	if ( !m_pNative )
+	if ( !m_pNative && !bWhole )
 		return nullptr;
 	int n = 0;
 	for ( int i = 0; i < m_SpecValues.Count() && n < 64; i++, n++ )
@@ -155,6 +156,11 @@ const VkSpecializationInfo *CVkShader::SpecInfo( SpecData_t &data, bool bAir, in
 	{
 		data.entries[n] = { DXSO_CONSTANT_LAMPS, (uint32_t)( n * sizeof( int32_t ) ), sizeof( int32_t ) };
 		data.values[n++] = nLamps;
+	}
+	if ( bWhole )
+	{
+		data.entries[n] = { DXSO_CONSTANT_WHOLE, (uint32_t)( n * sizeof( int32_t ) ), sizeof( int32_t ) };
+		data.values[n++] = 1;
 	}
 	data.info.mapEntryCount = n;
 	data.info.pMapEntries = data.entries;
@@ -183,21 +189,39 @@ const char *CVkShader::NativeName() const
 	return m_pNative ? m_pNative->name : "";
 }
 
-VkShaderModule CVkDevice::NativeModule( const NativeShader_t *pNative, const NativeShaderVariant_t *pVariant )
+bool CVkShader::DiscardsWhole( const NativeShaderVariant_t *pVariant )
+{
+	int &discards = m_nDiscardsWhole[pVariant != m_pNativeVariant];
+	if ( discards < 0 )
+	{
+		// what's decided per draw can be anything
+		std::vector<std::pair<uint32_t, int32_t>> constants = { { DXSO_CONSTANT_WHOLE, 1 } };
+		for ( int i = 0; i < m_SpecValues.Count(); i++ )
+			constants.push_back( { (uint32_t)i, m_SpecValues[i] } );
+		const auto &code = pVariant->code[NATIVE_TARGET_SPIRV];
+		discards = SpirvDiscards( (const uint32_t *)code.data, code.size / sizeof( uint32_t ), constants );
+	}
+	return discards != 0;
+}
+
+VkShaderModule CVkDevice::NativeModule( const NativeShader_t *pNative, const NativeShaderVariant_t *pVariant, bool bWhole )
 {
 	VK_LOCK();
 	for ( auto &m : m_NativeModules )
 	{
-		if ( m.pVariant == pVariant )
+		if ( m.pVariant == pVariant && m.bWhole == bWhole )
 			return m.module;
 	}
+	std::vector<uint32_t> whole;
+	if ( bWhole )
+		whole = SpirvWithoutDiscards( (const uint32_t *)pVariant->code[NATIVE_TARGET_SPIRV].data, pVariant->code[NATIVE_TARGET_SPIRV].size / sizeof( uint32_t ) );
 	VkShaderModuleCreateInfo ci = { VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO };
 	ci.codeSize = pVariant->code[NATIVE_TARGET_SPIRV].size;
-	ci.pCode = (const uint32_t *)pVariant->code[NATIVE_TARGET_SPIRV].data;
+	ci.pCode = whole.empty() ? (const uint32_t *)pVariant->code[NATIVE_TARGET_SPIRV].data : whole.data();
 	VkShaderModule module = VK_NULL_HANDLE;
 	if ( vkCreateShaderModule( m_Device, &ci, nullptr, &module ) != VK_SUCCESS )
 		Warning( "vk13: native shader %s didn't load\n", pNative->name );
-	m_NativeModules.AddToTail( { pVariant, module } );
+	m_NativeModules.AddToTail( { pVariant, bWhole, module } );
 	return module;
 }
 

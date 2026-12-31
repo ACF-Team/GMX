@@ -1240,8 +1240,9 @@ bool CDxsoTranslator::Run( std::string &glsl, DxsoShaderInfo_t &info, std::strin
 		if ( m_ColorOuts.count( 0 ) )
 		{
 			// alpha test then fog, like d3d9 does after the pixel shader
+			g += Fmt( "layout(constant_id = %d) const int whole = 0;\n", DXSO_CONSTANT_WHOLE );
 			std::string at =
-				"\tif (alphaTest.x != 0) {\n"
+				"\tif (whole == 0 && alphaTest.x != 0) {\n"
 				"\t\tfloat a = oC0.a, ref = alphaRef.x;\n"
 				"\t\tbool pass = alphaTest.x == 1 ? false : alphaTest.x == 2 ? a < ref : alphaTest.x == 3 ? a == ref : alphaTest.x == 4 ? a <= ref :\n"
 				"\t\t\talphaTest.x == 5 ? a > ref : alphaTest.x == 6 ? a != ref : alphaTest.x == 7 ? a >= ref : true;\n"

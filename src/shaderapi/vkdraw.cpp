@@ -705,6 +705,7 @@ bool CVkDevice::PrepareDraw( D3DPRIMITIVETYPE type )
 	psVar.air = bColor && !bPlain && AirForDraw( shaderState ) ? GMX_AIR_BY_PIXEL : 0;
 	if ( psVar.air && m_bHazeByVertex && shaderState.air[0] == GMX_AIR_WHOLE && !m_pVertexShader->IsNative() && !m_pPixelShader->IsNative() )
 		vsVar.air = psVar.air = GMX_AIR_BY_VERTEX;
+	psVar.whole = !bDepthOnly && !m_RenderStates[D3DRS_ALPHATESTENABLE];
 	const bool bGlows = !bDepthOnly && m_pPixelShader->Glows();
 	if ( bGlows && bColor && !bPlain )
 		psVar.glow = m_nGmxGlow;
@@ -928,7 +929,7 @@ bool CVkDevice::PrepareDraw( D3DPRIMITIVETYPE type )
 		if ( bPlain )
 			stages[1].module = m_PlainModule;
 		else if ( !bDepthOnly )
-			stages[1].pSpecializationInfo = m_pPixelShader->SpecInfo( psSpec, psVar.air != 0, (int)psVar.glow, (int)psVar.lamps );
+			stages[1].pSpecializationInfo = m_pPixelShader->SpecInfo( psSpec, psVar.air != 0, (int)psVar.glow, (int)psVar.lamps, psVar.whole != 0 );
 
 		VkVertexInputBindingDescription bindings[16];
 		uint32_t nBindings = 0;

@@ -135,6 +135,7 @@ add_library(gmx_shaderapi SHARED
 	waterplaces.cpp
 	watertext.cpp
 	vkcache.cpp
+	spirvkills.cpp
 	vknative.cpp
 	vkdxso.cpp
 	vkshaderc.cpp

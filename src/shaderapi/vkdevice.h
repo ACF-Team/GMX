@@ -363,14 +363,14 @@ public:
 
 	// native ones come from stdshader, their combo is in the specialization constants
 	bool IsNative() const { return m_pNative != nullptr; }
-	// combo values plus what's decided per draw, null for translated shaders
+	// combo values plus what's decided per draw, null for a shader that has none
 	struct SpecData_t
 	{
-		VkSpecializationMapEntry entries[67];
-		int32_t values[67];
+		VkSpecializationMapEntry entries[68];
+		int32_t values[68];
 		VkSpecializationInfo info;
 	};
-	const VkSpecializationInfo *SpecInfo( SpecData_t &data, bool bAir, int nGlow = 0, int nLamps = 0 ) const;
+	const VkSpecializationInfo *SpecInfo( SpecData_t &data, bool bAir, int nGlow = 0, int nLamps = 0, bool bWhole = false ) const;
 	uint32_t NativeReads() const;
 	const struct NativeShaderVariant_t *NativeVariant( uint32_t depthSamplers ) const;
 	const char *NativeName() const;
@@ -390,7 +390,7 @@ private:
 	struct Variant_t
 	{
 		DxsoVariant_t key;
-		VkShaderModule module;
+		VkShaderModule module, whole;	// whole: without its discards, null when that's not known to be the same
 	};
 
 	void Drop();
@@ -410,7 +410,10 @@ private:
 	const struct NativeShaderVariant_t *m_pNativeVariant = nullptr;
 	CUtlVector<int32_t> m_SpecValues;
 	const struct NativeShaderVariant_t *m_pModuleOf = nullptr;	// what m_Module was made from
+	bool m_bModuleWhole = false;
 	VkShaderModule m_Module = VK_NULL_HANDLE;
+	bool DiscardsWhole( const struct NativeShaderVariant_t *pVariant );
+	int m_nDiscardsWhole[2] = { -1, -1 };	// whether it discards without an alpha test, for m_pNativeVariant and its depth compile. -1 not known yet
 	mutable int m_nOwnAir = -1;		// not known yet
 	bool m_bGlows = false, m_bLamps = false;
 };
@@ -550,7 +553,7 @@ public:
 	HRESULT CreateVertexDeclaration( const D3DVERTEXELEMENT9 *pElements, CVkVertexDecl **ppDecl );
 	HRESULT CreateQuery( D3DQUERYTYPE type, CVkQuery **ppQuery );
 	HRESULT CreateNativeShader( const struct NativeShader_t *pNative, int nCombo, CVkShader **ppShader );
-	VkShaderModule NativeModule( const struct NativeShader_t *pNative, const struct NativeShaderVariant_t *pVariant );
+	VkShaderModule NativeModule( const struct NativeShader_t *pNative, const struct NativeShaderVariant_t *pVariant, bool bWhole );
 
 	// copies
 	HRESULT StretchRect( CVkSurface *pSrc, const RECT *pSrcRect, CVkSurface *pDst, const RECT *pDstRect, D3DTEXTUREFILTERTYPE filter );
@@ -1257,6 +1260,7 @@ private:
 	struct NativeModule_t
 	{
 		const struct NativeShaderVariant_t *pVariant;
+		bool bWhole;			// without its discards
 		VkShaderModule module;
 	};
 	CUtlVector<NativeModule_t> m_NativeModules;

@@ -257,16 +257,23 @@ float4 dx9_color( float4 c )
 // A ps depth output goes through this
 float dx9_depth_output( float z ) { return dx9_depth.x != 0.0 ? 1.0 - z : z; }
 
+// 1 while the alpha test is off, for spirvkills.h to see that nothing's discarded then
+[vk::constant_id( 103 )] const int DX9_WHOLE = 0;
+
 void dx9_alpha_test( float a )
 {
-	if ( dx9_alphaTest.x == 0 )
-		return;
-	float ref = dx9_alphaRef.x;
-	int func = dx9_alphaTest.x;
-	bool pass = func == 1 ? false : func == 2 ? a < ref : func == 3 ? a == ref : func == 4 ? a <= ref :
-		func == 5 ? a > ref : func == 6 ? a != ref : func == 7 ? a >= ref : true;
-	if ( !pass )
-		discard;
+	if ( DX9_WHOLE == 0 )
+	{
+		if ( dx9_alphaTest.x != 0 )
+		{
+			float ref = dx9_alphaRef.x;
+			int func = dx9_alphaTest.x;
+			bool pass = func == 1 ? false : func == 2 ? a < ref : func == 3 ? a == ref : func == 4 ? a <= ref :
+				func == 5 ? a > ref : func == 6 ? a != ref : func == 7 ? a >= ref : true;
+			if ( !pass )
+				discard;
+		}
+	}
 }
 
 // What d3d9 does after a ps 3.0 shader

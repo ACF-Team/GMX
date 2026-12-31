@@ -45,6 +45,7 @@ struct DxsoVariant_t
 	uint32_t glow = 0;					// native ps: GMX_GLOW_MASK or GMX_GLOW_FAR for one that glows
 	uint32_t lamps = 0;					// native: 1 for one the lamps light, 2 for a street. Others: 1 + the sampler a lookup by a place in
 										// the frame gets their light there from
+	uint32_t whole = 0;					// ps: 1 while the alpha test is off. What's behind something isn't shaded then
 };
 
 // Bindings and locations the translator and the pipeline code agree on
@@ -73,6 +74,9 @@ enum
 
 // Specialization constant of a native shader that's 1 where lamps light it, 2 for a street
 #define DXSO_CONSTANT_LAMPS 102
+
+// Specialization constant of any ps that's 1 while d3d9's alpha test is off
+#define DXSO_CONSTANT_WHOLE 103
 
 enum
 {

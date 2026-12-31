@@ -195,6 +195,8 @@ void CVkShader::Drop()
 	{
 		if ( v.module )
 			vkDestroyShaderModule( m_pDevice->Device(), v.module, nullptr );
+		if ( v.whole )
+			vkDestroyShaderModule( m_pDevice->Device(), v.whole, nullptr );
 	}
 	m_Variants.RemoveAll();
 	m_pModuleOf = nullptr;

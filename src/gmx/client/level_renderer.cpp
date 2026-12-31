@@ -4052,6 +4052,12 @@ namespace gmx::client
 			const double splitAt = GroundSplit * state.graphics->zoom * state.graphics->detail;
 			const auto bend = reflection ? std::nullopt : CurrentLandBend();
 			std::vector<std::int32_t> stack(ground.roots.begin(), ground.roots.end());
+			// the nearest first: what's behind it is hidden before it's drawn
+			const auto nearestLast = [&](std::size_t from) {
+				std::ranges::sort(stack.begin() + static_cast<std::ptrdiff_t>(from), stack.end(), std::ranges::greater{},
+					[&](std::int32_t each) { return partition::DistanceTo(ground.nodes[static_cast<std::size_t>(each)].bounds, eye); });
+			};
+			nearestLast(0);
 			while (!stack.empty())
 			{
 				auto n = stack.back();
@@ -4090,11 +4096,13 @@ namespace gmx::client
 					}
 					if (ready || !node.mesh)
 					{
+						const auto from = stack.size();
 						for (auto child : node.children)
 						{
 							if (child >= 0)
 								stack.push_back(child);
 						}
+						nearestLast(from);
 						continue;
 					}
 				}

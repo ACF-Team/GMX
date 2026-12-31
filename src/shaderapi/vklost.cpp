@@ -44,7 +44,7 @@ void CVkDevice::Remake( D3DPRESENT_PARAMETERS *pParams )
 		s_nLost = 0;
 	}
 	if ( ++s_nLost > 5 )
-		Error( "The graphics driver keeps crashing.\n" );
+		Error( "Graphics driver keeps crashing!\n" );
 
 	std::unique_lock filling( g_VkFilling );
 	VK_LOCK();
@@ -79,7 +79,7 @@ void CVkDevice::Remake( D3DPRESENT_PARAMETERS *pParams )
 			break;
 		Shutdown();
 		if ( nTry == 40 )
-			Error( "The graphics driver crashed and didn't come back.\n" );
+			Error( "Graphics driver crashed and didn't come back!\n" );
 		// it can take the driver seconds, and one that was updated needs a new instance
 		Sleep( 250 );
 		pAdapters->Shutdown();

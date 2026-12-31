@@ -754,9 +754,9 @@ static ConVar gmx_sun_quality( "gmx_sun_quality", "2", FCVAR_ARCHIVE,
 	"The sun's shadows on GMX maps with realtime lighting: 0 none, 1 low (1024, near cascades, 4 taps), 2 medium (2048, 12 taps, far ground shadows), 3 high (4096)",
 	true, 0.0f, true, 3.0f );
 
-static ConVar gmx_glow_amount( "gmx_glow_amount", "1", 0, "How many of the windows on GMX maps are lit, 0 to 1", true, 0.0f, true, 1.0f );
+static ConVar gmx_glow_amount( "gmx_glow_amount", "1", 0, "How much of the self-illuminating materials on GMX maps is lit, 0 to 1", true, 0.0f, true, 1.0f );
 
-static ConVar gmx_glow_light( "gmx_glow_light", "1", 0, "How bright the light of windows is on what's in front of them on GMX maps, 0 for none", true, 0.0f, true, 16.0f );
+static ConVar gmx_glow_light( "gmx_glow_light", "1", 0, "How bright the light of self-illuminating materials is on GMX maps, 0 for none", true, 0.0f, true, 16.0f );
 
 static ConVar gmx_lamp_shadows( "gmx_lamp_shadows", "8", FCVAR_ARCHIVE, "How many of the nearest lamps on GMX maps throw shadows, 0 for none", true, 0.0f, true, (float)GMX_LAMP_SHADOWS );
 

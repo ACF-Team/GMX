@@ -84,7 +84,7 @@ namespace gmx::client
 			return slots;
 		}
 
-		/// An artist's own look: $gmx_watershader "x" is data_static/x.txt, a kind of file the game takes from a map and an
+		/// An artist's own look: $gmx_liquidshader "x" is data_static/x.txt, a kind of file the game takes from a map and an
 		/// addon
 		struct Shader
 		{
@@ -248,15 +248,15 @@ namespace gmx::client
 				return keys.Three(games).value_or(usual);
 			};
 			constexpr std::array Usual{0.08f, 0.19f, 0.2f};
-			auto color = either("$gmx_watercolor", "$fogcolor", Usual);
+			auto color = either("$gmx_liquidcolor", "$fogcolor", Usual);
 			// the game's shader puts red in for one that isn't there
-			if (color == std::array{1.0f, 0.0f, 0.0f} && !keys.Three("$gmx_watercolor"))
+			if (color == std::array{1.0f, 0.0f, 0.0f} && !keys.Three("$gmx_liquidcolor"))
 				color = Usual;
 			if (its)
 				color = {(*its)[0] / 255.0f, (*its)[1] / 255.0f, (*its)[2] / 255.0f};
 			put(look.color, linear(color));
 			look.color[3] = keys.Number("$gmx_reflect").value_or(1.0f);
-			if (auto clear = keys.Three("$gmx_waterclear"))
+			if (auto clear = keys.Three("$gmx_liquidclear"))
 				put(look.clear, *clear);
 			else
 			{
@@ -265,7 +265,7 @@ namespace gmx::client
 				for (std::size_t i = 0; i < 3; ++i)
 					look.clear[i] = 0.5f * sees * (0.3f + 0.7f * color[i] / most);
 			}
-			look.clear[3] = keys.Number("$gmx_wateredge").value_or(6.0f);
+			look.clear[3] = keys.Number("$gmx_liquidedge").value_or(6.0f);
 			look.ripples[0] = keys.Number("$gmx_ripple").value_or(0.5f);
 			look.ripples[1] = static_cast<float>(std::max(1, Virtual<int (*)(void*)>(material, KnownSlots().mappingWidth)(material))) * 0.25f * keys.Number("$gmx_ripplescale").value_or(1.0f);
 			look.ripples[2] = WaveSpeed * keys.Number("$gmx_ripplespeed").value_or(1.0f);
@@ -280,7 +280,7 @@ namespace gmx::client
 			look.textures[GMX_WATER_NORMALS] = keys.Texture("$normalmap", static_cast<int>(keys.Number("$bumpframe").value_or(0.0f)));
 			look.textures[GMX_WATER_MORE_NORMALS] = keys.Texture("$gmx_normalmap2");
 			look.textures[GMX_WATER_FOAM] = keys.Texture("$gmx_foamtexture");
-			if (const auto shader = keys.Text("$gmx_watershader"); !shader.empty() && HostNow().ShaderApi()->WaterShaders())
+			if (const auto shader = keys.Text("$gmx_liquidshader"); !shader.empty() && HostNow().ShaderApi()->WaterShaders())
 			{
 				look.shader = ShaderNamed(shader);
 				constexpr std::array Textures{"$basetexture", "$texture1", "$texture2", "$texture3"}, Read{"$linearread_basetexture", "$linearread_texture1", "$linearread_texture2", "$linearread_texture3"};
@@ -355,7 +355,7 @@ namespace gmx::client
 	bool DrawsWater(void* material)
 	{
 		auto* api = HostNow().ShaderApi();
-		return api && api->WaterQuality() > 0 && KnownSlots().known && material && Keys(material).Number("$gmx_oldwater").value_or(0.0f) == 0.0f;
+		return api && api->WaterQuality() > 0 && KnownSlots().known && material && Keys(material).Number("$gmx_oldliquid").value_or(0.0f) == 0.0f;
 	}
 
 	bool MirrorsExactly(void* material)

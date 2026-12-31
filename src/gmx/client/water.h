@@ -16,7 +16,7 @@
 
 namespace gmx::client
 {
-	/// In place of its material's $gmx_watercolor, 0 to 255
+	/// In place of its material's $gmx_liquidcolor, 0 to 255
 	using WaterColor = std::optional<std::array<float, 3>>;
 
 	/// A level piece of it, in the world
@@ -49,7 +49,7 @@ namespace gmx::client
 		WaterColor color;
 	};
 
-	/// Whether it draws a material's: with its shader API, gmx_water_quality over 0 and no $gmx_oldwater. Main thread
+	/// Whether it draws a material's: with its shader API, gmx_water_quality over 0 and no $gmx_oldliquid. Main thread
 	bool DrawsWater(void* material);
 	/// $gmx_mirror: it's to have the engine's own drawing of what it mirrors, from over it. Main thread
 	bool MirrorsExactly(void* material);

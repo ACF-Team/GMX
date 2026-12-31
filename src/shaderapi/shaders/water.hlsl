@@ -16,7 +16,7 @@ struct Water
 	float rough;		// how steep the slopes are that are too small to see here
 	float away;			// from the eye
 	float depth;		// straight down to what's under it, and 0 where that comes up through it
-	float edge;			// 0 there, 1 from $gmx_wateredge on
+	float edge;			// 0 there, 1 from $gmx_liquidedge on
 	float foam;			// how much of it the usual foam covers
 	float time;			// in seconds, from 0 again after an hour
 	float2 pixel;		// on the screen

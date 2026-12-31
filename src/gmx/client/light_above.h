@@ -62,6 +62,10 @@ namespace gmx::client
 		/// All there are. They have to stay on the GPU until they've been left out. changes: where they aren't what they were. lights:
 		/// what they glow like
 		void SetWalls(std::vector<Walls> walls, std::vector<GmxGlowLight> lights, std::vector<GmxLightChange> changes);
+		/// Whether any of them gives light now
+		static bool Gives(const std::vector<GmxGlowLight>& lights);
+		/// Whether SetWalls' last ones do
+		bool Glows() const { return glows_; }
 
 		/// What's drawn from here on is lit by them, until the view is over. unit is how high one is, one ahead, over the view's
 		/// height. frameCount goes up every frame, and water's views only see the light there is
@@ -77,6 +81,7 @@ namespace gmx::client
 		std::vector<std::vector<GmxLightChange>> around_;
 		std::vector<Walls> walls_;
 		std::vector<GmxGlowLight> lights_;
+		bool glows_ = false;
 		/// The view the light is kept around, and when it was last drawn
 		math::Vector3d eye_{};
 		std::optional<std::uint64_t> seen_;

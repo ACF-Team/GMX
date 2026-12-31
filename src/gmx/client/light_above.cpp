@@ -160,6 +160,16 @@ namespace gmx::client
 		return true;
 	}
 
+	bool LightAbove::Gives(const std::vector<GmxGlowLight>& lights)
+	{
+		return std::ranges::any_of(lights, [](const GmxGlowLight& light) {
+			float most = 0.0f;
+			for (std::size_t i = 0; i < 3; ++i)
+				most = std::max(most, light.tint[i] * light.mean[i]);
+			return light.reach > 0.0f && light.amount > 0.0f && most > 0.0f;
+		});
+	}
+
 	void LightAbove::SetWalls(std::vector<Walls> walls, std::vector<GmxGlowLight> lights, std::vector<GmxLightChange> changes)
 	{
 		auto same = [](const Walls& a, const Walls& b) { return a.walls.walls == b.walls.walls && a.first == b.first; };
@@ -175,6 +185,7 @@ namespace gmx::client
 			given.push_back(of.walls);
 		walls_ = walls;
 		lights_ = lights;
+		glows_ = !walls_.empty() && Gives(lights_);
 		// their squares' tables stay until they're through
 		QueueOnRenderThread([given = std::move(given), held = std::move(walls), lights = std::move(lights), changes = std::move(changes)] {
 			if (auto* api = HostNow().ShaderApi())
@@ -191,7 +202,7 @@ namespace gmx::client
 		float lamps = 0.0f;
 		for (const auto& amount : amounts_)
 			lamps = std::max(lamps, amount.lit * amount.bright);
-		const float glow = walls_.empty() ? 0.0f : HostNow().GlowLight();
+		const float glow = glows_ ? HostNow().GlowLight() : 0.0f;
 		if (lamps <= 0.0f && glow <= 0.0f)
 		{
 			Set(std::nullopt);

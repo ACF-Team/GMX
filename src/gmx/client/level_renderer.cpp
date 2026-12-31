@@ -4374,6 +4374,12 @@ namespace gmx::client
 			RunGlowProxies(state);
 			if (graphics.glowSurfaces.empty())
 				return;
+			std::vector<GmxGlowLight> lights(graphics.farGlows.size());
+			for (std::size_t k = 1; k < lights.size(); ++k)
+				lights[k] = GlowLightOf(*graphics.farGlows[k]);
+			// by day nothing does
+			if (!LightAbove::Gives(lights) && !graphics.lightAbove->Glows())
+				return;
 			const auto nodeCount = static_cast<std::uint32_t>(graphics.sweepFar.size());
 			using Shown = Graphics::GlowShown;
 			std::vector<LightAbove::Walls> walls;
@@ -4452,9 +4458,6 @@ namespace gmx::client
 					squares});
 			}
 			graphics.glowShown = std::move(shown);
-			std::vector<GmxGlowLight> lights(graphics.farGlows.size());
-			for (std::size_t k = 1; k < lights.size(); ++k)
-				lights[k] = GlowLightOf(*graphics.farGlows[k]);
 			graphics.lightAbove->SetWalls(std::move(walls), std::move(lights), std::move(changes));
 		}
 

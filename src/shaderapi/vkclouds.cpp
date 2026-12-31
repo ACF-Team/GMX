@@ -185,7 +185,7 @@ void CVkDevice::ShutdownClouds()
 	m_CloudSetLayout = VK_NULL_HANDLE;
 	m_CloudSize = {};
 	m_CloudPast.there = false;
-	m_nCloudAroundSeen = 0;
+	m_flCloudAround = 0.0;
 	m_nCloudSlices = 0;
 }
 
@@ -330,7 +330,7 @@ void CVkDevice::DrawClouds( const GmxClouds &clouds, const float *pView, const f
 	}
 	if ( !c.count[0] )
 	{
-		m_nCloudAroundSeen = 0;
+		m_flCloudAround = 0.0;
 		return;
 	}
 
@@ -356,6 +356,9 @@ void CVkDevice::DrawClouds( const GmxClouds &clouds, const float *pView, const f
 		if ( !bMade )
 			return;
 	}
+	const double flNow = Plat_FloatTime();
+	if ( m_flCloudAround && flNow - m_flCloudAround > CLOUDS_AROUND_KEPT )
+		m_flCloudAround = m_nCloudSlices = 0;
 	c.slice[0] = m_nCloudSlices;
 	const CloudQuality_t &quality = s_CloudQualities[clamp( m_nAirQuality, 1, 3 ) - 1];
 	const uint32_t nPicture = m_CloudPast.picture + 1;
@@ -504,7 +507,7 @@ void CVkDevice::DrawClouds( const GmxClouds &clouds, const float *pView, const f
 	FullBarrier();
 	timed( "clouds around" );
 	// while something mirrors it
-	if ( air.count[1] && m_nMirrored && m_nAirViewsUsed - m_nMirrored < 600 && nPicture % 4 == 0 )
+	if ( air.count[1] && m_flMirrored && flNow - m_flMirrored < 1.0 && nPicture % 4 == 0 )
 	{
 		const AirImage_t around = AirSky();
 		made[0] = &m_CloudAround[!m_nCloudAround];
@@ -515,10 +518,10 @@ void CVkDevice::DrawClouds( const GmxClouds &clouds, const float *pView, const f
 		{
 			m_nCloudSlices = 0;
 			m_nCloudAround = !m_nCloudAround;
-			m_nCloudAroundSeen = 1;
+			m_flCloudAround = flNow;
 		}
-		if ( m_nCloudAroundSeen )
-			m_nCloudAroundSeen = MAX( m_nAirViewsUsed, 1u );
+		if ( m_flCloudAround )
+			m_flCloudAround = flNow;
 	}
 	timed( "clouds gone through" );
 	made[0] = &m_CloudTraced[0];

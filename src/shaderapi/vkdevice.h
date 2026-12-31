@@ -973,10 +973,11 @@ private:
 	// The colour, then how far off the clouds and what's behind them are
 	AirImage_t m_CloudTraced[2] = {}, m_CloudKept[2][2] = {}, m_CloudShadow = {}, m_CloudAround[2] = {};
 	int m_nCloudAround = 0, m_nCloudSlices = 0;	// the one that's whole, and how much of the other there is
-	uint32_t m_nCloudAroundSeen = 0;			// the view it was last made in, by m_nAirViewsUsed
+	double m_flCloudAround = 0.0;				// when it was last worked on, 0 while there's none
 	// The sky for what mirrors it, with clouds when there are any
-	uint32_t m_nMirrored = 0;					// the last view that mirrored it
-	const AirImage_t &MirroredSky() { m_nMirrored = m_nAirViewsUsed; return m_nCloudAroundSeen && m_nAirViewsUsed - m_nCloudAroundSeen < 4096 ? m_CloudAround[m_nCloudAround] : AirSky(); }
+	double m_flMirrored = 0.0;					// the last time something did
+	static constexpr double CLOUDS_AROUND_KEPT = 4.0;
+	const AirImage_t &MirroredSky() { m_flMirrored = Plat_FloatTime(); return m_flCloudAround && m_flMirrored - m_flCloudAround < CLOUDS_AROUND_KEPT ? m_CloudAround[m_nCloudAround] : AirSky(); }
 	VkExtent2D m_CloudSize = {};			// of what's kept
 	int m_nCloudShown = 0;
 	struct

@@ -90,7 +90,9 @@ void main()
 			if ( Alike( wasAway.y, ahead, min( away, 1e29 ) ) )
 			{
 				const vec4 was = Kept( uv ), more = ( most - least ) * 0.25 + 0.01;
-				const vec4 held = weight > 0.0 && !waits ? clamp( was, least - more, most + more ) : was;
+				// what's gone through once is rough far off, and pulls it back and forth. It's trusted by how fast the view goes
+				const float trust = cloudCount.w == 1 ? 0.06 : cloudCount.w == 2 ? 0.3 : 1.0;
+				const vec4 held = weight > 0.0 && !waits ? mix( was, clamp( was, least - more, most + more ), trust ) : was;
 				color = mix( held, color, now ? 0.12 : weight > 0.0 && !waits ? 0.01 : 0.0 );
 				if ( waits )
 					away = wasAway.x;

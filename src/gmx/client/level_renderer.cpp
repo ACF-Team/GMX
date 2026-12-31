@@ -4701,7 +4701,9 @@ namespace gmx::client
 				}
 				graphics.preparedSweeps.erase(graphics.preparedSweeps.begin(), graphics.preparedSweeps.begin() + static_cast<std::ptrdiff_t>(made));
 			}
-			if (graphics.sweepVertices <= Kept(SweepVerticesKept))
+			// over the limit with nothing to let go of there's a lot to look through
+			constexpr std::uint64_t LookEvery = 16;
+			if (graphics.sweepVertices <= Kept(SweepVerticesKept) || frame % LookEvery != 0)
 				return;
 			RenderContext context(state.materials);
 			if (!context)

@@ -15,6 +15,7 @@
 #include <array>
 #include <chrono>
 #include <cmath>
+#include <limits>
 #include <map>
 #include <optional>
 #include <string>
@@ -115,6 +116,8 @@ namespace gmx::client
 			/// By name, ITextures a material names in a key the game's shader doesn't know. Null for one that isn't there
 			std::map<std::string, void*, std::less<>> textures;
 			std::map<std::string, Shader, std::less<>> shaders;
+			/// SeenDown's by material and colour, and when it was worked out
+			std::map<std::pair<void*, WaterColor>, std::pair<double, std::chrono::steady_clock::time_point>> seenDown;
 			/// The map's sky's front, for the level it's of
 			std::weak_ptr<const level::Level> skyLevel;
 			void* sky = nullptr;
@@ -357,6 +360,21 @@ namespace gmx::client
 	{
 		auto* api = HostNow().ShaderApi();
 		return api && api->WaterQuality() > 0 && KnownSlots().known && material && Keys(material).Number("$gmx_oldliquid").value_or(0.0f) == 0.0f;
+	}
+
+	double SeenDown(void* material, const WaterColor& color)
+	{
+		const auto now = std::chrono::steady_clock::now();
+		auto [at, added] = Current().seenDown.try_emplace({material, color});
+		if (added || now - at->second.second > ShaderLook)
+		{
+			const auto look = LookOf(material, color);
+			// water.hlsl's Usual lets a thousandth of what's there through
+			constexpr double Thousandth = 6.9 / 1.6;
+			const double clear = std::max({look.clear[0], look.clear[1], look.clear[2]}) * Thousandth;
+			at->second = {look.shader ? std::numeric_limits<double>::infinity() : std::max({clear, double{look.clear[3]}, double{look.foamMore[0]}, 128.0}), now};
+		}
+		return at->second.first;
 	}
 
 	bool MirrorsExactly(void* material)

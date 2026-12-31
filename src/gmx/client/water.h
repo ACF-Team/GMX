@@ -49,6 +49,8 @@ namespace gmx::client
 
 	/// Whether it draws a material's: with its shader API, gmx_water_quality over 0 and no $gmx_oldliquid. Main thread
 	bool DrawsWater(void* material);
+	/// How far down in it something is still seen from over it. Infinite with an artist's own shader. Main thread
+	double SeenDown(void* material, const WaterColor& color);
 	/// $gmx_mirror: it's to have the engine's own drawing of what it mirrors, from over it. Main thread
 	bool MirrorsExactly(void* material);
 

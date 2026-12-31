@@ -598,6 +598,8 @@ namespace gmx::client
 			std::shared_ptr<const WaterPiece[]> pieces;
 			int pieceCount = 0;
 			partition::Bounds bounds;
+			/// It's over all of the node
+			bool whole = false;
 			/// Seen from under the surface, with the sea's underside material
 			bool underside = false;
 		};
@@ -614,6 +616,8 @@ namespace gmx::client
 			std::uint32_t heightmap = 0;
 			/// In the world
 			partition::Bounds bounds;
+			/// How high its ground gets, bounds has the water over it too
+			double top = 0.0;
 			/// Its first point at height 0, in the world: its meshes are drawn from there
 			math::Vector3d corner;
 			/// How far across it is
@@ -2503,6 +2507,7 @@ namespace gmx::client
 					node.x = chunk.record.x;
 					node.y = chunk.record.y;
 					node.bounds = chunk.bounds;
+					node.top = chunk.bounds.max.z;
 					place(node, static_cast<double>(node.x) * cells, static_cast<double>(node.y) * cells);
 					std::vector<double> sums(heightmap.slots.size(), 0.0);
 					const auto& points = chunk.view.levels[0];
@@ -2563,6 +2568,7 @@ namespace gmx::client
 							parent.y = py;
 							parent.heightmap = h;
 							parent.bounds = child.bounds;
+							parent.top = child.top;
 							ground.nodes.push_back(parent);
 							totals.emplace(found->second, std::vector<double>(heightmap.slots.size(), 0.0));
 						}
@@ -2573,6 +2579,7 @@ namespace gmx::client
 							parent.bounds.min[axis] = std::min(parent.bounds.min[axis], child.bounds.min[axis]);
 							parent.bounds.max[axis] = std::max(parent.bounds.max[axis], child.bounds.max[axis]);
 						}
+						parent.top = std::max(parent.top, child.top);
 						auto& sums = totals[found->second];
 						const auto& childSums = totals[n];
 						for (std::size_t s = 0; s < sums.size(); ++s)
@@ -2871,6 +2878,8 @@ namespace gmx::client
 				const auto& sea = level.liquids[area];
 				if (!SeaOver(level, sea, corner.x, corner.y, corner.x + sizeX, corner.y + sizeY, node.bounds.min.z))
 					return;
+				const bool whole = own.size() == 1 && own[0].x0 == corner.x && own[0].y0 == corner.y && own[0].x1 == corner.x + sizeX && own[0].y1 == corner.y + sizeY &&
+					sea.Over(own[0].x0, own[0].y0, own[0].x1, own[0].y1) == liquid::Area::Cover::All;
 				std::vector<liquid::Piece> pieces;
 				for (const auto& s : own)
 				{
@@ -2931,7 +2940,7 @@ namespace gmx::client
 					if (!mesh)
 						continue;
 					Virtual<void (*)(void*)>(material, layout.materialAddRefSlot)(material);
-					node.waters.push_back({mesh, material, sea.surface, sea.body, kept, static_cast<int>(pieces.size()), bounds, underside});
+					node.waters.push_back({mesh, material, sea.surface, sea.body, kept, static_cast<int>(pieces.size()), bounds, whole, underside});
 				}
 			});
 		}
@@ -4014,9 +4023,18 @@ namespace gmx::client
 		/// The nodes to draw from the eye: a node near enough gives way to its children once they all have meshes. Those
 		/// without one are asked for
 		/// looks: with their materials' own looks, for a view that's seen. reflection: for water's
+		/// hides: the view gets GMX's water over it, so what's too deep in that to be seen isn't drawn
 		void DrawGround(State& state, void* c, const math::Vector3d& frame, const math::Vector3d& eye,
-			const std::function<bool(const partition::Bounds&)>& visible, bool looks, bool reflection)
+			const std::function<bool(const partition::Bounds&)>& visible, bool looks, bool reflection, bool hides)
 		{
+			const auto sunk = [&](const GroundNode& node) {
+				return std::ranges::any_of(node.waters, [&](const WaterMesh& water) {
+					if (!water.whole || Gone(state, water) || !LeftToWater(state, water, eye))
+						return false;
+					const auto* look = LookOf(*state.level, water.body);
+					return node.top < SurfaceOf(state, water) - SeenDown(MaterialOf(state, water), look ? look->color : std::nullopt);
+				});
+			};
 			auto* api = looks ? HostNow().ShaderApi() : nullptr;
 			void* lookedMaterial = nullptr;
 			ProfileGpuTimer gpu(ProfilePart::GpuGround);
@@ -4088,6 +4106,8 @@ namespace gmx::client
 				node.used = ground.frame;
 				if (!node.waters.empty())
 					ground.watered.push_back(n);
+				if (hides && sunk(node))
+					continue;
 				if (profiling)
 				{
 					long long cells = state.level->heightmaps[node.heightmap].record.chunkCells;
@@ -5414,7 +5434,7 @@ namespace gmx::client
 				WorldDraws world(state, c, frame, eye, false);
 				DrawSweeps(state, eye, within, draw, [&](const WorldCell& cell) { world.Add(cell, false); });
 				world.Flush();
-				DrawGround(state, c, frame, eye, within, false, false);
+				DrawGround(state, c, frame, eye, within, false, false, false);
 				Virtual<void (*)(void*, bool)>(c, layout.setFlashlightModeSlot)(c, false);
 				if (nearer)
 					QueueOnRenderThread([api] { api->SetDepthNearer(0.0f); });
@@ -5593,7 +5613,7 @@ namespace gmx::client
 			auto drawGround = [&] {
 				ProfileTimer timer(ProfilePart::Ground);
 				if (!ProfileSkips(ProfilePart::Ground))
-					DrawGround(state, c, frame, eye, visible, !depthOnly, (flags & ReflectionPass) != 0);
+					DrawGround(state, c, frame, eye, visible, !depthOnly, (flags & ReflectionPass) != 0, !depthOnly && !waterView && (flags & WaterSurfacePass) != 0);
 				bound = nullptr;
 			};
 			bool grounded = false;

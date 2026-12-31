@@ -437,20 +437,46 @@ namespace gmx::client
 		}
 		// the ones further down are behind the others
 		std::ranges::stable_sort(drawn.levels, {}, [](const GmxWaterLevel& level) { return std::pair(level.from[2], level.look); });
-		// in their order, then by what they look like
-		std::vector<std::uint64_t> places;
-		places.reserve(water.runs.size());
+		// in their order, then by what they look like. There are thousands of them in a few kinds
+		struct Kind
+		{
+			int order, look;
+			std::size_t count = 0, at = 0;
+		};
+		std::vector<Kind> kinds;
+		std::vector<std::uint32_t> kindOf;
+		kindOf.reserve(water.runs.size());
+		for (const auto& run : water.runs)
+		{
+			const int look = lookOf(run.material, run.color);
+			auto kind = kinds.size();
+			while (kind > 0 && (kinds[kind - 1].order != run.order || kinds[kind - 1].look != look))
+				--kind;
+			if (kind == 0)
+			{
+				kinds.push_back({run.order, look});
+				kind = kinds.size();
+			}
+			++kinds[kind - 1].count;
+			kindOf.push_back(static_cast<std::uint32_t>(kind - 1));
+		}
+		std::vector<Kind*> inOrder;
+		for (auto& kind : kinds)
+			inOrder.push_back(&kind);
+		std::ranges::sort(inOrder, {}, [](const Kind* kind) { return std::pair(kind->order, kind->look); });
+		std::size_t next = 0;
+		for (auto* kind : inOrder)
+		{
+			kind->at = next;
+			next += kind->count;
+		}
+		drawn.draws.resize(water.runs.size());
 		for (std::size_t i = 0; i < water.runs.size(); ++i)
 		{
-			const auto& run = water.runs[i];
-			places.push_back(static_cast<std::uint64_t>(static_cast<std::uint32_t>(run.order) ^ 0x80000000u) << 32 | static_cast<std::uint64_t>(lookOf(run.material, run.color)) << 20 | i);
-		}
-		std::ranges::sort(places);
-		drawn.draws.reserve(places.size());
-		for (const auto place : places)
-		{
-			auto& draw = drawn.draws.emplace_back(water.runs[place & 0xFFFFF].draw);
-			draw.look = static_cast<int>(place >> 20 & 0xFFF);
+			auto& kind = kinds[kindOf[i]];
+			auto& draw = drawn.draws[kind.at++];
+			draw = water.runs[i].draw;
+			draw.look = kind.look;
 		}
 		GmxWater all{};
 		if (!HasAir())

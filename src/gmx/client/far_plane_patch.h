@@ -6,6 +6,7 @@
 // its default, about 720 m. A GMX map reaches much further, so there the default becomes 2^30 units.
 // With a near plane under 64 units a float projection matrix can't tell that from no far plane at all, and gmx_shaderapi's
 // reversed depth is as exact without one.
+// gmx_view_distance brings it nearer. An atmosphere fades what's there into the sky before it.
 // r_farz, the fog's farz and CalcView's zfar still win, as they do over the stock default.
 
 namespace gmx::client

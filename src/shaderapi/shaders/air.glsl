@@ -57,7 +57,7 @@ layout( std140, set = 0, binding = 0 ) uniform Air
 	vec4 space[3];		// turns the stars, w what's behind them
 	vec4 ground;		// what the ground gives back, w a pixel's size in radians
 	vec4 target;		// what colours are multiplied by, 1 for linear ones, how far they're dithered
-	ivec4 count;		// atmospheres, how many of those the eye's in, stars
+	ivec4 count;		// atmospheres, how many of those the eye's in, stars, 1 when gmx_view_distance ends the view
 };
 
 // three layers each: scattered by gas, scattered by haze and how far ahead, all that's lost and how much further ahead blue goes

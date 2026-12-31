@@ -506,9 +506,12 @@ bool CVkDevice::AirView()
 	if ( !m_bAir || !m_bDepthRow || !m_bViewRow )
 		return false;
 	AirProjection_t now = { { 1.0f / m_Projection[0], 1.0f / m_Projection[1] }, { m_Projection[2], m_Projection[3] } };
+	// the frame after the setting changes has its far plane still where it was
+	const double flFarPlane = m_DepthRow[2] != 0.0f ? fabs( (double)m_DepthRow[1] / m_DepthRow[2] ) : 1e30;
+	const float flEnd = flFarPlane < GmxViewEnd() * 1.01 ? GmxViewEnd() : 0.0f;
 	for ( AirView_t &view : m_AirViews )
 	{
-		if ( !view.made || memcmp( view.row, m_ViewRow, sizeof( m_ViewRow ) ) )
+		if ( !view.made || view.end != flEnd || memcmp( view.row, m_ViewRow, sizeof( m_ViewRow ) ) )
 			continue;
 		// the viewmodel's own field of view has a part of the view's
 		bool bCovers = true;
@@ -643,6 +646,7 @@ bool CVkDevice::AirView()
 		c.stars[i].light[3] = s.size;
 	}
 	view.projection = now;
+	view.end = flEnd;
 	const float ahead = m_flViewAhead;
 	for ( int k = 0; k < 3; k++ )
 	{
@@ -655,8 +659,7 @@ bool CVkDevice::AirView()
 	c.middle[0] = now.middle[0];
 	c.middle[1] = now.middle[1];
 	const double flCorner = sqrt( 1.0 + (double)now.half[0] * now.half[0] + (double)now.half[1] * now.half[1] );
-	if ( m_DepthRow[2] != 0.0f )
-		flFar = MIN( flFar, fabs( (double)m_DepthRow[1] / m_DepthRow[2] ) );
+	flFar = MIN( flFar, flFarPlane );
 	// a round one is gone through from where it's come into to the ground, and only the nearest 2^23 units for less
 	const bool bRound = nSeen && c.airs[0].size[0] > 0.0f && ( air.atmospheres[seen[0].index].shape == GMX_AIR_FLAT || air.atmospheres[seen[0].index].shape == GMX_AIR_PLANET ) &&
 		( seen[0].in || nSeen == 1 );
@@ -704,6 +707,7 @@ bool CVkDevice::AirView()
 		view.land[i][3] = (float)( ( eye[i] - middle ) / half );
 	}
 	view.skyAxes[0][3] = 0.0f;
+	const bool bCutShort = nIn && view.end > 0.0f;
 	view.worldAxes[0][3] = nIn ? 1.0f : 0.0f;
 	if ( nIn )
 	{
@@ -731,7 +735,7 @@ bool CVkDevice::AirView()
 				view.skyAxes[i][k] = axes[i][0] * c.view[k][0] + axes[i][1] * c.view[k][1] + axes[i][2] * c.view[k][2];
 		}
 		// a small map ends before its view does
-		view.skyAxes[0][3] = flFar > 1e6 ? (float)( 1.0 / flFar ) : 0.0f;
+		view.skyAxes[0][3] = bCutShort ? (float)( -1.0 / flFar ) : flFar > 1e6 ? (float)( 1.0 / flFar ) : 0.0f;
 		view.skyAxes[1][3] = atan2f( sqrtf( MAX( a.up[3] * ( a.up[3] + 2.0f * a.size[0] ), 0.0f ) ), a.size[0] );
 	}
 	// where gas scatters more blue than green, and haze is grey
@@ -747,6 +751,7 @@ bool CVkDevice::AirView()
 	c.count[0] = nSeen;
 	c.count[1] = nIn;
 	c.count[2] = air.starCount;
+	c.count[3] = bCutShort;
 	memcpy( view.row, m_ViewRow, sizeof( m_ViewRow ) );
 	view.made = true;
 	view.seen = nSeen;

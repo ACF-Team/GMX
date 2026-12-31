@@ -203,6 +203,8 @@ vec3 air_film(vec3 light)
 vec3 air_behind(vec3 way)
 {
 	float up = asin(clamp(dot(airSky[2].xyz, way), -1.0, 1.0)) + airSky[1].w, rows = float(textureSize(airAround, 0).y / 2);
+	if (airSky[0].w < 0.0)
+		up = max(up, 0.0);
 	float s = sqrt(up >= 0.0 ? up / (1.57079633 + airSky[1].w) : -up / (1.57079633 - airSky[1].w)) * (rows - 1.0);
 	return air_film(textureLod(airAround, vec2(atan(dot(airSky[1].xyz, way), dot(airSky[0].xyz, way)) / 6.28318531, (up >= 0.0 ? rows - 0.5 - s : rows + 0.5 + s) / (rows * 2.0)), 0.0).rgb);
 }
@@ -234,7 +236,7 @@ void air_at(vec2 pixel, float ahead, out vec3 light, out vec3 left, out float go
 	left = textureLod(airLefts, at, 0.0).rgb;
 	vec3 way = vec3(ray, 1.0) * ahead;
 	behind = vec3(0.0);
-	gone = smoothstep(0.7, 1.0, way.z * airSky[0].w);
+	gone = smoothstep(0.7, 1.0, way.z * abs(airSky[0].w));
 	if (airVolume.w > 0.0)
 	{
 		vec2 land = abs(vec2(dot(airLand[0].xyz, way) + airLand[0].w, dot(airLand[1].xyz, way) + airLand[1].w));

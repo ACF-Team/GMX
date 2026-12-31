@@ -47,6 +47,8 @@ enum WaterSampler_t
 
 // The water's own depth, for its mirror
 static const uint32_t WATER_SURFACE = WATER_SAMPLERS + WATER_SAMPLER_COUNT;
+static const uint32_t WATER_AIR_BEHIND = WATER_SURFACE + 1;
+static const uint32_t WATER_BINDINGS = WATER_AIR_BEHIND + 1;
 static const VkFormat SURFACE_FORMAT = VK_FORMAT_D32_SFLOAT;
 
 // A wide piece is drawn in this many each way, for a world that's bent
@@ -147,7 +149,7 @@ bool CVkDevice::InitWater()
 	if ( vkCreateSampler( m_Device, &sci, nullptr, &m_WaterSampler[1] ) != VK_SUCCESS )
 		return false;
 
-	VkDescriptorSetLayoutBinding b[WATER_SURFACE + 1] = {};
+	VkDescriptorSetLayoutBinding b[WATER_BINDINGS] = {};
 	uint32_t n = 0;
 	for ( uint32_t i = 0; i < ARRAYSIZE( b ); i++ )
 	{
@@ -837,8 +839,8 @@ void CVkDevice::DrawWater( const GmxWater &water, const float *pView, const floa
 
 void CVkDevice::PushWater( const VkDescriptorBufferInfo &view, const VkDescriptorBufferInfo &material, const WaterBehind_t &behind, bool bAir, CVkTexture *pSky, CVkTexture *const *ppCascades, CVkTexture *const *ppTextures, uint32_t nAsTheyAre )
 {
-	VkWriteDescriptorSet writes[WATER_SAMPLERS + WATER_SAMPLER_COUNT];
-	VkDescriptorImageInfo images[WATER_SAMPLERS + WATER_SAMPLER_COUNT];
+	VkWriteDescriptorSet writes[WATER_BINDINGS];
+	VkDescriptorImageInfo images[WATER_BINDINGS];
 	uint32_t n = 0;
 	auto write = [&]( uint32_t binding, VkDescriptorType type ) -> VkWriteDescriptorSet & {
 		VkWriteDescriptorSet &w = writes[n++];
@@ -861,6 +863,7 @@ void CVkDevice::PushWater( const VkDescriptorBufferInfo &view, const VkDescripto
 	image( WATER_AIR, bAir ? m_pAirView->lights.view : volume, bAir ? VK_IMAGE_LAYOUT_GENERAL : read );
 	image( WATER_AIR + 1, bAir ? m_pAirView->lefts.view : volume, bAir ? VK_IMAGE_LAYOUT_GENERAL : read );
 	image( WATER_AIR_AROUND, bAir ? MirroredSky().view : flat, bAir ? VK_IMAGE_LAYOUT_GENERAL : read );
+	image( WATER_AIR_BEHIND, bAir ? AirSky().view : flat, bAir ? VK_IMAGE_LAYOUT_GENERAL : read );
 	image( WATER_SKY, ( pSky ? pSky : DummyTexture( DXSO_SAMPLER_CUBE ) )->View( pSky && pSky->Info()->srgb ), read );
 	for ( int i = 0; i < GMX_SUN_CASCADES; i++ )
 		image( WATER_CASCADES + i, ppCascades[i]->View( false ), read );

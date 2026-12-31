@@ -278,7 +278,8 @@ void main( uint3 at : SV_DispatchThreadID )
 #endif
 [[vk::binding( 4 )]] Texture3D airLights;
 [[vk::binding( 5 )]] Texture3D airLefts;
-[[vk::binding( 6 )]] Texture2D airAround;
+[[vk::binding( 6 )]] Texture2D airAround;		// with far clouds, for what water mirrors
+[[vk::binding( 31 )]] Texture2D airBehind;		// without
 [[vk::binding( 7 )]] Texture2D<float> cascade0;
 [[vk::binding( 8 )]] Texture2D<float> cascade1;
 [[vk::binding( 9 )]] Texture2D<float> cascade2;
@@ -455,14 +456,14 @@ float3 AirFilm( float3 light )
 	return light;
 }
 
-float3 AirAround( float x, float y, float z )
+float3 AirAround( Texture2D from, float x, float y, float z )
 {
 	uint w, h;
-	airAround.GetDimensions( w, h );
+	from.GetDimensions( w, h );
 	const float dip = view_airSky[1].w, rows = float( h / 2 );
-	const float up = asin( clamp( z, -1.0, 1.0 ) ) + dip;
+	const float up = max( asin( clamp( z, -1.0, 1.0 ) ) + dip, view_airSky[0].w < 0.0 ? 0.0 : -4.0 );
 	const float s = sqrt( up >= 0.0 ? up / ( 1.57079633 + dip ) : -up / ( 1.57079633 - dip ) ) * ( rows - 1.0 );
-	return AirFilm( airAround.SampleLevel( aroundOnce, float2( atan2( y, x ) / 6.28318531, ( up >= 0.0 ? rows - 0.5 - s : rows + 0.5 + s ) / ( rows * 2.0 ) ), 0.0 ).rgb );
+	return AirFilm( from.SampleLevel( aroundOnce, float2( atan2( y, x ) / 6.28318531, ( up >= 0.0 ? rows - 0.5 - s : rows + 0.5 + s ) / ( rows * 2.0 ) ), 0.0 ).rgb );
 }
 
 bool HasAir()
@@ -508,7 +509,7 @@ Air AirTo( float2 pixel, float ahead )
 	air.light = airLights.SampleLevel( clamped, at, 0.0 ).rgb;
 	air.left = airLefts.SampleLevel( clamped, at, 0.0 ).rgb;
 	const float3 way = float3( ray, 1.0 ) * ahead;
-	air.share = smoothstep( 0.7, 1.0, way.z * view_airSky[0].w );
+	air.share = smoothstep( 0.7, 1.0, way.z * abs( view_airSky[0].w ) );
 	if ( view_airVolume.w > 0.0 )
 	{
 		const float2 land = abs( float2( dot( view_airLand[0].xyz, way ) + view_airLand[0].w, dot( view_airLand[1].xyz, way ) + view_airLand[1].w ) );
@@ -517,7 +518,7 @@ Air AirTo( float2 pixel, float ahead )
 	if ( air.share > 0.0 )
 	{
 		const float3 on = normalize( way );
-		air.gone = AirAround( dot( view_airSky[0].xyz, on ), dot( view_airSky[1].xyz, on ), dot( view_airSky[2].xyz, on ) );
+		air.gone = AirAround( airBehind, dot( view_airSky[0].xyz, on ), dot( view_airSky[1].xyz, on ), dot( view_airSky[2].xyz, on ) );
 	}
 	return air;
 }
@@ -786,7 +787,7 @@ float3 SkyAt( float3 way )
 {
 	const float up = max( dot( way, view_ground[2].xyz ), 0.003 );
 	if ( HasAir() )
-		return AirAround( dot( view_airWorld[0].xyz, way ), dot( view_airWorld[1].xyz, way ), max( dot( view_airWorld[2].xyz, way ), 0.003 ) );
+		return AirAround( airAround, dot( view_airWorld[0].xyz, way ), dot( view_airWorld[1].xyz, way ), max( dot( view_airWorld[2].xyz, way ), 0.003 ) );
 	if ( view_quality.z == 1.0 )
 		return skyCube.SampleLevel( clamped, way, 0.0 ).rgb * view_quality.w;
 	if ( view_quality.z == 0.0 )

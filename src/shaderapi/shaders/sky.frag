@@ -99,13 +99,13 @@ void main()
 	{
 		const Atmosphere a = airs[0];
 		const vec3 x = SkyAcross( a ), y = cross( a.up.xyz, x );
-		const float dip = HorizonDip( a ), up = asin( clamp( dot( way, a.up.xyz ), -1.0, 1.0 ) ) + dip, half_ = float( textureSize( sky, 0 ).y / 2 );
+		const float dip = HorizonDip( a ), seen = asin( clamp( dot( way, a.up.xyz ), -1.0, 1.0 ) ) + dip, up = count.w > 0 ? max( seen, 0.0 ) : seen, half_ = float( textureSize( sky, 0 ).y / 2 );
 		const float s = sqrt( up >= 0.0 ? up / ( PI * 0.5 + dip ) : -up / ( PI * 0.5 - dip ) ) * ( half_ - 1.0 );
 		const float around = atan( dot( way, y ), dot( way, x ) ) / ( 2.0 * PI );
 		vec4 kept = textureLod( sky, vec2( around, ( up >= 0.0 ? half_ - 0.5 - s : half_ + 0.5 + s ) / ( half_ * 2.0 ) ), 0.0 );
 		// some of the other side in the pixels on the horizon
 		const float on = 0.5 - abs( up ) / ground.w;
-		if ( on > 0.0 )
+		if ( on > 0.0 && count.w == 0 )
 			kept = mix( kept, textureLod( sky, vec2( around, ( up >= 0.0 ? half_ + 0.5 : half_ - 0.5 ) / ( half_ * 2.0 ) ), 0.0 ), on );
 		light = kept.rgb;
 		through = vec3( kept.a );

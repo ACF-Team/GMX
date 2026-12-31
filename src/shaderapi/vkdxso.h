@@ -166,7 +166,7 @@ struct DxsoState_t
 	float airShell[2][4];	// up in the way there times how far it is to the planet's middle, w how far the volume goes at most. Then the squares of
 							// how far the air's and the ground's edges are off, how far it goes at least, 1 for a round one, else airVolume's
 	float airLand[2][4];	// from the way there times how far ahead it is to a place on the map's land, -1 to 1
-	float airSky[3][4];		// from the way there to around and up in the sky, w 1 / how far ahead the view ends, the horizon's dip, 1 for air like Earth's
+	float airSky[3][4];		// from the way there to around and up in the sky, w 1 / how far ahead the view ends or under 0 when gmx_view_distance ends it, the horizon's dip, 1 for air like Earth's
 	float airWorld[3][4];	// the same from a way in the world, w 1 for an eye that's in the air, how bright the day is, how much of what
 							// water mirrors is only the sky
 	float bend[5][4];		// up, east and north in the view, w how far flat land is bent, the planet's radius and how high the eye is. The sine and

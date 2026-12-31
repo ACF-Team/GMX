@@ -3,6 +3,8 @@
 #include "gmx/client/far_plane_sites.h"
 #include "gmx/hooking/detour.h"
 #include "gmx/level/level.h"
+#include "gmx/platform/shader_api_patch.h"
+#include "shaderapi/gmx_shaderapi.h"
 
 #include <optional>
 #include <utility>
@@ -34,9 +36,11 @@ namespace gmx::client
 			float far = Current().original(self);
 			if (far != StockFar)
 				return far;
-			if (level::CurrentLevel())
-				return WorldFar;
-			return far;
+			if (!level::CurrentLevel())
+				return far;
+			auto* api = platform::ShaderApi();
+			const float end = api ? api->ViewDistance() : 0.0f;
+			return end > 0.0f ? end : WorldFar;
 		}
 	}
 

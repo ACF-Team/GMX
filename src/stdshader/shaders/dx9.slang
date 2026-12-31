@@ -304,6 +304,9 @@ float3 GmxAirAround( float x, float y, float z )
 	gmx_airAround.GetDimensions( w, h );
 	float dip = dx9_airSky[1].w, rows = float( h / 2 );
 	float up = asin( clamp( z, -1.0, 1.0 ) ) + dip;
+	// the ground under the horizon isn't what's past the end of a view that's cut short
+	if ( dx9_airSky[0].w < 0.0 )
+		up = max( up, 0.0 );
 	float s = sqrt( up >= 0.0 ? up / ( 1.57079633 + dip ) : -up / ( 1.57079633 - dip ) ) * ( rows - 1.0 );
 	float2 at = float2( atan2( y, x ) / 6.28318531, ( up >= 0.0 ? rows - 0.5 - s : rows + 0.5 + s ) / ( rows * 2.0 ) );
 	return GmxAirFilm( gmx_airAround.SampleLevel( at, 0.0 ).rgb );
@@ -359,7 +362,7 @@ GmxAirAt GmxAirTo( float4 fragCoord )
 	// where the view or the map's land ends it goes over into what's drawn past it
 	float3 way = float3( ray, 1.0 ) / fragCoord.w;
 	air.behind = float3( 0.0, 0.0, 0.0 );
-	air.gone = smoothstep( 0.7, 1.0, way.z * dx9_airSky[0].w );
+	air.gone = smoothstep( 0.7, 1.0, way.z * abs( dx9_airSky[0].w ) );
 	if ( dx9_airVolume.w > 0.0 )
 	{
 		float2 land = abs( float2( dot( dx9_airLand[0].xyz, way ) + dx9_airLand[0].w, dot( dx9_airLand[1].xyz, way ) + dx9_airLand[1].w ) );

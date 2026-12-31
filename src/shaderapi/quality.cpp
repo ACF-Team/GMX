@@ -5,6 +5,8 @@
 static const QualityPick_t s_Picks[] =
 {
 	//						small	middle	big
+	// 0 is all of it
+	{ "gmx_view_distance",	{ 8.0f,	0.0f,	0.0f } },
 	{ "gmx_sun_quality",	{ 1.0f,	2.0f,	2.0f } },
 	{ "gmx_lamp_shadows",	{ 0.0f,	4.0f,	8.0f } },
 	{ "gmx_sky_quality",	{ 1.0f,	2.0f,	2.0f } },

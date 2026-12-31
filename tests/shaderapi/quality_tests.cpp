@@ -2,9 +2,20 @@
 
 #include <gtest/gtest.h>
 
+#include <limits>
+#include <string_view>
+
 namespace
 {
 	constexpr long long MB = 1ll << 20;
+
+	float HowMuch(const QualityPick_t& pick, QualityCard_t card)
+	{
+		// 0 draws all of the map
+		if (std::string_view(pick.pSetting) == "gmx_view_distance" && pick.flValues[card] == 0.0f)
+			return std::numeric_limits<float>::infinity();
+		return pick.flValues[card];
+	}
 }
 
 TEST(Quality, GoesByTheCardsMemory)
@@ -26,8 +37,8 @@ TEST(Quality, ABiggerCardNeverGetsLess)
 	ASSERT_GT(count, 0);
 	for (int i = 0; i < count; ++i)
 	{
-		EXPECT_LE(picks[i].flValues[QUALITY_CARD_SMALL], picks[i].flValues[QUALITY_CARD_MIDDLE]) << picks[i].pSetting;
-		EXPECT_LE(picks[i].flValues[QUALITY_CARD_MIDDLE], picks[i].flValues[QUALITY_CARD_BIG]) << picks[i].pSetting;
+		EXPECT_LE(HowMuch(picks[i], QUALITY_CARD_SMALL), HowMuch(picks[i], QUALITY_CARD_MIDDLE)) << picks[i].pSetting;
+		EXPECT_LE(HowMuch(picks[i], QUALITY_CARD_MIDDLE), HowMuch(picks[i], QUALITY_CARD_BIG)) << picks[i].pSetting;
 		EXPECT_EQ(QualityPickFor(picks[i].pSetting), &picks[i]);
 	}
 	EXPECT_EQ(QualityPickFor("gmx_glow_light"), nullptr);

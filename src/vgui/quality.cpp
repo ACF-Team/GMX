@@ -21,6 +21,8 @@
 #include "vgui_controls/Panel.h"
 #include "vgui_controls/Slider.h"
 
+#include <cmath>
+
 // last include
 #include "tier0/memdbgon.h"
 
@@ -47,6 +49,7 @@ namespace
 	};
 
 	const Setting settings[] = {
+		{"View distance", "gmx_view_distance", {{"4 km", 4}, {"8 km", 8}, {"16 km", 16}, {"32 km", 32}, {"64 km", 64}, {"Full", 0}}},
 		{"Sun shadows", "gmx_sun_quality", {{"Off", 0}, {"Low", 1}, {"High", 2}, {"Best", 3}}},
 		{"Lamp shadows", "gmx_lamp_shadows", {{"Off", 0}, {"2", 2}, {"4", 4}, {"8", 8}}},
 		{"Sky and clouds", "gmx_sky_quality", {{"Off", 0}, {"Low", 1}, {"High", 2}, {"Best", 3}}},
@@ -67,7 +70,7 @@ namespace
 		int nearest = 0;
 		for (int i = 1, count = StepCount(setting); i < count; ++i)
 		{
-			if (fabsf(setting.steps[i].value - value) < fabsf(setting.steps[nearest].value - value))
+			if (std::fabs(setting.steps[i].value - value) < std::fabs(setting.steps[nearest].value - value))
 				nearest = i;
 		}
 		return nearest;

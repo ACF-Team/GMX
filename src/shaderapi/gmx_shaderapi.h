@@ -703,4 +703,6 @@ public:
 	virtual bool QualityPicked( const char *setting, float *value ) = 0;
 	// The card's name, and its own memory in bytes or 0 for a processor's
 	virtual bool Card( char *name, int nameSize, long long *memory ) = 0;
+	// gmx_view_distance in units: how far a map is drawn, 0 for all of it
+	virtual float ViewDistance() = 0;
 };

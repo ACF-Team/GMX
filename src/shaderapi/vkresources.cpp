@@ -34,6 +34,7 @@ ULONG CVkResource::Release()
 //-----------------------------------------------------------------------------
 CVkTexture::CVkTexture( CVkDevice *pDevice ) : m_pDevice( pDevice )
 {
+	m_nMade = pDevice->m_Textures.AddToTail( this );
 	m_Layout = VK_IMAGE_LAYOUT_UNDEFINED;
 	m_Type = D3DRTYPE_TEXTURE;
 	m_Format = D3DFMT_UNKNOWN;
@@ -58,6 +59,7 @@ CVkTexture::CVkTexture( CVkDevice *pDevice ) : m_pDevice( pDevice )
 
 CVkTexture::~CVkTexture()
 {
+	CVkDevice::Forget( m_pDevice, &CVkDevice::m_Textures, this );
 	FreeHost();
 	for ( CVkSurface *p : m_Surfaces )
 		delete p;
@@ -73,6 +75,51 @@ CVkTexture::~CVkTexture()
 	}
 	if ( m_Image )
 		m_pDevice->DestroyLater( m_Image, m_Allocation );
+}
+
+bool CVkTexture::Allocate()
+{
+	VkImageCreateInfo ci = { VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO };
+	ci.imageType = m_Type == D3DRTYPE_VOLUMETEXTURE ? VK_IMAGE_TYPE_3D : VK_IMAGE_TYPE_2D;
+	ci.format = m_pInfo->format;
+	ci.extent = { m_nWidth, m_nHeight, m_nDepth };
+	ci.mipLevels = m_nLevels;
+	ci.arrayLayers = Layers();
+	ci.samples = m_MultiSample >= D3DMULTISAMPLE_2_SAMPLES ? (VkSampleCountFlagBits)m_MultiSample : VK_SAMPLE_COUNT_1_BIT;
+	ci.tiling = VK_IMAGE_TILING_OPTIMAL;
+	ci.usage = VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+	if ( ci.samples == VK_SAMPLE_COUNT_1_BIT || m_pInfo->reversed )
+		ci.usage |= VK_IMAGE_USAGE_SAMPLED_BIT;
+	if ( m_Usage & D3DUSAGE_RENDERTARGET )
+		ci.usage |= VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+	if ( m_Usage & D3DUSAGE_DEPTHSTENCIL )
+		ci.usage |= VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT;
+	if ( m_Type == D3DRTYPE_CUBETEXTURE )
+		ci.flags |= VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT;
+	VkFormat viewFormats[2] = { m_pInfo->format, m_pInfo->srgb };
+	VkImageFormatListCreateInfo list = { VK_STRUCTURE_TYPE_IMAGE_FORMAT_LIST_CREATE_INFO };
+	if ( m_pInfo->srgb != VK_FORMAT_UNDEFINED )
+	{
+		ci.flags |= VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT;
+		list.viewFormatCount = 2;
+		list.pViewFormats = viewFormats;
+		ci.pNext = &list;
+	}
+	ci.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+
+	VmaAllocationCreateInfo ai = {};
+	ai.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
+	if ( m_Usage & ( D3DUSAGE_RENDERTARGET | D3DUSAGE_DEPTHSTENCIL ) )
+		ai.flags |= VMA_ALLOCATION_CREATE_DEDICATED_MEMORY_BIT;
+	VkResult res = vmaCreateImage( m_pDevice->Allocator(), &ci, &ai, &m_Image, &m_Allocation, nullptr );
+	if ( res != VK_SUCCESS && m_pDevice->FreeGarbage() )
+		res = vmaCreateImage( m_pDevice->Allocator(), &ci, &ai, &m_Image, &m_Allocation, nullptr );
+	if ( res == VK_SUCCESS )
+		return true;
+	m_Image = VK_NULL_HANDLE;
+	m_Allocation = nullptr;
+	// Restore makes a lost device's
+	return m_pDevice->IsLost();
 }
 
 UINT CVkTexture::Width( UINT level ) const
@@ -410,6 +457,7 @@ HRESULT CVkSurface::UnlockRect()
 //-----------------------------------------------------------------------------
 CVkBuffer::CVkBuffer( CVkDevice *pDevice ) : m_pDevice( pDevice )
 {
+	m_nMade = pDevice->m_Buffers.AddToTail( this );
 	m_bIndex = false;
 	m_Format = D3DFMT_UNKNOWN;
 	m_Usage = m_FVF = 0;
@@ -429,9 +477,10 @@ CVkBuffer::CVkBuffer( CVkDevice *pDevice ) : m_pDevice( pDevice )
 
 CVkBuffer::~CVkBuffer()
 {
+	VK_LOCK();
+	CVkDevice::Forget( m_pDevice, &CVkDevice::m_Buffers, this );
 	if ( m_Buffer )
 		m_pDevice->DestroyLater( m_Buffer, m_Allocation );
-	VK_LOCK();
 	FreeShadow();
 }
 
@@ -470,6 +519,13 @@ bool CVkBuffer::Allocate()
 	bi.usage = ( m_bIndex ? VK_BUFFER_USAGE_INDEX_BUFFER_BIT : VK_BUFFER_USAGE_VERTEX_BUFFER_BIT ) | VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
 	VmaAllocationCreateInfo ai = {};
 	VmaAllocationInfo info;
+	// a lost device's is only a shadow until Restore
+	auto lost = [&] {
+		m_bStatic = true;
+		return m_pDevice->IsLost() && MakeShadow( false );
+	};
+	if ( m_pDevice->IsLost() )
+		return lost();
 	if ( m_bStatic )
 	{
 		// the small heap the CPU can map would fill and spill to system memory, read across PCIe by every draw
@@ -477,14 +533,15 @@ bool CVkBuffer::Allocate()
 		VkResult res = vmaCreateBuffer( m_pDevice->Allocator(), &bi, &ai, &m_Buffer, &m_Allocation, &info );
 		if ( res != VK_SUCCESS && m_pDevice->FreeGarbage() )
 			res = vmaCreateBuffer( m_pDevice->Allocator(), &bi, &ai, &m_Buffer, &m_Allocation, &info );
-		if ( res != VK_SUCCESS )
-			return false;
-		return MakeShadow( false );
+		return res == VK_SUCCESS ? MakeShadow( false ) : lost();
 	}
 	ai.usage = VMA_MEMORY_USAGE_AUTO;
 	ai.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT;
-	if ( vmaCreateBuffer( m_pDevice->Allocator(), &bi, &ai, &m_Buffer, &m_Allocation, &info ) != VK_SUCCESS )
-		return false;
+	VkResult res = vmaCreateBuffer( m_pDevice->Allocator(), &bi, &ai, &m_Buffer, &m_Allocation, &info );
+	if ( res != VK_SUCCESS && m_pDevice->FreeGarbage() )
+		res = vmaCreateBuffer( m_pDevice->Allocator(), &bi, &ai, &m_Buffer, &m_Allocation, &info );
+	if ( res != VK_SUCCESS )
+		return lost();
 	m_pMapped = (unsigned char *)info.pMappedData;
 	return m_pMapped != nullptr;
 }
@@ -541,6 +598,12 @@ HRESULT CVkBuffer::Lock( UINT offset, UINT size, void **ppData, DWORD flags )
 			if ( !m_Buffer && !Allocate() )
 				return D3DERR_OUTOFVIDEOMEMORY;
 			m_nLastUse = 0;
+			if ( m_bStatic )
+			{
+				m_nLocks++;
+				*ppData = m_pShadow + offset;
+				return D3D_OK;
+			}
 		}
 		else
 		{
@@ -673,6 +736,7 @@ static void DumpShader( const std::string &glsl, uint64_t id, const DxsoVariant_
 
 CVkShader::CVkShader( CVkDevice *pDevice, bool bPixel, const DWORD *pFunction ) : m_pDevice( pDevice ), m_bPixel( bPixel )
 {
+	m_nMade = pDevice->m_Shaders.AddToTail( this );
 	m_nId = s_nNextShaderId++;
 	m_Code.CopyArray( pFunction, BytecodeLength( pFunction ) );
 	std::string error;
@@ -686,6 +750,7 @@ CVkShader::CVkShader( CVkDevice *pDevice, bool bPixel, const DWORD *pFunction ) 
 
 CVkShader::~CVkShader()
 {
+	CVkDevice::Forget( m_pDevice, &CVkDevice::m_Shaders, this );
 	for ( Variant_t &v : m_Variants )
 	{
 		if ( v.module )
@@ -750,6 +815,7 @@ CVkVertexDecl::CVkVertexDecl( const D3DVERTEXELEMENT9 *pElements )
 //-----------------------------------------------------------------------------
 CVkQuery::CVkQuery( CVkDevice *pDevice, D3DQUERYTYPE type ) : m_pDevice( pDevice ), m_Type( type )
 {
+	m_nMade = pDevice->m_Queries.AddToTail( this );
 	m_nSubmission = 0;
 	m_bIssued = m_bBegun = false;
 	m_bSlotOpen = false;
@@ -757,7 +823,9 @@ CVkQuery::CVkQuery( CVkDevice *pDevice, D3DQUERYTYPE type ) : m_pDevice( pDevice
 
 CVkQuery::~CVkQuery()
 {
-	if ( m_Type == D3DQUERYTYPE_OCCLUSION )
+	const bool bHeld = m_nMade >= 0;
+	CVkDevice::Forget( m_pDevice, &CVkDevice::m_Queries, this );
+	if ( bHeld && m_Type == D3DQUERYTYPE_OCCLUSION )
 	{
 		if ( m_bBegun )
 			m_pDevice->EndOcclusion( this );

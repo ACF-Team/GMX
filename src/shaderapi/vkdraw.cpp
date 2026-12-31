@@ -397,6 +397,13 @@ CVkTexture *CVkDevice::DummyTexture( DxsoSamplerType_t type )
 CVkDevice::UploadSlice_t CVkDevice::Upload( VkDeviceSize size, VkDeviceSize align )
 {
 	VK_LOCK();
+	// something to write to
+	auto lost = [&]() -> UploadSlice_t {
+		m_LostUploads.push_back( std::make_unique<unsigned char[]>( (size_t)size ) );
+		return { m_UploadChunks.Count() ? m_UploadChunks[0].buffer : VK_NULL_HANDLE, 0, m_LostUploads.back().get() };
+	};
+	if ( m_bLost )
+		return lost();
 	if ( m_nUploadChunk >= 0 )
 	{
 		UploadChunk_t &c = m_UploadChunks[m_nUploadChunk];
@@ -431,7 +438,14 @@ CVkDevice::UploadSlice_t CVkDevice::Upload( VkDeviceSize size, VkDeviceSize alig
 		ai.usage = VMA_MEMORY_USAGE_AUTO;
 		ai.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT;
 		VmaAllocationInfo info;
-		vmaCreateBuffer( m_Allocator, &bi, &ai, &c.buffer, &c.alloc, &info );
+		VkResult res = vmaCreateBuffer( m_Allocator, &bi, &ai, &c.buffer, &c.alloc, &info );
+		// not in the middle of a draw's
+		if ( res != VK_SUCCESS )
+		{
+			Warning( "vk13: no memory for a draw's data (%d)\n", res );
+			Lose();
+			return lost();
+		}
 		c.ptr = (unsigned char *)info.pMappedData;
 		c.size = chunkSize;
 		found = m_UploadChunks.AddToTail( c );
@@ -631,6 +645,8 @@ void CVkDevice::SetPlainLook( const GmxPlainLook *look )
 bool CVkDevice::PrepareDraw( D3DPRIMITIVETYPE type )
 {
 	VK_LOCK();
+	if ( m_bLost )
+		return false;
 	if ( !m_pVertexShader )
 	{
 		VK_TODO();	// fixed function draws

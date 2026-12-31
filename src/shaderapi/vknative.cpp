@@ -69,6 +69,7 @@ const NativeShader_t *VkFindNativeShader( const char *pName )
 CVkShader::CVkShader( CVkDevice *pDevice, const NativeShader_t *pNative, int nCombo ) : m_pDevice( pDevice ), m_bPixel( pNative->bPixel )
 {
 	extern uint64_t VkNextShaderId();
+	m_nMade = pDevice->m_Shaders.AddToTail( this );
 	m_nId = VkNextShaderId();
 	m_pNative = pNative;
 	m_bValid = true;

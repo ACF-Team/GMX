@@ -128,7 +128,7 @@ bool CVkDevice::OcclusionResult( CVkQuery *pQuery, uint64_t *pSamples )
 	for ( uint32_t slot : pQuery->m_Slots )
 	{
 		uint64_t n = 0;
-		if ( vkGetQueryPoolResults( m_Device, m_OcclusionPool, slot, 1, sizeof( n ), &n, sizeof( n ), VK_QUERY_RESULT_64_BIT ) != VK_SUCCESS )
+		if ( m_bLost || Said( vkGetQueryPoolResults( m_Device, m_OcclusionPool, slot, 1, sizeof( n ), &n, sizeof( n ), VK_QUERY_RESULT_64_BIT ) ) != VK_SUCCESS )
 			return false;
 		total += n;
 	}
@@ -277,7 +277,7 @@ void CVkDevice::GpuFramesRead()
 			continue;
 		frame.pending = false;
 		uint64_t ticks[GPU_TIME_STAMPS];
-		if ( vkGetQueryPoolResults( m_Device, m_TimestampPool, f * GPU_TIME_STAMPS, frame.stamps, sizeof( ticks ), ticks, sizeof( uint64_t ),
+		if ( m_bLost || vkGetQueryPoolResults( m_Device, m_TimestampPool, f * GPU_TIME_STAMPS, frame.stamps, sizeof( ticks ), ticks, sizeof( uint64_t ),
 				 VK_QUERY_RESULT_64_BIT ) != VK_SUCCESS )
 			continue;
 		if ( frame.submission < m_nGpuDoneSubmission )

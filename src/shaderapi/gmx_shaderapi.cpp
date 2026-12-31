@@ -785,6 +785,12 @@ void GmxReflectionUsed()
 	s_flReflectionUsed = Plat_FloatTime();
 }
 
+// Nothing's made on a lost device or drawn with it, it's all made again after Reset
+static bool Drawing()
+{
+	return s_pDevice && !s_pDevice->IsLost();
+}
+
 class CGmxShaderApi : public IGmxShaderApi
 {
 public:
@@ -822,7 +828,7 @@ public:
 
 	void SetSun( const GmxSunConstants &sun, void *const *cascades ) override
 	{
-		if ( !s_pDevice )
+		if ( !Drawing() )
 			return;
 		GmxSun_t constants;
 		memcpy( &constants, &sun, sizeof( constants ) );
@@ -834,13 +840,13 @@ public:
 
 	void SetGround( const GmxGroundConstants *ground ) override
 	{
-		if ( s_pDevice )
+		if ( Drawing() )
 			s_pDevice->SetGmxGround( ground );
 	}
 
 	void SetGlow( const GmxGlowConstants *glow, void *mask ) override
 	{
-		if ( s_pDevice )
+		if ( Drawing() )
 			s_pDevice->SetGmxGlow( glow, mask ? VkTexture( static_cast<IDirect3DTexture9 *>( mask ) ) : nullptr );
 	}
 
@@ -860,13 +866,13 @@ public:
 
 	void SetLampList( const GmxLampKind *kinds, int kindCount, const GmxLamp *lamps, int lampCount, const GmxLampCell *cells, int cellCount ) override
 	{
-		if ( s_pDevice )
+		if ( Drawing() )
 			s_pDevice->SetLampList( kinds, kindCount, lamps, lampCount, cells, cellCount );
 	}
 
 	void SetLamps( const GmxLampView *view ) override
 	{
-		if ( s_pDevice )
+		if ( Drawing() )
 			s_pDevice->SetLamps( view );
 	}
 
@@ -877,7 +883,7 @@ public:
 
 	void SetGlowWalls( const GmxGlowLight *lights, int lightCount, const GmxGlowWalls *walls, int wallCount, const GmxLightChange *changes, int changeCount ) override
 	{
-		if ( s_pDevice )
+		if ( Drawing() )
 			s_pDevice->SetGlowWalls( lights, lightCount, walls, wallCount, changes, changeCount );
 	}
 
@@ -888,7 +894,7 @@ public:
 
 	void SetStreet( bool street ) override
 	{
-		if ( s_pDevice )
+		if ( Drawing() )
 			s_pDevice->SetStreet( street );
 	}
 
@@ -899,13 +905,13 @@ public:
 
 	void BeginLampShadow( void *depth ) override
 	{
-		if ( s_pDevice )
+		if ( Drawing() )
 			s_pDevice->BeginLampShadow( VkTexture( static_cast<IDirect3DTexture9 *>( depth ) ) );
 	}
 
 	void EndLampShadow( int map, float nearest, float farthest, bool moves ) override
 	{
-		if ( s_pDevice )
+		if ( Drawing() )
 			s_pDevice->EndLampShadow( map, nearest, farthest, moves );
 	}
 
@@ -916,13 +922,13 @@ public:
 
 	void SetLampShadows( const GmxLampShadow *lamps, int count ) override
 	{
-		if ( s_pDevice )
+		if ( Drawing() )
 			s_pDevice->SetLampShadows( lamps, count );
 	}
 
 	void SetLampAmounts( const GmxLampAmount *amounts, int count, const GmxLightChange *changes, int changeCount ) override
 	{
-		if ( s_pDevice )
+		if ( Drawing() )
 			s_pDevice->SetLampAmounts( amounts, count, changes, changeCount );
 	}
 
@@ -933,7 +939,7 @@ public:
 
 	void LampsForShaders( int sampler ) override
 	{
-		if ( s_pDevice )
+		if ( Drawing() )
 			s_pDevice->LampsForShaders( sampler );
 	}
 
@@ -950,7 +956,7 @@ public:
 	bool SunForShaders( GmxSunConstants &sun, int firstSampler ) override
 	{
 		memset( &sun, 0, sizeof( sun ) );
-		if ( !s_pDevice )
+		if ( !Drawing() )
 			return false;
 		GmxSun_t constants;
 		const bool bCascades = s_pDevice->GmxSunForShaders( constants, firstSampler );
@@ -961,36 +967,36 @@ public:
 	bool MakeWorldMesh( const void *vertices, int vertexCount, bool bump, const unsigned int *indices, int indexCount, const GmxWorldPiece *pieces, int pieceCount, GmxWorldMesh &mesh ) override
 	{
 		mesh = {};
-		return s_pDevice && s_pDevice->MakeWorldMesh( vertices, vertexCount, bump, indices, indexCount, pieces, pieceCount, mesh );
+		return Drawing() && s_pDevice->MakeWorldMesh( vertices, vertexCount, bump, indices, indexCount, pieces, pieceCount, mesh );
 	}
 
 	void FreeWorldMesh( const GmxWorldMesh &mesh ) override
 	{
-		if ( s_pDevice )
+		if ( Drawing() )
 			s_pDevice->FreeWorldMesh( mesh );
 	}
 
 	void SetWorldDraws( const GmxWorldDraw *draws, int count ) override
 	{
-		if ( s_pDevice )
+		if ( Drawing() )
 			s_pDevice->SetWorldDraws( draws, count );
 	}
 
 	bool MakeMarks( const GmxMark *marks, int count, GmxMarks &made ) override
 	{
 		made = {};
-		return s_pDevice && s_pDevice->MakeMarks( marks, count, made );
+		return Drawing() && s_pDevice->MakeMarks( marks, count, made );
 	}
 
 	void FreeMarks( const GmxMarks &marks ) override
 	{
-		if ( s_pDevice )
+		if ( Drawing() )
 			s_pDevice->FreeMarks( marks );
 	}
 
 	void DrawMarks( const GmxMarkDraw *draws, int count ) override
 	{
-		if ( s_pDevice )
+		if ( Drawing() )
 			s_pDevice->DrawMarks( draws, count );
 	}
 
@@ -1001,13 +1007,13 @@ public:
 
 	void SetAir( const GmxAir *air ) override
 	{
-		if ( s_pDevice )
+		if ( Drawing() )
 			s_pDevice->SetAir( air, gmx_sky_quality.GetInt() );
 	}
 
 	void DrawAirSky( const float *view, const float *projection, float scale ) override
 	{
-		if ( !s_pDevice )
+		if ( !Drawing() )
 			return;
 		GmxCommitViewport();
 		s_pDevice->DrawAirSky( view, projection, scale );
@@ -1015,7 +1021,7 @@ public:
 
 	void DrawClouds( const GmxClouds &clouds, const float *view, const float *projection, float scale ) override
 	{
-		if ( !s_pDevice )
+		if ( !Drawing() )
 			return;
 		GmxCommitViewport();
 		s_pDevice->DrawClouds( clouds, view, projection, scale );
@@ -1039,12 +1045,12 @@ public:
 	bool MakeWaterMesh( const GmxWaterCorner *corners, int cornerCount, const unsigned int *indices, int indexCount, GmxWorldMesh &mesh ) override
 	{
 		mesh = {};
-		return s_pDevice && s_pDevice->MakeWaterMesh( corners, cornerCount, indices, indexCount, mesh );
+		return Drawing() && s_pDevice->MakeWaterMesh( corners, cornerCount, indices, indexCount, mesh );
 	}
 
 	void DrawWater( const GmxWater &water, const float *view, const float *projection, float scale ) override
 	{
-		if ( !s_pDevice )
+		if ( !Drawing() )
 			return;
 		GmxCommitViewport();
 		s_pDevice->DrawWater( water, view, projection, scale );
@@ -1062,59 +1068,59 @@ public:
 
 	void SetPlainLook( const GmxPlainLook *look ) override
 	{
-		if ( s_pDevice )
+		if ( Drawing() )
 			s_pDevice->SetPlainLook( look );
 	}
 
 	void SetDepthNearer( float share ) override
 	{
-		if ( s_pDevice )
+		if ( Drawing() )
 			s_pDevice->SetDepthNearer( share );
 	}
 
 	bool CullsWorld() override
 	{
-		return s_pDevice && s_pDevice->CullsWorld();
+		return Drawing() && s_pDevice->CullsWorld();
 	}
 
 	void CullWorld( const GmxWorldDraw *draws, int count, const float *toClip ) override
 	{
-		if ( s_pDevice )
+		if ( Drawing() )
 			s_pDevice->CullWorld( draws, count, toClip );
 	}
 
 	void CullWorldAgain() override
 	{
-		if ( s_pDevice )
+		if ( Drawing() )
 			s_pDevice->CullWorldAgain();
 	}
 
 	bool PlantsReady() override
 	{
-		return s_pDevice && s_pDevice->PlantsReady();
+		return Drawing() && s_pDevice->PlantsReady();
 	}
 
 	void SetPlantModels( const GmxPlantModel *models, int modelCount, const GmxPlantPart *parts, int partCount ) override
 	{
-		if ( s_pDevice )
+		if ( Drawing() )
 			s_pDevice->SetPlantModels( models, modelCount, parts, partCount );
 	}
 
 	void CullPlants( const GmxPlantCell *cells, int count, const GmxPlantView &view ) override
 	{
-		if ( s_pDevice )
+		if ( Drawing() )
 			s_pDevice->CullPlants( cells, count, view );
 	}
 
 	void SetPlantDraws( int batch ) override
 	{
-		if ( s_pDevice )
+		if ( Drawing() )
 			s_pDevice->SetPlantDraws( batch );
 	}
 
 	bool VideoMemory( long long *used, long long *budget ) override
 	{
-		if ( !s_pDevice )
+		if ( !Drawing() )
 			return false;
 		VmaBudget budgets[VK_MAX_MEMORY_HEAPS] = {};
 		vmaGetHeapBudgets( s_pDevice->Allocator(), budgets );
@@ -1133,24 +1139,24 @@ public:
 
 	void GpuTiming( bool on, bool shaders ) override
 	{
-		if ( s_pDevice )
+		if ( Drawing() )
 			s_pDevice->GpuTiming( on, shaders );
 	}
 
 	void GpuTimer( int part, bool end ) override
 	{
-		if ( s_pDevice && part >= 0 && part < GMX_GPU_PARTS )
+		if ( Drawing() && part >= 0 && part < GMX_GPU_PARTS )
 			s_pDevice->GpuStamp( part, end );
 	}
 
 	bool GpuFrameDone( GmxGpuFrame &frame ) override
 	{
-		return s_pDevice && s_pDevice->GpuFrameDone( frame );
+		return Drawing() && s_pDevice->GpuFrameDone( frame );
 	}
 
 	void SetSpace( const unsigned short *sides, int size ) override
 	{
-		if ( s_pDevice )
+		if ( Drawing() )
 			s_pDevice->SetSpace( sides, size );
 	}
 
@@ -1167,7 +1173,7 @@ public:
 	bool VulkanVersions( int installed[2], int card[2] ) override
 	{
 		uint32_t nInstalled = 0;
-		if ( !s_pDevice || vkEnumerateInstanceVersion( &nInstalled ) != VK_SUCCESS )
+		if ( !Drawing() || vkEnumerateInstanceVersion( &nInstalled ) != VK_SUCCESS )
 			return false;
 		const uint32_t nCard = s_pDevice->Props().apiVersion;
 		installed[0] = VK_API_VERSION_MAJOR( nInstalled );
@@ -1184,29 +1190,29 @@ public:
 
 	void SetHazeByVertex( bool byVertex ) override
 	{
-		if ( s_pDevice )
+		if ( Drawing() )
 			s_pDevice->SetHazeByVertex( byVertex );
 	}
 
 	void CountSeen( bool end ) override
 	{
-		if ( s_pDevice )
+		if ( Drawing() )
 			s_pDevice->CountSeen( end );
 	}
 
 	long long Seen() override
 	{
-		return s_pDevice ? s_pDevice->Seen() : -1;
+		return Drawing() ? s_pDevice->Seen() : -1;
 	}
 
 	int GpuPasses( GmxGpuPass *passes, int max ) override
 	{
-		return s_pDevice ? s_pDevice->GpuPasses( passes, max ) : 0;
+		return Drawing() ? s_pDevice->GpuPasses( passes, max ) : 0;
 	}
 
 	int MemoryHeaps( GmxMemoryHeap *heaps, int max ) override
 	{
-		if ( !s_pDevice )
+		if ( !Drawing() )
 			return 0;
 		VmaBudget budgets[VK_MAX_MEMORY_HEAPS] = {};
 		vmaGetHeapBudgets( s_pDevice->Allocator(), budgets );

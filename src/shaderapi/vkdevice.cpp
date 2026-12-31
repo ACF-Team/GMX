@@ -311,6 +311,13 @@ bool CVkDevice::Init( CVkAdapters *pAdapters, UINT adapter, HWND hWnd, D3DPRESEN
 	if ( vmaCreateAllocator( &aci, &m_Allocator ) != VK_SUCCESS )
 		return false;
 
+	for ( VkCommandBuffer &cmd : m_LostCmds )
+	{
+		cmd = MakeCmd();
+		if ( !cmd )
+			return false;
+	}
+
 	ResetState();
 	if ( !InitDraw() || !InitQueries() )
 		return false;
@@ -373,14 +380,36 @@ ULONG CVkDevice::Release()
 {
 	VK_LOCK();
 	GmxDeviceGone( this );
-	if ( m_Device )
-	{
-		EndRendering();
-		if ( m_Cmd || m_UploadCmd )
-			Submit();
-		vkDeviceWaitIdle( m_Device );
-		Retire();
-	}
+	Shutdown();
+	// whoever still has one can let it go later
+	for ( CVkTexture *p : m_Textures )
+		p->m_nMade = -1;
+	for ( CVkBuffer *p : m_Buffers )
+		p->m_nMade = -1;
+	for ( CVkShader *p : m_Shaders )
+		p->m_nMade = -1;
+	for ( CVkQuery *p : m_Queries )
+		p->m_nMade = -1;
+	delete this;
+	return 0;
+}
+
+// Everything Vulkan has of it, the resources' too
+void CVkDevice::Shutdown()
+{
+	VK_LOCK();
+	if ( !m_Device )
+		return;
+	EndRendering();
+	if ( m_Cmd || m_UploadCmd )
+		Submit();
+	vkDeviceWaitIdle( m_Device );
+	// they're through or never will be
+	for ( const Submission_t &s : m_InFlight )
+		m_FreeFences.AddToTail( s.fence );
+	m_InFlight.RemoveAll();
+	m_nCompleted = m_nSubmission;
+
 	ShutdownCull();
 	ShutdownWater();
 	ShutdownAir();
@@ -392,13 +421,10 @@ ULONG CVkDevice::Release()
 	}
 	m_NativeModules.RemoveAll();
 	ShutdownQueries();
-	if ( m_Device )
-	{
-		while ( m_Windows.Count() )
-			RemoveWindow( m_Windows.Tail()->hWnd );
-		DestroySwapchain( m_Window, true );
-		DestroyGamma();
-	}
+	while ( m_Windows.Count() )
+		RemoveWindow( m_Windows.Tail()->hWnd );
+	DestroySwapchain( m_Window, true );
+	DestroyGamma();
 
 	for ( CVkSurface *&p : m_pRenderTargets )
 		SafeAssign( p, (CVkSurface *)nullptr );
@@ -421,32 +447,44 @@ ULONG CVkDevice::Release()
 		m_pResolveTemp->Release();
 	m_pResolveTemp = nullptr;
 
-	if ( m_Device )
+	for ( CVkTexture *p : m_Textures )
+		p->Drop();
+	for ( CVkBuffer *p : m_Buffers )
+		p->Drop();
+	for ( CVkShader *p : m_Shaders )
+		p->Drop();
+	for ( CVkQuery *p : m_Queries )
+		p->Drop();
+
+	for ( VkFence f : m_FreeFences )
+		vkDestroyFence( m_Device, f, nullptr );
+	m_FreeFences.RemoveAll();
+	for ( const CmdPool_t &p : m_CmdPools )
+		vkDestroyCommandPool( m_Device, p.pool, nullptr );
+	m_CmdPools.RemoveAll();
+	if ( m_Allocator )
 	{
-		Retire();
-		for ( VkFence f : m_FreeFences )
-			vkDestroyFence( m_Device, f, nullptr );
-		for ( const CmdPool_t &p : m_CmdPools )
-			vkDestroyCommandPool( m_Device, p.pool, nullptr );
-		m_CmdPools.RemoveAll();
-		if ( m_Allocator )
-		{
-			RetireWorld( true );
-			for ( Spare_t &s : m_Spares )
-				vmaDestroyBuffer( m_Allocator, s.buffer, s.alloc );
-			m_Spares.RemoveAll();
-			vmaDestroyAllocator( m_Allocator );
-		}
-		vkDestroyDevice( m_Device, nullptr );
+		FreeDone();
+		RetireWorld( true );
+		for ( Spare_t &s : m_Spares )
+			vmaDestroyBuffer( m_Allocator, s.buffer, s.alloc );
+		m_Spares.RemoveAll();
+		vmaDestroyAllocator( m_Allocator );
+		m_Allocator = nullptr;
 	}
-	delete this;
-	return 0;
+	vkDestroyDevice( m_Device, nullptr );
+	m_Device = VK_NULL_HANDLE;
 }
 
 HRESULT CVkDevice::Reset( D3DPRESENT_PARAMETERS *pParams )
 {
-	VK_LOCK();
 	GmxDeviceReset();
+	if ( m_bLost )
+	{
+		Remake( pParams );
+		return D3D_OK;
+	}
+	VK_LOCK();
 	EndRendering();
 	return CreateBackBuffer( pParams ) ? D3D_OK : D3DERR_DEVICELOST;
 }
@@ -493,15 +531,17 @@ VkCommandBuffer CVkDevice::Cmd()
 	VK_LOCK();
 	if ( !m_Cmd )
 	{
-		m_Cmd = NewCmd();
+		m_Cmd = NewCmd( false );
 		m_bStateLost = true;
 	}
 	return m_Cmd;
 }
 
-VkCommandBuffer CVkDevice::NewCmd()
+VkCommandBuffer CVkDevice::NewCmd( bool bUpload )
 {
 	VK_LOCK();
+	if ( m_bLost )
+		return m_LostCmds[bUpload];
 	VkCommandBuffer cmd = VK_NULL_HANDLE;
 	if ( m_FreeCmds.Count() )
 	{
@@ -515,21 +555,38 @@ VkCommandBuffer CVkDevice::NewCmd()
 	}
 	else
 	{
-		VkCommandPoolCreateInfo pci = { VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO };
-		pci.flags = VK_COMMAND_POOL_CREATE_TRANSIENT_BIT;
-		pci.queueFamilyIndex = m_QueueFamily;
-		VkCommandPool pool = VK_NULL_HANDLE;
-		vkCreateCommandPool( m_Device, &pci, nullptr, &pool );
-		VkCommandBufferAllocateInfo ai = { VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO };
-		ai.commandPool = pool;
-		ai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
-		ai.commandBufferCount = 1;
-		vkAllocateCommandBuffers( m_Device, &ai, &cmd );
-		m_CmdPools.AddToTail( { cmd, pool } );
+		cmd = MakeCmd();
+	}
+	if ( !cmd )
+	{
+		Lose();
+		return m_LostCmds[bUpload];
 	}
 	VkCommandBufferBeginInfo bi = { VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO };
 	bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
 	vkBeginCommandBuffer( cmd, &bi );
+	return cmd;
+}
+
+VkCommandBuffer CVkDevice::MakeCmd()
+{
+	VkCommandPoolCreateInfo pci = { VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO };
+	pci.flags = VK_COMMAND_POOL_CREATE_TRANSIENT_BIT;
+	pci.queueFamilyIndex = m_QueueFamily;
+	VkCommandPool pool = VK_NULL_HANDLE;
+	if ( vkCreateCommandPool( m_Device, &pci, nullptr, &pool ) != VK_SUCCESS )
+		return VK_NULL_HANDLE;
+	VkCommandBufferAllocateInfo ai = { VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO };
+	ai.commandPool = pool;
+	ai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+	ai.commandBufferCount = 1;
+	VkCommandBuffer cmd = VK_NULL_HANDLE;
+	if ( vkAllocateCommandBuffers( m_Device, &ai, &cmd ) != VK_SUCCESS )
+	{
+		vkDestroyCommandPool( m_Device, pool, nullptr );
+		return VK_NULL_HANDLE;
+	}
+	m_CmdPools.AddToTail( { cmd, pool } );
 	return cmd;
 }
 
@@ -538,8 +595,17 @@ uint64_t CVkDevice::Submit( VkSemaphore wait, VkSemaphore signal )
 	VK_LOCK();
 	uint64_t n = m_nSubmission;
 	EndRendering();
+	auto lost = [&] {
+		m_Cmd = m_UploadCmd = VK_NULL_HANDLE;
+		m_nCompleted = n;
+		m_nSubmission++;
+		m_nDrawsRecorded = 0;
+		return n;
+	};
+	if ( m_bLost )
+		return lost();
 
-	VkFence fence;
+	VkFence fence = VK_NULL_HANDLE;
 	if ( m_FreeFences.Count() )
 	{
 		fence = m_FreeFences.Tail();
@@ -549,7 +615,11 @@ uint64_t CVkDevice::Submit( VkSemaphore wait, VkSemaphore signal )
 	else
 	{
 		VkFenceCreateInfo fci = { VK_STRUCTURE_TYPE_FENCE_CREATE_INFO };
-		vkCreateFence( m_Device, &fci, nullptr, &fence );
+		if ( vkCreateFence( m_Device, &fci, nullptr, &fence ) != VK_SUCCESS )
+		{
+			Lose();
+			return lost();
+		}
 	}
 
 	VkSubmitInfo si = { VK_STRUCTURE_TYPE_SUBMIT_INFO };
@@ -587,9 +657,26 @@ uint64_t CVkDevice::Submit( VkSemaphore wait, VkSemaphore signal )
 		si.signalSemaphoreCount = 1;
 		si.pSignalSemaphores = &signal;
 	}
-	VkResult res = vkQueueSubmit( m_Queue, 1, &si, fence );
+	VkResult res = Said( vkQueueSubmit( m_Queue, 1, &si, fence ) );
+	// no memory for it, and some may come free with what's under way
+	for ( int i = 0; i < 5 && ( res == VK_ERROR_OUT_OF_HOST_MEMORY || res == VK_ERROR_OUT_OF_DEVICE_MEMORY ); i++ )
+	{
+		Said( vkQueueWaitIdle( m_Queue ) );
+		Retire();
+		for ( const Spare_t &s : m_Spares )
+			DestroyLater( s.buffer, s.alloc );
+		m_Spares.RemoveAll();
+		Sleep( 10 * i );
+		res = m_bLost ? VK_ERROR_DEVICE_LOST : Said( vkQueueSubmit( m_Queue, 1, &si, fence ) );
+	}
 	if ( res != VK_SUCCESS )
+	{
+		// the textures and meshes in it won't come again
 		Warning( "vkQueueSubmit failed (%d)\n", res );
+		m_FreeFences.AddToTail( fence );
+		Lose();
+		return lost();
+	}
 
 	m_InFlight.AddToTail( { n, m_Cmd, fence, m_UploadCmd } );
 	m_GpuCounts[3]++;
@@ -611,6 +698,8 @@ void CVkDevice::DrawRecorded()
 void CVkDevice::Retire( bool bNow )
 {
 	VK_LOCK();
+	if ( m_bLost )
+		return;
 	// the driver takes its time over a fence, and there's no hurry
 	const double flNow = Plat_FloatTime();
 	if ( !bNow && flNow - m_flRetired < 0.00015 )
@@ -619,7 +708,7 @@ void CVkDevice::Retire( bool bNow )
 	while ( m_InFlight.Count() )
 	{
 		Submission_t &s = m_InFlight[0];
-		if ( vkGetFenceStatus( m_Device, s.fence ) != VK_SUCCESS )
+		if ( Said( vkGetFenceStatus( m_Device, s.fence ) ) != VK_SUCCESS )
 			break;
 		m_nCompleted = s.n;
 		m_FreeFences.AddToTail( s.fence );
@@ -633,7 +722,13 @@ void CVkDevice::Retire( bool bNow )
 		}
 		m_InFlight.Remove( 0 );
 	}
+	FreeDone();
+}
 
+// What nothing under way needs any more
+void CVkDevice::FreeDone()
+{
+	VK_LOCK();
 	for ( int i = 0; i < m_Garbage.Count(); )
 	{
 		Garbage_t &g = m_Garbage[i];
@@ -657,6 +752,9 @@ void CVkDevice::Retire( bool bNow )
 bool CVkDevice::FreeGarbage()
 {
 	VK_LOCK();
+	// a lost device has no memory to give either
+	if ( m_bLost || Said( vkQueueSubmit( m_Queue, 0, nullptr, VK_NULL_HANDLE ) ) == VK_ERROR_DEVICE_LOST )
+		return false;
 	if ( m_pActiveOcclusion || !( m_Garbage.Count() + m_Spares.Count() ) )
 		return false;
 	for ( const Spare_t &s : m_Spares )
@@ -674,8 +772,8 @@ void CVkDevice::WaitSubmission( uint64_t n )
 		Submit();
 	for ( Submission_t &s : m_InFlight )
 	{
-		if ( s.n <= n )
-			vkWaitForFences( m_Device, 1, &s.fence, VK_TRUE, UINT64_MAX );
+		if ( s.n <= n && !m_bLost )
+			Said( vkWaitForFences( m_Device, 1, &s.fence, VK_TRUE, UINT64_MAX ) );
 	}
 	Retire();
 }
@@ -687,8 +785,8 @@ void CVkDevice::WaitSubmission( uint64_t n, uint64_t nanoseconds )
 		Submit();
 	for ( Submission_t &s : m_InFlight )
 	{
-		if ( s.n == n )
-			vkWaitForFences( m_Device, 1, &s.fence, VK_TRUE, nanoseconds );
+		if ( s.n == n && !m_bLost )
+			Said( vkWaitForFences( m_Device, 1, &s.fence, VK_TRUE, nanoseconds ) );
 	}
 	Retire();
 }
@@ -699,7 +797,7 @@ bool CVkDevice::IsSubmissionDone( uint64_t n )
 	if ( n <= m_nCompleted )
 		return true;
 	Retire( false );
-	return n <= m_nCompleted;
+	return m_bLost || n <= m_nCompleted;
 }
 
 // Anything the recording submission or an earlier one touched has to outlive it
@@ -758,7 +856,7 @@ void CVkDevice::Transition( CVkTexture *pTex, VkImageLayout layout )
 	VK_LOCK();
 	// a copy waits for the one before it even when the layout stays
 	const bool bCopiedInto = layout == VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL || layout == VK_IMAGE_LAYOUT_GENERAL;
-	if ( pTex->m_Layout == layout && !bCopiedInto )
+	if ( ( pTex->m_Layout == layout && !bCopiedInto ) || m_bLost )
 		return;
 	VkImageMemoryBarrier2 b = { VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2 };
 	LayoutUse( pTex->m_Layout, true, b.srcStageMask, b.srcAccessMask );
@@ -816,44 +914,8 @@ HRESULT CVkDevice::CreateTextureInternal( D3DRESOURCETYPE type, UINT w, UINT h, 
 		return D3D_OK;
 	}
 
-	VkImageCreateInfo ci = { VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO };
-	ci.imageType = type == D3DRTYPE_VOLUMETEXTURE ? VK_IMAGE_TYPE_3D : VK_IMAGE_TYPE_2D;
-	ci.format = pInfo->format;
-	ci.extent = { w, h, d };
-	ci.mipLevels = levels;
-	ci.arrayLayers = pTex->Layers();
-	ci.samples = ms >= D3DMULTISAMPLE_2_SAMPLES ? (VkSampleCountFlagBits)ms : VK_SAMPLE_COUNT_1_BIT;
-	ci.tiling = VK_IMAGE_TILING_OPTIMAL;
-	ci.usage = VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
-	if ( ci.samples == VK_SAMPLE_COUNT_1_BIT || pInfo->reversed )
-		ci.usage |= VK_IMAGE_USAGE_SAMPLED_BIT;
-	if ( usage & D3DUSAGE_RENDERTARGET )
-		ci.usage |= VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
-	if ( usage & D3DUSAGE_DEPTHSTENCIL )
-		ci.usage |= VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT;
-	if ( type == D3DRTYPE_CUBETEXTURE )
-		ci.flags |= VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT;
-	VkFormat viewFormats[2] = { pInfo->format, pInfo->srgb };
-	VkImageFormatListCreateInfo list = { VK_STRUCTURE_TYPE_IMAGE_FORMAT_LIST_CREATE_INFO };
-	if ( pInfo->srgb != VK_FORMAT_UNDEFINED )
+	if ( !pTex->Allocate() )
 	{
-		ci.flags |= VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT;
-		list.viewFormatCount = 2;
-		list.pViewFormats = viewFormats;
-		ci.pNext = &list;
-	}
-	ci.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-
-	VmaAllocationCreateInfo ai = {};
-	ai.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
-	if ( usage & ( D3DUSAGE_RENDERTARGET | D3DUSAGE_DEPTHSTENCIL ) )
-		ai.flags |= VMA_ALLOCATION_CREATE_DEDICATED_MEMORY_BIT;
-	VkResult res = vmaCreateImage( m_Allocator, &ci, &ai, &pTex->m_Image, &pTex->m_Allocation, nullptr );
-	if ( res != VK_SUCCESS && FreeGarbage() )
-		res = vmaCreateImage( m_Allocator, &ci, &ai, &pTex->m_Image, &pTex->m_Allocation, nullptr );
-	if ( res != VK_SUCCESS )
-	{
-		pTex->m_Image = VK_NULL_HANDLE;
 		delete pTex;
 		return D3DERR_OUTOFVIDEOMEMORY;
 	}
@@ -1008,6 +1070,8 @@ static VkImageSubresourceLayers Subresource( CVkSurface *pSurf )
 HRESULT CVkDevice::StretchRect( CVkSurface *pSrc, const RECT *pSrcRect, CVkSurface *pDst, const RECT *pDstRect, D3DTEXTUREFILTERTYPE filter )
 {
 	VK_LOCK();
+	if ( m_bLost )
+		return D3D_OK;
 	if ( !pSrc || !pDst || pSrc->Texture()->IsHostOnly() || pDst->Texture()->IsHostOnly() )
 		return D3DERR_INVALIDCALL;
 	RECT sr = { 0, 0, (LONG)pSrc->Width(), (LONG)pSrc->Height() };
@@ -1118,6 +1182,8 @@ void CVkDevice::ReadBack( CVkTexture *pSrc, UINT layer, UINT level, CVkTexture *
 	VK_LOCK();
 	UINT pitch, slice;
 	unsigned char *pOut = pDst->HostLevel( dstLayer, dstLevel, &pitch, &slice );
+	if ( m_bLost )
+		return;
 	size_t size = (size_t)slice * pSrc->Depth( level );
 
 	VkBufferCreateInfo bi = { VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO };
@@ -1143,6 +1209,11 @@ void CVkDevice::ReadBack( CVkTexture *pSrc, UINT layer, UINT level, CVkTexture *
 	vkCmdCopyImageToBuffer( Cmd(), pSrc->Image(), pSrc->m_Layout, buf, 1, &c );
 
 	WaitSubmission( Submit() );
+	if ( m_bLost )
+	{
+		DestroyLater( buf, alloc );
+		return;
+	}
 	vmaInvalidateAllocation( m_Allocator, alloc, 0, VK_WHOLE_SIZE );
 	memcpy( pOut, info.pMappedData, size );
 	vmaDestroyBuffer( m_Allocator, buf, alloc );
@@ -1168,6 +1239,8 @@ HRESULT CVkDevice::GetFrontBufferData( UINT swapChain, CVkSurface *pDest )
 void CVkDevice::UploadToTexture( CVkTexture *pTex, UINT layer, UINT level, const D3DBOX &box )
 {
 	VK_LOCK();
+	if ( m_bLost )
+		return;
 	UINT pitch, slice;
 	unsigned char *pSrc = pTex->HostLevel( layer, level, &pitch, &slice );
 	UINT bs = pTex->Info()->blockSize;
@@ -1225,7 +1298,7 @@ void CVkDevice::UploadToTexture( CVkTexture *pTex, UINT layer, UINT level, const
 void CVkDevice::UploadToBuffer( CVkBuffer *pBuf, UINT offset, UINT size )
 {
 	VK_LOCK();
-	if ( !size || !pBuf->m_Buffer )
+	if ( !size || !pBuf->m_Buffer || m_bLost )
 		return;
 	VkBufferCreateInfo bi = { VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO };
 	bi.size = size;
@@ -1255,7 +1328,7 @@ void CVkDevice::UploadToBuffer( CVkBuffer *pBuf, UINT offset, UINT size )
 	if ( pBuf->m_nLastUse < m_nSubmission )
 	{
 		if ( !m_UploadCmd )
-			m_UploadCmd = NewCmd();
+			m_UploadCmd = NewCmd( true );
 		vkCmdPipelineBarrier2( m_UploadCmd, &dep );
 		vkCmdCopyBuffer( m_UploadCmd, buf, pBuf->m_Buffer, 1, &c );
 		DestroyLater( buf, alloc );
@@ -1278,6 +1351,8 @@ void CVkDevice::UploadToBuffer( CVkBuffer *pBuf, UINT offset, UINT size )
 void CVkDevice::ReadBuffer( CVkBuffer *pBuf, void *pOut )
 {
 	VK_LOCK();
+	if ( m_bLost )
+		return;
 	VkBufferCreateInfo bi = { VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO };
 	bi.size = pBuf->m_nSize;
 	bi.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
@@ -1302,6 +1377,11 @@ void CVkDevice::ReadBuffer( CVkBuffer *pBuf, void *pOut )
 	VkBufferCopy c = { 0, 0, pBuf->m_nSize };
 	vkCmdCopyBuffer( cmd, pBuf->m_Buffer, buf, 1, &c );
 	WaitSubmission( Submit() );
+	if ( m_bLost )
+	{
+		DestroyLater( buf, alloc );
+		return;
+	}
 	vmaInvalidateAllocation( m_Allocator, alloc, 0, VK_WHOLE_SIZE );
 	memcpy( pOut, info.pMappedData, pBuf->m_nSize );
 	vmaDestroyBuffer( m_Allocator, buf, alloc );
@@ -1357,7 +1437,7 @@ void CVkDevice::FreeOldHosts()
 void CVkDevice::GenerateMips( CVkTexture *pTex )
 {
 	VK_LOCK();
-	if ( pTex->IsHostOnly() || pTex->m_nLevels < 2 )
+	if ( pTex->IsHostOnly() || pTex->m_nLevels < 2 || m_bLost )
 		return;
 	EndRendering();
 	Transition( pTex, VK_IMAGE_LAYOUT_GENERAL );
@@ -1601,6 +1681,8 @@ static bool IntersectRect( RECT &a, const RECT &b )
 HRESULT CVkDevice::Clear( DWORD count, const D3DRECT *pRects, DWORD flags, D3DCOLOR color, float z, DWORD stencil )
 {
 	VK_LOCK();
+	if ( m_bLost )
+		return D3D_OK;
 	// d3d9 rejects the whole call, color included
 	if ( ( flags & ( D3DCLEAR_ZBUFFER | D3DCLEAR_STENCIL ) ) && !m_pDepthStencil )
 		return D3DERR_INVALIDCALL;

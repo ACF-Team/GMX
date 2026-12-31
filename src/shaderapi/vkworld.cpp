@@ -12,11 +12,16 @@
 static const VkDeviceSize WORLD_BLOCK = 128 << 20;
 static const VkDeviceSize WORLD_STAGING = 8 << 20;
 
+std::shared_mutex g_VkFilling;
+
 static_assert( sizeof( GmxWorldVertex ) == 28 && sizeof( GmxWorldBumpVertex ) == 36, "they're what PrepareDraw's attributes take them for" );
 
 template <class Fill>
 bool CVkDevice::PlaceInWorld( VkDeviceSize bytes, VkDeviceSize stride, Fill &&fill, int &nBlock, unsigned long long &nPlace, VkDeviceSize &first )
 {
+	std::shared_lock filling( g_VkFilling );
+	if ( m_bLost )
+		return false;
 	VkBufferCreateInfo bi = { VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO };
 	VmaAllocationCreateInfo ai = {};
 	int nStaging = -1;
@@ -73,7 +78,7 @@ bool CVkDevice::PlaceInWorld( VkDeviceSize bytes, VkDeviceSize stride, Fill &&fi
 	VkDeviceSize at = 0;
 	int nFree = -1;
 	nBlock = -1;
-	for ( int i = 0; i < m_WorldBlocks.Count() && nBlock < 0; i++ )
+	for ( int i = m_nFirstBlock; i < m_WorldBlocks.Count() && nBlock < 0; i++ )
 	{
 		if ( !m_WorldBlocks[i].buffer )
 			nFree = i;
@@ -113,7 +118,7 @@ bool CVkDevice::PlaceInWorld( VkDeviceSize bytes, VkDeviceSize stride, Fill &&fi
 	nPlace = (unsigned long long)place;
 
 	if ( !m_UploadCmd )
-		m_UploadCmd = NewCmd();
+		m_UploadCmd = NewCmd( true );
 	VkMemoryBarrier2 b = { VK_STRUCTURE_TYPE_MEMORY_BARRIER_2 };
 	b.srcStageMask = VK_PIPELINE_STAGE_2_VERTEX_INPUT_BIT | VK_PIPELINE_STAGE_2_COPY_BIT;
 	b.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
@@ -194,14 +199,14 @@ bool CVkDevice::MakeMarks( const GmxMark *pMarks, int nMarks, GmxMarks &made )
 void CVkDevice::FreeMarks( const GmxMarks &marks )
 {
 	VK_LOCK();
-	if ( marks.place )
+	if ( marks.place && marks.block >= m_nFirstBlock )
 		m_WorldGarbage.AddToTail( { m_nSubmission, marks.block, (VmaVirtualAllocation)marks.place } );
 }
 
 void CVkDevice::FreeWorldMesh( const GmxWorldMesh &mesh )
 {
 	VK_LOCK();
-	if ( mesh.place )
+	if ( mesh.place && mesh.block >= m_nFirstBlock )
 		m_WorldGarbage.AddToTail( { m_nSubmission, mesh.block, (VmaVirtualAllocation)mesh.place } );
 }
 

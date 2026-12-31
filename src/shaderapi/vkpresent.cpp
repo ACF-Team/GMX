@@ -189,7 +189,7 @@ bool CVkDevice::CreateSwapchain( Window_t &window )
 		ci.pNext = &screen;
 
 	VkSwapchainKHR swapchain;
-	res = vkCreateSwapchainKHR( m_Device, &ci, nullptr, &swapchain );
+	res = Said( vkCreateSwapchainKHR( m_Device, &ci, nullptr, &swapchain ) );
 	if ( res != VK_SUCCESS )
 	{
 		DestroySwapchain( window, res == VK_ERROR_SURFACE_LOST_KHR );
@@ -356,6 +356,8 @@ CVkDevice::Window_t &CVkDevice::FindWindowFor( HWND hWnd )
 HRESULT CVkDevice::Present( const RECT *pSourceRect, const RECT *pDestRect, HWND hDestWindowOverride, const RGNDATA *pDirtyRegion )
 {
 	VK_LOCK();
+	if ( m_bLost )
+		return D3DERR_DEVICELOST;
 	GmxBeforePresent( this );
 	FreeOldShadows();
 	FreeOldHosts();
@@ -413,7 +415,7 @@ HRESULT CVkDevice::Present( const RECT *pSourceRect, const RECT *pDestRect, HWND
 	if ( !bShown || ( bRemake && !CreateSwapchain( window ) ) )
 	{
 		window.submissions[1] = Submit();
-		return D3D_OK;
+		return m_bLost ? D3DERR_DEVICELOST : D3D_OK;
 	}
 	pChain = window.pChain;
 
@@ -424,10 +426,10 @@ HRESULT CVkDevice::Present( const RECT *pSourceRect, const RECT *pDestRect, HWND
 	{
 		if ( pChain->bReadyUsed )
 		{
-			vkWaitForFences( m_Device, 1, &pChain->ready, VK_TRUE, UINT64_MAX );
+			Said( vkWaitForFences( m_Device, 1, &pChain->ready, VK_TRUE, UINT64_MAX ) );
 			vkResetFences( m_Device, 1, &pChain->ready );
 		}
-		res = vkAcquireNextImageKHR( m_Device, pChain->swapchain, nanoseconds, acquired, bNewest ? pChain->ready : VK_NULL_HANDLE, &pChain->image );
+		res = Said( vkAcquireNextImageKHR( m_Device, pChain->swapchain, nanoseconds, acquired, bNewest ? pChain->ready : VK_NULL_HANDLE, &pChain->image ) );
 		pChain->bAcquired = res == VK_SUCCESS || res == VK_SUBOPTIMAL_KHR;
 		pChain->bReadyUsed = pChain->bAcquired && bNewest;
 	};
@@ -544,6 +546,8 @@ HRESULT CVkDevice::Present( const RECT *pSourceRect, const RECT *pDestRect, HWND
 	VkSemaphore done = pChain->renderDone[index];
 	GpuFrameEnd();
 	window.submissions[1] = Submit( acquired, done );
+	if ( m_bLost )
+		return D3DERR_DEVICELOST;
 
 	VkPresentInfoKHR pi = { VK_STRUCTURE_TYPE_PRESENT_INFO_KHR };
 	pi.waitSemaphoreCount = 1;
@@ -551,7 +555,9 @@ HRESULT CVkDevice::Present( const RECT *pSourceRect, const RECT *pDestRect, HWND
 	pi.swapchainCount = 1;
 	pi.pSwapchains = &pChain->swapchain;
 	pi.pImageIndices = &index;
-	res = vkQueuePresentKHR( m_Queue, &pi );
+	res = Said( vkQueuePresentKHR( m_Queue, &pi ) );
+	if ( m_bLost )
+		return D3DERR_DEVICELOST;
 	pChain->flShown = Plat_FloatTime();
 	// it still shows. A new one that's no better is kept, making one every frame can leave the screen black
 	if ( res == VK_SUBOPTIMAL_KHR )

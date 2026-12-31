@@ -13,8 +13,11 @@
 #include <string>
 
 #include "tier1/utlvector.h"
+#include <memory>
 #include <mutex>
+#include <shared_mutex>
 #include <thread>
+#include <vector>
 #include "vkdxso.h"
 #include "gmx_shaderapi.h"
 
@@ -144,6 +147,9 @@ private:
 extern CVkMutex g_VkMutex;
 #define VK_LOCK() std::lock_guard<CVkMutex> vkLock( g_VkMutex )
 
+/// World meshes are filled outside VK_LOCK, by several threads. One that takes the device apart takes this first, alone
+extern std::shared_mutex g_VkFilling;
+
 class CVkResource
 {
 public:
@@ -218,6 +224,10 @@ private:
 	HRESULT Unlock( UINT layer, UINT level );
 	VkImageView MakeView( bool bSRGB );
 	size_t LevelSize( UINT level, UINT *pPitch, UINT *pSlicePitch ) const;
+	bool Allocate();
+	// what a lost device had, and the same on a new one (vklost.cpp)
+	void Drop();
+	void Restore();
 
 	CVkDevice *m_pDevice;
 	D3DRESOURCETYPE m_Type;
@@ -241,6 +251,7 @@ private:
 	CUtlVector<size_t> m_HostOffsets;			// per layer * level
 	unsigned int m_HostStale[6];				// levels per layer the image has something newer of
 	int m_nHost;								// in the device's m_Hosts, or -1
+	int m_nMade;								// in its m_Textures
 	int m_nHostLocks;
 	double m_flHostUse;
 	unsigned int m_LockedMask[6];				// levels locked per layer
@@ -300,8 +311,11 @@ private:
 	~CVkBuffer();
 
 	bool Allocate();
+	void Drop();
+	void Restore();
 
 	CVkDevice *m_pDevice;
+	int m_nMade;			// in its m_Buffers
 	bool m_bIndex;
 	D3DFORMAT m_Format;
 	DWORD m_Usage, m_FVF;
@@ -375,7 +389,10 @@ private:
 		VkShaderModule module;
 	};
 
+	void Drop();
+
 	CVkDevice *m_pDevice;
+	int m_nMade;			// in its m_Shaders
 	bool m_bPixel;
 	uint64_t m_nId;
 	CUtlVector<DWORD> m_Code;
@@ -422,8 +439,10 @@ private:
 	friend class CVkDevice;
 	CVkQuery( CVkDevice *pDevice, D3DQUERYTYPE type );
 	~CVkQuery();
+	void Drop();
 
 	CVkDevice *m_pDevice;
+	int m_nMade;				// in its m_Queries
 	D3DQUERYTYPE m_Type;
 	uint64_t m_nSubmission;		// event and occlusion queries finish when this submission does
 	bool m_bIssued, m_bBegun;
@@ -495,8 +514,12 @@ class CVkDevice
 public:
 	ULONG Release();
 
-	HRESULT TestCooperativeLevel() { return D3D_OK; }
+	HRESULT TestCooperativeLevel() { return m_bLost ? D3DERR_DEVICENOTRESET : D3D_OK; }
 	HRESULT Reset( D3DPRESENT_PARAMETERS *pParams );
+	// The driver crashed, or was updated or taken away: nothing's drawn until Reset makes another VkDevice
+	bool IsLost() const { return m_bLost; }
+	// what a Vulkan call gave, which can be that the device is lost
+	VkResult Said( VkResult res );
 	HRESULT Present( const RECT *pSourceRect, const RECT *pDestRect, HWND hDestWindowOverride, const RGNDATA *pDirtyRegion );
 	// more windows Present can go to
 	bool AddWindow( HWND hWnd );
@@ -728,6 +751,26 @@ private:
 	CVkDevice();
 	~CVkDevice();
 	bool Init( CVkAdapters *pAdapters, UINT adapter, HWND hWnd, D3DPRESENT_PARAMETERS *pParams );
+	void Shutdown();
+	void Lose();
+	void Remake( D3DPRESENT_PARAMETERS *pParams );
+	std::atomic<bool> m_bLost = false;
+	VkCommandBuffer m_LostCmds[2] = {};		// what's still recorded goes into, for nobody
+	std::vector<std::unique_ptr<unsigned char[]>> m_LostUploads;
+	// all there are
+	CUtlVector<CVkTexture *> m_Textures;
+	CUtlVector<CVkBuffer *> m_Buffers;
+	CUtlVector<CVkShader *> m_Shaders;
+	CUtlVector<CVkQuery *> m_Queries;
+	// one that's outlived the device has no place
+	template <class T> static void Forget( CVkDevice *pDevice, CUtlVector<T *> CVkDevice::*pAll, T *p )
+	{
+		if ( p->m_nMade < 0 )
+			return;
+		CUtlVector<T *> &all = pDevice->*pAll;
+		all.Tail()->m_nMade = p->m_nMade;
+		all.FastRemove( p->m_nMade );
+	}
 	bool CreateBackBuffer( D3DPRESENT_PARAMETERS *pParams );
 	void ResetState();
 	HRESULT CreateTextureInternal( D3DRESOURCETYPE type, UINT w, UINT h, UINT d, UINT levels, DWORD usage, D3DFORMAT fmt, D3DPOOL pool,
@@ -737,6 +780,7 @@ private:
 	CVkTexture *m_pResolveTemp;
 	void BeginRendering();
 	void Retire( bool bNow = true );
+	void FreeDone();
 	double m_flRetired = 0.0;
 
 	struct Submission_t
@@ -774,7 +818,8 @@ private:
 
 	VkCommandBuffer m_Cmd;					// recording, or null
 	VkCommandBuffer m_UploadCmd;			// copies into buffers m_Cmd's draws don't read, submitted ahead of it, or null
-	VkCommandBuffer NewCmd();
+	VkCommandBuffer NewCmd( bool bUpload );
+	VkCommandBuffer MakeCmd();
 	uint64_t m_nSubmission;					// number the recording one will get
 	uint64_t m_nCompleted;
 	CUtlVector<Submission_t> m_InFlight;
@@ -796,6 +841,7 @@ private:
 		VmaVirtualAllocation place;
 	};
 	CUtlVector<WorldBlock_t> m_WorldBlocks;
+	int m_nFirstBlock = 0;			// the ones before it were a lost device's, and stay empty
 	CUtlVector<WorldGarbage_t> m_WorldGarbage;
 	// what world meshes are copied from, used again and again: giving one back takes the driver milliseconds
 	struct WorldStaging_t
@@ -1119,6 +1165,8 @@ private:
 	static const uint32_t WORLD_OFFSET_STREAM = 13, WORLD_STREAM = 14;
 	friend class CVkBuffer;
 	friend class CVkTexture;
+	friend class CVkShader;
+	friend class CVkQuery;
 	// buffers with an m_pShadow, and where FreeOldShadows goes on from
 	CUtlVector<CVkBuffer *> m_Shadows;
 	// the same for textures with an m_Host the image has too

@@ -2589,13 +2589,17 @@ bool CShaderDeviceDx8::TryDeviceReset()
 		bResetSuccess = SUCCEEDED( Dx9Device()->TestCooperativeLevel() );
 		if ( bResetSuccess )
 		{
-			Warning("video driver has crashed and been reset, re-uploading resources now");
+			Warning( "video driver has crashed and been reset, re-uploading resources now\n" );
 		}
 	}
 #endif
 
 	if ( bResetSuccess )
+	{
 		m_bResourcesReleased = false;
+		// what noticed it while they were released
+		m_bQueuedDeviceLost = false;
+	}
 	return bResetSuccess;
 }
 

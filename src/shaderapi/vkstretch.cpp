@@ -14,6 +14,8 @@
 bool CVkDevice::DrawCopy( CVkSurface *pSrc, const RECT &src, CVkSurface *pDst, const RECT &dst, bool bLinear )
 {
 	VK_LOCK();
+	if ( m_bLost )
+		return true;
 	CVkTexture *pS = pSrc->Texture(), *pD = pDst->Texture();
 	// only a whole texture has a view to read it by
 	if ( pS->Info()->depth || pD->Info()->depth || pS->GetType() != D3DRTYPE_TEXTURE || pSrc->Level() || !InitGamma() )

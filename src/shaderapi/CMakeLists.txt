@@ -124,6 +124,7 @@ add_library(gmx_shaderapi SHARED
 	vklamps.cpp
 	vkmarks.cpp
 	vkworld.cpp
+	vklost.cpp
 	vkcull.cpp
 	vkplants.cpp
 	vkair.cpp

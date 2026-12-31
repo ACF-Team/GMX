@@ -3182,6 +3182,7 @@ namespace gmx::client
 		{
 			auto& ground = state.graphics->ground;
 			const SeenFromBelow fromBelow(state, eye);
+			std::optional<FromUnder> uncut;
 			for (auto n : ground.watered)
 			{
 				const auto& node = ground.nodes[static_cast<std::size_t>(n)];
@@ -3190,7 +3191,10 @@ namespace gmx::client
 				{
 					if (Gone(state, water) || !(water.underside ? fromBelow(water) : !UnderSurface(state, water, eye)) || LeftToWater(state, water, eye))
 						continue;
-					const FromUnder uncut(water.underside);
+					if (!water.underside)
+						uncut.reset();
+					else if (!uncut)
+						uncut.emplace(true);
 					const double lift = water.underside ? LiftOver(SurfaceOf(state, water) - eye.z) : 0.0;
 					Virtual<void (*)(void*, void*, void*)>(c, layout.bindSlot)(c, water.material, nullptr);
 					Virtual<void (*)(void*)>(c, layout.pushMatrixSlot)(c);

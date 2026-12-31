@@ -159,7 +159,7 @@ struct DxsoState_t
 	int fogMode[4];			// x: 0 off, 1 vertex fog, 2 table fog; y: table D3DFOGMODE; z: table uses w
 	int alphaTest[4];		// x: D3DCMPFUNC or 0 when off
 	float alphaRef[4];		// x
-	int clipMask[4];		// x: enabled user clip planes
+	int clipMask[4];		// x: enabled user clip planes, y: 1 when they take x, y, 1 and w in place of a position
 	float clipPlanes[8][4];
 	float depth[4];			// x: 1 where depth is reversed, y: 1 with depthRow, z: share nearer, w: depth nearer
 	float depthRow[4];		// the projection's z from w: a, b, and reversed: 1 - a, -b

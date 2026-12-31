@@ -248,7 +248,7 @@ void CVkDevice::DrawClouds( const GmxClouds &clouds, const float *pView, const f
 	VK_LOCK();
 	SetDepthProjection( pProjection );
 	SetAirView( pView );
-	if ( clouds.count <= 0 || !m_bAir || !m_pRenderTargets[0] || !m_pDepthStencil || !m_Viewport.Width || !m_Viewport.Height || !AirView() || !InitClouds() )
+	if ( clouds.count <= 0 || !m_bAir || m_bUnderWater || !m_pRenderTargets[0] || !m_pDepthStencil || !m_Viewport.Width || !m_Viewport.Height || !AirView() || !InitClouds() )
 		return;
 	const AirConstants_t &air = *m_pAirView->pConstants;
 	// what water mirrors has none

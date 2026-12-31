@@ -361,7 +361,8 @@ float4 main( PS_INPUT i ) : SV_Target
 	}
 	else
 	{
-		float waterFogFactor = saturate( ( i.vProjPos.z - g_WaterFogStart ) / g_WaterFogEndMinusStart );
+		// at the end of the sea a pixel's middle can be over the horizon, where this is behind the eye
+		float waterFogFactor = i.vProjPos.z > 0.0 ? saturate( ( i.vProjPos.z - g_WaterFogStart ) / g_WaterFogEndMinusStart ) : 1.0;
 		vRefractColor = lerp( vRefractColor, vLightmappedWaterFogColor * LINEAR_LIGHT_SCALE, waterFogFactor );
 	}
 

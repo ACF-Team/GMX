@@ -1176,7 +1176,7 @@ bool CDxsoTranslator::Run( std::string &glsl, DxsoShaderInfo_t &info, std::strin
 		// d3d9 clips against user planes in clip space
 		// spelled out so there's no cull distance taking a slot
 		g += "out gl_PerVertex\n{\n\tvec4 gl_Position;\n\tfloat gl_PointSize;\n\tfloat gl_ClipDistance[8];\n};\n";
-		epilog += "\tfor (int k = 0; k < 8; k++)\n\t\tgl_ClipDistance[k] = ( clipMask.x & ( 1 << k ) ) != 0 ? dot( pos, clipPlanes[k] ) : 1.0;\n";
+		epilog += "\tfor (int k = 0; k < 8; k++)\n\t\tgl_ClipDistance[k] = ( clipMask.x & ( 1 << k ) ) != 0 ? dot( clipMask.y != 0 ? vec4( pos.xy, 1.0, pos.w ) : pos, clipPlanes[k] ) : 1.0;\n";
 		// d3d9 samples pixels at their corner, Vulkan at the center
 		epilog += "\tpos.xy += halfPixel.xy * pos.w;\n";
 		// dx9.slang's dx9_reverse

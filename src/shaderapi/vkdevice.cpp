@@ -1926,8 +1926,19 @@ HRESULT CVkDevice::SetClipPlane( DWORD index, const float *pPlane )
 	if ( index >= 8 )
 		return D3DERR_INVALIDCALL;
 	memcpy( m_ClipPlanes[index], pPlane, sizeof( m_ClipPlanes[index] ) );
+	m_nClipPlanesInView &= ~( 1u << index );
 	m_bDrawStateSet = true;
 	return D3D_OK;
+}
+
+void CVkDevice::SetClipPlaneInView( DWORD index, const float *pPlane )
+{
+	VK_LOCK();
+	if ( index >= 8 )
+		return;
+	memcpy( m_ClipPlanesInView[index], pPlane, sizeof( m_ClipPlanesInView[index] ) );
+	m_nClipPlanesInView |= 1u << index;
+	m_bDrawStateSet = true;
 }
 
 HRESULT CVkDevice::SetVertexShader( CVkShader *pShader )
@@ -2096,6 +2107,8 @@ void CVkDevice::SaveState( SavedState_t &state )
 	memcpy( state.psConstI, m_PSConstI, sizeof( state.psConstI ) );
 	memcpy( state.psConstB, m_PSConstB, sizeof( state.psConstB ) );
 	memcpy( state.clipPlanes, m_ClipPlanes, sizeof( state.clipPlanes ) );
+	memcpy( state.clipPlanesInView, m_ClipPlanesInView, sizeof( state.clipPlanesInView ) );
+	state.nClipPlanesInView = m_nClipPlanesInView;
 	state.viewport = m_Viewport;
 	state.scissor = m_Scissor;
 }
@@ -2127,6 +2140,8 @@ void CVkDevice::RestoreState( const SavedState_t &state )
 	memcpy( m_PSConstB, state.psConstB, sizeof( m_PSConstB ) );
 	m_bVSConstsDirty = m_bPSConstsDirty = true;
 	memcpy( m_ClipPlanes, state.clipPlanes, sizeof( m_ClipPlanes ) );
+	memcpy( m_ClipPlanesInView, state.clipPlanesInView, sizeof( m_ClipPlanesInView ) );
+	m_nClipPlanesInView = state.nClipPlanesInView;
 	m_Viewport = state.viewport;
 	m_Scissor = state.scissor;
 	m_bDrawStateSet = true;

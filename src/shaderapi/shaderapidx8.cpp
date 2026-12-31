@@ -5993,6 +5993,7 @@ void CShaderAPIDx8::ApplyFogMode( ShaderFogMode_t fogMode, bool bSRGBWritesEnabl
 void CShaderAPIDx8::SceneFogMode( MaterialFogMode_t fogMode )
 {
 	LOCK_SHADERAPI();
+	Dx9Device()->SetUnderWater( false );
 	if( m_SceneFogMode != fogMode )
 	{
 		FlushBufferedPrimitives();
@@ -11091,7 +11092,7 @@ void CShaderAPIDx8::CommitUserClipPlanes( bool bUsingFixedFunction )
 		m_DynamicState.m_UserClipLastUpdatedUsingFixedFunction = bUsingFixedFunction;
 	}
 
-	D3DXMATRIX worldToProjectionInvTrans;
+	D3DXMATRIX worldToProjectionInvTrans, worldToViewInvTrans;
 #ifndef _DEBUG
 	if( m_DynamicState.m_UserClipPlaneChanged & m_DynamicState.m_UserClipPlaneEnabled & ((1 << g_pHardwareConfig->MaxUserClipPlanes()) - 1) )
 #endif
@@ -11121,6 +11122,8 @@ void CShaderAPIDx8::CommitUserClipPlanes( bool bUsingFixedFunction )
 			worldToProjectionInvTrans = GetUserClipTransform( ) * GetTransform( MATERIAL_PROJECTION );
 			D3DXMatrixInverse(&worldToProjectionInvTrans, NULL, &worldToProjectionInvTrans);
 			D3DXMatrixTranspose(&worldToProjectionInvTrans, &worldToProjectionInvTrans);
+			D3DXMatrixInverse( &worldToViewInvTrans, NULL, &GetUserClipTransform() );
+			D3DXMatrixTranspose( &worldToViewInvTrans, &worldToViewInvTrans );
 		}
 	}
 
@@ -11150,6 +11153,12 @@ void CShaderAPIDx8::CommitUserClipPlanes( bool bUsingFixedFunction )
 		if ( clipPlaneProj != m_DynamicState.m_UserClipPlaneProj[i] )
 		{
 			Dx9Device()->SetClipPlane( i, (float*)clipPlaneProj );
+			if ( !bUsingFixedFunction )
+			{
+				D3DXPLANE clipPlaneView;
+				D3DXPlaneTransform( &clipPlaneView, &m_DynamicState.m_UserClipPlaneWorld[i], &worldToViewInvTrans );
+				Dx9Device()->SetClipPlaneInView( i, (float*)clipPlaneView );
+			}
 			m_DynamicState.m_UserClipPlaneProj[i] = clipPlaneProj;
 		}
 	}

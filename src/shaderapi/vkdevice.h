@@ -585,6 +585,8 @@ public:
 	HRESULT LightEnable( DWORD index, BOOL bEnable );
 	HRESULT SetMaterial( const D3DMATERIAL9 *pMaterial );
 	HRESULT SetClipPlane( DWORD index, const float *pPlane );
+	// the same one as the view has it, until the next SetClipPlane
+	void SetClipPlaneInView( DWORD index, const float *pPlane );
 
 	HRESULT SetVertexShader( CVkShader *pShader );
 	HRESULT SetPixelShader( CVkShader *pShader );
@@ -625,7 +627,8 @@ public:
 		float psConstF[224][4];
 		int psConstI[16][4];
 		BOOL psConstB[16];
-		float clipPlanes[8][4];
+		float clipPlanes[8][4], clipPlanesInView[8][4];
+		uint32_t nClipPlanesInView;
 		D3DVIEWPORT9 viewport;
 		RECT scissor;
 	};
@@ -743,6 +746,8 @@ public:
 	void DrawPlants();
 	// atmospheres (vkair.cpp)
 	void SetAir( const GmxAir *pAir, int nQuality );
+	void SetUnderWater( bool bUnder ) { VK_LOCK(); m_bUnderWater = bUnder; }
+	void SetWaterFromUnder( bool bOn ) { VK_LOCK(); m_bWaterFromUnder = bOn; }
 	void SetSpace( const unsigned short *pSides, int nSize );
 	bool MakeUsualSpace();
 	void DrawAirSky( const float *pView, const float *pProjection, float flScale );
@@ -1138,6 +1143,8 @@ private:
 	uint32_t m_nLampView = 0;
 	bool m_bLamps = false, m_bLampViewSet = true, m_bLampsTried = false;
 	int m_nLampSampler = -1;
+	bool m_bUnderWater = false;					// what's drawn is in water: no air's haze goes on it, no sky or clouds behind it
+	bool m_bWaterFromUnder = false;				// it's water's surface, which clip plane 0 doesn't cut
 	AirImage_t m_LampShadowStill = {}, m_LampShadowMaps = {};	// of what stands still, and with what moves
 	VkPipeline m_LampShadowPipeline = VK_NULL_HANDLE;
 	VkPipelineLayout m_LampShadowLayout = VK_NULL_HANDLE;
@@ -1248,7 +1255,8 @@ private:
 	float m_PSConstF[224][4];
 	int m_PSConstI[16][4];
 	BOOL m_PSConstB[16];
-	float m_ClipPlanes[8][4];
+	float m_ClipPlanes[8][4], m_ClipPlanesInView[8][4] = {};
+	uint32_t m_nClipPlanesInView = 0;			// a bit each
 	float m_DepthRow[4] = {};		// DxsoState_t's depthRow
 	bool m_bDepthRow = false;
 	float m_flDepthNearer = 0.0f;

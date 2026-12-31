@@ -1233,8 +1233,21 @@ bool CVkDevice::PrepareDraw( D3DPRIMITIVETYPE type )
 			state->alphaTest[0] = rs[D3DRS_ALPHAFUNC];
 			state->alphaRef[0] = ( rs[D3DRS_ALPHAREF] & 0xFF ) / 255.0f;
 		}
-		state->clipMask[0] = rs[D3DRS_CLIPPLANEENABLE] & 0xFF;
+		// the view's height clip is the first one that's put on
+		const uint32_t clips = rs[D3DRS_CLIPPLANEENABLE] & ( m_bWaterFromUnder ? 0xFE : 0xFF );
+		state->clipMask[0] = clips;
 		memcpy( state->clipPlanes, m_ClipPlanes, sizeof( state->clipPlanes ) );
+		// in clip space how far a plane is from the eye is what's left of z and w, which is nothing any more at a million units
+		if ( clips && m_bDepthRow && !( clips & ~m_nClipPlanesInView ) )
+		{
+			state->clipMask[1] = 1;
+			for ( int k = 0; k < 8; k++ )
+			{
+				const float *view = m_ClipPlanesInView[k], x = view[0] / m_Projection[0], y = view[1] / m_Projection[1];
+				const float plane[4] = { x, y, view[3], view[2] * m_flViewAhead + x * m_Projection[2] + y * m_Projection[3] };
+				memcpy( state->clipPlanes[k], plane, sizeof( plane ) );
+			}
+		}
 		if ( bReversed )
 		{
 			state->depth[0] = 1.0f;

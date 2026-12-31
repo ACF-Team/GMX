@@ -4,6 +4,7 @@
 #include "gmx/client/draw_host.h"
 #include "gmx/client/game_files.h"
 #include "gmx/client/level_renderer.h"
+#include "gmx/client/render_thread.h"
 #include "gmx/client/sea_water_sites.h"
 #include "gmx/client/water.h"
 #include "gmx/engine/client_view_patch.h"
@@ -67,6 +68,7 @@ namespace gmx::client
 			// IMatRenderContext
 			int beginRender = 0;
 			int endRender = 0;
+			int clearBuffers = 0;
 			int fogMode = 0;
 			int fogStart = 0;
 			int fogEnd = 0;
@@ -91,6 +93,7 @@ namespace gmx::client
 			take(slots.mappingWidth, sites::MappingWidthSlot);
 			take(slots.beginRender, sites::BeginRenderSlot);
 			take(slots.endRender, sites::EndRenderSlot);
+			take(slots.clearBuffers, sites::ClearBuffersSlot);
 			take(slots.fogMode, sites::FogModeSlot);
 			take(slots.fogStart, sites::FogStartSlot);
 			take(slots.fogEnd, sites::FogEndSlot);
@@ -109,6 +112,8 @@ namespace gmx::client
 			std::map<std::string, WaterMaterial, std::less<>> known;
 			/// The view's water is one GMX draws, the engine only draws what it mirrors
 			bool onlyMirrored = false;
+			/// The last fog was for what's over the water, seen from in it
+			bool drewOver = false;
 			/// What the engine's told that water's material is
 			void* mirror = nullptr;
 		};
@@ -200,6 +205,11 @@ namespace gmx::client
 			if (!context)
 				return;
 			Virtual<void (*)(void*)>(context, slots.beginRender)(context);
+			// what was drawn for the surface to show is still there, and past the water's end nothing covers it. The clear colour
+			// is the fog's
+			if (!eyeAbove && state.drewOver && HostNow().ShaderApi())
+				Virtual<void (*)(void*, bool, bool, bool)>(context, slots.clearBuffers)(context, true, false, false);
+			state.drewOver = eyeAbove;
 			const auto* material = water ? &Seen(water->material, !eyeAbove) : nullptr;
 			if (material && material->fog.enabled && !(eyeAbove && state.onlyMirrored))
 			{
@@ -212,6 +222,8 @@ namespace gmx::client
 				Virtual<void (*)(void*, float)>(context, slots.fogStart)(context, material->fog.start);
 				Virtual<void (*)(void*, float)>(context, slots.fogEnd)(context, material->fog.end);
 				Virtual<void (*)(void*, float)>(context, slots.fogMaxDensity)(context, 1.0f);
+				if (auto* api = eyeAbove ? nullptr : HostNow().ShaderApi())
+					QueueOnRenderThread([api] { api->SetUnderWater(); });
 			}
 			else
 				Virtual<void (*)(void*, int)>(context, slots.fogMode)(context, FogNone);

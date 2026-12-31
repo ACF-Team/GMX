@@ -2966,10 +2966,44 @@ namespace gmx::client
 			return look && !look->material.empty() ? WorldMaterial(state, look->material) : water.material;
 		}
 
+		/// As SeaSeenFrom has it: at the water's height it's in it
+		bool UnderSurface(const State& state, const WaterMesh& water, const math::Vector3d& eye)
+		{
+			return eye.z <= SurfaceOf(state, water);
+		}
+
+		/// How much higher a surface is drawn that's this far over the eye. The near plane would cut a hole into it
+		double LiftOver(double over)
+		{
+			constexpr double Nearest = 16.0;
+			return HostNow().ShaderApi() ? std::max(Nearest - over, 0.0) : 0.0;
+		}
+
+		/// Water's surface isn't cut at its own height while one is there
+		class FromUnder
+		{
+		public:
+			explicit FromUnder(bool on) : api_(on ? HostNow().ShaderApi() : nullptr)
+			{
+				if (api_)
+					QueueOnRenderThread([api = api_] { api->SetWaterFromUnder(true); });
+			}
+			~FromUnder()
+			{
+				if (api_)
+					QueueOnRenderThread([api = api_] { api->SetWaterFromUnder(false); });
+			}
+			FromUnder(const FromUnder&) = delete;
+			FromUnder& operator=(const FromUnder&) = delete;
+
+		private:
+			IGmxShaderApi* api_;
+		};
+
 		/// Whether it's one DrawWater draws, for an eye over it
 		bool LeftToWater(State& state, const WaterMesh& water, const math::Vector3d& eye)
 		{
-			return !state.graphics->orthographic && !water.underside && eye.z >= SurfaceOf(state, water) && DrawsWater(MaterialOf(state, water));
+			return !state.graphics->orthographic && !water.underside && !UnderSurface(state, water, eye) && DrawsWater(MaterialOf(state, water));
 		}
 
 		/// The river an eye in the world is in
@@ -2985,9 +3019,12 @@ namespace gmx::client
 		void DrawRiversFromUnder(State& state, void* c, const math::Vector3d& frame, const math::Vector3d& eye)
 		{
 			constexpr double Around = 8192.0;
-			if (!state.level || !RiverOver(*state.level, eye))
+			const auto river = state.level ? RiverOver(*state.level, eye) : std::nullopt;
+			if (!river)
 				return;
 			const auto& level = *state.level;
+			const double lift = LiftOver(river->surface - eye.z);
+			const FromUnder uncut(true);
 			level.rivers.Near({{eye.x - Around, eye.y - Around, eye.z - Around}, {eye.x + Around, eye.y + Around, eye.z + Around}}, [&](const liquid::Surface& surface) {
 				auto& undersides = state.graphics->riverUndersides[&surface];
 				const auto& corner = surface.Corner();
@@ -3039,7 +3076,7 @@ namespace gmx::client
 						continue;
 					Virtual<void (*)(void*, void*, void*)>(c, layout.bindSlot)(c, underside.material, nullptr);
 					Virtual<void (*)(void*)>(c, layout.pushMatrixSlot)(c);
-					Virtual<void (*)(void*, float, float, float)>(c, layout.translateSlot)(c, static_cast<float>(offset.x), static_cast<float>(offset.y), static_cast<float>(offset.z + level.RiseOf(underside.body)));
+					Virtual<void (*)(void*, float, float, float)>(c, layout.translateSlot)(c, static_cast<float>(offset.x), static_cast<float>(offset.y), static_cast<float>(offset.z + level.RiseOf(underside.body) + lift));
 					Virtual<void (*)(void*, int, int)>(underside.mesh, DrawSlot)(underside.mesh, -1, 0);
 					Virtual<void (*)(void*)>(c, layout.popMatrixSlot)(c);
 				}
@@ -3062,7 +3099,7 @@ namespace gmx::client
 						continue;
 					if (!LeftToWater(state, water, eye))
 					{
-						all = all && water.underside != (eye.z < SurfaceOf(state, water));
+						all = all && water.underside != UnderSurface(state, water, eye);
 						continue;
 					}
 					const auto* look = state.level ? LookOf(*state.level, water.body) : nullptr;
@@ -3097,12 +3134,14 @@ namespace gmx::client
 				auto offset = node.corner - frame;
 				for (const auto& water : node.waters)
 				{
-					if (Gone(state, water) || water.underside != (eye.z < SurfaceOf(state, water)) || LeftToWater(state, water, eye))
+					if (Gone(state, water) || water.underside != UnderSurface(state, water, eye) || LeftToWater(state, water, eye))
 						continue;
+					const FromUnder uncut(water.underside);
+					const double lift = water.underside ? LiftOver(SurfaceOf(state, water) - eye.z) : 0.0;
 					Virtual<void (*)(void*, void*, void*)>(c, layout.bindSlot)(c, water.material, nullptr);
 					Virtual<void (*)(void*)>(c, layout.pushMatrixSlot)(c);
 					Virtual<void (*)(void*, float, float, float)>(c, layout.translateSlot)(c, static_cast<float>(offset.x), static_cast<float>(offset.y),
-						static_cast<float>(offset.z + SurfaceOf(state, water) - water.surface));
+						static_cast<float>(offset.z + SurfaceOf(state, water) - water.surface + lift));
 					Virtual<void (*)(void*, int, int)>(water.mesh, DrawSlot)(water.mesh, -1, 0);
 					Virtual<void (*)(void*)>(c, layout.popMatrixSlot)(c);
 				}

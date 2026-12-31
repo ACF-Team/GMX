@@ -74,7 +74,7 @@ float4 tex2D( Sampler2DShadow s, float2 t ) { return s.SampleCmp( t, 0 ).xxxx; }
 	int4 dx9_fogMode;			// x: 0 off, 1 vertex fog, 2 table fog; y: table D3DFOGMODE; z: table uses w
 	int4 dx9_alphaTest;			// x: D3DCMPFUNC or 0 when off
 	float4 dx9_alphaRef;
-	int4 dx9_clipMask;
+	int4 dx9_clipMask;			// x: the ones that are on, y: 1 when they take x, y, 1 and w in place of a position
 	float4 dx9_clipPlanes[8];
 	float4 dx9_depth;			// x: 1 where depth is reversed, y: 1 with dx9_depthRow, z: share nearer, w: depth nearer
 	float4 dx9_depthRow;		// the projection's z from w: a, b, and reversed: 1 - a, -b
@@ -239,7 +239,7 @@ float4 dx9_position( float4 pos, out float clip[8] )
 {
 	pos = dx9_bent( pos );
 	for ( int k = 0; k < 8; k++ )
-		clip[k] = ( dx9_clipMask.x & ( 1 << k ) ) != 0 ? dot( pos, dx9_clipPlanes[k] ) : 1.0;
+		clip[k] = ( dx9_clipMask.x & ( 1 << k ) ) != 0 ? dot( dx9_clipMask.y != 0 ? float4( pos.xy, 1.0, pos.w ) : pos, dx9_clipPlanes[k] ) : 1.0;
 	pos.xy += dx9_halfPixel.xy * pos.w;
 	if ( dx9_depth.x != 0.0 )
 		pos.z = dx9_reverse( pos );

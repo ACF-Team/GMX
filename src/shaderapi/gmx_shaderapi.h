@@ -710,4 +710,11 @@ public:
 	virtual float ViewDistance() = 0;
 	// gmx_mesh_detail
 	virtual float MeshDetail() = 0;
+
+	// Render thread, in order with the drawing: what's drawn is in water. No air's haze goes on it, and there's no sky or clouds behind
+	// it, until the fog's mode is set again
+	virtual void SetUnderWater() = 0;
+	// Render thread, in order with the drawing: whether what's drawn is water's surface from in it. The view is cut at the water's
+	// height, its surface isn't
+	virtual void SetWaterFromUnder( bool on ) = 0;
 };

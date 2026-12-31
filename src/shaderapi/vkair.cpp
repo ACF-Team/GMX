@@ -821,7 +821,7 @@ void CVkDevice::BendForDraw( DxsoState_t &state )
 
 bool CVkDevice::AirForDraw( DxsoState_t &state )
 {
-	if ( !m_bAir || !m_pPixelShader || !m_pRenderTargets[0] || m_pPixelShader->OwnAir() == 1 || m_pVertexShader->OwnAir() || IsGmxCascadeTarget() ||
+	if ( !m_bAir || m_bUnderWater || !m_pPixelShader || !m_pRenderTargets[0] || m_pPixelShader->OwnAir() == 1 || m_pVertexShader->OwnAir() || IsGmxCascadeTarget() ||
 		!m_Viewport.Width || !m_Viewport.Height || m_pRenderTargets[0]->Texture()->Format() == VKFMT_NULL || !AirView() || !m_pAirView->seen )
 		return false;
 	const DWORD *rs = m_RenderStates;
@@ -971,7 +971,7 @@ void CVkDevice::DrawAirSky( const float *pView, const float *pProjection, float 
 	// the shader API only has a view's once something's drawn with a material
 	SetDepthProjection( pProjection );
 	SetAirView( pView );
-	if ( !m_bAir || !m_pRenderTargets[0] || !AirView() )
+	if ( !m_bAir || m_bUnderWater || !m_pRenderTargets[0] || !AirView() )
 		return;
 	const DWORD srgb = m_RenderStates[D3DRS_SRGBWRITEENABLE];
 	const VkFormatInfo_t *pInfo = m_pRenderTargets[0]->Texture()->Info();

@@ -1087,6 +1087,18 @@ public:
 		return gmx_mesh_detail.GetFloat();
 	}
 
+	void SetUnderWater() override
+	{
+		if ( Drawing() )
+			s_pDevice->SetUnderWater( true );
+	}
+
+	void SetWaterFromUnder( bool on ) override
+	{
+		if ( Drawing() )
+			s_pDevice->SetWaterFromUnder( on );
+	}
+
 	void StartQuality() override;
 	bool QualityPicked( const char *setting, float *value ) override;
 

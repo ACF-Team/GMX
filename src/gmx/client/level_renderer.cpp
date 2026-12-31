@@ -729,6 +729,8 @@ namespace gmx::client
 			std::vector<GlowShown> glowShown;
 			/// ViewZoom of the view being drawn, the last one's for its sun shadows
 			double zoom = 1.0;
+			/// gmx_mesh_detail: what goes by distance counts as that many times nearer
+			double detail = 1.0;
 			/// The view being drawn has no perspective, and its eye is moved back for that (client/level_view.h)
 			bool orthographic = false;
 			/// By far node: its strips, then its cells in full
@@ -3960,7 +3962,7 @@ namespace gmx::client
 				}
 			};
 			ground.watered.clear();
-			const double splitAt = GroundSplit * state.graphics->zoom;
+			const double splitAt = GroundSplit * state.graphics->zoom * state.graphics->detail;
 			const auto bend = reflection ? std::nullopt : CurrentLandBend();
 			std::vector<std::int32_t> stack(ground.roots.begin(), ground.roots.end());
 			while (!stack.empty())
@@ -4066,7 +4068,7 @@ namespace gmx::client
 				return true;
 			};
 			std::vector<SeaArea> areas;
-			const double splitAt = GroundSplit * state.graphics->zoom;
+			const double splitAt = GroundSplit * state.graphics->zoom * state.graphics->detail;
 			std::vector<std::int32_t> stack(ground.roots.begin(), ground.roots.end());
 			while (!stack.empty())
 			{
@@ -4424,7 +4426,7 @@ namespace gmx::client
 			// whether all of the node's is there
 			auto cut = [&](auto&& self, std::uint32_t n) -> bool {
 				const auto& node = graphics.sweepFar[n];
-				const double distance = BoxDistance(graphics.eye, node.bounds);
+				const double distance = BoxDistance(graphics.eye, node.bounds) / graphics.detail;
 				if (node.level == 0)
 					return distance <= SweepReach ? takeWhole(n) || takeFar(n) : takeFar(n) || takeWhole(n);
 				if (distance > SweepReach * static_cast<double>(1 << node.level) && takeFar(n))
@@ -4612,6 +4614,7 @@ namespace gmx::client
 				}
 				else if (seen)
 					distance /= graphics.zoom;
+				distance /= graphics.detail;
 				if (node.level == 0 && distance <= SweepReach)
 				{
 					bool plain = graphics.worldMeshes && distance > SweepFullReach;
@@ -4979,7 +4982,7 @@ namespace gmx::client
 			view.toClip = *toClip;
 			if (!shadow)
 				graphics.plantPixels = PlantPixels(*toClip, graphics.orthographic);
-			view.pixels = graphics.plantPixels;
+			view.pixels = static_cast<float>(graphics.plantPixels * graphics.detail);
 			view.zoom = shadow ? 1.0 : graphics.zoom;
 			view.shadow = shadow;
 			view.hides = !shadow && !graphics.orthographic;
@@ -5333,7 +5336,7 @@ namespace gmx::client
 				// only the LOD nodes the view drew. The others sit a little off the surface, and lit patches of them show
 				// through it
 				if (!state.graphics->lod.empty())
-					DrawLod(*state.level, *state.graphics, eye, LodScale() * state.graphics->zoom, within, draw);
+					DrawLod(*state.level, *state.graphics, eye, LodScale() * state.graphics->zoom * state.graphics->detail, within, draw);
 				else
 				{
 					for (const auto& drawn : state.graphics->drawn)
@@ -5403,6 +5406,7 @@ namespace gmx::client
 		if (!state.graphics || !toClip)
 			return;
 		state.graphics->zoom = ViewZoom();
+		state.graphics->detail = HostNow().MeshDetail();
 		state.graphics->orthographic = orthographic;
 		state.graphics->plantPixels = PlantPixels(*toClip, orthographic);
 	}
@@ -5429,6 +5433,7 @@ namespace gmx::client
 		if (!sunEye)
 		{
 			state.graphics->zoom = ViewZoom();
+			state.graphics->detail = HostNow().MeshDetail();
 			state.graphics->orthographic = orthographic;
 		}
 		if (!(flags & (ReflectionPass | RefractionPass)) && !sunEye)
@@ -5536,7 +5541,7 @@ namespace gmx::client
 					}
 				};
 				if (meshes && !state.graphics->lod.empty())
-					DrawLod(*state.level, *state.graphics, eye, LodScale() * state.graphics->zoom * (waterView ? WaterLodScale : depthOnly ? DepthLodScale : 1.0), visible,
+					DrawLod(*state.level, *state.graphics, eye, LodScale() * state.graphics->zoom * state.graphics->detail * (waterView ? WaterLodScale : depthOnly ? DepthLodScale : 1.0), visible,
 							drawSeen);
 				else if (meshes)
 				{

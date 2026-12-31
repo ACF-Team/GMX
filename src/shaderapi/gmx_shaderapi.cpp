@@ -775,6 +775,8 @@ static ConVar gmx_water_shaders( "gmx_water_shaders", "1", FCVAR_ARCHIVE, "Water
 
 static ConVar gmx_view_distance( "gmx_view_distance", "0", FCVAR_ARCHIVE, "How far GMX maps are drawn, in km. 0 for all of it", true, 0.0f, false, 0.0f );
 
+static ConVar gmx_mesh_detail( "gmx_mesh_detail", "1", FCVAR_ARCHIVE, "How far off the detail of a GMX map's ground, meshes and plants goes, times the usual", true, 0.25f, true, 4.0f );
+
 // -1 until StartQuality, on a PC that never had it
 static ConVar gmx_automatic_quality( "gmx_automatic_quality", "-1", FCVAR_ARCHIVE, "Pick GMX's quality settings for this PC", true, -1.0f, true, 1.0f );
 
@@ -1068,6 +1070,11 @@ public:
 	float ViewDistance() override
 	{
 		return GmxViewEnd();
+	}
+
+	float MeshDetail() override
+	{
+		return gmx_mesh_detail.GetFloat();
 	}
 
 	void StartQuality() override;

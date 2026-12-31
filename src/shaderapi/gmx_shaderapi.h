@@ -705,4 +705,6 @@ public:
 	virtual bool Card( char *name, int nameSize, long long *memory ) = 0;
 	// gmx_view_distance in units: how far a map is drawn, 0 for all of it
 	virtual float ViewDistance() = 0;
+	// gmx_mesh_detail
+	virtual float MeshDetail() = 0;
 };

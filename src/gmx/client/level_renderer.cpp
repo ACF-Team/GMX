@@ -743,6 +743,8 @@ namespace gmx::client
 			bool orthographic = false;
 			/// By far node: its strips, then its cells in full
 			std::vector<SweepDraws> sweeps;
+			/// How much room WorldDraws makes by material, from the last view
+			std::vector<std::size_t> worldDrawCounts;
 			std::vector<SweepFarNode> sweepFar;
 			std::vector<std::int32_t> sweepFarRoots;
 			/// Cells asked for this frame, without meshes, and the vertices of those with
@@ -4265,6 +4267,7 @@ namespace gmx::client
 				return true;
 			};
 			std::vector<SeaArea> areas;
+			areas.reserve(512);
 			const double splitAt = GroundSplit * state.graphics->zoom * state.graphics->detail;
 			std::vector<std::int32_t> stack(ground.roots.begin(), ground.roots.end());
 			while (!stack.empty())
@@ -4300,13 +4303,20 @@ namespace gmx::client
 			if (areas.size() <= SeaAreasKept)
 				return areas;
 			// a grid of SeaAreasKept squares over them, by surface height
-			std::map<double, std::vector<SeaArea>> bySurface;
-			for (const auto& area : areas)
-				bySurface[area.surface].push_back(area);
+			std::ranges::stable_sort(areas, {}, &SeaArea::surface);
+			std::vector<std::span<const SeaArea>> bySurface;
+			for (std::size_t i = 0, first = 0; i < areas.size(); ++i)
+			{
+				if (i + 1 < areas.size() && areas[i + 1].surface == areas[i].surface)
+					continue;
+				bySurface.emplace_back(areas.data() + first, i + 1 - first);
+				first = i + 1;
+			}
 			std::vector<SeaArea> merged;
 			const int cells = static_cast<int>(std::sqrt(static_cast<double>(SeaAreasKept) / static_cast<double>(bySurface.size())));
-			for (const auto& [surface, list] : bySurface)
+			for (const auto list : bySurface)
 			{
+				const double surface = list.front().surface;
 				SeaArea all{1e300, 1e300, -1e300, -1e300, surface};
 				for (const auto& area : list)
 					all = {std::min(all.x0, area.x0), std::min(all.y0, area.y0), std::max(all.x1, area.x1), std::max(all.y1, area.y1), surface};
@@ -5242,7 +5252,11 @@ namespace gmx::client
 						continue;
 					if (part.material >= byMaterial_.size())
 						byMaterial_.resize(part.material + 1);
-					auto& draw = add(byMaterial_[part.material], part.first, part.count);
+					auto& list = byMaterial_[part.material];
+					auto& lengths = state_.graphics->worldDrawCounts;
+					if (list.capacity() == 0 && part.material < lengths.size())
+						list.reserve(lengths[part.material]);
+					auto& draw = add(list, part.first, part.count);
 					if (cell.mesh.pieces)
 					{
 						draw.pieces = cell.mesh.pieces + part.firstPiece * sizeof(GmxWorldPiece);
@@ -5269,8 +5283,12 @@ namespace gmx::client
 					std::size_t material, first, count;
 				};
 				std::vector<Batch> batches;
+				// about as many the next time
+				auto& lengths = state_.graphics->worldDrawCounts;
+				lengths.resize(std::max(lengths.size(), byMaterial_.size()));
 				for (std::size_t m = 0; m < byMaterial_.size(); ++m)
 				{
+					lengths[m] = byMaterial_[m].size() + byMaterial_[m].size() / 8;
 					auto& list = byMaterial_[m];
 					if (list.empty())
 						continue;

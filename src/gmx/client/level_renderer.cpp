@@ -3376,6 +3376,7 @@ namespace gmx::client
 			out.windows[0] = look.mask.windows[0];
 			out.windows[1] = look.mask.windows[1];
 			out.windows[2] = look.numbered ? 1.0f : 0.0f;
+			out.windows[3] = look.keys.light > 0.0f ? HostNow().GlowLight() : 0.0f;
 			static_assert(world::GlowSquares == sizeof(out.alphas));
 			out.squares[0] = static_cast<float>(look.mask.squares[0]);
 			out.squares[1] = static_cast<float>(look.mask.squares[1]);
@@ -3394,6 +3395,7 @@ namespace gmx::client
 				const float bright = keys.brightness * keys.farShare * GlowAmount(*looks[k]);
 				for (std::size_t i = 0; i < 3; ++i)
 					out.farGlow[k][i] = looks[k]->mask.mean[i] * keys.tint[i] * bright;
+				out.farGlow[k][3] = keys.light > 0.0f ? HostNow().GlowLight() : 0.0f;
 			}
 			return out;
 		}

@@ -455,6 +455,8 @@ float4 main( PS_INPUT i ) : SV_Target
 	float3 ownLight = GmxSunLight( i.worldPos_projPosZ.xyz, worldSpaceNormal, g_EyePos );
 	if ( GMX_LAMPS != 0 )
 		ownLight += GmxLampLight( i.worldPos_projPosZ.xyz, worldSpaceNormal, i.worldPos_projPosZ.w );
+	if ( GMX_GLOW != 0 && SEAMLESS == 0 )
+		ownLight += GmxGlowAround( i.baseTexCoord.xy, i.vertexColor.a, g_EyePos - i.worldPos_projPosZ.xyz );
 	diffuseLighting += ownLight * g_TintValuesAndLightmapScale.rgb * gmx_sunColour.w;
 
 	float3 diffuseComponent = albedo.xyz * diffuseLighting;

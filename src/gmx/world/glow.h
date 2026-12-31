@@ -19,7 +19,8 @@
 //	"$gmx_glow"           how bright, 1 (the default) for the mask's own colours. More is brighter
 //	"$gmx_glowfar"        how much of that is left once a building's too far off for windows and only a box: 1 (the default) for
 //	                      as much light as its windows gave, 0 for none
-//	"$gmx_glowlight"      how far its light reaches, in units. 0 (the default) for one that gives off none
+//	"$gmx_glowlight"      how far its light reaches, in units. 0 (the default) for one that gives off none. With any the wall round
+//	                      its lit windows gets some too
 //	"$gmx_glowamount"     how many of its windows are lit, 0 to 1 (the default). Read as it's drawn: a material proxy or
 //	                      Lua can change it
 // The mask's mips have to be made in linear light, or it's darker from afar than from near.

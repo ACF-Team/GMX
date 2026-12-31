@@ -717,6 +717,7 @@ public:
 
 	// Level of anisotropic filtering
 	virtual void SetAnisotropicLevel( int nAnisotropyLevel );
+	int m_nAnisotropyAsked = 1;
 
 	virtual void	SyncToken( const char *pToken );
 
@@ -3536,10 +3537,10 @@ void CShaderAPIDx8::ResetRenderState( bool bFullReset )
 	}
 	SetRenderState( D3DRS_MULTISAMPLEANTIALIAS, bAntialiasing );
 	
-	// Anisotropic filtering is disabled by default
+	// Off until the material system asks for more, which it does only once
 	if ( bFullReset )
 	{
-		SetAnisotropicLevel( 1 );
+		SetAnisotropicLevel( m_nAnisotropyAsked );
 	}
 	
 	int i;
@@ -8418,6 +8419,7 @@ void CShaderAPIDx8::SetAnisotropicLevel( int nAnisotropyLevel )
 	//       anisotropic can be set per-texture to force it on! This will also avoid
 	//       a possible infinite loop that existed before.
 	g_pShaderUtil->NoteAnisotropicLevel( nAnisotropyLevel );
+	m_nAnisotropyAsked = nAnisotropyLevel;
 
 	// Never set this to 1. In the case we want it set to 1, we will use this to override
 	//   aniso per-texture, so set it to something reasonable

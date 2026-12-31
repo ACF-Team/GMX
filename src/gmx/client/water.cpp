@@ -418,10 +418,15 @@ namespace gmx::client
 			out.height = static_cast<float>(piece.surface - frame.z);
 			out.look = lookOf(piece.material, piece.color);
 		}
-		auto runs = water.runs;
-		std::ranges::stable_sort(runs, {}, [](const WaterRun& run) { return std::pair(run.order, run.material); });
-		for (const auto& run : runs)
+		std::vector<const WaterRun*> runs;
+		runs.reserve(water.runs.size());
+		for (const auto& run : water.runs)
+			runs.push_back(&run);
+		std::ranges::stable_sort(runs, {}, [](const WaterRun* run) { return std::pair(run->order, run->material); });
+		drawn.draws.reserve(runs.size());
+		for (const auto* each : runs)
 		{
+			const auto& run = *each;
 			const auto from = (run.corner - frame).ToFloat();
 			drawn.draws.push_back({run.mesh.block, run.mesh.vertexOffset, run.mesh.firstIndex + run.first, run.count, run.mesh.wide, run.falls, {from.x, from.y, from.z}, static_cast<float>(run.otherRise), static_cast<float>(run.flow), lookOf(run.material, run.color)});
 		}

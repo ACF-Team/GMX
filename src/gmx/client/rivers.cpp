@@ -15,6 +15,8 @@ namespace gmx::client
 	{
 		/// From here on they're drawn with less in them
 		constexpr double FarFrom = 32768.0;
+		/// How wide the land of a Group is
+		constexpr double GroupSize = 262144.0;
 		/// Source's gravity, in units a second a second
 		constexpr double Gravity = 600.0;
 		constexpr int FallParts = 12, FallAcross = 8;
@@ -167,6 +169,18 @@ namespace gmx::client
 			rivers->squares_.push_back({{corner[0], corner[1], corner[2]}, {{bounds.min[0], bounds.min[1], bounds.min[2]}, {bounds.max[0], bounds.max[1], bounds.max[2]}},
 				Make(api, *level, *surface, surface->Made(), seam), Make(api, *level, *surface, surface->far, seam), seam});
 		}
+		std::map<std::pair<double, double>, std::size_t> groupAt;
+		for (std::uint32_t i = 0; i < rivers->squares_.size(); ++i)
+		{
+			const auto& bounds = rivers->squares_[i].bounds;
+			const auto [at, made] = groupAt.try_emplace({std::floor(bounds.min.x / GroupSize), std::floor(bounds.min.y / GroupSize)}, rivers->groups_.size());
+			if (made)
+				rivers->groups_.push_back({bounds, {}});
+			auto& group = rivers->groups_[at->second];
+			group.bounds = {{std::min(group.bounds.min.x, bounds.min.x), std::min(group.bounds.min.y, bounds.min.y), std::min(group.bounds.min.z, bounds.min.z)},
+				{std::max(group.bounds.max.x, bounds.max.x), std::max(group.bounds.max.y, bounds.max.y), std::max(group.bounds.max.z, bounds.max.z)}};
+			group.squares.push_back(i);
+		}
 		return rivers;
 	}
 
@@ -190,8 +204,17 @@ namespace gmx::client
 	void Rivers::Pick(const math::Vector3d& eye, const std::function<bool(const partition::Bounds&)>& visible, const std::function<void*(std::uint32_t, std::uint32_t)>& material,
 		std::vector<WaterRun>& picked) const
 	{
-		for (const auto& square : squares_)
+		std::vector<std::uint32_t> seen;
+		for (const auto& group : groups_)
 		{
+			if (visible(group.bounds))
+				seen.insert(seen.end(), group.squares.begin(), group.squares.end());
+		}
+		// what's drawn over what goes by their order
+		std::ranges::sort(seen);
+		for (const auto index : seen)
+		{
+			const auto& square = squares_[index];
 			if (!visible(square.bounds))
 				continue;
 			const auto& mesh = partition::DistanceTo(square.bounds, eye) > FarFrom ? square.far : square.near;

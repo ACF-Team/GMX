@@ -2,6 +2,7 @@
 // the main menu is up (gmx/client/vgui_status.h)
 
 #include "vgui/gmx_vgui.h"
+#include "vgui/quality.h"
 #include "vgui/renderer_text.h"
 #include "vgui/sdk_globals.h"
 #include "vgui/status.h"
@@ -85,5 +86,6 @@ extern "C" __declspec(dllexport) int GmxVguiInstall(const GmxVguiHost* from)
 		return 0;
 	}
 	Guarded("the video options' Vulkan rows", &InstallRendererText);
+	Guarded("the quality settings", &InstallQuality);
 	return Guarded("the loading dialog's row", &InstallStatus) ? 1 : 0;
 }

@@ -695,4 +695,12 @@ public:
 	// Main thread: an IMaterial of the IMaterialSystem's from a .vmt's text, with a reference that's the caller's. Null when
 	// it can't be read
 	virtual void *MakeMaterial( void *materials, const char *name, const char *text ) = 0;
+
+	// Main thread, once the game has read its config: the quality settings are this PC's from here on while
+	// gmx_automatic_quality is on
+	virtual void StartQuality() = 0;
+	// What gmx_automatic_quality picks for a setting. False for one it leaves alone
+	virtual bool QualityPicked( const char *setting, float *value ) = 0;
+	// The card's name, and its own memory in bytes or 0 for a processor's
+	virtual bool Card( char *name, int nameSize, long long *memory ) = 0;
 };

@@ -52,6 +52,18 @@ namespace gmx::client
 			return api && api->VulkanVersions(installed, card) ? 1 : 0;
 		}
 
+		int Card(char* name, int size, long long* memory)
+		{
+			auto* api = platform::ShaderApi();
+			return api && api->Card(name, size, memory) ? 1 : 0;
+		}
+
+		int Picked(const char* setting, float* value)
+		{
+			auto* api = platform::ShaderApi();
+			return api && api->QualityPicked(setting, value) ? 1 : 0;
+		}
+
 		const GmxVguiHost host{
 			.version = GMX_VGUI_VERSION,
 			.server = &Server,
@@ -59,6 +71,8 @@ namespace gmx::client
 			.network = NetworkVersion,
 			.log = &Say,
 			.vulkan = &Vulkan,
+			.card = &Card,
+			.picked = &Picked,
 		};
 	}
 
@@ -68,6 +82,8 @@ namespace gmx::client
 		if (tried)
 			return;
 		tried = true;
+		if (auto* api = platform::ShaderApi())
+			api->StartQuality();
 		auto path = platform::ThisModulePath().replace_filename("gmx_vgui.dll");
 		auto* module = LoadLibraryW(path.c_str());
 		if (!module)

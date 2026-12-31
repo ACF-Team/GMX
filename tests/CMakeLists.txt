@@ -53,6 +53,8 @@ add_executable(gmx_tests
 	vphysics/fast_impact_tests.cpp
 	vphysics/placement_cells_tests.cpp
 	vphysics/speedup_tests.cpp
+	shaderapi/quality_tests.cpp
+	${PROJECT_SOURCE_DIR}/src/shaderapi/quality.cpp
 	shaderapi/refresh_rate_tests.cpp
 	shaderapi/water_places_tests.cpp
 	${PROJECT_SOURCE_DIR}/src/shaderapi/waterplaces.cpp

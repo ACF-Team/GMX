@@ -387,6 +387,7 @@ endif()
 if(WIN32)
 	add_library(gmx_vgui SHARED
 		vgui/main.cpp
+		vgui/quality.cpp
 		vgui/renderer_text.cpp
 		vgui/status.cpp
 		vgui/sdk_globals.cpp

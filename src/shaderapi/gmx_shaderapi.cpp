@@ -7,6 +7,7 @@
 #include "gmx_shaderapi.h"
 #include "vkdevice.h"
 #include "vkwatershader.h"
+#include "quality.h"
 #include "hardwareconfig.h"
 #include "vk_mem_alloc.h"
 
@@ -757,7 +758,7 @@ static ConVar gmx_glow_amount( "gmx_glow_amount", "1", 0, "How many of the windo
 
 static ConVar gmx_glow_light( "gmx_glow_light", "1", 0, "How bright the light of windows is on what's in front of them on GMX maps, 0 for none", true, 0.0f, true, 16.0f );
 
-static ConVar gmx_lamp_shadows( "gmx_lamp_shadows", "8", 0, "How many of the nearest lamps on GMX maps throw shadows, 0 for none", true, 0.0f, true, (float)GMX_LAMP_SHADOWS );
+static ConVar gmx_lamp_shadows( "gmx_lamp_shadows", "8", FCVAR_ARCHIVE, "How many of the nearest lamps on GMX maps throw shadows, 0 for none", true, 0.0f, true, (float)GMX_LAMP_SHADOWS );
 
 static ConVar gmx_lamp_heads( "gmx_lamp_heads", "1", 0, "Draw the lamps of far lights on GMX maps" );
 
@@ -771,6 +772,9 @@ static ConVar gmx_sky_quality( "gmx_sky_quality", "2", FCVAR_ARCHIVE, "Atmospher
 static ConVar gmx_water_quality( "gmx_water_quality", "2", FCVAR_ARCHIVE, "Water on GMX maps: 0 the game's own, 1 mirrors the sky, 2 mirrors what's on the screen", true, 0.0f, true, 2.0f );
 
 static ConVar gmx_water_shaders( "gmx_water_shaders", "1", FCVAR_ARCHIVE, "Water can have a map's or an addon's own shader", true, 0.0f, true, 1.0f );
+
+// -1 until StartQuality, on a PC that never had it
+static ConVar gmx_automatic_quality( "gmx_automatic_quality", "-1", FCVAR_ARCHIVE, "Pick GMX's quality settings for this PC", true, -1.0f, true, 1.0f );
 
 static ConVar gmx_narrow_reflections( "gmx_narrow_reflections", "1", 0, "Only draw the part of a reflection the water shows" );
 
@@ -789,6 +793,28 @@ void GmxReflectionUsed()
 static bool Drawing()
 {
 	return s_pDevice && !s_pDevice->IsLost();
+}
+
+// The card's own, 0 when it's a processor's
+static long long CardMemory()
+{
+	if ( s_pDevice->Props().deviceType != VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU )
+		return 0;
+	const VkPhysicalDeviceMemoryProperties *pMemory = nullptr;
+	vmaGetMemoryProperties( s_pDevice->Allocator(), &pMemory );
+	VkDeviceSize nMost = 0;
+	for ( uint32_t i = 0; i < pMemory->memoryHeapCount; i++ )
+	{
+		if ( pMemory->memoryHeaps[i].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT )
+			nMost = MAX( nMost, pMemory->memoryHeaps[i].size );
+	}
+	return (long long)nMost;
+}
+
+static QualityCard_t ThisCard()
+{
+	const long long nMemory = CardMemory();
+	return QualityCard( nMemory, nMemory == 0 );
 }
 
 class CGmxShaderApi : public IGmxShaderApi
@@ -1032,6 +1058,18 @@ public:
 		return gmx_water_quality.GetInt();
 	}
 
+	void StartQuality() override;
+	bool QualityPicked( const char *setting, float *value ) override;
+
+	bool Card( char *name, int nameSize, long long *memory ) override
+	{
+		if ( !Drawing() )
+			return false;
+		V_strncpy( name, s_pDevice->Props().deviceName, nameSize );
+		*memory = CardMemory();
+		return true;
+	}
+
 	bool WaterShaders() override
 	{
 		return gmx_water_shaders.GetBool();
@@ -1233,6 +1271,79 @@ public:
 		return count;
 	}
 };
+
+static bool s_bPicking = false;
+
+static void PickQuality()
+{
+	int nCount;
+	const QualityPick_t *pPicks = QualityPicks( nCount );
+	const QualityCard_t card = ThisCard();
+	s_bPicking = true;
+	for ( int i = 0; i < nCount; i++ )
+	{
+		ConVar *pSetting = g_pCVar->FindVar( pPicks[i].pSetting );
+		if ( !pSetting )
+			continue;
+		// a float is saved as 2.000000
+		const float flPick = pPicks[i].flValues[card];
+		if ( flPick == (int)flPick )
+			pSetting->SetValue( (int)flPick );
+		else
+			pSetting->SetValue( flPick );
+	}
+	s_bPicking = false;
+}
+
+// someone set one in the console
+static void QualityChanged( IConVar *pSetting, const char *, float )
+{
+	if ( s_bPicking || gmx_automatic_quality.GetInt() != 1 || !Drawing() )
+		return;
+	const QualityPick_t *pPick = QualityPickFor( pSetting->GetName() );
+	if ( pPick && ConVarRef( pSetting ).GetFloat() != pPick->flValues[ThisCard()] )
+		gmx_automatic_quality.SetValue( 0 );
+}
+
+static void AutomaticQualityChanged( IConVar *, const char *, float )
+{
+	if ( gmx_automatic_quality.GetInt() == 1 && Drawing() )
+		PickQuality();
+}
+
+bool CGmxShaderApi::QualityPicked( const char *setting, float *value )
+{
+	const QualityPick_t *pPick = QualityPickFor( setting );
+	if ( !pPick || !Drawing() )
+		return false;
+	*value = pPick->flValues[ThisCard()];
+	return true;
+}
+
+void CGmxShaderApi::StartQuality()
+{
+	static bool s_bStarted = false;
+	if ( s_bStarted || !Drawing() )
+		return;
+	s_bStarted = true;
+
+	int nCount;
+	const QualityPick_t *pPicks = QualityPicks( nCount );
+	bool bOwn = false;
+	for ( int i = 0; i < nCount; i++ )
+	{
+		if ( ConVar *pSetting = g_pCVar->FindVar( pPicks[i].pSetting ) )
+		{
+			bOwn |= pSetting->GetFloat() != V_atof( pSetting->GetDefault() );
+			pSetting->InstallChangeCallback( QualityChanged );
+		}
+	}
+	// what a player had already chosen stays
+	if ( gmx_automatic_quality.GetInt() < 0 )
+		gmx_automatic_quality.SetValue( bOwn ? 0 : 1 );
+	gmx_automatic_quality.InstallChangeCallback( AutomaticQualityChanged );
+	AutomaticQualityChanged( nullptr, nullptr, 0.0f );
+}
 
 static_assert( sizeof( GmxSunConstants ) == sizeof( GmxSun_t ), "GmxSunConstants is GmxSun_t" );
 

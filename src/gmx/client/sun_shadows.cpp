@@ -283,6 +283,8 @@ namespace gmx::client
 			constants.colour[3] = hdr == 1 ? 1.0f / 16.0f : hdr == 2 ? 1.0f : static_cast<float>(1.0 / std::pow(2.0, 2.2));
 			constants.mode[0] = state.debugMode;
 			constants.mode[1] = level.world.lighting == gmxmap::Realtime ? 1.0f : 0.0f;
+			// there's one map of them, the other views' leaves are in their cascades
+			constants.mode[3] = state.id == 0 ? 1.0f : 0.0f;
 			return constants;
 		}
 

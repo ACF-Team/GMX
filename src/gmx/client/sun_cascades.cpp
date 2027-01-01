@@ -90,7 +90,9 @@ namespace gmx::client
 			const auto& last = before[static_cast<std::size_t>(c)];
 			const auto corner = last ? last->origin + last->forward * (SunCasterReach + last->extent) : math::Vector3d{};
 			double across = math::Dot(middle - corner, right), along = math::Dot(middle - corner, up);
-			middle += right * (std::floor(across / texel) * texel - across) + up * (std::floor(along / texel) * texel - along);
+			// as many as the leaves' map has in one of its own
+			const double step = std::max(2.0, resolution / 1024.0) * texel;
+			middle += right * (std::floor(across / step) * step - across) + up * (std::floor(along / step) * step - along);
 			auto& cascade = cascades[static_cast<std::size_t>(c)];
 			cascade.forward = sun;
 			cascade.right = right;

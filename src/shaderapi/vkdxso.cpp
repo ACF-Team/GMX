@@ -99,6 +99,41 @@ layout(set = 1, binding = 1) uniform sampler2DArray lampLight;
 layout(set = 1, binding = 2) uniform sampler2DArray lampFrom;
 layout(set = 1, binding = 3) uniform sampler2DArray lampHigh;
 layout(set = 1, binding = 4) uniform sampler2DArray lampShadow;
+layout(set = 1, binding = 6) uniform sampler2DArray leaves;
+layout(std140, set = 0, binding = 23) uniform Sun
+{
+	vec4 sunDirection, sunColour, sunCascades[12], sunTexel, sunMode, sunEngine, sunQuality;
+};
+
+// gmx_sun.slang's GmxSunThroughLeaves
+float through_leaves(vec4 taken, float along)
+{
+	if (taken.x < 0.004)
+		return 1.0;
+	vec4 mean = taken / taken.x;
+	float turn = atan(mean.z, mean.y) * (8192.0 / 6.2831853), whole = mean.w * 65536.0;
+	float middle = turn + round((whole - turn) / 8192.0) * 8192.0;
+	float spread = sqrt(max(-log(min(dot(mean.yz, mean.yz), 1.0)), 0.0)) * (8192.0 / 6.2831853);
+	return exp(-taken.x * clamp((along - middle) / (3.4 * spread + 24.0) + 0.5, 0.0, 1.0));
+}
+
+float sun_through_leaves(vec3 position)
+{
+	float lit = 1.0, left = 1.0;
+	for (int c = 0; c < int(sunMode.w) && left > 0.0; c++)
+	{
+		vec4 place = vec4(position, 1.0), row2 = sunCascades[c * 3 + 2];
+		vec2 uv = vec2(dot(sunCascades[c * 3], place), dot(sunCascades[c * 3 + 1], place)), inward = min(uv, 1.0 - uv);
+		float edge = min(inward.x, inward.y) - 2.0 * sunQuality.x;
+		if (edge < 0.0)
+			continue;
+		float along = dot(row2, place) * inversesqrt(dot(row2.xyz, row2.xyz)) - 65535.0 - 0.5 * sunTexel[c] / sunQuality.x;
+		float share = smoothstep(0.0, sunQuality.w, edge);
+		lit -= left * share * (1.0 - through_leaves(textureLod(leaves, vec3(uv, float(c)), 0.0), along));
+		left *= 1.0 - share;
+	}
+	return lit;
+}
 
 // gmx_lamps.slang's GmxLampShadows, with fewer looks
 float lamp_open(int lamp, vec2 at, float nearer)
@@ -162,6 +197,11 @@ float lamp_shadows(vec3 position, vec3 normal, float ground)
 // byte each
 vec4 lamps_at(vec4 at)
 {
+	// sun_light_hlsl.h's SunLight asks for it
+	if (at.w < 0.0)
+		return vec4(sun_through_leaves(at.xyz));
+	if (lampSquares[0].z == 0.0)
+		return vec4(0.0);
 	vec2 away = abs(at.xy - lampMiddle.xy);
 	float far = max(away.x, away.y) * (1.09 / 13120.0);
 	int square = clamp((floatBitsToInt(far) >> 23) - 126, lampFirst.x, 9);

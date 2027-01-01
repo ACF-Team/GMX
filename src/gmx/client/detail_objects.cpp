@@ -737,7 +737,7 @@ namespace gmx::client
 
 		constexpr const char* ShaderSource = R"(
 #define RankFade 1.34
-#define SUN_ONE_TAP
+#define SUN_ONCE
 #define SUN_BY_VERTEX
 float4 viewProjection[4] : register(c0);
 // the cell's corner, in the view's frame, and how much of it there is yet

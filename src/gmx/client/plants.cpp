@@ -237,6 +237,8 @@ namespace gmx::client
 		picked.pixels = view.pixels;
 		picked.leastLevel = view.shadow ? 1 : 0;
 		picked.hides = view.hides;
+		for (std::size_t i = 0; i < 3; ++i)
+			picked.eye[i] = static_cast<float>(view.inFrame[i]);
 		return QueueOnRenderThread([api, picked, cells = std::move(cells)] { api->CullPlants(cells.data(), static_cast<int>(cells.size()), picked); });
 	}
 }

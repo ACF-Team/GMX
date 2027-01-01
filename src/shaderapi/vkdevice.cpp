@@ -1672,6 +1672,7 @@ void CVkDevice::BeginRendering()
 void CVkDevice::EndRendering()
 {
 	VK_LOCK();
+	EndLeaves();
 	if ( !m_bRendering )
 		return;
 	if ( m_pActiveOcclusion && m_pActiveOcclusion->m_bSlotOpen )
@@ -1731,6 +1732,9 @@ HRESULT CVkDevice::Clear( DWORD count, const D3DRECT *pRects, DWORD flags, D3DCO
 		return D3DERR_INVALIDCALL;
 	if ( ( flags & D3DCLEAR_STENCIL ) && !m_pDepthStencil->Texture()->Info()->stencil )
 		return D3DERR_INVALIDCALL;
+
+	if ( flags & D3DCLEAR_ZBUFFER )
+		ClearLeaves( SunCascadeTarget() );
 
 	const VkClearColorValue cv = { { ( ( color >> 16 ) & 0xff ) / 255.0f, ( ( color >> 8 ) & 0xff ) / 255.0f, ( color & 0xff ) / 255.0f, ( ( color >> 24 ) & 0xff ) / 255.0f } };
 	const VkClearDepthStencilValue dv = { m_pDepthStencil && m_pDepthStencil->Texture()->Info()->reversed ? 1.0f - z : z, stencil & 0xff };

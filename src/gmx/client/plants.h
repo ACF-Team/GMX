@@ -37,6 +37,8 @@ namespace gmx::client
 		struct View
 		{
 			math::Vector3d eye;
+			/// The eye in the frame
+			math::Vector3d inFrame;
 			/// Rows taking a place from the eye to clip space x, y and w
 			std::array<float, 12> toClip{};
 			/// How high a unit is, one away, over the view's height

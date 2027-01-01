@@ -713,9 +713,13 @@ bool CVkDevice::PrepareDraw( D3DPRIMITIVETYPE type )
 	{
 		psVar.lamps = !m_pPixelShader->TakesLamps() ? 0 : m_bStreet ? 2 : 1;
 		vsVar.lamps = m_pVertexShader->TakesLamps();
+	}
+	// the same lookup has how much of the sun's light leaves take
+	if ( m_nLampSampler >= 0 && ( m_bLamps || LeafCascades() ) && bColor && !bPlain )
+	{
 		if ( m_nLampSampler >= D3DVERTEXTEXTURESAMPLER0 && !m_pVertexShader->IsNative() )
 			vsVar.lamps = m_nLampSampler - D3DVERTEXTEXTURESAMPLER0 + 1;
-		else if ( m_nLampSampler >= 0 && m_nLampSampler < 16 && !m_pPixelShader->IsNative() )
+		else if ( m_nLampSampler < 16 && !m_pPixelShader->IsNative() )
 			psVar.lamps = m_nLampSampler + 1;
 	}
 	VkShaderModule vs = m_pVertexShader->Module( vsVar );
@@ -1315,6 +1319,7 @@ bool CVkDevice::PrepareDraw( D3DPRIMITIVETYPE type )
 	{
 		GmxSun_t sun = m_GmxSun;
 		sun.mode[2] = m_bGmxSunOnModel ? 1.0f : 0.0f;
+		sun.mode[3] = (float)LeafCascades();
 		if ( changed( sun, cache.sun ) )
 		{
 			cache.sun = sun;
@@ -1578,6 +1583,7 @@ bool CVkDevice::GmxSunForShaders( GmxSun_t &sun, int nFirstSampler )
 {
 	VK_LOCK();
 	sun = m_GmxSun;
+	sun.mode[3] = (float)LeafCascades();
 	for ( int i = 0; i < GMX_SUN_CASCADES; i++ )
 	{
 		const DWORD sampler = nFirstSampler + i;
@@ -1634,6 +1640,8 @@ void CVkDevice::SetGmxSun( const GmxSun_t &sun, CVkTexture *const *ppCascades )
 	VK_LOCK();
 	m_bGmxSunSet = m_bDrawStateSet = true;
 	m_GmxSun = sun;
+	if ( ppCascades )
+		FillLeaves();
 	for ( int i = 0; i < GMX_SUN_CASCADES; i++ )
 	{
 		CVkTexture *pNew = ppCascades ? ppCascades[i] : nullptr;

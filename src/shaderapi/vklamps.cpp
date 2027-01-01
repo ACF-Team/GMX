@@ -95,7 +95,7 @@ static_assert( GMX_LAMP_SHADOWS == GMX_LAMP_SHADOWS_MOST );
 // The set every draw's pipeline can read, before there are any lamps
 bool CVkDevice::InitLampSet()
 {
-	VkDescriptorSetLayoutBinding b[6] = {};
+	VkDescriptorSetLayoutBinding b[7] = {};
 	for ( uint32_t i = 0; i < ARRAYSIZE( b ); i++ )
 	{
 		b[i].binding = i;
@@ -106,7 +106,7 @@ bool CVkDevice::InitLampSet()
 	VkDescriptorSetLayoutCreateInfo lci = { VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO };
 	lci.bindingCount = ARRAYSIZE( b );
 	lci.pBindings = b;
-	const VkDescriptorPoolSize sizes[2] = { { VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, 4 }, { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 20 } };
+	const VkDescriptorPoolSize sizes[2] = { { VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, ARRAYSIZE( m_LampSets ) }, { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 6 * ARRAYSIZE( m_LampSets ) } };
 	VkDescriptorPoolCreateInfo pci = { VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO };
 	pci.maxSets = ARRAYSIZE( m_LampSets );
 	pci.poolSizeCount = ARRAYSIZE( sizes );
@@ -132,24 +132,39 @@ bool CVkDevice::InitLampSet()
 		return false;
 	m_pLampViews = (unsigned char *)info.pMappedData;
 	memset( m_pLampViews, 0, LAMP_VIEW_SIZE );
-	const VkDescriptorSetLayout layouts[ARRAYSIZE( m_LampSets )] = { m_LampSetLayout, m_LampSetLayout, m_LampSetLayout, m_LampSetLayout };
+	VkDescriptorSetLayout layouts[ARRAYSIZE( m_LampSets )];
+	for ( VkDescriptorSetLayout &layout : layouts )
+		layout = m_LampSetLayout;
 	VkDescriptorSetAllocateInfo di = { VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO };
 	di.descriptorPool = m_LampPool;
 	di.descriptorSetCount = ARRAYSIZE( m_LampSets );
 	di.pSetLayouts = layouts;
 	if ( vkAllocateDescriptorSets( m_Device, &di, m_LampSets ) != VK_SUCCESS || !MakeAirImage( m_LampNone, VK_IMAGE_VIEW_TYPE_2D_ARRAY, LAMP_FORMAT, 1, 1, 1, 1 ) )
 		return false;
-	WriteLampSet( 0, m_LampNone, m_LampNone, m_LampNone, m_LampNone );
+	WriteLampSet( 0 );
 	return true;
 }
 
-void CVkDevice::WriteLampSet( int nSet, const AirImage_t &light, const AirImage_t &from, const AirImage_t &high, const AirImage_t &shadows )
+// Each set that has those, now that they're there. None of them has been bound yet
+void CVkDevice::WriteLampSets( int nWith )
 {
+	const bool bLamps = m_LampLight.view && m_LampFrom.view && m_LampHigh.view;
+	for ( int i = 0; i < ARRAYSIZE( m_LampSets ); i++ )
+	{
+		if ( ( i & 3 & nWith ) == ( nWith & 3 ) && ( nWith < 4 || i >> 2 == nWith >> 2 ) && ( !( i & 1 ) || bLamps ) && ( !( i & 2 ) || m_GroundNoise.view ) && ( i < 4 || m_LeafMaps[( i >> 2 ) - 1].image.view ) )
+			WriteLampSet( i );
+	}
+}
+
+void CVkDevice::WriteLampSet( int nSet )
+{
+	const VkImageView none = m_LampNone.view;
+	const bool bLamps = nSet & 1;
 	const VkDescriptorBufferInfo views = { m_LampViews, 0, sizeof( GmxLamps_t ) };
-	const VkDescriptorImageInfo images[5] = { { m_LampSampler, light.view, VK_IMAGE_LAYOUT_GENERAL }, { m_LampSampler, from.view, VK_IMAGE_LAYOUT_GENERAL },
-		{ m_LampSampler, high.view, VK_IMAGE_LAYOUT_GENERAL }, { m_LampSampler, shadows.view, VK_IMAGE_LAYOUT_GENERAL },
-		{ m_GroundNoiseSampler, nSet & 2 ? m_GroundNoise.view : m_LampNone.view, VK_IMAGE_LAYOUT_GENERAL } };
-	VkWriteDescriptorSet writes[6];
+	const VkDescriptorImageInfo images[6] = { { m_LampSampler, bLamps ? m_LampLight.view : none, VK_IMAGE_LAYOUT_GENERAL }, { m_LampSampler, bLamps ? m_LampFrom.view : none, VK_IMAGE_LAYOUT_GENERAL },
+		{ m_LampSampler, bLamps ? m_LampHigh.view : none, VK_IMAGE_LAYOUT_GENERAL }, { m_LampSampler, bLamps && m_LampShadowPipeline ? m_LampShadowMaps.view : none, VK_IMAGE_LAYOUT_GENERAL },
+		{ m_GroundNoiseSampler, nSet & 2 ? m_GroundNoise.view : none, VK_IMAGE_LAYOUT_GENERAL }, { m_LampSampler, nSet >= 4 ? m_LeafMaps[( nSet >> 2 ) - 1].image.view : none, VK_IMAGE_LAYOUT_GENERAL } };
+	VkWriteDescriptorSet writes[7];
 	for ( uint32_t i = 0; i < ARRAYSIZE( writes ); i++ )
 	{
 		writes[i] = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET };
@@ -206,9 +221,7 @@ void CVkDevice::InitGroundNoise()
 		}
 		// the sets with it haven't been bound yet
 		m_GroundNoise = made;
-		WriteLampSet( 2, m_LampNone, m_LampNone, m_LampNone, m_LampNone );
-		if ( m_LampLight.view && m_LampFrom.view && m_LampHigh.view )
-			WriteLampSet( 3, m_LampLight, m_LampFrom, m_LampHigh, m_LampShadowPipeline ? m_LampShadowMaps : m_LampNone );
+		WriteLampSets( 2 );
 		m_bLampViewSet = true;
 	}
 	DestroyLater( buffer, alloc );
@@ -216,6 +229,7 @@ void CVkDevice::InitGroundNoise()
 
 void CVkDevice::ShutdownLamps()
 {
+	ShutdownLeaves();
 	for ( AirImage_t *pImage : { &m_LampNone, &m_LampSums[0], &m_LampSums[1], &m_LampSums[2], &m_LampLight, &m_LampFrom, &m_LampHigh, &m_LampShadowStill, &m_LampShadowMaps, &m_GroundNoise } )
 		FreeAirImage( *pImage );
 	if ( m_LampBuffer.buffer )
@@ -277,8 +291,7 @@ bool CVkDevice::InitLamps()
 		return false;
 	if ( !InitLampShadows() )
 		Warning( "vk13: lamps throw no shadows, their maps couldn't be made\n" );
-	for ( int nSet = 1; nSet < ( m_GroundNoise.view ? 4 : 2 ); nSet += 2 )
-		WriteLampSet( nSet, m_LampLight, m_LampFrom, m_LampHigh, m_LampShadowPipeline ? m_LampShadowMaps : m_LampNone );
+	WriteLampSets( 1 );
 
 	VkDescriptorSetLayoutBinding b[6] = {};
 	for ( uint32_t i = 0; i < ARRAYSIZE( b ); i++ )
@@ -956,6 +969,6 @@ void CVkDevice::SetLampShadows( const GmxLampShadow *pLamps, int nLamps )
 void CVkDevice::BindLampSet( VkCommandBuffer cmd )
 {
 	const uint32_t offset = m_bLamps ? m_nLampView * LAMP_VIEW_SIZE : 0;
-	vkCmdBindDescriptorSets( cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_PipelineLayout, 1, 1, &m_LampSets[( m_bLamps ? 1 : 0 ) + ( m_GroundNoise.view ? 2 : 0 )], 1, &offset );
+	vkCmdBindDescriptorSets( cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_PipelineLayout, 1, 1, &m_LampSets[( m_bLamps ? 1 : 0 ) + ( m_GroundNoise.view ? 2 : 0 ) + 4 * ( m_nLeafMap + 1 )], 1, &offset );
 	m_bLampViewSet = false;
 }

@@ -11,7 +11,7 @@
 #include <d3d9.h>
 
 #define GMX_SUN_LIGHT_HLSL R"(
-// the sun: the way to it, w 1 while its shadow maps are bound; its light; each cascade's three rows, taking a point of
+// the sun: the way to it, w 1 while its shadow maps are bound and 2 with plants' leaves apart; its light; each cascade's three rows, taking a point of
 // the view's frame to its u, v and depth; each cascade's texel in units; x 1 / the maps' size, y the cascades drawn,
 // z 1 when the baked light leaves the sun out, w how much of a map's side goes over into the next
 float4 sunDirection : register(c16);
@@ -52,11 +52,22 @@ bool SunCascadeAt(int c, float3 position, float3 normal, float facing, out float
 	return inside;
 }
 
-// Four taps round a point of a shadow map, each compared with the point's depth. One for what's small and there's much of
+// Four taps round a point of a shadow map, each compared with the point's depth
 float SunTaps(sampler2D map, float3 uvd)
 {
-#ifdef SUN_ONE_TAP
-	return step(uvd.z, tex2Dlod(map, float4(uvd.xy, 0, 0)).r);
+#ifdef SUN_ONCE
+	// three texels wide and smooth, for what gets it once for all of it
+	float2 place = uvd.xy / sunTerms.x, corner = floor(place), off = place - corner - 0.5;
+	float2 before = 0.5 * (0.5 - off) * (0.5 - off), after = before + off, middle = 1.0 - before - after;
+	float lit = 0;
+	for (int y = -1; y <= 1; y++)
+	{
+		float3 row;
+		for (int x = -1; x <= 1; x++)
+			row[x + 1] = step(uvd.z, tex2Dlod(map, float4((corner + 0.5 + float2(x, y)) * sunTerms.x, 0, 0)).r);
+		lit += dot(row, float3(before.x, middle.x, after.x)) * (y < 0 ? before.y : y > 0 ? after.y : middle.y);
+	}
+	return lit;
 #else
 	float reach = 1.5 * sunTerms.x;
 	float lit = step(uvd.z, tex2Dlod(map, float4(uvd.xy + float2(-0.6, -0.2) * reach, 0, 0)).r);
@@ -119,6 +130,9 @@ float3 SunLight(float3 position, float3 normal)
 #ifndef SUN_BY_VERTEX
 		SunCascade(3, sunCascade3, position, normal, facing, left, lit);
 #endif
+		// IGmxShaderApi's LampsForShaders has that as well
+		[branch] if (sunDirection.w > 1.5 && lit > 0)
+			lit *= tex2Dlod(lampLight, float4(position, -1)).r;
 	}
 	return sunColour.rgb * (facing * lit);
 }
@@ -139,7 +153,7 @@ namespace gmx::client
 	inline void SunRegisters(const GmxSunConstants& sun, bool cascades, float (&constants)[SunRegisterCount][4])
 	{
 		std::memcpy(constants[0], sun.direction, sizeof(sun.direction));
-		constants[0][3] = cascades ? 1.0f : 0.0f;
+		constants[0][3] = !cascades ? 0.0f : sun.mode[3] > 0.5f ? 2.0f : 1.0f;
 		std::memcpy(constants[1], sun.colour, sizeof(sun.colour));
 		std::memcpy(constants[2], sun.cascades, sizeof(sun.cascades));
 		std::memcpy(constants[18], sun.texel, sizeof(sun.texel));

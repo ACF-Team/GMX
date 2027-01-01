@@ -1120,7 +1120,8 @@ private:
 	VkPipeline LampPipeline( const uint32_t *pVertex, size_t nVertex, const uint32_t *pPixel, size_t nPixel, uint32_t nConstants, VkPipelineLayout &layout );
 	void ShutdownLamps();
 	void InitGroundNoise();
-	void WriteLampSet( int nSet, const AirImage_t &light, const AirImage_t &from, const AirImage_t &high, const AirImage_t &shadows );
+	void WriteLampSet( int nSet );
+	void WriteLampSets( int nWith );
 	bool InitLampShadows();
 	void BindLampSet( VkCommandBuffer cmd );
 	void FillLampSquares( const GmxLampView &view );
@@ -1134,7 +1135,9 @@ private:
 	void DrawLampsInto( const LampPart_t *pParts, int nParts );
 	VkDescriptorSetLayout m_LampSetLayout = VK_NULL_HANDLE;
 	VkDescriptorPool m_LampPool = VK_NULL_HANDLE;
-	VkDescriptorSet m_LampSets[4] = {};			// with no lamps, with them, then both again with the ground's noise
+	// With no lamps, with them, both again with the ground's noise, and all four again with each size of the leaves' map
+	static const int LEAF_SIZES = 2, LEAF_LAYERS = 3;
+	VkDescriptorSet m_LampSets[4 + 4 * LEAF_SIZES] = {};
 	VkSampler m_LampSampler = VK_NULL_HANDLE, m_GroundNoiseSampler = VK_NULL_HANDLE;
 	AirImage_t m_GroundNoise = {};				// the tints'
 	bool m_bGroundNoiseTried = false;
@@ -1187,6 +1190,33 @@ private:
 	int ChangedLampTiles( const GmxLampView &view, LampPart_t *pTiles );
 	bool InitPlants();
 	void DrawPlantBatch();
+	void DrawPlantParts( VkCommandBuffer cmd );
+	// vkleaves.cpp
+	int SunCascadeTarget() const;
+	int LeafCascades() const;
+	bool InitLeaves();
+	void ClearLeaves( int nCascade );
+	void DrawLeaves( int nCascade );
+	void EndLeaves();
+	void OpenLeaves( int nCascade );
+	void FillLeaves();
+	void LeafBarrier( bool bDrawn );
+	void ShutdownLeaves();
+	struct LeafMap_t
+	{
+		AirImage_t image;
+		VkImageView layers[LEAF_LAYERS];
+	};
+	LeafMap_t m_LeafMaps[LEAF_SIZES] = {};			// 512 texels across, and 1024
+	int m_nLeafMap = -1;							// the one that's in use
+	CVkTexture *m_pLeavesOf[LEAF_LAYERS] = {};		// the cascades its layers go with, only to compare
+	float m_PlantEye[3] = {};
+	int m_nLeafDraws = -1;							// the layer that's being drawn into
+	uint32_t m_nLeavesOld = 0;						// the layers that are still as they were for the cascade before
+	VkDescriptorSetLayout m_LeafSetLayout = VK_NULL_HANDLE;
+	VkPipelineLayout m_LeafLayout = VK_NULL_HANDLE;
+	VkPipeline m_LeafPipeline = VK_NULL_HANDLE;
+	bool m_bLeavesTried = false;
 	CVkShader *m_pPlantAlphaShader = nullptr;
 	VkPipeline m_PlantPipeline = VK_NULL_HANDLE;
 	CUtlVector<GmxPlantModel> m_PlantModels;

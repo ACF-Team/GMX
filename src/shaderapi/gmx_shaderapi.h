@@ -14,7 +14,8 @@ struct GmxSunConstants
 	float colour[4];			// linear
 	float cascades[4][3][4];	// rows taking a position in the frame to each cascade's u, v and depth
 	float texel[4];				// each cascade's texel, in units
-	float mode[4];				// x: 0 lit, 1 the sun's visibility only, 2 that tinted by cascade; y: 1 while the shaders draw the sun
+	float mode[4];				// x: 0 lit, 1 the sun's visibility only, 2 that tinted by cascade; y: 1 while the shaders draw the sun;
+								// w: over 0 to have plants' leaves take light away smoothly, not in the cascades
 	float engineSun[4];			// xyz the way the engine's own sun light goes, which the shaders draw in its place
 	float quality[4];			// x 1 / the cascades' resolution, y the taps each lookup takes, z the cascades drawn, w how much of one's side goes over into the next
 	float sky[4];				// rgb the sky's light on a surface facing up, w 1 where it's in place of the lightmaps
@@ -283,6 +284,7 @@ struct GmxPlantView
 	float pixels;				// how high a unit is, one away, over the view's height
 	int leastLevel;				// none is drawn in more detail
 	bool hides;					// leave out what's hidden in the view CullWorldAgain was last for
+	float eye[3];				// where the cells' corners are from, in the frame
 };
 
 // Surfaces drawn plain, for a view that shows shapes only

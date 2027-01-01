@@ -754,6 +754,8 @@ static ConVar gmx_sun_quality( "gmx_sun_quality", "2", FCVAR_ARCHIVE,
 	"The sun's shadows on GMX maps with realtime lighting: 0 none, 1 low (1024, near cascades, 4 taps), 2 medium (2048, 12 taps, far ground shadows), 3 high (4096)",
 	true, 0.0f, true, 3.0f );
 
+static ConVar gmx_leaf_shadows( "gmx_leaf_shadows", "1", 0, "Smooth shadows from plants' leaves on GMX maps", true, 0.0f, true, 1.0f );
+
 static ConVar gmx_glow_amount( "gmx_glow_amount", "1", 0, "How much of the self-illuminating materials on GMX maps is lit, 0 to 1", true, 0.0f, true, 1.0f );
 
 static ConVar gmx_glow_light( "gmx_glow_light", "1", 0, "How bright the light of self-illuminating materials is on GMX maps, 0 for none", true, 0.0f, true, 16.0f );
@@ -872,6 +874,8 @@ public:
 			return;
 		GmxSun_t constants;
 		memcpy( &constants, &sun, sizeof( constants ) );
+		if ( !gmx_leaf_shadows.GetBool() )
+			constants.mode[3] = 0.0f;
 		CVkTexture *pCascades[GMX_SUN_CASCADES];
 		for ( int i = 0; i < GMX_SUN_CASCADES && cascades; i++ )
 			pCascades[i] = VkTexture( static_cast<IDirect3DBaseTexture9 *>( cascades[i] ) );

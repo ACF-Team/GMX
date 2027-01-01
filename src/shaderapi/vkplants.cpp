@@ -139,6 +139,7 @@ void CVkDevice::CullPlants( const GmxPlantCell *pCells, int nCells, const GmxPla
 	m_nPlantCommandsAt = commandsAt;
 	m_nPlantInstancesAt = instancesAt;
 	m_nPlants = nPlants;
+	memcpy( m_PlantEye, view.eye, sizeof( m_PlantEye ) );
 
 	EndRendering();
 	VkCommandBuffer cmd = Cmd();
@@ -174,6 +175,13 @@ void CVkDevice::DrawPlants()
 {
 	if ( !m_nPlants )
 		return;
+	// the sun's light goes through leaves, they have a map of their own
+	const int nCascade = m_RenderStates[D3DRS_ALPHATESTENABLE] ? SunCascadeTarget() : -1;
+	if ( nCascade >= 0 && nCascade < LEAF_LAYERS && m_GmxSun.mode[3] > 0.5f && m_pLeavesOf[nCascade] == m_pDepthStencil->Texture() )
+	{
+		DrawLeaves( nCascade );
+		return;
+	}
 	if ( !m_pPlantAlphaShader && FAILED( CreatePixelShader( s_AlphaOnly, &m_pPlantAlphaShader ) ) )
 		return;
 	DWORD *rs = m_RenderStates;
@@ -211,7 +219,11 @@ void CVkDevice::DrawPlantBatch()
 	m_bDrawStateSet = true;
 	if ( !PrepareDraw( D3DPT_TRIANGLELIST ) )
 		return;
-	VkCommandBuffer cmd = Cmd();
+	DrawPlantParts( Cmd() );
+}
+
+void CVkDevice::DrawPlantParts( VkCommandBuffer cmd )
+{
 	VkDeviceSize stride = sizeof( float ) * 4;
 	vkCmdBindVertexBuffers2( cmd, WORLD_OFFSET_STREAM, 1, &m_PlantOutput.buffer, &m_nPlantInstancesAt, nullptr, &stride );
 	for ( int i = 0; i < m_PlantParts.Count(); )

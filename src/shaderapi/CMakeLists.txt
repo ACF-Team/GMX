@@ -137,6 +137,7 @@ add_library(gmx_shaderapi SHARED
 	vkcache.cpp
 	groundnoise.cpp
 	spirvkills.cpp
+	vkleaves.cpp
 	vknative.cpp
 	vkdxso.cpp
 	vkshaderc.cpp
@@ -223,6 +224,11 @@ shaderapi_compute(lamps_vert lamps.vert g_LampsVS)
 shaderapi_compute(lamps_frag lamps.frag g_LampsPS)
 add_custom_command(OUTPUT ${SHADERAPI_GEN}/lamps_vert.h APPEND DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/shaders/lamps.glsl)
 add_custom_command(OUTPUT ${SHADERAPI_GEN}/lamps_frag.h APPEND DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/shaders/lamps.glsl)
+shaderapi_compute(leaves_vert leaves.vert g_LeavesVS)
+shaderapi_compute(leaves_frag leaves.frag g_LeavesPS)
+foreach(stage vert frag)
+	add_custom_command(OUTPUT ${SHADERAPI_GEN}/leaves_${stage}.h APPEND DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/shaders/leaves.glsl)
+endforeach()
 shaderapi_compute(lamps_keep_comp lamps_keep.comp g_LampsKeepCS)
 shaderapi_compute(lamp_shadow_comp lamp_shadow.comp g_LampShadowCS)
 shaderapi_compute(glow_walls_vert glow_walls.vert g_GlowWallsVS)

@@ -3926,7 +3926,10 @@ namespace gmx::client
 					held.carrier = MakeMesh(*context, held.material, std::vector<Vertex>(3), {0, 1, 2});
 					// a lamp's glass
 					if (const auto vmt = LoadVmt("materials/" + name + ".vmt"))
+					{
 						held.glow = HoldGlow(state, graphics->glows, held.material, name, *vmt);
+						held.alphaTested = vmt->Flag("$alphatest");
+					}
 				}
 			}
 			graphics->worldMeshes = HostNow().ShaderApi() && graphics->pages.empty();
@@ -5190,6 +5193,7 @@ namespace gmx::client
 			ProfileGpuTimer gpu(ProfilePart::GpuPlants);
 			Plants::View view;
 			view.eye = eye;
+			view.inFrame = eye - frame;
 			view.toClip = *toClip;
 			if (!shadow)
 				graphics.plantPixels = PlantPixels(*toClip, graphics.orthographic);
@@ -5205,10 +5209,12 @@ namespace gmx::client
 			Virtual<void (*)(void*)>(c, layout.pushMatrixSlot)(c);
 			Virtual<void (*)(void*, float, float, float)>(c, layout.translateSlot)(c, static_cast<float>(offset.x), static_cast<float>(offset.y),
 				static_cast<float>(offset.z));
-			for (std::size_t b = 0; b < graphics.plantMaterials.size(); ++b)
+			// leaves go into a map of their own in a shadow, all after the rest
+			for (std::size_t i = 0; i < graphics.plantMaterials.size() * (shadow ? 2 : 1); ++i)
 			{
+				const auto b = i % graphics.plantMaterials.size();
 				const auto& held = graphics.plantMaterials[b];
-				if (!held.material || !held.carrier)
+				if (!held.material || !held.carrier || (shadow && held.alphaTested != (i != b)))
 					continue;
 				Virtual<void (*)(void*, void*, void*)>(c, layout.bindSlot)(c, held.material, nullptr);
 				BindLight(state, c, held.material, NoPage);

@@ -10,7 +10,7 @@
 	float4 gmx_sunColour;			// rgb the sun's light in the lightmaps' units, w 1 / the lightmaps' scale
 	float4 gmx_sunCascades[12];		// three rows a cascade: u, v and depth
 	float4 gmx_sunTexel;			// each cascade's texel, in units
-	float4 gmx_sunMode;				// x: 0 lit, 1 visibility only, 2 visibility tinted by cascade, 3 N.L; y: 1 when the lightmaps leave the sun out
+	float4 gmx_sunMode;				// x: 0 lit, 1 visibility only, 2 visibility tinted by cascade, 3 N.L; y: 1 when the lightmaps leave the sun out; w: how many of the first cascades have plants' leaves on gmx_leaves
 	float4 gmx_sunEngineSun;		// the engine's own sun, for the shader API
 	float4 gmx_sunQuality;			// x 1 / the cascades' resolution, y the taps each lookup takes, z the cascades drawn, w how much of one's side goes over into the next
 	float4 gmx_sky;					// rgb the sky's light on a surface facing up, in the lightmaps' units, w 1 where it's in place of the lightmaps
@@ -23,6 +23,13 @@
 [[vk::binding( 27, 0 )]] Sampler2DShadow gmx_sunCascade3;
 
 #define GMX_SUN_CASCADES 4
+
+// How much light plants' leaves take, in the first cascades' squares: x all of it, yz times where along the light it's taken, on a circle
+// GMX_LEAVES_ROUND units long, w times that place over 65536. Smooth as it is, where a leaf in a cascade is either there or not
+[[vk::binding( 6, 1 )]] Sampler2DArray gmx_leaves;
+#define GMX_LEAVES_ROUND 8192.0
+// From a cascade's near end to its middle: gmx's SunCasterReach and zNear
+#define GMX_LEAVES_MIDDLE 65535.0
 
 // a disc of taps, a texel and a half across, turned per quarter texel of the cascade so its steps become noise that
 // stays put on the ground as the view moves
@@ -77,6 +84,40 @@ float3 GmxSunAt( float3 position, float3 eye, out float2 day )
 	return normalize( lerp( sun, float3( dot( sun, east ), dot( sun, north ), rise ), dx9_bend[0].w ) );
 }
 
+// How much of it gets through the leaves over a place that far along the light
+float GmxThroughLeaves( float4 taken, float along )
+{
+	if ( taken.x < 0.004 )
+		return 1.0;
+	float4 mean = taken / taken.x;
+	// where they are, the nearest to where they are on the whole, and how spread out
+	float turn = atan2( mean.z, mean.y ) * ( GMX_LEAVES_ROUND / 6.2831853 ), whole = mean.w * 65536.0;
+	float middle = turn + round( ( whole - turn ) / GMX_LEAVES_ROUND ) * GMX_LEAVES_ROUND;
+	float spread = sqrt( max( -log( min( dot( mean.yz, mean.yz ), 1.0 ) ), 0.0 ) ) * ( GMX_LEAVES_ROUND / 6.2831853 );
+	return exp( -taken.x * saturate( ( along - middle ) / ( 3.4 * spread + 24.0 ) + 0.5 ) );
+}
+
+float GmxSunThroughLeaves( float3 position )
+{
+	float lit = 1.0, left = 1.0;
+	for ( int c = 0; c < int( gmx_sunMode.w ); c++ )
+	{
+		float4 row0 = gmx_sunCascades[c * 3 + 0], row1 = gmx_sunCascades[c * 3 + 1], row2 = gmx_sunCascades[c * 3 + 2];
+		float2 uv = float2( dot( row0.xyz, position ) + row0.w, dot( row1.xyz, position ) + row1.w );
+		float2 inward = min( uv, 1.0 - uv );
+		float edge = min( inward.x, inward.y ) - 2.0 * gmx_sunQuality.x;
+		if ( edge < 0.0 )
+			continue;
+		float along = ( dot( row2.xyz, position ) + row2.w ) * rsqrt( dot( row2.xyz, row2.xyz ) ) - GMX_LEAVES_MIDDLE - 0.5 * gmx_sunTexel[c] / gmx_sunQuality.x;
+		float share = smoothstep( 0.0, gmx_sunQuality.w, edge );
+		lit -= left * share * ( 1.0 - GmxThroughLeaves( gmx_leaves.SampleLevel( float3( uv, float( c ) ), 0.0 ), along ) );
+		left *= 1.0 - share;
+		if ( left <= 0.0 )
+			break;
+	}
+	return lit;
+}
+
 // How much of the sun reaches position, 1 lit to 0 in shadow. cascade gets the first one read, -1 for none
 float GmxSunVisibility( float3 position, float3 normal, out int cascade )
 {
@@ -122,7 +163,7 @@ float GmxSunVisibility( float3 position, float3 normal, out int cascade )
 		if ( left <= 0.0 )
 			break;
 	}
-	return 1.0 - dark;
+	return dark >= 1.0 ? 0.0 : ( 1.0 - dark ) * GmxSunThroughLeaves( position );
 }
 
 // The sky's light and the ground's on a surface with that normal, in the lightmaps' units

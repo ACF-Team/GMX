@@ -1,5 +1,6 @@
 #include "gmx/client/client_binary.h"
 #include "gmx/client/client_frame_patch.h"
+#include "gmx/client/entity_lists_sites.h"
 #include "gmx/client/model_lighting_sites.h"
 #include "gmx/client/sun_shadow_sites.h"
 #include "gmx/lua/networked_vectors_patch.h"
@@ -97,6 +98,35 @@ TEST_F(ShippedClient, FindsWhatCastsAShadow)
 	ASSERT_TRUE(castType) << castType.error();
 	EXPECT_EQ(Rva(castType->Address()), 0x1BBA80u);
 	EXPECT_EQ(castType->Capture<std::int32_t>("effects"), 0xBC);
+}
+
+TEST_F(ShippedClient, FindsWhatIsInEachLeaf)
+{
+	using namespace gmx::client::sites;
+	const std::pair<const gmx::Site*, std::uintptr_t> functions[] = {{&LeafProjectShadow, 0x213D70u}, {&LeafProjectFlashlight, 0x213C90u}, {&AddRenderableToLeaf, 0x20FD90u},
+		{&AddShadowToRenderable, 0x210140u}, {&RemoveFromTree, 0x214830u}, {&LeafSystemShutdown, 0x2131A0u}, {&SortEntities, 0x214CE0u}};
+	for (const auto& [site, rva] : functions)
+	{
+		const auto found = site->Resolve(image_);
+		ASSERT_TRUE(found) << found.error();
+		EXPECT_EQ(Rva(found->Address()), rva) << site->Name();
+	}
+	const auto project = LeafProjectShadow.Resolve(image_), leaf = LeafProjectShadowIntoLeaf.Resolve(image_), add = AddRenderableToLeaf.Resolve(image_),
+			   shadow = AddShadowToRenderable.Resolve(image_), remove = RemoveFromTree.Resolve(image_);
+	ASSERT_TRUE(leaf) << leaf.error();
+	EXPECT_EQ(project->Capture<int>("shadowsInLeaf"), 0x108);
+	EXPECT_EQ(project->Capture<int>("shadowsOnRenderable"), 0x178);
+	EXPECT_EQ(project->Capture<int>("shadowEnum"), 0x22C);
+	EXPECT_EQ(Rva(*project->Capture<std::uintptr_t>("outOfLeaves")), 0x2144D0u);
+	EXPECT_EQ(Rva(*project->Capture<std::uintptr_t>("offRenderables")), 0x214330u);
+	EXPECT_EQ(Rva(*leaf->Capture<std::uintptr_t>("intoLeaf")), 0x20FA40u);
+	EXPECT_EQ(leaf->Capture<int>("renderables"), 0x38);
+	EXPECT_EQ(leaf->Capture<int>("seen"), 0x10);
+	EXPECT_EQ(leaf->Capture<int>("flags"), 0x20);
+	EXPECT_EQ(add->Capture<int>("renderablesInLeaf"), 0x98);
+	EXPECT_EQ(Rva(*add->Capture<std::uintptr_t>("intoLeaf")), 0x20FBC0u);
+	EXPECT_EQ(shadow->Capture<int>("shadows"), 0x68);
+	EXPECT_EQ(Rva(*remove->Capture<std::uintptr_t>("outOfLeaves")), 0x214690u);
 }
 
 TEST_F(ShippedClientEngine, FindsWhereAPropsVerticesAreLit)

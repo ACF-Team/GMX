@@ -16,6 +16,8 @@ namespace gmx
 
 	/// Physics runs on vphysics' own code where GMX has something faster
 	inline constexpr std::string_view NoPhysicsSpeedupsOption = "-gmx_no_physics_speedups";
+	/// The client goes through its entities as the game does
+	inline constexpr std::string_view NoEntitySpeedupsOption = "-gmx_no_entity_speedups";
 
 	/// Every GMX patch for the host. The game and the harness both apply this list.
 	/// In the game only the server half follows GMX's switch (activation.h); the client half is always hooked.

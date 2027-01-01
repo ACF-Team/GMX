@@ -246,6 +246,7 @@ if(WIN32)
 		gmx/client/effect_data.cpp
 		gmx/client/far_entities.cpp
 		gmx/client/far_plane_patch.cpp
+		gmx/client/entity_lists_patch.cpp
 		gmx/client/exposure_patch.cpp
 		gmx/client/frame_requests.cpp
 		gmx/client/own_views.cpp

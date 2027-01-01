@@ -5,6 +5,7 @@
 #include "gmx/client/bone_setup_patch.h"
 #include "gmx/client/client_frame_patch.h"
 #include "gmx/client/client_lua_patch.h"
+#include "gmx/client/entity_lists_patch.h"
 #include "gmx/client/exposure_patch.h"
 #include "gmx/client/model_lighting_patch.h"
 #include "gmx/client/movement_patch.h"
@@ -115,6 +116,9 @@ namespace gmx
 			client(std::make_unique<client::SkyCubemapPatch>());
 			client(std::make_unique<client::FarPlanePatch>());
 			client(std::make_unique<client::ExposurePatch>());
+			// the same pictures as stock on any map
+			if (!platform::HasLaunchOption(NoEntitySpeedupsOption))
+				client(std::make_unique<client::EntityListsPatch>());
 			client(std::make_unique<client::SunShadowsPatch>());
 			client(std::make_unique<client::WorldEffectsPatch>());
 			client(std::make_unique<client::ClientLuaPatch>());

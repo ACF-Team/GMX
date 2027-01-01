@@ -385,3 +385,89 @@ TEST(SunCascades, KeepsNoneFromAnotherView)
 		}
 	}
 }
+
+namespace
+{
+	/// Where a point is between two texels of a cascade, 0 to 1 each way
+	std::array<double, 2> InTexel(const SunCascade& cascade, const Vector3d& point)
+	{
+		const auto from = point - cascade.origin;
+		const double across = math::Dot(from, cascade.right) / cascade.texel, along = math::Dot(from, cascade.up) / cascade.texel;
+		return {across - std::floor(across), along - std::floor(along)};
+	}
+
+	double Slid(const std::array<double, 2>& a, const std::array<double, 2>& b)
+	{
+		const auto one = [](double x) { return std::min(std::abs(x), 1.0 - std::abs(x)); };
+		return std::max(one(a[0] - b[0]), one(a[1] - b[1]));
+	}
+}
+
+TEST(SunCascades, TexelsStayPutUnderATurningSun)
+{
+	// a day of 20 minutes at 120 to 360 frames a second, far from the map's origin
+	constexpr double Turn = 2.0 * std::numbers::pi / (20.0 * 60.0 * 240.0);
+	SunView view;
+	view.frame = {1081344.0, -720896.0, 8192.0};
+	SunKept kept;
+	std::array<std::array<double, 2>, SunCascades> last{};
+	double most = 0.0, mostAtOrigin = 0.0, height = 0.6;
+	std::array<std::array<double, 2>, SunCascades> lastAtOrigin{};
+	for (int frame = 0; frame < 2000; ++frame)
+	{
+		height += Turn * (1.25 + 0.75 * std::sin(frame * 1.7));
+		const Vector3d sun{-std::cos(height), 0.0, -std::sin(height)};
+		view.origin += Vector3d{3.0, 1.7, 0.1};
+		view.angles[1] = static_cast<float>(40.0 * std::sin(frame * 0.01));
+		auto cascades = FitSunCascades(view, sun, 2048, false, kept.cascades);
+		const auto apart = FitSunCascades(view, sun, 2048, false);
+		SunMoment now;
+		now.view = view;
+		now.frame = frame;
+		for (std::size_t c = 0; c < SunCascades; ++c)
+		{
+			const auto point = view.frame + view.origin;
+			const auto before = point - Vector3d{3.0, 1.7, 0.1};
+			if (frame > 0)
+			{
+				most = std::max(most, Slid(InTexel(cascades[c], before), last[c]));
+				mostAtOrigin = std::max(mostAtOrigin, Slid(InTexel(apart[c], before), lastAtOrigin[c]));
+			}
+			last[c] = InTexel(cascades[c], point);
+			lastAtOrigin[c] = InTexel(apart[c], point);
+		}
+		std::array<bool, SunCascades> all;
+		all.fill(true);
+		kept.Keep(cascades, all, now);
+	}
+	EXPECT_LT(most, 0.05);
+	EXPECT_GT(mostAtOrigin, 0.4);
+}
+
+TEST(SunCascades, TexelsStayPutUnderAStillSun)
+{
+	const auto sun = math::Normalized(Vector3d{0.4, 0.2, -0.6});
+	const Vector3d point{1081344.0, -720896.0, 400.0};
+	SunView view;
+	view.frame = point;
+	SunKept kept;
+	std::array<std::array<double, 2>, SunCascades> first{};
+	for (int frame = 0; frame < 2000; ++frame)
+	{
+		view.origin += Vector3d{71.3, -33.1, 2.9};
+		view.angles[1] += 7.0f;
+		const auto cascades = FitSunCascades(view, sun, 2048, false, kept.cascades);
+		SunMoment now;
+		now.view = view;
+		now.frame = frame;
+		std::array<bool, SunCascades> all;
+		all.fill(true);
+		kept.Keep(cascades, all, now);
+		for (std::size_t c = 0; c < SunCascades; ++c)
+		{
+			if (frame == 0)
+				first[c] = InTexel(cascades[c], point);
+			EXPECT_LT(Slid(InTexel(cascades[c], point), first[c]), 1e-4) << "frame " << frame << ", cascade " << c;
+		}
+	}
+}

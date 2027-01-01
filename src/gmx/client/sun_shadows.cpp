@@ -347,7 +347,7 @@ namespace gmx::client
 				state.bound = true;
 				return;
 			}
-			auto cascades = FitSunCascades(*view, *sun, quality.resolution, state.leavesOut);
+			auto cascades = FitSunCascades(*view, *sun, quality.resolution, state.leavesOut, state.kept.cascades);
 			SunMoment now;
 			now.view = *view;
 			now.frame = state.frames;

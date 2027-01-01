@@ -58,8 +58,11 @@ namespace gmx::client
 	/// A view's forward axis from its angles, as AngleVectors gives it
 	math::Vector3d ViewForward(const float angles[3]);
 
-	/// The cascades for a view under a sun, its light going that way. sharedEnd: they all reach as far down the sun as the last
-	std::array<SunCascade, SunCascades> FitSunCascades(const SunView& view, const math::Vector3d& sun, int resolution, bool sharedEnd);
+	/// The cascades for a view under a sun, its light going that way. sharedEnd: they all reach as far down the sun as the last.
+	/// Their texels line up with those of the ones before, or with the map's origin: far from what they line up with, the smallest
+	/// turn of the sun moves them by many texels
+	std::array<SunCascade, SunCascades> FitSunCascades(const SunView& view, const math::Vector3d& sun, int resolution, bool sharedEnd,
+		const std::array<std::optional<SunCascade>, SunCascades>& before = {});
 
 	/// How much of its square a cascade can be off by before it's drawn again, and the ones that were drawn without what's in it
 	inline constexpr double SunSlack = 0.2;

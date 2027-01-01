@@ -6,10 +6,14 @@
 #include "gmx/engine/partition_binary.h"
 #include "gmx/engine/partition_binary_sites.h"
 #include "gmx/engine/trace_sites.h"
+#include "gmx/fatal.h"
 #include "gmx/hooking/detour.h"
+#include "gmx/log.h"
 #include "gmx/partition/spatial_grid.h"
+#include "gmx/platform/process.h"
 
 #include <atomic>
+#include <format>
 #include <optional>
 #include <vector>
 
@@ -74,6 +78,7 @@ namespace gmx::engine
 			std::optional<partition::SpatialGrid> grid;
 			// not locked, like the stock list: only changed while the game's threads are joined
 			std::vector<QueryCallback> callbacks;
+			/// Hooked while the handles are the grid's
 			std::vector<Detour> detours;
 			/// The query callbacks' hooks, on with GMX off too: the game installs some once, not per level
 			std::vector<Detour> always;
@@ -368,17 +373,28 @@ namespace gmx::engine
 			Enumerate(matches.List(), enumerator, true);
 		}
 
+		/// Only where Init has dropped every handle: each goes back to the partition that gave it out. GMX's switch comes
+		/// earlier, with static props and the game's own client still holding theirs
+		void ChangeOver(bool toGrid)
+		{
+			Grid().Clear();
+			if (auto changed = Detour::EnableAll(Current().detours, toGrid); !changed)
+			{
+				auto why = std::format("changing to {} partition: {}", toGrid ? "GMX's" : "the stock", changed.error());
+				if (platform::IsDedicatedServer())
+					Fatal(why);
+				Log::Error("{}", why);
+			}
+		}
+
 		/// Hooked with GMX off too: the game's client view goes by it on any server
 		void Init(void* self, const float* worldMin, const float* worldMax)
 		{
 			auto& state = Current();
 			state.originalInit(self, worldMin, worldMax);
-			// the stock Init drops every handle, so this does too
+			ChangeOver(GmxActive());
 			if (GmxActive())
-			{
-				Grid().Clear();
 				SetMapBounds(BoundsOf(worldMin, worldMax));
-			}
 			if (auto initialized = state.initialized.load())
 				initialized(worldMin, worldMax);
 		}
@@ -442,14 +458,11 @@ namespace gmx::engine
 			}
 		}
 
-		for (auto& detour : state.detours)
+		if (auto enabled = Detour::EnableAll(state.detours, GmxActive()); !enabled)
 		{
-			if (auto enabled = detour.Enable(); !enabled)
-			{
-				state.detours.clear();
-				state.always.clear();
-				return enabled;
-			}
+			state.detours.clear();
+			state.always.clear();
+			return enabled;
 		}
 		for (auto& detour : state.always)
 		{

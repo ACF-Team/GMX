@@ -2,6 +2,9 @@
 
 #include <gtest/gtest.h>
 
+#include <utility>
+#include <vector>
+
 #ifdef _MSC_VER
 #define GMX_NOINLINE __declspec(noinline)
 #else
@@ -113,4 +116,31 @@ TEST(Detour, FollowsTheSwitch)
 	ASSERT_TRUE(gmx::Detour::Switch(true));
 	EXPECT_EQ(multiply(6, 7), 42);
 	EXPECT_EQ(square(5), -5);
+}
+
+TEST(Detour, EnableAllKeepsOutOfTheSwitch)
+{
+	gmx::Detour::FollowSwitch(true);
+	std::vector<gmx::Detour> detours;
+	for (auto [target, replacement] : {std::pair{reinterpret_cast<void*>(&Multiply), reinterpret_cast<void*>(&AddInstead)},
+			 std::pair{reinterpret_cast<void*>(&Square), reinterpret_cast<void*>(&Negate)}})
+	{
+		auto detour = gmx::Detour::Create(target, replacement);
+		ASSERT_TRUE(detour) << detour.error();
+		detours.push_back(std::move(*detour));
+	}
+
+	ASSERT_TRUE(gmx::Detour::EnableAll(detours, true));
+	EXPECT_EQ(multiply(6, 7), 13);
+	EXPECT_EQ(square(5), -5);
+	ASSERT_TRUE(gmx::Detour::Switch(false));
+	EXPECT_EQ(multiply(6, 7), 13);
+	// again is fine
+	ASSERT_TRUE(gmx::Detour::EnableAll(detours, true));
+
+	ASSERT_TRUE(gmx::Detour::EnableAll(detours, false));
+	EXPECT_EQ(multiply(6, 7), 42);
+	EXPECT_EQ(square(5), 25);
+	ASSERT_TRUE(gmx::Detour::Switch(true));
+	EXPECT_EQ(multiply(6, 7), 42);
 }

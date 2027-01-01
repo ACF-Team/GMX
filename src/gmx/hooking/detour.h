@@ -1,6 +1,7 @@
 #pragma once
 
 #include <expected>
+#include <span>
 #include <string>
 
 namespace gmx
@@ -36,6 +37,8 @@ namespace gmx
 		/// Hooked whether GMX is on or not
 		std::expected<void, std::string> EnableAlways();
 		std::expected<void, std::string> Disable();
+		/// Hooks or unhooks them in one go. They don't follow the switch
+		static std::expected<void, std::string> EnableAll(std::span<const Detour> detours, bool on);
 
 		/// Calls through to the function as it was before the detour
 		template <class Function>

@@ -26,6 +26,11 @@ namespace gmx
 			return Check(status, "MH_Initialize");
 		}
 
+		std::expected<void, std::string> Queue(void* target, bool on)
+		{
+			return on ? Check(MH_QueueEnableHook(target), "MH_QueueEnableHook") : Check(MH_QueueDisableHook(target), "MH_QueueDisableHook");
+		}
+
 		struct Switched
 		{
 			std::mutex mutex;
@@ -135,6 +140,17 @@ namespace gmx
 		return Check(status == MH_ERROR_DISABLED ? MH_OK : status, "MH_DisableHook");
 	}
 
+	std::expected<void, std::string> Detour::EnableAll(std::span<const Detour> detours, bool on)
+	{
+		std::scoped_lock lock(State().mutex);
+		for (const auto& detour : detours)
+		{
+			if (auto queued = Queue(detour.target_, on); !queued)
+				return queued;
+		}
+		return Check(MH_ApplyQueued(), "MH_ApplyQueued");
+	}
+
 	void Detour::FollowSwitch(bool on)
 	{
 		auto& switched = State();
@@ -152,9 +168,8 @@ namespace gmx
 		switched.on = on;
 		for (auto* target : switched.targets)
 		{
-			auto queued = on ? MH_QueueEnableHook(target) : MH_QueueDisableHook(target);
-			if (auto checked = Check(queued, on ? "MH_QueueEnableHook" : "MH_QueueDisableHook"); !checked)
-				return checked;
+			if (auto queued = Queue(target, on); !queued)
+				return queued;
 		}
 		return Check(MH_ApplyQueued(), "MH_ApplyQueued");
 	}

@@ -2914,8 +2914,6 @@ CaptureTargets CapturePs(CaptureOut i)
 			}
 			device.SetStreamSource(1, nullptr, 0, 0);
 			device.SetTexture(D3DVERTEXTEXTURESAMPLER0, nullptr);
-			if (auto* api = HostNow().ShaderApi())
-				api->LampsForShaders(-1);
 			modelsTimer.reset();
 			{
 				ProfileTimer timer(ProfilePart::PropImpostors);
@@ -2925,6 +2923,8 @@ CaptureTargets CapturePs(CaptureOut i)
 					timer.count += draw.count;
 				DrawFar(gpu, device, *field, impostors, frame, eye, side);
 			}
+			if (auto* api = HostNow().ShaderApi())
+				api->LampsForShaders(-1);
 			if (stats.on && std::chrono::steady_clock::now() - stats.since > std::chrono::seconds(5))
 			{
 				double passes = static_cast<double>(std::max(stats.passes, 1ll));
